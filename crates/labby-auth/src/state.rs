@@ -281,6 +281,21 @@ pub trait AccessTokenCheck: Send + Sync {
     fn admits(&self, claims: &crate::jwt::AccessClaims) -> bool;
 }
 
+/// Asked about every admitted sign-in whose address the provider verified,
+/// before the gateway keeps anything about it or issues a session or code. At a
+/// login that anyone can use it is asked again at every renewal.
+#[cfg(feature = "http-axum")]
+pub trait SignInGate: Send + Sync {
+    /// An error refuses the sign-in. [`AuthError::AuthFailed`] is final and also
+    /// ends what the person has at renewal; any other error means "not now" and
+    /// changes nothing.
+    fn admit<'a>(
+        &'a self,
+        identity: &'a crate::VerifiedIdentity,
+        email: &'a str,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>>;
+}
+
 /// Finds the gateway's live OAuth manager for an upstream and the subject whose
 /// credential it will use. `None`: the gateway has no such OAuth upstream.
 #[cfg(feature = "upstream-oauth-rmcp")]
@@ -350,6 +365,8 @@ pub struct AuthState {
     /// Shared by every clone, so a check set after the auth layers were
     /// built still applies to them.
     access_token_check: Arc<std::sync::OnceLock<Arc<dyn AccessTokenCheck>>>,
+    #[cfg(feature = "http-axum")]
+    sign_in_gate: Arc<std::sync::OnceLock<Arc<dyn SignInGate>>>,
     #[cfg(feature = "upstream-oauth-rmcp")]
     upstream_oauth_managers: Arc<std::sync::OnceLock<UpstreamOauthManagerLookup>>,
 }
@@ -359,6 +376,18 @@ impl AuthState {
     /// audience and issuer pass. Set once; `false` when one was set already.
     pub fn set_access_token_check(&self, check: Arc<dyn AccessTokenCheck>) -> bool {
         self.access_token_check.set(check).is_ok()
+    }
+
+    /// Ask `gate` about every admitted sign-in. Set once; `false` when one was
+    /// set already.
+    #[cfg(feature = "http-axum")]
+    pub fn set_sign_in_gate(&self, gate: Arc<dyn SignInGate>) -> bool {
+        self.sign_in_gate.set(gate).is_ok()
+    }
+
+    #[cfg(feature = "http-axum")]
+    pub(crate) fn sign_in_gate(&self) -> Option<&Arc<dyn SignInGate>> {
+        self.sign_in_gate.get()
     }
 
     /// Let a refresh reach the grants the gateway keeps for its upstreams. The
@@ -480,6 +509,24 @@ impl AuthState {
                     ));
                 }
             }
+            InboundProvider::Oidc(oidc_config) => {
+                #[cfg(feature = "http-axum")]
+                {
+                    let redirect_uri =
+                        build_google_redirect_uri(&public_url, crate::config::OIDC_CALLBACK_PATH);
+                    InboundProviderRuntime::Oidc(Box::new(crate::oidc_login::OidcProvider::new(
+                        oidc_config,
+                        redirect_uri,
+                    )))
+                }
+                #[cfg(not(feature = "http-axum"))]
+                {
+                    drop(oidc_config);
+                    return Err(AuthError::Config(
+                        "OIDC inbound authentication requires the http-axum feature".into(),
+                    ));
+                }
+            }
             InboundProvider::Authelia(authelia_config) => {
                 #[cfg(feature = "http-axum")]
                 {
@@ -503,7 +550,8 @@ impl AuthState {
         };
         // Complete provider discovery before opening (and possibly migrating)
         // the durable auth store. A failed Authelia preflight must leave the
-        // database compatible with the currently deployed binary.
+        // database compatible with the currently deployed binary. `oidc` has no
+        // preflight: it is first asked at the first sign-in.
         let store = SqliteStore::open_with_key(
             config.sqlite_path.clone(),
             config.token_encryption_key.clone(),
@@ -514,11 +562,7 @@ impl AuthState {
         let previous_provider = store.inbound_provider_state().await?;
         let activation = store
             .activate_inbound_provider_checked(
-                match inbound_provider.kind() {
-                    crate::config::InboundProviderKind::Google => "google",
-                    crate::config::InboundProviderKind::Authelia => "authelia",
-                    crate::config::InboundProviderKind::Linear => "linear",
-                },
+                inbound_provider.kind().as_str(),
                 inbound_provider.issuer(),
                 &config_fingerprint,
                 Some(inbound_provider.client_id()),
@@ -577,6 +621,8 @@ impl AuthState {
             inbound_provider_generation: activation.generation,
             _cleanup_task: cleanup_task,
             access_token_check: Arc::default(),
+            #[cfg(feature = "http-axum")]
+            sign_in_gate: Arc::default(),
             #[cfg(feature = "upstream-oauth-rmcp")]
             upstream_oauth_managers: Arc::default(),
             resource_registry,
@@ -880,6 +926,8 @@ impl AuthState {
             inbound_provider_generation,
             _cleanup_task: cleanup_task,
             access_token_check: Arc::default(),
+            #[cfg(feature = "http-axum")]
+            sign_in_gate: Arc::default(),
             #[cfg(feature = "upstream-oauth-rmcp")]
             upstream_oauth_managers: Arc::default(),
             resource_registry: ResourceRegistry::new(),

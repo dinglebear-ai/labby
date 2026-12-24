@@ -1580,7 +1580,7 @@ fn a_script_cannot_hold_more_than_the_heap_limit_by_fragmenting_it() {
     drop(stdin);
     child.wait().expect("runner exits");
     assert_eq!(error["kind"], "server_error", "{error}");
-    assert!(peak < 128, "the runner peaked {peak} MiB higher");
+    assert!(peak < 160, "the runner peaked {peak} MiB higher");
 }
 
 /// Every way to run out of memory reports it as such, at once. A run that went
@@ -1598,15 +1598,15 @@ fn running_out_of_memory_is_reported_wherever_it_happens() {
             "async () => {{ let a = {{}}; queueMicrotask(() => {{ {fill} }}); \
              await null; await null }}"
         ),
-        "async () => new ArrayBuffer(80 * 1024 * 1024)".to_string(),
-        "async () => 'y'.repeat(40 * 1024 * 1024)".to_string(),
+        "async () => new ArrayBuffer(96 * 1024 * 1024)".to_string(),
+        "async () => 'y'.repeat(50 * 1024 * 1024)".to_string(),
         "async () => { const a = []; for (let i = 0; ; i++) a.push('row ' + i) }".to_string(),
         "async () => { const a = []; for (let i = 0; ; i++) a.push(Symbol('s' + i)) }".to_string(),
-        format!("async () => {{ return 1; {} }}", "a=>a;".repeat(200_000)),
-        // At this size the engine of today reports a syntax error in valid source.
+        format!("async () => {{ return 1; {} }}", "a=>a;".repeat(250_000)),
+        // At this size the engine of today ends with "Invalid error message".
         format!(
             "async () => {{ return 1; {}{} }}",
-            "a=>a;".repeat(99_332),
+            "a=>a;".repeat(124_720),
             "/(a|b)*/;".repeat(3_000)
         ),
     ] {
@@ -1626,12 +1626,72 @@ fn running_out_of_memory_is_reported_wherever_it_happens() {
     child.wait().expect("runner exits");
 }
 
+/// A large but ordinary tool result: 50,000 rows, about 5.5 MB of JSON.
+#[test]
+fn a_large_tool_result_fits_in_the_heap() {
+    let rows: Vec<Value> = (0..50_000)
+        .map(|id| {
+            json!({ "id": id, "title": format!("Issue number {id}"), "state": "open",
+                "labels": ["bug", "ui"], "user": { "login": "abc", "id": 7 } })
+        })
+        .collect();
+    let (mut child, mut stdin, mut stdout) = spawn_pooled_runner();
+    let code = "async () => (await callTool('demo::rows', {})).rows.length";
+    writeln!(stdin, "{}", json!({ "type": "start", "code": code })).expect("write start");
+    let call = read_protocol_line(&mut stdout);
+    assert_eq!(call["type"], "tool_call", "{call}");
+    let reply = json!({ "type": "tool_result", "seq": call["seq"], "result": { "rows": rows } });
+    writeln!(stdin, "{reply}").expect("write result");
+    let done = read_protocol_line(&mut stdout);
+    assert_eq!(done["result"]["value"], json!(50_000), "{done}");
+    drop(stdin);
+    child.wait().expect("runner exits");
+}
+
+/// The engine can blame something else once it was refused memory. The error
+/// names both, and a structured error keeps its kind.
+#[test]
+fn a_run_that_ran_out_of_memory_says_so_whatever_error_ended_it() {
+    let (mut child, mut stdin, mut stdout) = spawn_pooled_runner();
+    let recovered = "await new Promise(() => new ArrayBuffer(96 * 1024 * 1024)).catch(() => {});";
+    for (code, kind, text) in [
+        (
+            format!("async () => {{ {recovered} throw new Error('mine') }}"),
+            "server_error",
+            "Error: mine",
+        ),
+        (
+            format!("async () => {{ {recovered} throw new Error('a tool was out of memory') }}"),
+            "server_error",
+            "Error: a tool was out of memory",
+        ),
+        (
+            format!(
+                "async () => {{ {recovered} \
+                 throw new Error(JSON.stringify({{ kind: 'not_found', message: 'gone' }})) }}"
+            ),
+            "not_found",
+            "gone",
+        ),
+    ] {
+        let error = run_to_error(&mut stdin, &mut stdout, &code);
+        assert_eq!(error["kind"], kind, "{error}");
+        let message = error["message"].as_str().expect("message");
+        assert!(
+            message.starts_with("Error: out of memory") && message.contains(text),
+            "{error}"
+        );
+    }
+    drop(stdin);
+    child.wait().expect("runner exits");
+}
+
 /// The engine can damage its process when it is refused memory, so the next
 /// caller must not get that process, even when the script recovered.
 #[test]
 fn a_runner_that_ran_out_of_memory_is_not_offered_for_reuse() {
     let (mut child, mut stdin, mut stdout) = spawn_pooled_runner();
-    let code = "async () => new Promise(() => new ArrayBuffer(80 * 1024 * 1024)).catch(() => 'ok')";
+    let code = "async () => new Promise(() => new ArrayBuffer(96 * 1024 * 1024)).catch(() => 'ok')";
     let done = run_once(&mut stdin, &mut stdout, code);
     assert_eq!(done["result"]["value"], json!("ok"));
     assert_eq!(done["reuse_ready"], json!(false));

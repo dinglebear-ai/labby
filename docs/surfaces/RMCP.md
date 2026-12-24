@@ -36,10 +36,11 @@ outside the SDK:
 | Patch | Why Labby needs it | Upstream |
 | --- | --- | --- |
 | `SseRetryPolicy::retry_with_server_hint` | `BoundedSseReconnect` declines an excessive server `retry:` hint instead of sleeping past its budget. | Drafted, not yet opened |
-| Repeated `WWW-Authenticate` fields on Unix sockets | `UnixSocketHttpClient` keeps a Bearer scope challenge that follows an earlier Basic challenge. Same helper as upstream PR [#1418](https://github.com/modelcontextprotocol/rust-sdk/pull/1418). | #1418 (draft) |
 | Extension fields on the `subscriptions/listen` filter | `SubscriptionFilter` carries flattened extension keys, and `SubscriptionSink::send_extension` delivers an extension notification for an accepted key. Labby's SEP-3415 `eventsListChanged` listen filter depends on it. | Not yet proposed |
 
-Drop the fork once all three land upstream.
+The fork also carries a patch for repeated `WWW-Authenticate` fields in rmcp's
+`UnixSocketHttpClient`, which Labby no longer uses. Drop the fork once both
+patches above land upstream.
 
 These used to be fork patches and now live in Labby on stock 3.16.0:
 
@@ -48,7 +49,7 @@ These used to be fork patches and now live in Labby on stock 3.16.0:
 | JWT client-credentials future is `Send` | `labby-auth/src/upstream/machine_grants.rs` runs the exchange on a blocking task with its own runtime handle. |
 | Strict `Origin` validation | `labby/src/mcp/origin_guard.rs` rejects repeated or malformed Origin values before rmcp's check, and allowlist entries carry an explicit port so a portless origin matches only the default port. |
 | `enterprise::JwtBearerGrantRequest` | `labby-auth/src/upstream/machine_jwt_bearer.rs` builds the RFC 7523 grant for `machine_workload.rs`. |
-| Repeated `WWW-Authenticate` fields over TCP | `labby-gateway/src/upstream/http_client.rs`, since Labby's own reqwest client handles TCP upstreams. |
+| Repeated `WWW-Authenticate` fields | `labby-gateway/src/upstream/http_client.rs`, since Labby's own reqwest client handles HTTP and Unix-socket upstreams. |
 
 rmcp 3.16 discards stored tokens whose recorded issuer doesn't match the
 authorization server ([#1677](https://github.com/modelcontextprotocol/rust-sdk/pull/1677)).
@@ -61,9 +62,8 @@ itself and records the issuer. `SqliteCredentialStore::clear` fences that discar
 like any other credential removal. Google provider upstreams pin
 `https://accounts.google.com` with `set_expected_issuer`.
 
-Upstream now covers what the 3.9.0 fork used to patch: Unix-socket JSON budgets
-use `StreamableHttpResponseLimits` / `max_json_response_size`, and the
-`events` capability lives in `ServerCapabilities::extra`. DPoP was dropped
+Upstream now covers what the 3.9.0 fork used to patch: the `events` capability
+lives in `ServerCapabilities::extra`. DPoP was dropped
 because Labby never enables `auth-dpop`.
 
 Upstream's Origin fixes are [PR #1192](https://github.com/modelcontextprotocol/rust-sdk/pull/1192)
@@ -236,11 +236,10 @@ Rules:
 - Unix listeners may use bearer/OAuth or Linux kernel peer credentials; client-supplied identity headers never substitute for peer credentials
 
 The hosted transport contract above is distinct from the gateway's outbound
-Unix-socket upstream client. Outbound Unix MCP connections use rmcp's native
-`UnixSocketHttpClient`; Labby layers only its existing gateway policy adapter
-for bounded responses and defensive standard headers. Normal upstream RPCs and
-the relay-cancellation side channel must share that adapter rather than opening
-a second custom/reqwest Unix connector.
+Unix-socket upstream client. Outbound Unix MCP connections use the same
+`BodyCappedHttpClient` as HTTP/TCP ones, over a reqwest client that connects to
+the socket. Normal upstream RPCs and the relay-cancellation side channel must
+share it rather than add a second message client.
 
 Hosted Streamable HTTP-specific rules:
 

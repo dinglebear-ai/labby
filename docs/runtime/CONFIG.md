@@ -309,6 +309,13 @@ For the Linear inbound OAuth provider, `[auth]` accepts `provider = "linear"`,
 `LABBY_LINEAR_WORKSPACE_ID`. See [Linear sign-in](OAUTH.md#linear) for access
 requirements and safe rollout. This is separate from upstream tool access.
 
+For any other OpenID Connect login, `[auth]` accepts `provider = "oidc"`,
+`oidc_issuer_url` and `oidc_client_id`, or `LABBY_AUTH_PROVIDER`,
+`LABBY_OIDC_ISSUER_URL` and `LABBY_OIDC_CLIENT_ID` in the environment. See
+[OpenID Connect login](OAUTH.md#openid-connect-login) for who gets in, and
+[changing the login](OAUTH.md#changing-the-login) before switching a gateway
+that people already use.
+
 ## Durable Artifact Imports
 
 Local Artifact persistence flushes file contents before atomic publication.
@@ -658,7 +665,7 @@ environment controls and the complete table are documented in the
 ## Authentication
 
 `LABBY_AUTH_MODE` selects bearer or OAuth behavior. OAuth deployments also
-require a canonical public URL, exactly one complete Google or Authelia OIDC
+require a canonical public URL, exactly one complete identity
 provider configuration, the configured administrator identity, and the
 signing/encryption material described in
 [OAUTH.md](./OAUTH.md) and the generated environment reference.

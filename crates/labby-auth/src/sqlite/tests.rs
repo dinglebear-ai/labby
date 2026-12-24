@@ -1960,7 +1960,7 @@ async fn v15_backfills_google_and_provider_switch_revokes_old_generation() {
     assert!(
         startup_mismatch
             .to_string()
-            .contains("authenticated admin endpoint")
+            .contains("labby auth identity move")
     );
     assert_eq!(store.inbound_provider_state().await.unwrap(), legacy);
     assert!(
@@ -3550,5 +3550,102 @@ async fn clearing_upstream_identity_removes_only_its_pending_states() {
             .unwrap()
             .as_deref(),
         Some("alice")
+    );
+}
+
+/// Moving to another login: who was here is still known, and once every
+/// sign-in ended the next start may bind the database to the new provider.
+#[tokio::test]
+async fn ending_all_sign_ins_keeps_who_was_known_and_frees_the_provider() {
+    let store = temp_store().await;
+    let google = "https://accounts.google.com";
+    store
+        .activate_inbound_provider("google", google, "google", 100)
+        .await
+        .unwrap();
+    store
+        .upsert_verified_inbound_identity(google, "browser-person", "Ana@Corp.example", 200)
+        .await
+        .unwrap();
+    // Google client sign-ins are only recorded with their credential. Its date
+    // is that of its last renewal, which says nothing about the address.
+    store
+        .with_conn(|connection| {
+            connection
+                .execute_batch(
+                    "INSERT INTO google_provider_credentials
+                       (subject, email, client_id, granted_scopes_json, access_token, refresh_token,
+                        generation, created_at, updated_at)
+                     VALUES ('client-person', 'Ben@corp.example', 'c', '[]', 'a', 'r', 1, 300, 300),
+                            ('browser-person', 'old@corp.example', 'c', '[]', 'a', 'r', 1, 50, 500),
+                            ('no-address', NULL, 'c', '[]', 'a', 'r', 1, 300, 300);",
+                )
+                .map_err(sqlite_error)
+        })
+        .await
+        .unwrap();
+    store.insert_auth_code(sample_code()).await.unwrap();
+    assert!(
+        store
+            .activate_inbound_provider_checked("oidc", "https://login.example", "oidc", None, 400)
+            .await
+            .is_err()
+    );
+
+    let known = store.known_inbound_identities().await.unwrap();
+    let known: Vec<_> = known
+        .iter()
+        .map(|person| {
+            (
+                person.issuer.as_str(),
+                person.subject.as_str(),
+                person.email.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        known,
+        [
+            (google, "browser-person", "ana@corp.example"),
+            (google, "client-person", "ben@corp.example"),
+        ]
+    );
+
+    assert_eq!(store.end_all_sign_ins().await.unwrap(), 1);
+    assert_eq!(store.known_inbound_identities().await.unwrap().len(), 2);
+    let switched = store
+        .activate_inbound_provider_checked("oidc", "https://login.example", "oidc", None, 400)
+        .await
+        .unwrap();
+    assert_eq!(switched.generation, 2);
+    // Google's leftover credentials say nothing about the new login's people.
+    assert_eq!(store.known_inbound_identities().await.unwrap(), Vec::new());
+}
+
+/// The offline command reads who was here from a gateway that stopped long ago.
+#[tokio::test]
+async fn opening_a_stopped_gateways_database_keeps_what_expired() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.db");
+    let google = "https://accounts.google.com";
+    let store = SqliteStore::open(path.clone()).await.unwrap();
+    store
+        .activate_inbound_provider("google", google, "google", 1)
+        .await
+        .unwrap();
+    store
+        .upsert_verified_inbound_identity(google, "ana", "ana@corp.example", 2)
+        .await
+        .unwrap();
+    drop(store);
+    let found = SqliteStore::open_as_found(path.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(found.known_inbound_identities().await.unwrap().len(), 1);
+    drop(found);
+    let started = SqliteStore::open(path).await.unwrap();
+    assert_eq!(
+        started.known_inbound_identities().await.unwrap(),
+        Vec::new()
     );
 }

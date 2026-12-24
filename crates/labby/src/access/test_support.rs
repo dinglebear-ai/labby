@@ -40,6 +40,20 @@ pub(crate) fn browser(subject: &str) -> VerifiedIdentity {
     .unwrap()
 }
 
+/// Someone who signed in at any OpenID Connect login.
+pub(crate) fn signed_in_at(issuer: &str, subject: &str) -> VerifiedIdentity {
+    let config = labby_auth::config::AuthConfig {
+        mode: labby_auth::config::AuthMode::OAuth,
+        inbound_provider: Some(labby_auth::config::InboundProviderKind::Oidc),
+        oidc: Some(labby_auth::config::OidcConfig {
+            issuer_url: issuer.parse().unwrap(),
+            client_id: "labby".into(),
+        }),
+        ..Default::default()
+    };
+    labby_auth::verified_browser_session_identity(issuer, subject, &config).unwrap()
+}
+
 /// Open a fresh access store with one bootstrapped owner (a platform admin
 /// whose personal owner scope is `personal/bootstrap-owner`).
 pub(crate) async fn fixture() -> (tempfile::TempDir, AccessStore, VerifiedIdentity) {

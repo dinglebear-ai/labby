@@ -698,10 +698,11 @@ impl AccessStore {
     pub(crate) async fn provision_team_member(
         &self,
         identity: labby_auth::VerifiedIdentity,
+        email: String,
         project_id: String,
     ) -> AccessStoreResult<super::TeamMemberProvisionOutcome> {
         self.with_connection(move |connection| {
-            super::team_provision::provision(connection, &identity, &project_id)
+            super::team_provision::provision(connection, &identity, &email, &project_id)
         })
         .await
     }
@@ -723,11 +724,40 @@ impl AccessStore {
     pub(crate) async fn provision_allowlisted(
         &self,
         identity: labby_auth::VerifiedIdentity,
+        email: String,
         role: super::AllowedUserRole,
         admitted_by: super::AllowlistAdmission,
     ) -> AccessStoreResult<super::TeamMemberProvisionOutcome> {
         self.with_connection(move |connection| {
-            super::team_provision::provision_allowlisted(connection, &identity, role, admitted_by)
+            super::team_provision::provision_allowlisted(
+                connection,
+                &identity,
+                &email,
+                role,
+                admitted_by,
+            )
+        })
+        .await
+    }
+
+    /// [`Self::revoke_allowlisted`] for the account an identity move approved
+    /// for `email` at `issuer`: its person may not have picked it up yet.
+    pub(crate) async fn revoke_moving(
+        &self,
+        issuer: String,
+        email: String,
+        revoked_by_fingerprint: String,
+    ) -> AccessStoreResult<super::AllowlistRevocationOutcome> {
+        self.with_connection(move |connection| {
+            match super::identity_move::approved_sign_in(connection, &issuer, &email)? {
+                Some((issuer, subject)) => super::team_provision::revoke_sign_in(
+                    connection,
+                    &issuer,
+                    &subject,
+                    &revoked_by_fingerprint,
+                ),
+                None => Ok(super::AllowlistRevocationOutcome::default()),
+            }
         })
         .await
     }

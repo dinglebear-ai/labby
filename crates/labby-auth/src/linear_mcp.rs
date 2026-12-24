@@ -41,7 +41,7 @@ const GATEWAY_SUBJECT: &str = "gateway";
 
 #[derive(Clone, Debug)]
 pub(crate) struct McpLogin {
-    upstream: String,
+    pub(crate) upstream: String,
     url: Url,
     redirect_uri: Url,
     key: EncryptionKey,
@@ -297,24 +297,35 @@ impl McpLogin {
         })
     }
 
+    /// The user `access_token` belongs to. `InvalidAccessToken` only when the
+    /// upstream answered 401.
     async fn current_user(&self, access_token: &str) -> Result<LinearUser, AuthError> {
         use rmcp::ServiceExt;
         use rmcp::model::CallToolRequestParams;
         use rmcp::transport::StreamableHttpClientTransport;
         use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 
-        let failed = |_| AuthError::AuthFailed("Linear MCP did not verify the identity".into());
+        let failed = |rejected: bool| {
+            if rejected {
+                AuthError::InvalidAccessToken
+            } else {
+                AuthError::AuthFailed("Linear MCP did not verify the identity".into())
+            }
+        };
         let mut config = StreamableHttpClientTransportConfig::with_uri(self.url.to_string());
         config.auth_header = Some(access_token.to_string());
         let transport = StreamableHttpClientTransport::with_client(self.http.clone(), config);
         let call = async {
-            let client = ().serve(transport).await.map_err(|_| ())?;
+            let client = ().serve(transport).await.map_err(|error| login_refused(&error))?;
             let mut arguments = serde_json::Map::new();
             arguments.insert("query".into(), "me".into());
             let result = client
                 .call_tool(CallToolRequestParams::new("get_user").with_arguments(arguments))
                 .await
-                .map_err(|_| ());
+                .map_err(|error| match &error {
+                    rmcp::ServiceError::TransportSend(error) => refused(error),
+                    _ => false,
+                });
             client.cancel().await.ok();
             result
         };
@@ -323,7 +334,7 @@ impl McpLogin {
             .map_err(|_| AuthError::Network("Linear MCP identity lookup timed out".into()))?
             .map_err(failed)?;
         if result.is_error == Some(true) {
-            return Err(failed(()));
+            return Err(failed(false));
         }
         if let Some(value) = result.structured_content {
             if let Ok(user) = serde_json::from_value(value) {
@@ -335,7 +346,7 @@ impl McpLogin {
             .iter()
             .filter_map(|content| content.as_text())
             .find_map(|text| serde_json::from_str(&text.text).ok())
-            .ok_or_else(|| failed(()))
+            .ok_or_else(|| failed(false))
     }
 
     /// Ask Linear again about a signed-in user, without them, through a grant
@@ -443,19 +454,29 @@ impl McpLogin {
         if url.and_then(|url| Url::parse(url).ok()).as_ref() != Some(&self.url) {
             return Ok(None);
         }
-        let token = async {
+        let asked = async {
             // Renewing first tells a grant the upstream ended from one it
             // could not renew just now.
-            manager.refresh_auth_client_if_due(credential).await?;
-            manager.access_token_for_subject(credential).await
+            let renewed = manager.refresh_auth_client_if_due(credential).await?;
+            let token = manager.access_token_for_subject(credential).await?;
+            let user = self.current_user(&token).await;
+            if renewed || !matches!(user, Err(AuthError::InvalidAccessToken)) {
+                return Ok(user);
+            }
+            // The upstream dropped a token that has not expired. Renewing tells
+            // whether it dropped the grant as well.
+            manager
+                .refresh_rejected_auth_client(credential, &token)
+                .await?;
+            let token = manager.access_token_for_subject(credential).await?;
+            Ok(self.current_user(&token).await)
         };
-        match token.await {
-            Ok(token) => self
-                .current_user(&token)
-                .await
-                .map(Some)
-                .map_err(|error| error.kind()),
-            Err(OauthError::NeedsReauth(_)) => Ok(None),
+        match asked.await {
+            Ok(user) => user.map(Some).map_err(|error| error.kind()),
+            Err(error @ OauthError::NeedsReauth(_)) => {
+                tracing::warn!(upstream = %self.upstream, kind = error.kind(), shared = credential == GATEWAY_SUBJECT, "a stored Linear grant is no longer usable");
+                Ok(None)
+            }
             Err(error) => Err(error.kind()),
         }
     }
@@ -494,6 +515,34 @@ impl McpLogin {
         .await
         .map_err(|error| AuthError::Storage(format!("save Linear MCP grant: {error}")))
     }
+}
+
+/// Whether starting the session failed because the upstream answered 401.
+fn login_refused(error: &rmcp::service::ClientInitializeError) -> bool {
+    use rmcp::service::ClientInitializeError;
+    match error {
+        ClientInitializeError::TransportError { error, .. } => refused(error),
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => login_refused(fallback),
+        _ => false,
+    }
+}
+
+/// Whether a request failed because the upstream answered 401. rmcp's own check
+/// needs a `WWW-Authenticate` header; without one it reports the status only at
+/// the start of its message.
+fn refused(error: &rmcp::transport::DynamicTransportError) -> bool {
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    let error: &(dyn std::error::Error + 'static) = error;
+    std::iter::successors(Some(error), |error| error.source()).any(|error| match error
+        .downcast_ref::<StreamableHttpError<
+        reqwest::Error,
+    >>() {
+        Some(StreamableHttpError::AuthRequired(_)) => true,
+        Some(StreamableHttpError::UnexpectedServerResponse(answer)) => {
+            answer.starts_with("HTTP 401 ")
+        }
+        _ => false,
+    })
 }
 
 #[cfg(test)]

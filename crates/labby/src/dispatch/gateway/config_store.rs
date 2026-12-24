@@ -29,6 +29,8 @@ use crate::dispatch::error::ToolError;
 // Allow the bin-target unused-import lint for the test-only re-export.
 #[allow(unused_imports)]
 pub use host_config::load_gateway_config;
+#[cfg(test)]
+pub(crate) use host_config::write_gateway_config;
 
 /// Host-owned [`GatewayConfigStore`] backed by the live [`LabConfig`].
 pub struct LabConfigStore {
@@ -385,6 +387,12 @@ mod host_config {
         cfg.normalize_protected_mcp_routes()
             .map_err(|_| host_error(HostWriteError::InvalidDocument))?;
         Ok(cfg)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write_gateway_config(path: &Path, cfg: &LabConfig) -> Result<(), ToolError> {
+        let lock = HostConfigLock::acquire(path).map_err(host_error)?;
+        write_locked(&lock, cfg)
     }
 
     /// Render `cfg` into the existing document (preserving foreign keys) and

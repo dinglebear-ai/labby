@@ -2,7 +2,17 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{SqliteStore, sqlite_error};
 use crate::error::AuthError;
-use crate::types::{InboundProviderState, ProviderSwitchRevocation};
+use crate::types::{InboundProviderState, KnownInboundIdentity, ProviderSwitchRevocation};
+
+/// Everything that keeps someone signed in, or a sign-in under way.
+const SIGN_IN_TABLES: [&str; 6] = [
+    "authorization_requests",
+    "authorization_codes",
+    "refresh_tokens",
+    "browser_sessions",
+    "browser_login_states",
+    "native_authorization_results",
+];
 
 impl SqliteStore {
     pub async fn upsert_verified_inbound_identity(
@@ -171,6 +181,65 @@ impl SqliteStore {
         .await
     }
 
+    /// Everyone the bound provider vouched for, with the address it last proved.
+    /// A Google credential tells only about people who have no such proof: its
+    /// date is that of its last renewal, when nobody asked for the address.
+    pub async fn known_inbound_identities(&self) -> Result<Vec<KnownInboundIdentity>, AuthError> {
+        self.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "WITH proven AS (
+                       SELECT identity_issuer AS issuer, subject, email, verified_at
+                         FROM inbound_verified_identities
+                        WHERE provider_generation =
+                          (SELECT generation FROM inbound_identity_provider WHERE singleton = 1))
+                     SELECT issuer, subject, email, verified_at FROM proven
+                     UNION ALL
+                     SELECT bound.issuer, credential.subject, credential.email,
+                            credential.updated_at
+                       FROM google_provider_credentials AS credential
+                       JOIN inbound_identity_provider AS bound
+                         ON bound.singleton = 1 AND bound.provider = 'google'
+                      WHERE TRIM(COALESCE(credential.email, '')) <> ''
+                        AND NOT EXISTS (SELECT 1 FROM proven
+                          WHERE proven.issuer = bound.issuer
+                            AND proven.subject = credential.subject)
+                     ORDER BY issuer, subject",
+                )
+                .map_err(sqlite_error)?;
+            statement
+                .query_map([], |row| {
+                    Ok(KnownInboundIdentity {
+                        issuer: row.get(0)?,
+                        subject: row.get(1)?,
+                        email: crate::util::normalize_email(&row.get::<_, String>(2)?),
+                        verified_at: row.get(3)?,
+                    })
+                })
+                .map_err(sqlite_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_error)
+        })
+        .await
+    }
+
+    /// End every sign-in, so the database can be bound to another provider at
+    /// the next start. Returns how many sessions and grants ended.
+    pub async fn end_all_sign_ins(&self) -> Result<u64, AuthError> {
+        self.with_conn(|conn| {
+            let transaction = conn.transaction().map_err(sqlite_error)?;
+            let mut ended = 0;
+            for table in SIGN_IN_TABLES {
+                ended += transaction
+                    .execute(&format!("DELETE FROM {table}"), [])
+                    .map_err(sqlite_error)? as u64;
+            }
+            transaction.commit().map_err(sqlite_error)?;
+            Ok(ended)
+        })
+        .await
+    }
+
     pub async fn inbound_provider_state(&self) -> Result<InboundProviderState, AuthError> {
         self.with_conn(|conn| {
             conn.query_row(
@@ -310,7 +379,7 @@ impl SqliteStore {
                 && provider_state_has_live_grants(&transaction)?
             {
                 return Err(AuthError::Config(
-                    "configured inbound provider does not match the provider bound to the populated auth database; switch providers through the authenticated admin endpoint"
+                    "configured inbound provider does not match the provider bound to the populated auth database; to change it, stop the gateway and run `labby auth identity move`"
                         .into(),
                 ));
             }
@@ -446,20 +515,19 @@ fn legacy_google_client_matches(
 fn provider_state_has_live_grants(
     transaction: &rusqlite::Transaction<'_>,
 ) -> Result<bool, AuthError> {
-    let count: i64 = transaction
-        .query_row(
-            "SELECT
-               (SELECT COUNT(*) FROM authorization_requests) +
-               (SELECT COUNT(*) FROM authorization_codes) +
-               (SELECT COUNT(*) FROM refresh_tokens) +
-               (SELECT COUNT(*) FROM browser_sessions) +
-               (SELECT COUNT(*) FROM browser_login_states) +
-               (SELECT COUNT(*) FROM native_authorization_results)",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(sqlite_error)?;
-    Ok(count > 0)
+    for table in SIGN_IN_TABLES {
+        let live: bool = transaction
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_error)?;
+        if live {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn delete_old(

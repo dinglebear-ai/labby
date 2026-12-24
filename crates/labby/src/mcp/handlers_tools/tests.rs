@@ -500,6 +500,7 @@ fn fixture_upstream_entry(upstream: &str, tools: HashMap<String, UpstreamTool>) 
         proxy_skills: false,
         proxy_apps: true,
         supports_skills: None,
+        extensions: None,
         proxy_resources: true,
         prompt_count: 0,
         resource_count: 1,

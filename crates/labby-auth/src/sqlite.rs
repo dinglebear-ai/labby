@@ -73,12 +73,30 @@ impl SqliteStore {
         path: PathBuf,
         enc_key: Option<TokenEncryptionKey>,
     ) -> Result<Self, AuthError> {
+        let store = Self::open_as_found(path, enc_key).await?;
+        store.cleanup_expired_bounded(256).await?;
+        let encrypted_legacy_rows = store.encrypt_legacy_google_provider_credentials().await?;
+        if encrypted_legacy_rows > 0 {
+            warn!(
+                encrypted_legacy_rows,
+                "encrypted legacy plaintext Google provider credentials"
+            );
+        }
+        Ok(store)
+    }
+
+    /// Open the database and leave what is in it alone: nothing expired is
+    /// deleted. For commands that run while the gateway is stopped.
+    pub async fn open_as_found(
+        path: PathBuf,
+        enc_key: Option<TokenEncryptionKey>,
+    ) -> Result<Self, AuthError> {
         let path_for_open = path.clone();
         let conns = tokio::task::spawn_blocking(move || {
             open_connections(path_for_open.as_path(), SQLITE_POOL_SIZE)
         })
         .await;
-        let store = match conns {
+        match conns {
             Ok(result) => result,
             Err(error) => Err(AuthError::Storage(format!(
                 "sqlite open task failed: {error}"
@@ -95,17 +113,7 @@ impl SqliteStore {
             next_conn: Arc::new(AtomicUsize::new(0)),
             path: Arc::new(path),
             enc_key: enc_key.map(Arc::new),
-        })?;
-
-        store.cleanup_expired_bounded(256).await?;
-        let encrypted_legacy_rows = store.encrypt_legacy_google_provider_credentials().await?;
-        if encrypted_legacy_rows > 0 {
-            warn!(
-                encrypted_legacy_rows,
-                "encrypted legacy plaintext Google provider credentials"
-            );
-        }
-        Ok(store)
+        })
     }
 
     #[cfg(all(test, feature = "http-axum"))]

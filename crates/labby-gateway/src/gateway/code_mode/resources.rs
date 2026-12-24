@@ -171,7 +171,7 @@ pub(super) async fn list_resources(
     };
     let owner = runtime_owner(caller, surface);
     manager
-        .ensure_upstream_tool_runtime_ready(upstream, Some(&owner), subject)
+        .ensure_upstream_call_ready(upstream, Some(&owner), subject)
         .await?;
     let pool = manager.current_pool().await.ok_or_else(|| ToolError::Sdk {
         sdk_kind: "provider_unavailable".to_string(),

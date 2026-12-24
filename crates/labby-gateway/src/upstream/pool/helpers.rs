@@ -115,7 +115,7 @@ pub(super) const DEFAULT_UPSTREAM_DISCOVERY_CONCURRENCY: usize = 3;
 /// every gateway task or flood a newly reconnected stdio transport.
 pub(super) const DEFAULT_UPSTREAM_CALL_CONCURRENCY: usize = 8;
 /// Per-request timeout for upstream tool/resource/prompt RPCs.
-pub(super) const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(in crate::upstream) const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Deadline for a *relayed* upstream tool call (the elicitation-relay path).
 ///
 /// Five minutes, not 30 seconds: a relayed call blocks while the upstream's

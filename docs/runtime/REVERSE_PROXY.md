@@ -1,7 +1,7 @@
 ---
 title: "Reverse Proxy Deployment"
 created: "2026-07-30"
-updated: "2026-12-18"
+updated: "2026-12-23"
 ---
 
 # Reverse Proxy Deployment
@@ -35,7 +35,8 @@ front of that listener and configure public MCP routes in Labby.
   `Range`, and allow request bodies up to `[mcp.files].max_file_bytes` (256 MiB
   by default). The last path segment is a secret ticket: leave this path out of
   proxy access logs.
-- Forward `/auth/oidc/callback` unchanged when Authelia is selected. Disable
+- Forward `/auth/oidc/callback` unchanged when Authelia is selected, and
+  `/login` when `oidc` is. Disable
   request-target/query logging on OAuth callbacks: authorization `code`,
   `state`, and provider error parameters must not enter proxy access logs,
   traces, analytics, or error pages.
@@ -68,7 +69,7 @@ server {
     server_name mcp.example.com lab.example.com;
 
     # OAuth codes and state remain in the upstream request but never enter the
-    # edge access log. Both provider callbacks are fixed Labby routes.
+    # edge access log. The provider callbacks are fixed Labby routes.
     location = /auth/oidc/callback {
         access_log off;
         proxy_pass http://labby:8765;
@@ -77,6 +78,14 @@ server {
     }
 
     location = /auth/google/callback {
+        access_log off;
+        proxy_pass http://labby:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # The callback of the `oidc` provider.
+    location = /login {
         access_log off;
         proxy_pass http://labby:8765;
         proxy_set_header Host $host;

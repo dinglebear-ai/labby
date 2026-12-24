@@ -21,6 +21,39 @@ const AUTHELIA_TOKEN_PATH: &str = "api/oidc/token";
 #[cfg(test)]
 const AUTHELIA_JWKS_PATH: &str = "jwks.json";
 
+/// How one kind of OpenID Connect login differs from another.
+#[derive(Debug)]
+pub(crate) struct LoginProfile {
+    /// Name in logs and errors.
+    id: &'static str,
+    label: &'static str,
+    token_auth: TokenAuthMethod,
+    discovery_url: fn(&Url) -> Url,
+    /// Whether keys for other uses may sit next to the signing keys.
+    mixed_keys: bool,
+    /// Whether discovery must write the issuer without a trailing slash.
+    exact_issuer: bool,
+}
+
+const AUTHELIA: LoginProfile = LoginProfile {
+    id: "authelia",
+    label: "Authelia",
+    token_auth: TokenAuthMethod::ClientSecretBasic,
+    discovery_url,
+    mixed_keys: false,
+    exact_issuer: false,
+};
+
+/// Any issuer, as a public client.
+pub(crate) const PUBLIC_CLIENT: LoginProfile = LoginProfile {
+    id: "oidc",
+    label: "OIDC",
+    token_auth: TokenAuthMethod::PublicClient,
+    discovery_url: appended_discovery_url,
+    mixed_keys: true,
+    exact_issuer: true,
+};
+
 #[derive(Debug, Deserialize)]
 struct DiscoveryDocument {
     issuer: String,
@@ -50,6 +83,8 @@ pub struct AutheliaProvider {
     authorize_endpoint: Url,
     token_endpoint: Url,
     verifier: OidcVerifier,
+    #[cfg(test)]
+    profile: &'static LoginProfile,
 }
 
 impl std::fmt::Debug for AutheliaProvider {
@@ -70,13 +105,26 @@ impl AutheliaProvider {
     /// Explicit operator probe using the same discovery and JWKS path as
     /// production callbacks. It is never invoked during Doctor's offline run.
     pub async fn live_probe(config: AutheliaConfig, redirect_uri: Url) -> Result<(), AuthError> {
-        let provider = Self::discover(config, redirect_uri).await?;
-        provider.verifier.probe_jwks().await
+        Self::discover(config, redirect_uri).await?.probe().await
     }
+
+    pub(crate) async fn probe(&self) -> Result<(), AuthError> {
+        self.verifier.probe_jwks().await
+    }
+
     pub async fn discover(config: AutheliaConfig, redirect_uri: Url) -> Result<Self, AuthError> {
+        Self::discover_as(&AUTHELIA, config, redirect_uri).await
+    }
+
+    pub(crate) async fn discover_as(
+        profile: &'static LoginProfile,
+        config: AutheliaConfig,
+        redirect_uri: Url,
+    ) -> Result<Self, AuthError> {
         crate::provider_http::install_rustls_default_once();
-        let issuer = normalize_issuer(config.issuer_url)?;
-        let discovery_url = discovery_url(&issuer)?;
+        let label = profile.label;
+        let issuer = normalize_issuer(config.issuer_url, label)?;
+        let discovery_url = (profile.discovery_url)(&issuer);
         let allow_private = config
             .trusted_private_origin
             .as_ref()
@@ -94,32 +142,35 @@ impl AutheliaProvider {
             .send()
             .await
             .map_err(|error| {
-                AuthError::Network(format!("fetch Authelia discovery: {}", error.without_url()))
+                AuthError::Network(format!("fetch {label} discovery: {}", error.without_url()))
             })?;
         let response = response.error_for_status().map_err(|error| {
-            AuthError::Network(format!("fetch Authelia discovery: {}", error.without_url()))
+            AuthError::Network(format!("fetch {label} discovery: {}", error.without_url()))
         })?;
         let document = crate::provider_http::bounded_json::<DiscoveryDocument>(
             response,
-            "Authelia discovery document",
+            &format!("{label} discovery document"),
         )
         .await?;
-        validate_discovery(&issuer, &document)?;
+        validate_discovery(profile, &issuer, &document)?;
         let authorize_endpoint = parse_same_origin_endpoint(
             &issuer,
             &document.authorization_endpoint,
+            label,
             "authorization_endpoint",
         )?;
         let token_endpoint =
-            parse_same_origin_endpoint(&issuer, &document.token_endpoint, "token_endpoint")?;
-        let jwks_endpoint = parse_same_origin_endpoint(&issuer, &document.jwks_uri, "jwks_uri")?;
+            parse_same_origin_endpoint(&issuer, &document.token_endpoint, label, "token_endpoint")?;
+        let jwks_endpoint =
+            parse_same_origin_endpoint(&issuer, &document.jwks_uri, label, "jwks_uri")?;
         let verifier = OidcVerifier::new(
-            "authelia",
+            profile.id,
             issuer.as_str().trim_end_matches('/').to_string(),
             jwks_endpoint,
             http.clone(),
         )
-        .with_token_auth_method(TokenAuthMethod::ClientSecretBasic);
+        .with_token_auth_method(profile.token_auth)
+        .with_unusable_keys_skipped(profile.mixed_keys);
         Ok(Self {
             client_id: config.client_id,
             client_secret: config.client_secret,
@@ -130,6 +181,8 @@ impl AutheliaProvider {
             authorize_endpoint,
             token_endpoint,
             verifier,
+            #[cfg(test)]
+            profile,
         })
     }
 
@@ -194,6 +247,7 @@ impl AutheliaProvider {
             authorize_endpoint,
             token_endpoint,
             verifier,
+            profile: &AUTHELIA,
         })
     }
 
@@ -209,12 +263,13 @@ impl AutheliaProvider {
         self.authorize_endpoint = authorize_endpoint;
         self.token_endpoint = token_endpoint;
         self.verifier = OidcVerifier::new(
-            "authelia",
+            self.profile.id,
             issuer.as_str().trim_end_matches('/').to_string(),
             jwks_endpoint,
             self.http.clone(),
         )
-        .with_token_auth_method(TokenAuthMethod::ClientSecretBasic);
+        .with_token_auth_method(self.profile.token_auth)
+        .with_unusable_keys_skipped(self.profile.mixed_keys);
         self.issuer = issuer;
         self
     }
@@ -228,7 +283,7 @@ impl AutheliaProvider {
     }
 }
 
-fn normalize_issuer(mut issuer: Url) -> Result<Url, AuthError> {
+fn normalize_issuer(mut issuer: Url, label: &str) -> Result<Url, AuthError> {
     if issuer.scheme() != "https"
         || issuer.host().is_none()
         || !issuer.username().is_empty()
@@ -236,9 +291,9 @@ fn normalize_issuer(mut issuer: Url) -> Result<Url, AuthError> {
         || issuer.query().is_some()
         || issuer.fragment().is_some()
     {
-        return Err(AuthError::Config(
-            "Authelia issuer must be an HTTPS URL without credentials, query, or fragment".into(),
-        ));
+        return Err(AuthError::Config(format!(
+            "{label} issuer must be an HTTPS URL without credentials, query, or fragment"
+        )));
     }
     let normalized_path = issuer.path().trim_end_matches('/').to_string();
     issuer.set_path(if normalized_path.is_empty() {
@@ -249,7 +304,7 @@ fn normalize_issuer(mut issuer: Url) -> Result<Url, AuthError> {
     Ok(issuer)
 }
 
-fn discovery_url(issuer: &Url) -> Result<Url, AuthError> {
+fn discovery_url(issuer: &Url) -> Url {
     let issuer_path = issuer.path().trim_matches('/');
     let path = if issuer_path.is_empty() {
         "/.well-known/openid-configuration".to_string()
@@ -258,12 +313,27 @@ fn discovery_url(issuer: &Url) -> Result<Url, AuthError> {
     };
     let mut url = issuer.clone();
     url.set_path(&path);
-    Ok(url)
+    url
 }
 
-fn parse_same_origin_endpoint(issuer: &Url, raw: &str, field: &str) -> Result<Url, AuthError> {
+/// OpenID Connect Discovery 1.0 section 4: the document sits below the issuer.
+fn appended_discovery_url(issuer: &Url) -> Url {
+    let mut url = issuer.clone();
+    url.set_path(&format!(
+        "{}/.well-known/openid-configuration",
+        issuer.path().trim_end_matches('/')
+    ));
+    url
+}
+
+fn parse_same_origin_endpoint(
+    issuer: &Url,
+    raw: &str,
+    label: &str,
+    field: &str,
+) -> Result<Url, AuthError> {
     let endpoint = Url::parse(raw)
-        .map_err(|_| AuthError::Validation(format!("Authelia {field} is not an absolute URL")))?;
+        .map_err(|_| AuthError::Validation(format!("{label} {field} is not an absolute URL")))?;
     if endpoint.origin() != issuer.origin()
         || endpoint.scheme() != "https"
         || !endpoint.username().is_empty()
@@ -272,21 +342,30 @@ fn parse_same_origin_endpoint(issuer: &Url, raw: &str, field: &str) -> Result<Ur
         || endpoint.fragment().is_some()
     {
         return Err(AuthError::Validation(format!(
-            "Authelia {field} must use the exact issuer origin"
+            "{label} {field} must use the exact issuer origin"
         )));
     }
     Ok(endpoint)
 }
 
-fn validate_discovery(issuer: &Url, document: &DiscoveryDocument) -> Result<(), AuthError> {
+fn validate_discovery(
+    profile: &LoginProfile,
+    issuer: &Url,
+    document: &DiscoveryDocument,
+) -> Result<(), AuthError> {
+    let label = profile.label;
     let discovered = normalize_issuer(
         Url::parse(&document.issuer)
-            .map_err(|_| AuthError::Validation("Authelia discovery issuer is invalid".into()))?,
+            .map_err(|_| AuthError::Validation(format!("{label} discovery issuer is invalid")))?,
+        label,
     )?;
-    if discovered != *issuer {
-        return Err(AuthError::Validation(
-            "Authelia discovery issuer does not exactly match configuration".into(),
-        ));
+    // A public login is compared as written, because its tokens repeat that.
+    let as_written =
+        !profile.exact_issuer || document.issuer == issuer.as_str().trim_end_matches('/');
+    if discovered != *issuer || !as_written {
+        return Err(AuthError::Validation(format!(
+            "{label} discovery issuer does not exactly match configuration"
+        )));
     }
     let required = [
         (
@@ -315,8 +394,8 @@ fn validate_discovery(issuer: &Url, document: &DiscoveryDocument) -> Result<(), 
             document
                 .token_endpoint_auth_methods_supported
                 .iter()
-                .any(|v| v == "client_secret_basic"),
-            "client_secret_basic",
+                .any(|v| v == profile.token_auth.discovery_name()),
+            profile.token_auth.discovery_name(),
         ),
         (
             document
@@ -328,7 +407,7 @@ fn validate_discovery(issuer: &Url, document: &DiscoveryDocument) -> Result<(), 
     ];
     if let Some((_, capability)) = required.into_iter().find(|(present, _)| !present) {
         return Err(AuthError::Validation(format!(
-            "Authelia discovery does not advertise required {capability}"
+            "{label} discovery does not advertise required {capability}"
         )));
     }
     Ok(())
@@ -384,7 +463,8 @@ pub(crate) mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        AutheliaProvider, AuthorizeUrlRequest, DiscoveryDocument, discovery_url, validate_discovery,
+        AUTHELIA, AutheliaProvider, AuthorizeUrlRequest, DiscoveryDocument, PUBLIC_CLIENT,
+        appended_discovery_url, discovery_url, validate_discovery,
     };
 
     fn valid_discovery(issuer: &str) -> DiscoveryDocument {
@@ -405,7 +485,7 @@ pub(crate) mod tests {
     fn path_prefixed_discovery_uses_oidc_well_known_layout() {
         let issuer = Url::parse("https://auth.example.test/authelia").unwrap();
         assert_eq!(
-            discovery_url(&issuer).unwrap().as_str(),
+            discovery_url(&issuer).as_str(),
             "https://auth.example.test/.well-known/openid-configuration/authelia"
         );
     }
@@ -413,15 +493,15 @@ pub(crate) mod tests {
     #[test]
     fn discovery_requires_exact_issuer_and_security_capabilities() {
         let issuer = Url::parse("https://auth.example.test").unwrap();
-        assert!(validate_discovery(&issuer, &valid_discovery(issuer.as_str())).is_ok());
+        assert!(validate_discovery(&AUTHELIA, &issuer, &valid_discovery(issuer.as_str())).is_ok());
         let mut wrong = valid_discovery("https://other.example.test");
-        assert!(validate_discovery(&issuer, &wrong).is_err());
+        assert!(validate_discovery(&AUTHELIA, &issuer, &wrong).is_err());
         wrong = valid_discovery(issuer.as_str());
         wrong.code_challenge_methods_supported.clear();
-        assert!(validate_discovery(&issuer, &wrong).is_err());
+        assert!(validate_discovery(&AUTHELIA, &issuer, &wrong).is_err());
         wrong = valid_discovery(issuer.as_str());
         wrong.token_endpoint_auth_methods_supported = vec!["client_secret_post".into()];
-        assert!(validate_discovery(&issuer, &wrong).is_err());
+        assert!(validate_discovery(&AUTHELIA, &issuer, &wrong).is_err());
     }
 
     #[test]
@@ -673,6 +753,94 @@ pub(crate) mod tests {
         (provider, server)
     }
 
+    /// A public-client login whose token endpoint answers with a valid ID token
+    /// changed by `overrides` (`null` removes a claim).
+    pub(crate) async fn mock_public_login(
+        nonce: &str,
+        overrides: serde_json::Value,
+    ) -> (AutheliaProvider, MockServer) {
+        let server = MockServer::start().await;
+        let endpoints = Url::parse(&server.uri()).unwrap();
+        let mut claims = json!({
+            "iss": PUBLIC_LOGIN_ISSUER, "aud": "client-id", "sub": "login-subject-123",
+            "email": "teammate@corp.example", "email_verified": true, "nonce": nonce,
+            "iat": unix_now() - 10, "exp": unix_now() + 3600,
+        });
+        for (name, value) in overrides.as_object().unwrap() {
+            if value.is_null() {
+                claims.as_object_mut().unwrap().remove(name);
+            } else {
+                claims[name] = value.clone();
+            }
+        }
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("test-kid".into());
+        let id_token = encode(&header, &claims, &test_encoding_key()).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "login-access-token", "expires_in": 3600, "id_token": id_token,
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jwks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(test_jwks()))
+            .mount(&server)
+            .await;
+        let provider = test_public_login().with_endpoints(
+            Url::parse(PUBLIC_LOGIN_ISSUER).unwrap(),
+            endpoints.join("authorize").unwrap(),
+            endpoints.join("token").unwrap(),
+            endpoints.join("jwks").unwrap(),
+        );
+        (provider, server)
+    }
+
+    pub(crate) const PUBLIC_LOGIN_ISSUER: &str = "https://login.example.test";
+
+    fn test_public_login() -> AutheliaProvider {
+        let mut provider = test_authelia_provider();
+        provider.profile = &PUBLIC_CLIENT;
+        provider.client_secret = String::new();
+        provider.redirect_uri = Url::parse("https://lab.example.com/login").unwrap();
+        provider
+    }
+
+    #[test]
+    fn public_client_discovery_wants_no_secret_and_sits_below_the_issuer() {
+        let issuer = Url::parse("https://login.example.test/pool-1").unwrap();
+        assert_eq!(
+            appended_discovery_url(&issuer).as_str(),
+            "https://login.example.test/pool-1/.well-known/openid-configuration"
+        );
+        let mut document = valid_discovery(issuer.as_str());
+        assert!(validate_discovery(&PUBLIC_CLIENT, &issuer, &document).is_err());
+        document.token_endpoint_auth_methods_supported = vec!["none".into()];
+        assert!(validate_discovery(&PUBLIC_CLIENT, &issuer, &document).is_ok());
+        document.code_challenge_methods_supported = vec!["plain".into()];
+        assert!(validate_discovery(&PUBLIC_CLIENT, &issuer, &document).is_err());
+    }
+
+    /// Its tokens would name an issuer that never matches, so it is better
+    /// refused by the check an operator runs than at everybody's sign-in.
+    #[test]
+    fn a_public_login_whose_issuer_ends_in_a_slash_is_refused_up_front() {
+        let issuer = Url::parse("https://login.example.test").unwrap();
+        for (named, fits) in [
+            ("https://login.example.test", true),
+            ("https://login.example.test/", false),
+        ] {
+            let mut document = valid_discovery(named);
+            document.token_endpoint_auth_methods_supported = vec!["none".into()];
+            assert_eq!(
+                validate_discovery(&PUBLIC_CLIENT, &issuer, &document).is_ok(),
+                fits,
+                "{named}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn one_hundred_cold_jwks_probes_collapse_to_one_fetch() {
         let nonce = crate::util::random_token(18).unwrap();
@@ -719,7 +887,7 @@ pub(crate) mod tests {
         encode(&header, &claims, &test_encoding_key()).unwrap()
     }
 
-    fn test_jwks() -> serde_json::Value {
+    pub(crate) fn test_jwks() -> serde_json::Value {
         let key = test_rsa_key();
         let public_key = key.to_public_key();
         json!({

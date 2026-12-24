@@ -18,6 +18,7 @@ mod constrained_yaml;
 mod dispatch;
 mod draft;
 pub(crate) mod host_service;
+pub(crate) mod identity_move;
 mod local_setup;
 #[cfg(feature = "gateway")]
 pub(crate) mod mcp_verification;

@@ -67,6 +67,9 @@ features = ["client", "auth", "auth-client-credentials-jwt", "auth-enterprise-ma
 optional = true
 
 [dev-dependencies]
+# As in the labby crate: a login on localhost with a certificate of its own.
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }
 tempfile = "3.27"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

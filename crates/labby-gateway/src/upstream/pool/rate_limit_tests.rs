@@ -106,10 +106,10 @@ fn held_message_says_the_wait_in_the_form_it_reads() {
     let message = held_message("linear", Duration::from_millis(29_400));
     assert_eq!(
         message,
-        "linear is rate limiting this gateway (HTTP 429 Too Many Requests); retry after 29 s"
+        "linear is rate limiting this gateway (HTTP 429 Too Many Requests); retry after 30 s"
     );
     assert!(is_rate_limited(&message));
-    assert_eq!(named_wait(&message), Some(Duration::from_secs(29)));
+    assert_eq!(named_wait(&message), Some(Duration::from_secs(30)));
 }
 
 /// The bug: after a 429, every Code Mode run opened another session
@@ -170,47 +170,77 @@ async fn a_429_on_connect_holds_the_next_connect_without_a_request() {
     );
 }
 
-/// After a hold ends, a lazy connect that succeeds forgets the strikes, so
-/// the next 429 starts again at fifteen seconds instead of doubling on.
+/// The same over a Unix socket, where the 429 also carries a JSON-RPC error.
+#[cfg(unix)]
 #[tokio::test]
-async fn a_successful_lazy_connect_forgets_the_strikes() {
-    use serde_json::json;
-    use wiremock::matchers::method;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+async fn a_429_over_a_unix_socket_holds_the_next_connect() {
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
 
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(|request: &wiremock::Request| {
-            let body: serde_json::Value =
-                serde_json::from_slice(&request.body).expect("JSON-RPC body");
-            let result = match body["method"].as_str().unwrap_or_default() {
-                "server/discover" => json!({
-                    "resultType": "complete", "supportedVersions": ["2026-07-28"],
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "made-up-tracker", "version": "1"},
-                    "ttlMs": 0, "cacheScope": "private"
-                }),
-                "notifications/initialized" => return ResponseTemplate::new(202),
-                "tools/list" => json!({"tools": [{
-                    "name": "made_up_read", "description": "made-up read",
-                    "inputSchema": {"type": "object"}
-                }]}),
-                _ => return ResponseTemplate::new(500),
-            };
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"jsonrpc": "2.0", "id": body["id"], "result": result}))
+        .respond_with(|request: &Request| {
+            let request: serde_json::Value = request.body_json().expect("JSON");
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "40")
+                .set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "error": {"code": -32000, "message": "slow down"}
+                }))
         })
         .mount(&server)
         .await;
+    let directory = tempfile::tempdir().expect("tempdir");
+    let socket = directory.path().join("mcp.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let address = *server.address();
+    let bridge = tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut tcp = tokio::net::TcpStream::connect(address).await?;
+                tokio::io::copy_bidirectional(&mut client, &mut tcp).await
+            });
+        }
+    });
+    let requests = || async { server.received_requests().await.expect("recorded").len() };
+
     let config = labby_runtime::gateway_config::UpstreamConfig {
         name: "made-up-tracker".into(),
-        url: Some(format!("{}/mcp", server.uri())),
+        transport: Some(labby_runtime::gateway_config::UpstreamTransport::UnixSocket),
+        socket_path: Some(socket.to_string_lossy().into_owned()),
+        url: Some("http://tracker.internal/mcp".into()),
         command: None,
         ..super::super::testsupport::test_upstream_config()
     };
     let pool = super::super::UpstreamPool::new();
-    pool.seed_lazy_upstreams(std::slice::from_ref(&config))
-        .await;
+    pool.upstream_config_fingerprints.insert(
+        config.name.clone(),
+        crate::gateway::code_mode::catalog_cache::fingerprint(&config),
+    );
+    let connect = || async {
+        pool.acquire_or_connect_subject(&config, "made-up-subject")
+            .await
+            .expect_err("rate limited")
+            .to_string()
+    };
+
+    let first = connect().await;
+    assert!(is_rate_limited(&first), "got: {first}");
+    let sent = requests().await;
+    assert!(sent > 0);
+
+    let left = named_wait(&connect().await).expect("names the wait");
+    assert!(left <= Duration::from_secs(40) && left >= Duration::from_secs(38));
+    assert_eq!(requests().await, sent);
+    bridge.abort();
+}
+
+/// After a hold ends, a lazy connect that succeeds forgets the strikes, so
+/// the next 429 starts again at fifteen seconds instead of doubling on.
+#[tokio::test]
+async fn a_successful_lazy_connect_forgets_the_strikes() {
+    let (_server, pool, config) =
+        upstream_limiting("none", |_| wiremock::ResponseTemplate::new(500)).await;
     // Three 429s in a row, the last naming no wait left: not held, but
     // the strikes would make the next unnamed hold 120 s.
     for _ in 0..2 {
@@ -446,4 +476,484 @@ async fn a_connect_mcp_error_that_mentions_429_holds_nothing() {
         None,
         "an upstream-written MCP error held connects: {error}"
     );
+}
+
+/// Calls on a kept connection go on during a hold. Their 429s without a
+/// `Retry-After` never bring its end forward and are no further strikes; a
+/// wait the upstream names is its newest word, longer or shorter.
+#[test]
+fn a_429_during_a_hold_is_the_same_rate_limit() {
+    let holds = RateLimitHolds::default();
+    let hit = |error| {
+        let epoch = holds.epoch("linear");
+        holds
+            .record_if_current("linear", "sub", error, epoch)
+            .expect("current")
+    };
+    for _ in 0..5 {
+        let wait = hit("HTTP 429");
+        assert!(wait <= Duration::from_secs(15) && wait > Duration::from_secs(14));
+    }
+    assert_eq!(hit("HTTP 429; retry after 600 s"), Duration::from_secs(600));
+    assert!(hit("HTTP 429") > Duration::from_secs(590));
+    assert_eq!(hit("HTTP 429; retry after 40 s"), Duration::from_secs(40));
+    // Once the hold is over, the next 429 is the second in a row.
+    assert_eq!(hit("HTTP 429; retry after 0 s"), Duration::ZERO);
+    assert_eq!(hit("HTTP 429"), Duration::from_secs(30));
+}
+
+/// A caller that waits as long as it is told is not refused again.
+#[test]
+fn the_wait_a_held_caller_is_told_covers_the_hold() {
+    for left in [1, 999, 1_000, 1_900, 29_400].map(Duration::from_millis) {
+        let told = named_wait(&held_message("linear", left)).expect("names a wait");
+        assert!(
+            told >= left && told < left + Duration::from_secs(1),
+            "told {told:?}, held {left:?}"
+        );
+    }
+}
+
+/// An upstream with one tool that answers METHOD with LIMITED instead.
+async fn upstream_limiting(
+    limited_method: &'static str,
+    limited: impl Fn(&serde_json::Value) -> wiremock::ResponseTemplate + Send + Sync + 'static,
+) -> (
+    wiremock::MockServer,
+    super::super::UpstreamPool,
+    labby_runtime::gateway_config::UpstreamConfig,
+) {
+    use serde_json::json;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: serde_json::Value =
+                serde_json::from_slice(&request.body).expect("JSON-RPC body");
+            let name = body["method"].as_str().unwrap_or_default();
+            if name == limited_method {
+                return limited(&body["id"]);
+            }
+            let result = match name {
+                "server/discover" => json!({
+                    "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                    "capabilities": {
+                        "tools": {}, "prompts": {}, "resources": {}, "completions": {}
+                    },
+                    "serverInfo": {"name": "made-up-tracker", "version": "1"},
+                    "ttlMs": 0, "cacheScope": "private"
+                }),
+                "initialize" => json!({
+                    "protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "made-up-tracker", "version": "1"}
+                }),
+                "tools/list" => json!({"tools": [{
+                    "name": "made_up_read", "description": "made-up read",
+                    "inputSchema": {"type": "object"}
+                }]}),
+                "prompts/list" => json!({"prompts": [{"name": "summary"}]}),
+                "resources/list" => {
+                    json!({"resources": [{"uri": "file:///notes", "name": "notes"}]})
+                }
+                other if other.starts_with("notifications/") => return ResponseTemplate::new(202),
+                _ => return ResponseTemplate::new(500),
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc": "2.0", "id": body["id"], "result": result}))
+        })
+        .mount(&server)
+        .await;
+    let config = labby_runtime::gateway_config::UpstreamConfig {
+        name: "made-up-tracker".into(),
+        url: Some(format!("{}/mcp", server.uri())),
+        command: None,
+        ..super::super::testsupport::test_upstream_config()
+    };
+    let pool = super::super::UpstreamPool::new();
+    pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+        .await;
+    (server, pool, config)
+}
+
+fn json_rpc_429(id: &serde_json::Value) -> wiremock::ResponseTemplate {
+    wiremock::ResponseTemplate::new(429)
+        .insert_header("retry-after", "40")
+        .set_body_json(serde_json::json!({"jsonrpc": "2.0", "id": id,
+            "error": {"code": -32000, "message": "Too many requests"}}))
+}
+
+/// A 429 at any step of a connect holds and is no breaker failure, with an
+/// empty body or with one that is the request's JSON-RPC error.
+#[tokio::test]
+async fn a_429_at_any_connect_step_holds_whatever_its_body() {
+    use labby_runtime::gateway_config::UpstreamLifecycle::Initialize;
+    for (step, lifecycle) in [
+        ("server/discover", None),
+        ("tools/list", None),
+        ("initialize", Some(Initialize)),
+        ("tools/list", Some(Initialize)),
+    ] {
+        for json_body in [false, true] {
+            let (_server, pool, mut config) = upstream_limiting(step, move |id| {
+                if json_body {
+                    json_rpc_429(id)
+                } else {
+                    wiremock::ResponseTemplate::new(429).insert_header("retry-after", "40")
+                }
+            })
+            .await;
+            let case = format!("{step}, {lifecycle:?}, JSON body {json_body}");
+            config.lifecycle = lifecycle;
+            let error = pool
+                .ensure_tools_for_upstream(&config, None, None)
+                .await
+                .expect_err("the upstream answers 429");
+            assert!(
+                pool.rate_limit_holds
+                    .remaining(&config.name, "")
+                    .is_some_and(|left| left > Duration::from_secs(30)),
+                "{case}: {error}"
+            );
+            assert_eq!(
+                pool.upstream_tool_last_error(&config.name).await,
+                None,
+                "{case}"
+            );
+        }
+    }
+}
+
+async fn call_made_up_read(
+    pool: &super::super::UpstreamPool,
+) -> Option<Result<rmcp::model::CallToolResponse, super::super::CapabilityCallError>> {
+    pool.call_tool_once_classified(
+        "made-up-tracker",
+        rmcp::model::CallToolRequestParams::new("made_up_read"),
+        None,
+    )
+    .await
+}
+
+/// A pooled call's 429 holds when its body is a JSON-RPC error too.
+#[tokio::test]
+async fn a_call_429_with_a_json_rpc_body_holds() {
+    let (_server, pool, config) = upstream_limiting("tools/call", json_rpc_429).await;
+    pool.ensure_tools_for_upstream(&config, None, None)
+        .await
+        .expect("connects");
+    let error = call_made_up_read(&pool)
+        .await
+        .expect("connected")
+        .expect_err("429");
+    assert!(
+        pool.rate_limit_holds.remaining(&config.name, "").is_some(),
+        "{error:?}"
+    );
+}
+
+/// A burst of parallel calls that all meet one limit holds for the first
+/// wait, not for one doubled per call.
+#[tokio::test]
+async fn a_parallel_burst_holds_for_the_first_wait() {
+    let (_server, pool, config) = upstream_limiting("tools/call", |_| {
+        wiremock::ResponseTemplate::new(429).set_delay(Duration::from_millis(200))
+    })
+    .await;
+    pool.ensure_tools_for_upstream(&config, None, None)
+        .await
+        .expect("connects");
+    let burst = futures::future::join_all((0..5).map(|_| call_made_up_read(&pool))).await;
+    assert!(burst.iter().all(|answer| matches!(answer, Some(Err(_)))));
+    let left = pool
+        .rate_limit_holds
+        .remaining(&config.name, "")
+        .expect("held");
+    assert!(left <= Duration::from_secs(15), "held for {left:?}");
+}
+
+/// A call on a connection that closed while a 429 holds its replacement is
+/// never sent: it is rate limited and no breaker failure. Without a hold the
+/// closed transport is still what failed.
+#[tokio::test]
+async fn a_call_on_a_closed_connection_names_the_hold() {
+    use super::super::CapabilityCallError::RateLimited;
+    use super::super::checked_call::CheckedToolCallError;
+
+    let (server, pool, config) = upstream_limiting("tools/call", json_rpc_429).await;
+    pool.ensure_tools_for_upstream(&config, None, None)
+        .await
+        .expect("connects");
+    let peer = {
+        let connections = pool.connections.read().await;
+        let connection = &connections[&config.name];
+        match &connection._client_service {
+            super::super::UpstreamClientService::Direct(service) => {
+                service.cancellation_token().cancel();
+            }
+            _ => unreachable!("a modern HTTP upstream is a direct service"),
+        }
+        connection.peer.clone()
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !peer.is_transport_closed() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("closes");
+    let sent = server.received_requests().await.expect("recorded").len();
+
+    pool.rate_limit_holds
+        .record(&config.name, "", "HTTP 429; retry after 40 s");
+    let answer = call_made_up_read(&pool).await;
+    assert!(
+        matches!(&answer, Some(Err(RateLimited { .. }))),
+        "{answer:?}"
+    );
+    let checked = pool
+        .checked_call_tool(
+            &config,
+            None,
+            rmcp::model::CallToolRequestParams::new("made_up_read"),
+            |_| Ok(()),
+        )
+        .await;
+    assert!(matches!(
+        checked,
+        Err(CheckedToolCallError::Capability(RateLimited { .. }))
+    ));
+    let prompts = pool.published_prompt_catalog().await.expect("catalog");
+    let completion = pool
+        .complete_published_reference(
+            &config.name,
+            super::super::CompletionCatalogGeneration::Prompt(prompts.generation()),
+            rmcp::model::CompleteRequestParams::new(
+                rmcp::model::Reference::for_prompt("summary"),
+                rmcp::model::ArgumentInfo::new("name", "A"),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(&completion, Some(Err(RateLimited { .. }))),
+        "{completion:?}"
+    );
+    assert_eq!(pool.upstream_tool_last_error(&config.name).await, None);
+
+    pool.rate_limit_holds.clear(&config.name, "");
+    let answer = call_made_up_read(&pool).await;
+    assert!(
+        matches!(&answer, Some(Err(error)) if !matches!(error, RateLimited { .. })),
+        "{answer:?}"
+    );
+    assert_eq!(
+        server.received_requests().await.expect("recorded").len(),
+        sent
+    );
+}
+
+/// Calls bound to a published catalog go around `timed_capability_call`, and
+/// their 429 is a rate limit all the same.
+#[tokio::test]
+async fn a_429_on_a_published_call_holds_and_is_no_breaker_failure() {
+    let (_server, pool, config) = upstream_limiting("tools/call", json_rpc_429).await;
+    pool.ensure_tools_for_upstream(&config, None, None)
+        .await
+        .expect("connects");
+    let generation = pool.published_tool_catalog().await.unwrap().generation();
+    for _ in 0..4 {
+        let result = pool
+            .call_published_tool_exact(
+                &config.name,
+                "made_up_read",
+                generation,
+                rmcp::model::CallToolRequestParams::new("made_up_read"),
+            )
+            .await;
+        assert!(result.is_err());
+    }
+    assert_eq!(pool.upstream_tool_last_error(&config.name).await, None);
+    assert!(holds_for_the_named_wait(&pool, &config.name));
+}
+
+#[tokio::test]
+async fn a_429_on_a_published_completion_holds_and_says_so() {
+    use rmcp::model::{ArgumentInfo, CompleteRequestParams, Reference};
+    let (_server, _, mut config) = upstream_limiting("completion/complete", json_rpc_429).await;
+    config.proxy_prompts = true;
+    let pool = super::super::UpstreamPool::new();
+    pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+        .await;
+    pool.ensure_tools_for_upstream(&config, None, None)
+        .await
+        .expect("connects");
+    let prompts = pool.published_prompt_catalog().await.unwrap();
+    let error = pool
+        .complete_published_reference(
+            &config.name,
+            super::super::CompletionCatalogGeneration::Prompt(prompts.generation()),
+            CompleteRequestParams::new(
+                Reference::for_prompt("summary"),
+                ArgumentInfo::new("name", "A"),
+            ),
+        )
+        .await
+        .expect("the prompt is published")
+        .expect_err("the upstream answers 429");
+    assert!(error.to_string().contains("HTTP 429"), "{error}");
+    assert!(holds_for_the_named_wait(&pool, &config.name));
+}
+
+#[tokio::test]
+async fn a_429_on_a_published_prompt_or_resource_holds() {
+    use super::super::super::types::UpstreamCapability::{Prompts, Resources};
+    for (method, capability) in [("prompts/get", Prompts), ("resources/read", Resources)] {
+        let (_server, _, mut config) = upstream_limiting(method, json_rpc_429).await;
+        config.proxy_prompts = true;
+        config.proxy_resources = true;
+        let pool = super::super::UpstreamPool::new();
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        pool.ensure_tools_for_upstream(&config, None, None)
+            .await
+            .expect("connects");
+        assert!(
+            pool.refresh_resources_after_list_changed(&config.name)
+                .await
+        );
+        for _ in 0..4 {
+            let failed = if method == "prompts/get" {
+                let prompts = pool.published_prompt_catalog().await.unwrap();
+                pool.get_published_prompt_exact(
+                    &config.name,
+                    "summary",
+                    prompts.generation(),
+                    rmcp::model::GetPromptRequestParams::new("summary"),
+                )
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+            } else {
+                let resources = pool.published_resource_catalog().await.unwrap();
+                pool.read_published_resource_exact(
+                    &config.name,
+                    "file:///notes",
+                    resources.generation(),
+                    rmcp::model::ReadResourceRequestParams::new("file:///notes"),
+                )
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+            };
+            let error = failed.expect_err("the upstream answers 429");
+            assert!(error.contains("failed"), "{method}: {error}");
+        }
+        assert!(holds_for_the_named_wait(&pool, &config.name), "{method}");
+        assert_eq!(
+            pool.upstream_capability_health(&config.name, capability)
+                .await,
+            Some(super::super::super::types::UpstreamHealth::Healthy)
+        );
+    }
+}
+
+/// A 429 on a catalog listing of a kept connection is a rate limit too: the
+/// catalog listed before stays, and no breaker counts it.
+#[tokio::test]
+async fn a_429_on_a_listing_keeps_the_catalog() {
+    use super::super::super::types::UpstreamCapability::{Prompts, Resources, Tools};
+    use super::super::list_changed_refresh::ListChangedKinds;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for (method, capability, listed) in [
+        (
+            "tools/list",
+            Tools,
+            json!({"tools": [{"name": "made_up_read", "inputSchema": {"type": "object"}}]}),
+        ),
+        (
+            "prompts/list",
+            Prompts,
+            json!({"prompts": [{"name": "summary"}]}),
+        ),
+        (
+            "resources/list",
+            Resources,
+            json!({"resources": [{"uri": "file:///notes", "name": "notes"}]}),
+        ),
+        (
+            "resources/templates/list",
+            Resources,
+            json!({"resourceTemplates": [{"uriTemplate": "file:///{made_up}", "name": "any"}]}),
+        ),
+    ] {
+        let limiting = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&limiting);
+        let (_server, _, mut config) = upstream_limiting(method, move |id| {
+            if flag.load(Ordering::SeqCst) {
+                return json_rpc_429(id);
+            }
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": listed}))
+        })
+        .await;
+        config.proxy_prompts = true;
+        config.proxy_resources = true;
+        let pool = super::super::UpstreamPool::new();
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        pool.ensure_tools_for_upstream(&config, None, None)
+            .await
+            .expect("connects");
+        let list = async || {
+            if method == "resources/templates/list" {
+                pool.list_upstream_resource_templates_allowed(None).await;
+            } else {
+                let kinds = ListChangedKinds {
+                    tools: capability == Tools,
+                    prompts: capability == Prompts,
+                    resources: capability == Resources,
+                };
+                pool.refresh_after_list_changed(&config.name, kinds).await;
+            }
+        };
+        let catalog = async || {
+            (
+                pool.published_tool_catalog().await.unwrap().generation(),
+                pool.published_prompt_catalog().await.unwrap().generation(),
+                pool.published_resource_catalog()
+                    .await
+                    .unwrap()
+                    .generation(),
+                pool.published_resource_template_catalog()
+                    .await
+                    .unwrap()
+                    .generation(),
+            )
+        };
+        list().await;
+        let before = catalog().await;
+        limiting.store(true, Ordering::SeqCst);
+        for _ in 0..4 {
+            list().await;
+        }
+        assert!(holds_for_the_named_wait(&pool, &config.name), "{method}");
+        assert_eq!(catalog().await, before, "{method}");
+        assert_eq!(
+            pool.upstream_capability_health(&config.name, capability)
+                .await,
+            Some(super::super::super::types::UpstreamHealth::Healthy),
+            "{method}"
+        );
+    }
+}
+
+/// The wait `json_rpc_429` names.
+fn holds_for_the_named_wait(pool: &super::super::UpstreamPool, upstream: &str) -> bool {
+    pool.rate_limit_holds
+        .remaining(upstream, "")
+        .is_some_and(|left| left > Duration::from_secs(30))
 }

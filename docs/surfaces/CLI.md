@@ -35,7 +35,7 @@ Help and completion work without a running gateway, a valid configuration file, 
 | `server` | Upstream MCP server configuration, testing, lifecycle, discovery/import, and per-upstream authentication. |
 | `route` | Protected MCP route configuration; `replace` is a full replacement operation. |
 | `loadout` | Reusable capability selections; `set` patches only supplied fields. |
-| `auth` | Operator login, offline bootstrap, owner linking, callback relays, and explicitly separate shared-provider revocation. |
+| `auth` | Operator login, offline bootstrap, owner linking, moving people to another login, callback relays, and explicitly separate shared-provider revocation. |
 | `code` | Bounded catalog search/schema inspection, source execution, settings, UI, and metadata hints. |
 | `snippet` | Saved executable snippets in the local installation. |
 | `skill` | Local registry reads and daemon-backed upstream trust/exposure policy. |

@@ -289,6 +289,82 @@ async fn proxied_prompt_and_completion_errors_pass_through() {
     }
 }
 
+/// Restart UPSTREAM so that its replacement cannot connect, which leaves its
+/// catalog and no connection.
+async fn fail_restart(server: &LabMcpServer) {
+    let manager = server.gateway_manager.as_ref().unwrap();
+    let mut unreachable = manager.upstream_config(UPSTREAM).await.unwrap();
+    unreachable.url = Some("http://127.0.0.1:1/mcp".into());
+    manager
+        .current_pool()
+        .await
+        .unwrap()
+        .restart_upstream(&unreachable, None, None, || async {})
+        .await
+        .expect("runs")
+        .reconnect
+        .expect_err("the replacement cannot connect");
+}
+
+/// Every kind of request reaches the upstream again after a failed restart,
+/// without a tool call or listing first. One that is still down is an error
+/// that says so, also for a completion, which used to come back empty.
+#[tokio::test]
+async fn requests_after_a_failed_restart_reconnect() {
+    for pooled in [false, true] {
+        let (server, task) = passthrough_fixture(pooled).await;
+        let (transport, _client) = tokio::io::duplex(64);
+        let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+            server, transport, None,
+        );
+        let service = running.service();
+        let context = || request_context(running.peer().clone());
+        let read = || {
+            service.read_resource_impl(
+                ReadResourceRequestParams::new(upstream_uri(CONSENT)),
+                context(),
+            )
+        };
+        let prompt = || {
+            service.get_prompt_impl(
+                GetPromptRequestParams::new(format!("{UPSTREAM}/greet")),
+                context(),
+            )
+        };
+        let complete = || {
+            service.complete_impl(
+                CompleteRequestParams::new(
+                    Reference::for_prompt(format!("{UPSTREAM}/greet")),
+                    ArgumentInfo::new("name", "A"),
+                ),
+                context(),
+            )
+        };
+        service.list_resources_impl(None, context()).await.unwrap();
+        service.list_prompts_impl(None, context()).await.unwrap();
+
+        fail_restart(service).await;
+        assert_eq!(read().await.unwrap_err(), consent_error(), "{pooled}");
+        fail_restart(service).await;
+        assert_eq!(prompt().await.unwrap_err(), prompt_error(), "{pooled}");
+        fail_restart(service).await;
+        assert_eq!(
+            complete().await.unwrap_err(),
+            completion_error(),
+            "{pooled}"
+        );
+
+        fail_restart(service).await;
+        task.abort();
+        drop(task.await);
+        let down = complete().await.unwrap_err();
+        assert!(down.message.contains(UPSTREAM), "{down:?}");
+        assert!(!down.message.contains("127.0.0.1"), "{down:?}");
+        let down = read().await.unwrap_err();
+        assert_ne!(down.code, ErrorCode::RESOURCE_NOT_FOUND, "{down:?}");
+    }
+}
+
 /// (c) Over the wire, the same upstream not-found reads as `-32002` for a
 /// legacy session and `-32602` for a 2026-07-28 session, with the upstream
 /// message and URI either way.

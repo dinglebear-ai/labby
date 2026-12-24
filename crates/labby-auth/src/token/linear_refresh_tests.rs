@@ -1,6 +1,7 @@
 //! Refreshing a sign-in that came through the operator's Linear MCP upstream.
 //! All identities and tokens here are made up.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,6 +34,16 @@ struct Answers {
     email: &'static str,
     /// The token endpoint's answer to a refresh, when it is not new tokens.
     refresh_failure: Option<(u16, &'static str)>,
+    /// The token endpoint's whole answer, when it is not JSON as expected.
+    raw_token: Option<(u16, &'static str)>,
+    /// How long the token endpoint takes after it renewed the grant.
+    token_delay: Duration,
+    /// Access tokens numbered lower than this get a 401, expired or not.
+    accepted_from: usize,
+    /// Whether that 401 carries a `WWW-Authenticate` header.
+    challenge: bool,
+    /// The whole answer to `get_user`.
+    raw_lookup: Option<ResponseTemplate>,
     /// `get_user` fails when false.
     lookup: bool,
     /// How long `get_user` takes.
@@ -42,6 +53,9 @@ struct Answers {
 }
 
 struct Fixture {
+    /// Its own, because renewals of one grant wait for each other throughout
+    /// the process.
+    upstream: String,
     state: AuthState,
     answers: Arc<Mutex<Answers>>,
     manager: Arc<Mutex<Option<UpstreamOauthManager>>>,
@@ -56,6 +70,11 @@ impl Fixture {
             user: USER,
             email: EMAIL,
             refresh_failure: None,
+            raw_token: None,
+            token_delay: Duration::ZERO,
+            accepted_from: 0,
+            challenge: true,
+            raw_lookup: None,
             lookup: true,
             delay: Duration::ZERO,
             refreshes: 0,
@@ -72,7 +91,10 @@ impl Fixture {
         if scope.contains("lab:admin") {
             config.admin_emails.push(EMAIL.into());
         }
-        let provider = mock_provider(&worker.uri(), WORKSPACE);
+        static FIXTURES: AtomicUsize = AtomicUsize::new(0);
+        let upstream = format!("linear-qa-{}", FIXTURES.fetch_add(1, Ordering::Relaxed));
+        let mut provider = mock_provider(&worker.uri(), WORKSPACE);
+        provider.mcp.as_mut().unwrap().upstream = upstream.clone();
         provider
             .mcp
             .as_ref()
@@ -121,6 +143,7 @@ impl Fixture {
             .await
             .unwrap();
         let fixture = Self {
+            upstream,
             state,
             answers,
             manager: Arc::default(),
@@ -130,15 +153,17 @@ impl Fixture {
         fixture
     }
 
-    /// Give the auth state the gateway's manager for `linear-qa`.
+    /// Give the auth state the gateway's manager for this upstream.
     fn with_gateway(self) -> Self {
         self.restart_gateway();
         let manager = Arc::clone(&self.manager);
+        let upstream = self.upstream.clone();
         assert!(
             self.state
                 .set_upstream_oauth_managers(Arc::new(move |name, _subject| {
                     let found = manager.lock().unwrap().clone();
-                    Box::pin(async move { Ok(found.filter(|_| name == "linear-qa")) })
+                    let found = found.filter(|_| name == upstream);
+                    Box::pin(async move { Ok(found) })
                 }))
         );
         self
@@ -146,9 +171,13 @@ impl Fixture {
 
     /// A new manager, which has forgotten recent failures.
     fn restart_gateway(&self) {
+        self.restart_gateway_with_upstream_at("/mcp");
+    }
+
+    fn restart_gateway_with_upstream_at(&self, path: &str) {
         let upstream = serde_json::from_value(serde_json::json!({
-            "name": "linear-qa",
-            "url": format!("{}/mcp", self.worker.uri()),
+            "name": self.upstream,
+            "url": format!("{}{path}", self.worker.uri()),
             "oauth": {
                 "mode": "authorization_code_pkce",
                 "registration": {"strategy": "dynamic"},
@@ -169,6 +198,17 @@ impl Fixture {
             unreachable!()
         };
         linear.mcp.as_ref().unwrap().age_rechecks(by).await;
+    }
+
+    /// A sign-in past its 24 hours whose access token for the worker still has
+    /// most of an hour left, after one renewal, and the client's next token.
+    async fn overdue_with_a_live_access_token() -> (Self, String) {
+        let fixture = Self::signed_in(13 * HOUR, "lab").await.with_gateway();
+        let renewed = fixture.refresh("refresh-0").await.unwrap();
+        fixture.verified_ago(DAY + HOUR).await;
+        fixture.wait(Duration::from_secs(16)).await;
+        assert_eq!(fixture.answers.lock().unwrap().refreshes, 1);
+        (fixture, renewed.refresh_token.unwrap())
     }
 
     async fn sign_in_again(&self) {
@@ -293,6 +333,9 @@ async fn worker(answers: Arc<Mutex<Answers>>) -> MockServer {
             let form = String::from_utf8_lossy(&request.body).into_owned();
             // Each refresh token works once, as the real worker's do.
             let current = format!("refresh_token=worker-refresh-{}", answers.refreshes);
+            if let Some((status, body)) = answers.raw_token {
+                return ResponseTemplate::new(status).set_body_raw(body, "application/json");
+            }
             if let Some((status, error)) = answers.refresh_failure {
                 return ResponseTemplate::new(status)
                     .set_body_json(serde_json::json!({"error": error}));
@@ -302,7 +345,8 @@ async fn worker(answers: Arc<Mutex<Answers>>) -> MockServer {
                     .set_body_json(serde_json::json!({"error": "invalid_grant"}));
             }
             answers.refreshes += 1;
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            let answer = ResponseTemplate::new(200).set_delay(answers.token_delay);
+            answer.set_body_json(serde_json::json!({
                 "access_token": format!("worker-access-{}", answers.refreshes),
                 "token_type": "Bearer",
                 "refresh_token": format!("worker-refresh-{}", answers.refreshes),
@@ -317,12 +361,18 @@ async fn worker(answers: Arc<Mutex<Answers>>) -> MockServer {
             let mut answers = answers.lock().unwrap();
             let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
             let bearer = format!("Bearer worker-access-{}", answers.refreshes);
-            if request
-                .headers
-                .get("authorization")
-                .is_none_or(|value| value != bearer.as_str())
+            if answers.refreshes < answers.accepted_from
+                || request
+                    .headers
+                    .get("authorization")
+                    .is_none_or(|value| value != bearer.as_str())
             {
-                return ResponseTemplate::new(401);
+                let refusal = ResponseTemplate::new(401);
+                return if answers.challenge {
+                    refusal.insert_header("www-authenticate", "Bearer error=\"invalid_token\"")
+                } else {
+                    refusal
+                };
             }
             let result = match body["method"].as_str() {
                 Some("initialize") => serde_json::json!({
@@ -332,6 +382,9 @@ async fn worker(answers: Arc<Mutex<Answers>>) -> MockServer {
                 }),
                 Some("tools/call") => {
                     answers.lookups += 1;
+                    if let Some(answer) = &answers.raw_lookup {
+                        return answer.clone();
+                    }
                     if !answers.lookup {
                         return ResponseTemplate::new(503);
                     }
@@ -604,4 +657,274 @@ async fn a_recheck_cannot_bring_back_a_revoked_identity_or_undo_a_newer_sign_in(
         .await
         .unwrap();
     assert_eq!(fixture.verified().await, None);
+}
+
+#[tokio::test]
+async fn an_access_token_dropped_early_is_renewed_once_through_the_grant() {
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    fixture.answer(|answers| answers.accepted_from = 2);
+    fixture.refresh(&token).await.unwrap();
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
+
+    // Also when only the lookup itself asks for another token.
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    let rejected = ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer");
+    fixture.answer(|answers| answers.raw_lookup = Some(rejected));
+    assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
+
+    // Also when a 401 says nothing but its status, at the lookup or before it.
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    fixture.answer(|answers| answers.raw_lookup = Some(ResponseTemplate::new(401)));
+    assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    fixture.answer(|answers| {
+        answers.accepted_from = 2;
+        answers.challenge = false;
+    });
+    fixture.refresh(&token).await.unwrap();
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
+
+    // Renewing does not help: that says nothing about the user.
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    fixture.answer(|answers| answers.accepted_from = usize::MAX);
+    assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
+    assert!(fixture.holds(&token).await);
+}
+
+#[tokio::test]
+async fn a_token_renewed_by_the_recheck_itself_is_not_renewed_again() {
+    let fixture = Fixture::signed_in(DAY + HOUR, "lab").await.with_gateway();
+    fixture.answer(|answers| answers.accepted_from = usize::MAX);
+    assert_eq!(fixture.refresh("refresh-0").await.unwrap_err(), try_again());
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 1);
+}
+
+#[tokio::test]
+async fn a_grant_ended_before_its_access_token_expires_asks_the_user_to_sign_in() {
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    fixture.answer(|answers| {
+        answers.accepted_from = usize::MAX;
+        answers.refresh_failure = Some((400, "invalid_grant"));
+    });
+    assert_eq!(fixture.refresh(&token).await.unwrap_err(), reauth());
+    assert_eq!(fixture.verified().await, None);
+}
+
+#[tokio::test]
+async fn a_rejected_access_token_is_renewed_only_while_it_is_the_current_one() {
+    let (fixture, _) = Fixture::overdue_with_a_live_access_token().await;
+    let manager = fixture.manager.lock().unwrap().clone().unwrap();
+    let user = subject(USER);
+    // Another caller has replaced this one.
+    let stale = manager.refresh_rejected_auth_client(&user, "worker-access-0");
+    assert!(!stale.await.unwrap());
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 1);
+    let (first, second) = tokio::join!(
+        manager.refresh_rejected_auth_client(&user, "worker-access-1"),
+        manager.refresh_rejected_auth_client(&user, "worker-access-1"),
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 2);
+    assert_eq!(
+        manager.access_token_for_subject(&user).await.unwrap(),
+        "worker-access-2"
+    );
+}
+
+#[tokio::test]
+async fn only_an_ended_grant_ends_the_sign_in_when_a_renewal_fails() {
+    for (status, body) in [
+        (401, r#"{"error":"invalid_client"}"#),
+        (403, "<html>denied</html>"),
+        (429, r#"{"error":"slow_down"}"#),
+        (503, "invalid_grant service is down"),
+        (200, "{not json"),
+        (200, r#"{"ok":true}"#),
+    ] {
+        let fixture = Fixture::signed_in(DAY + HOUR, "lab").await.with_gateway();
+        fixture.answer(|answers| answers.raw_token = Some((status, body)));
+        assert_eq!(
+            fixture.refresh("refresh-0").await.unwrap_err(),
+            try_again(),
+            "{status} {body}"
+        );
+        assert!(fixture.holds("refresh-0").await, "{status} {body}");
+    }
+}
+
+#[tokio::test]
+async fn an_unusable_lookup_answer_proves_nothing_and_renews_nothing() {
+    let json =
+        |status, body: String| ResponseTemplate::new(status).set_body_raw(body, "application/json");
+    let named = serde_json::json!({"id": USER, "email": EMAIL}).to_string();
+    let result = |result: serde_json::Value| {
+        // The lookup is the request after `initialize`, which has id 0.
+        json(
+            200,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": result}).to_string(),
+        )
+    };
+    let text = |text: &str| serde_json::json!([{"type": "text", "text": text}]);
+    for (name, answer) in [
+        (
+            "403",
+            ResponseTemplate::new(403).insert_header("www-authenticate", "Bearer"),
+        ),
+        ("403 with no challenge", ResponseTemplate::new(403)),
+        ("429", ResponseTemplate::new(429)),
+        (
+            "500 that mentions a 401",
+            ResponseTemplate::new(500).set_body_string("HTTP 401 Unauthorized"),
+        ),
+        ("malformed", json(200, "{nope".into())),
+        (
+            "tool error that names the user",
+            result(serde_json::json!({"isError": true, "content": text(&named)})),
+        ),
+        (
+            "no email",
+            result(serde_json::json!({"content": text(&format!(r#"{{"id":"{USER}"}}"#))})),
+        ),
+    ] {
+        let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+        fixture.answer(|answers| answers.raw_lookup = Some(answer));
+        let before = fixture.verified().await;
+        assert_eq!(
+            fixture.refresh(&token).await.unwrap_err(),
+            try_again(),
+            "{name}"
+        );
+        assert_eq!(fixture.verified().await, before, "{name}");
+        assert_eq!(fixture.answers.lock().unwrap().refreshes, 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_grant_for_another_url_does_not_prove_the_user() {
+    let fixture = Fixture::signed_in(DAY + HOUR, "lab").await.with_gateway();
+    fixture.restart_gateway_with_upstream_at("/other");
+    assert_eq!(fixture.refresh("refresh-0").await.unwrap_err(), reauth());
+    assert_eq!(fixture.answers.lock().unwrap().lookups, 0);
+}
+
+#[tokio::test]
+async fn a_gateway_that_cannot_look_up_the_grant_does_not_end_the_sign_in() {
+    let fixture = Fixture::signed_in(DAY + HOUR, "lab").await;
+    assert!(
+        fixture
+            .state
+            .set_upstream_oauth_managers(Arc::new(|_, _| Box::pin(async {
+                Err(crate::error::AuthError::Server("unavailable".into()))
+            })))
+    );
+    assert_eq!(fixture.refresh("refresh-0").await.unwrap_err(), try_again());
+    assert!(fixture.holds("refresh-0").await);
+}
+
+#[tokio::test]
+async fn a_renewal_slower_than_the_recheck_is_kept_for_the_next_one() {
+    let fixture = Fixture::signed_in(DAY + HOUR, "lab").await.with_gateway();
+    fixture.answer(|answers| answers.token_delay = Duration::from_secs(12));
+    assert_eq!(fixture.refresh("refresh-0").await.unwrap_err(), try_again());
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    fixture.wait(Duration::from_secs(16)).await;
+    fixture.refresh("refresh-0").await.unwrap();
+    assert_eq!(fixture.answers.lock().unwrap().refreshes, 1);
+}
+
+#[tokio::test]
+async fn two_clients_of_one_user_share_a_recheck() {
+    let fixture = Fixture::signed_in(DAY + HOUR, "lab").await.with_gateway();
+    fixture.add_refresh_token("refresh-other", "lab").await;
+    fixture.answer(|answers| answers.delay = Duration::from_secs(1));
+    let (first, second) = tokio::join!(
+        fixture.refresh("refresh-0"),
+        fixture.refresh("refresh-other")
+    );
+    assert_ne!(first.unwrap().refresh_token, second.unwrap().refresh_token);
+    assert_eq!(fixture.answers.lock().unwrap().lookups, 1);
+}
+
+#[tokio::test]
+async fn a_new_email_that_is_no_admin_keeps_member_access_only() {
+    for (scope, keeps) in [("lab", true), ("lab lab:admin", false)] {
+        let fixture = Fixture::signed_in(13 * HOUR, scope).await.with_gateway();
+        fixture
+            .state
+            .store
+            .add_allowed_user("renamed@example.com", "admin", "member", now_unix())
+            .await
+            .unwrap();
+        fixture.answer(|answers| answers.email = "Renamed@Example.com");
+        assert_eq!(fixture.refresh("refresh-0").await.is_ok(), keeps, "{scope}");
+        let email = fixture.verified().await.map(|(email, _)| email);
+        assert_eq!(email.as_deref(), keeps.then_some("renamed@example.com"));
+    }
+}
+
+#[tokio::test]
+async fn a_token_revoked_during_another_refresh_is_refused() {
+    let fixture = Fixture::signed_in(HOUR, "lab").await;
+    let store = &fixture.state.store;
+    store
+        .claim_bound_refresh_token("refresh-0", "other-refresh", now_unix() + 60)
+        .await
+        .unwrap()
+        .unwrap();
+    let revoke = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        store.revoke_refresh_token("refresh-0").await.unwrap();
+    };
+    let (refreshed, ()) = tokio::join!(fixture.refresh("refresh-0"), revoke);
+    assert_eq!(
+        refreshed.unwrap_err(),
+        (StatusCode::BAD_REQUEST, "invalid_grant".to_string())
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rechecks_log_no_token_email_or_user() {
+    let _tracing_lock = crate::test_support::TRACING_TEST_LOCK.lock().await;
+    let logs = crate::test_support::global_tracing_buffer();
+    let echo = r#"{"error":"server_error","error_description":"for worker-refresh-0"}"#;
+    for (raw_token, accepted_from) in [(None, 0), (Some((500, echo)), 0), (None, usize::MAX)] {
+        let fixture = Fixture::signed_in(DAY + HOUR, "lab").await.with_gateway();
+        fixture.answer(|answers| {
+            answers.raw_token = raw_token;
+            answers.accepted_from = accepted_from;
+        });
+        let refreshed = fixture.refresh("refresh-0").await;
+        assert_eq!(refreshed.is_ok(), raw_token.is_none() && accepted_from == 0);
+    }
+    let logs = crate::test_support::captured_logs(logs);
+    assert!(logs.contains("no answer about a signed-in Linear user"));
+    for private in ["worker-access-", "worker-refresh-", EMAIL, USER] {
+        assert!(!logs.contains(private), "{private} in {logs}");
+    }
+}
+
+/// Clients are told to try again soon, but a token endpoint that just failed is
+/// left alone, also when the token to renew has not expired.
+#[tokio::test]
+async fn a_failed_renewal_of_a_rejected_token_is_not_tried_again_at_once() {
+    let (fixture, token) = Fixture::overdue_with_a_live_access_token().await;
+    fixture.answer(|answers| {
+        answers.accepted_from = usize::MAX;
+        answers.raw_token = Some((503, "down"));
+    });
+    for _ in 0..3 {
+        assert_eq!(fixture.refresh(&token).await.unwrap_err(), try_again());
+        fixture.wait(Duration::from_secs(16)).await;
+    }
+    let requests = fixture.worker.received_requests().await.unwrap();
+    let renewals = requests
+        .iter()
+        .filter(|request| request.url.path() == "/token")
+        .count();
+    // One worked before the token was rejected.
+    assert_eq!(renewals, 2);
 }

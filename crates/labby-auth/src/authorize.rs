@@ -310,6 +310,116 @@ fn sanitized_authorization_endpoint(location: &url::Url) -> String {
     endpoint.to_string()
 }
 
+/// Whether the gateway's access policy lets this identity in, for browser and
+/// client sign-ins alike.
+fn check_admission(
+    state: &AuthState,
+    identity: &crate::oauth_provider::ProviderExchange,
+    allowed_emails: &[String],
+) -> Result<(), AuthError> {
+    let email = identity.email.as_deref();
+    let allowed_domains = &state.config.allowed_email_domains;
+    let kind = state.inbound_provider.kind();
+    let email_domain = if kind.open_to_anyone() {
+        // Anyone can have an account at this login. Only a plain address names
+        // an organization, and an empty policy names nobody.
+        let domain = email.and_then(crate::config::plain_email_domain);
+        if domain.is_none() || (allowed_emails.is_empty() && allowed_domains.is_empty()) {
+            warn!("oauth callback rejected: no access policy matches this identity");
+            return Err(AuthError::AuthFailed(
+                "identity is not permitted to access this gateway".into(),
+            ));
+        }
+        domain
+    } else if kind.admits_by_email_domain() {
+        email
+            .and_then(|email| email.rsplit_once('@'))
+            .map(|(_, domain)| domain)
+    } else {
+        None
+    };
+    check_email_allowlist(
+        email,
+        identity.email_verified,
+        identity.hosted_domain.as_deref().or(email_domain),
+        allowed_emails,
+        allowed_domains,
+    )
+}
+
+/// Let the product refuse an admitted sign-in before anything is kept about it.
+async fn pass_sign_in_gate(
+    state: &AuthState,
+    identity: &crate::oauth_provider::ProviderExchange,
+) -> Result<(), AuthError> {
+    let Some(email) = identity
+        .email
+        .as_deref()
+        .filter(|_| identity.email_verified == Some(true))
+    else {
+        return Ok(());
+    };
+    ask_sign_in_gate(state, &identity.subject, email).await
+}
+
+async fn ask_sign_in_gate(state: &AuthState, subject: &str, email: &str) -> Result<(), AuthError> {
+    let identity = crate::verified_identity::verified_browser_session_identity(
+        state.inbound_provider.issuer(),
+        subject,
+        &state.config,
+    );
+    match (state.sign_in_gate(), identity) {
+        (Some(gate), Ok(identity)) => {
+            gate.admit(&identity, &crate::util::normalize_email(email))
+                .await
+        }
+        // Only the gate knows who is suspended, and at this login nothing else
+        // would keep them out.
+        (gate, _) if state.inbound_provider.kind().open_to_anyone() => {
+            warn!(
+                gate = gate.is_some(),
+                "nobody could be asked about this sign-in"
+            );
+            Err(AuthError::Server(
+                "accounts are unavailable right now; try signing in again".into(),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether today's policy still lets a signed-in person renew with `scope`.
+pub(crate) async fn may_renew(
+    state: &AuthState,
+    subject: &str,
+    email: &str,
+    scope: &str,
+) -> Result<bool, AuthError> {
+    let kind = state.inbound_provider.kind();
+    Ok(state.config.scope_allowed(kind, email, scope)
+        && state.is_email_authorized(email).await?
+        && renewal_passes_sign_in_gate(state, subject, email).await?)
+}
+
+/// Whether the product still lets a signed-in person renew. Asked only for the
+/// login that anyone can have an account at: there a company address alone gets
+/// people in, so nothing else would end the sign-in of someone suspended.
+async fn renewal_passes_sign_in_gate(
+    state: &AuthState,
+    subject: &str,
+    email: &str,
+) -> Result<bool, AuthError> {
+    if !state.inbound_provider.kind().open_to_anyone() {
+        return Ok(true);
+    }
+    match ask_sign_in_gate(state, subject, email).await {
+        Ok(()) => Ok(true),
+        Err(AuthError::AuthFailed(_)) => Ok(false),
+        // Not an answer, so nothing changes.
+        Err(error) => Err(error),
+    }
+}
+
 /// Browser login admission and verified identity persistence.
 /// This deliberately does not use the OAuth-client grant's admin elevation.
 async fn create_admitted_browser_session(
@@ -323,31 +433,14 @@ async fn create_admitted_browser_session(
         ));
     }
     let allowed = state.resolve_allowed_emails().await?;
-    let authelia_domain = matches!(
-        state.inbound_provider.kind(),
-        crate::config::InboundProviderKind::Authelia
-    )
-    .then(|| {
-        identity
-            .email
-            .as_deref()?
-            .rsplit_once('@')
-            .map(|(_, domain)| domain)
-    })
-    .flatten();
     if state
         .config
         .viewer_domain_for_verified_email(identity.email.as_deref(), identity.email_verified)
         .is_none()
     {
-        check_email_allowlist(
-            identity.email.as_deref(),
-            identity.email_verified,
-            identity.hosted_domain.as_deref().or(authelia_domain),
-            &allowed,
-            &state.config.allowed_email_domains,
-        )?;
+        check_admission(state, &identity, &allowed)?;
     }
+    pass_sign_in_gate(state, &identity).await?;
     if identity.email_verified == Some(true)
         && let Some(email) = identity.email.as_deref()
     {
@@ -537,10 +630,15 @@ pub async fn callback(
     {
         Ok(google) => google,
         Err(error) => {
-            let code = if matches!(
-                error,
-                AuthError::OauthNeedsReauth(_) | AuthError::InvalidGrant(_)
-            ) {
+            // Where anyone can have an account, arriving without a verified
+            // address is ordinary, and trying again does not help.
+            let refused = matches!(error, AuthError::AuthFailed(_))
+                && state.inbound_provider.kind().open_to_anyone();
+            let code = if refused
+                || matches!(
+                    error,
+                    AuthError::OauthNeedsReauth(_) | AuthError::InvalidGrant(_)
+                ) {
                 "access_denied"
             } else {
                 "server_error"
@@ -563,18 +661,6 @@ pub async fn callback(
     // not surface as a JSON HTTP error. The denial reason is sourced from the
     // AuthError so we only log once (inside check_email_allowlist).
     let allowed = callback_try!(state.resolve_allowed_emails().await, "server_error");
-    let authelia_domain = matches!(
-        state.inbound_provider.kind(),
-        crate::config::InboundProviderKind::Authelia
-    )
-    .then(|| {
-        google
-            .email
-            .as_deref()?
-            .rsplit_once('@')
-            .map(|(_, domain)| domain)
-    })
-    .flatten();
     // Viewer-domain admission is browser-only. In particular an alias whose
     // Google `hd` matches a legacy administrative domain must not acquire the
     // unconditional admin elevation used by this OAuth-client grant flow.
@@ -588,28 +674,26 @@ pub async fn callback(
                 .iter()
                 .any(|entry| crate::util::normalize_email(entry) == email)
         });
-    let linear_scope_denied = state.inbound_provider.kind()
-        == crate::config::InboundProviderKind::Linear
-        && !google
-            .email
-            .as_deref()
-            .is_some_and(|email| state.config.linear_scope_allowed(email, &request.scope));
-    let admission = if linear_scope_denied {
+    let provider_kind = state.inbound_provider.kind();
+    let scope_denied = provider_kind.reserves_admin_scope()
+        && !google.email.as_deref().is_some_and(|email| {
+            state
+                .config
+                .scope_allowed(provider_kind, email, &request.scope)
+        });
+    let admission = if scope_denied {
         Err(AuthError::AuthFailed(
-            "Linear identity is not permitted to request administrative scope".into(),
+            "identity is not permitted to request administrative scope".into(),
         ))
     } else if domain_only_viewer {
         Err(AuthError::AuthFailed(
             "domain Viewer admission is limited to browser sessions".into(),
         ))
     } else {
-        check_email_allowlist(
-            google.email.as_deref(),
-            google.email_verified,
-            google.hosted_domain.as_deref().or(authelia_domain),
-            &allowed,
-            &state.config.allowed_email_domains,
-        )
+        match check_admission(&state, &google, &allowed) {
+            Ok(()) => pass_sign_in_gate(&state, &google).await,
+            denied => denied,
+        }
     };
     if let Err(denial) = admission {
         let mut redirect_target = callback_try!(
@@ -620,9 +704,16 @@ pub async fn callback(
             }),
             "server_error"
         );
+        let code = match denial {
+            AuthError::Config(_)
+            | AuthError::Storage(_)
+            | AuthError::Network(_)
+            | AuthError::Server(_) => "server_error",
+            _ => "access_denied",
+        };
         redirect_target
             .query_pairs_mut()
-            .append_pair("error", "access_denied")
+            .append_pair("error", code)
             .append_pair("error_description", &denial.to_string())
             .append_pair("state", &request.client_state);
         response::append_authorization_response_issuer(&state, &mut redirect_target);
@@ -656,10 +747,7 @@ pub async fn callback(
             "server_error"
         );
     }
-    if matches!(
-        state.inbound_provider.kind(),
-        crate::config::InboundProviderKind::Authelia | crate::config::InboundProviderKind::Linear
-    ) {
+    if provider_kind.keeps_verified_identity() {
         callback_try!(
             state
                 .store

@@ -81,6 +81,24 @@ pub struct InboundProviderState {
     pub updated_at: i64,
 }
 
+/// Someone the bound inbound provider vouched for. `Debug` leaves out who.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KnownInboundIdentity {
+    pub issuer: String,
+    pub subject: String,
+    pub email: String,
+    pub verified_at: i64,
+}
+
+impl std::fmt::Debug for KnownInboundIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KnownInboundIdentity")
+            .field("issuer", &self.issuer)
+            .field("verified_at", &self.verified_at)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProviderSwitchRevocation {
     pub generation: i64,

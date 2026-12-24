@@ -483,6 +483,7 @@ Commands:
   logout     Remove only the local OAuth session for the selected destination
   bootstrap  Prepare, consume, or recover the existing credential bootstrap workflow
   owner      Approve an existing owner identity link while the gateway is stopped
+  identity   Move people to another login while the gateway is stopped
   relay      Operate OAuth callback relays and their registry
   provider   Manage credentials shared across upstreams and dependent grants
 
@@ -1018,6 +1019,98 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `labby auth identity`
+
+```text
+Move people to another login while the gateway is stopped
+
+Usage: labby auth identity [OPTIONS] <COMMAND>
+
+Commands:
+  move  Let everyone keep their account at the login the settings now select
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth identity move`
+
+```text
+Let everyone keep their account at the login the settings now select.
+
+Run it with the gateway stopped, after changing the login settings and before starting again. It shows who would move; --confirm approves it and, if the login changes, signs everyone out. Each person is then recognized once, by the address the new login verified, within 30 days.
+
+Usage: labby auth identity move [OPTIONS]
+
+Options:
+      --confirm
+          Approve the moves. A change of login signs everyone out; a later correction, only the people it affects. While anything is undecided it changes nothing and fails. Without it, only show who would move
+
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --person <PRINCIPAL=EMAIL>
+          The address a person has at the new login, when it is unknown or differs. Repeat for each person
+
+      --skip <PRINCIPAL>
+          Leave this principal behind; the person starts with a new account
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `labby auth relay`

@@ -16,6 +16,7 @@ mod gateway_credential;
 #[cfg(feature = "gateway")]
 mod gateway_loadout;
 mod health;
+pub(crate) mod identity_move;
 mod integrity;
 mod loadout;
 mod migrations;

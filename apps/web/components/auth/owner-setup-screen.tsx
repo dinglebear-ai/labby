@@ -19,6 +19,10 @@ type OwnerSetupScreenProps = {
   authorityState: 'transport' | 'unprovisioned'
   /** Server-declared: no owner exists yet and this caller may claim ownership. */
   bootstrapAvailable: boolean
+  /** The server lists this account as an administrator. */
+  configuredAdmin?: boolean
+  /** False when this Labby has no account sign-in, only a token. */
+  loginAvailable?: boolean
   remediation?: string
   email?: string | null
 }
@@ -40,8 +44,32 @@ const FIELD_INPUT = cn(
 const BOOTSTRAP_REMEDIATION =
   'Durable access authority is not initialized yet. Complete owner bootstrap to finish setup.'
 const NO_ACCESS_REMEDIATION: Record<OwnerSetupScreenProps['authorityState'], string> = {
-  transport: 'This Labby has not been set up yet. Only its configured owner account can finish setup.',
+  transport:
+    'You are signed in, but this Labby is not ready for use yet. Setup is normally finished on this page with an ' +
+    'administrator account listed in its configuration (LABBY_AUTH_ADMIN_EMAIL). If you have such an account, sign ' +
+    'out and sign in with it. If you had access here before, ask the operator to run labby doctor.',
   unprovisioned: 'This identity is signed in but has no access yet. Ask an administrator to add it to a team.',
+}
+const ADMIN_BLOCKED_REMEDIATION =
+  'You are signed in as an administrator, but setup cannot be finished on this page right now. Run labby doctor ' +
+  'on the machine that runs Labby. If it finds nothing wrong, restart Labby.'
+// Without an account sign-in, setup happens on the host, as the server's
+// ACCESS_SETUP_OPERATOR_GUIDANCE says. `labby doctor` tells a pending bootstrap.
+const TOKEN_ONLY_REMEDIATION =
+  'You are signed in, but this Labby is not ready for use yet. Ask its operator to run labby doctor on the machine ' +
+  'that runs Labby. If a bootstrap is pending, finish that; otherwise run labby setup and then restart Labby.'
+
+function noAccessMessage({
+  authorityState,
+  configuredAdmin,
+  loginAvailable,
+  remediation,
+}: Omit<OwnerSetupScreenProps, 'bootstrapAvailable' | 'email'>): string {
+  // The server's transport remediation describes owner bootstrap, which this
+  // caller cannot do here.
+  if (authorityState === 'unprovisioned') return remediation || NO_ACCESS_REMEDIATION.unprovisioned
+  if (configuredAdmin) return ADMIN_BLOCKED_REMEDIATION
+  return loginAvailable === false ? TOKEN_ONLY_REMEDIATION : NO_ACCESS_REMEDIATION.transport
 }
 
 /**
@@ -50,13 +78,18 @@ const NO_ACCESS_REMEDIATION: Record<OwnerSetupScreenProps['authorityState'], str
  * it render the form for `POST /v1/access/bootstrap-owner`; every other
  * caller sees a no-access notice. The server still enforces every gate.
  */
-export function OwnerSetupScreen({ authorityState, bootstrapAvailable, remediation, email }: OwnerSetupScreenProps) {
+export function OwnerSetupScreen({
+  authorityState,
+  bootstrapAvailable,
+  configuredAdmin,
+  loginAvailable,
+  remediation,
+  email,
+}: OwnerSetupScreenProps) {
   const heading = bootstrapAvailable ? 'Finish setting up Labby' : 'No access yet'
-  // The transport remediation from the server describes bootstrap; only an
-  // eligible caller should see it.
   const message = bootstrapAvailable
     ? remediation || BOOTSTRAP_REMEDIATION
-    : (authorityState === 'unprovisioned' && remediation) || NO_ACCESS_REMEDIATION[authorityState]
+    : noAccessMessage({ authorityState, configuredAdmin, loginAvailable, remediation })
 
   // Give the server's team admission policy one `/v1` request to act on; a
   // qualifying identity reloads as `ready` and this screen unmounts.

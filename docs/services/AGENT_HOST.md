@@ -41,8 +41,11 @@ it.
 
 A Codex adapter starts in its account's `CODEX_HOME`, because Codex reads
 `.codex/config.toml` in its working folder as project config. A launch path
-that names a file relative to Labby's own folder is made absolute first, so a
-`[agent_host.codex]` such as `node adapter.mjs` still finds its script.
+relative to Labby's own folder is made absolute first, so a
+`[agent_host.codex]` such as `node adapter.mjs` still finds its script. Only
+the command, or an argument that is itself a file or a path such as
+`./adapters/codex`, is changed: write a path inside an option, such as
+`--import=/opt/labby/hook.mjs`, as an absolute one.
 
 ## Accounts
 
@@ -169,8 +172,8 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context` | `usage_update` |
 | `session/titleChanged` | `session_info_update` title |
-| the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result |
-| `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. A message sent after a change waits for it, and is not sent if the change fails |
+| the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result. When an option has the id or the category `mode`, that option sets the mode and `modes` is ignored |
+| `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. When one change names several settings and one resets another, the reset one is set once more. A message that starts a turn after a change waits for it, and is not sent if any part of the change fails. A steering message for a turn that already runs does not wait |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
 | `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
@@ -189,8 +192,8 @@ starts an agent when a session needs one.
 
 | Field | Becomes |
 | --- | --- |
-| `config.account` | the Labby account the adapter runs under, fixed for the session |
-| `workingDirectories` | the agent's working folder (`file:` URIs on the host). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
+| `config.account` | the Labby account the adapter runs under, fixed for the session. The name is reserved: a custom agent's own option with the id `account` cannot be set here, only once the session is ready |
+| `workingDirectories` | the agent's working folder (`file:` URIs on the host). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind, and one that fails to start removes the folder made for it. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
 | any other `config` key | the agent's mode or config option of that id, set before the session is ready. One that did not take is under `_meta.refusedConfig` with why, and reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error"}` |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
@@ -203,7 +206,11 @@ with the accounts' at-rest key and bound to the session, so a session restored
 after Labby restarts gets them again. Whether a prompt has already carried the
 instructions is kept with them, so a restored session is not given them twice.
 Extras that cannot be read back reach clients under `_meta.acp`
-(`{"method": "restore", "error"}`), and the session starts without them.
+(`{"method": "restore", "error"}`), and the session starts without them, on the
+agent's own settings, its mode included. The saved copy is left as it is, so a
+Labby restart can read it again; until then, settings changed in that session
+apply but are not saved. A copy that no restart can read, for example because its
+key is gone, needs a new session.
 
 `resolveSessionConfig` answers before a session starts. Only the account is
 known then: `schema.properties.account` lists the owner's accounts for the
@@ -253,17 +260,19 @@ for a restored session, before its first turn reattached the agent) gets the
 schema by subscribing again; the agent's modes and options also reach it at once
 under `_meta.acpSession`. A config change on a session whose agent was stopped
 starts the agent again to apply it; if the agent cannot start, the reason
-reaches `_meta.acp` and the change goes back to the agent's value.
+reaches `_meta.acp` and the change goes back to the agent's value. When a
+message sent right behind the change does start the agent, the change is made
+first.
 
-A restarted agent is set back to the settings it had last confirmed before its
-next message goes out. If one does not go back, that message is not sent and
-the turn's error says which setting changed. When a settings change was what
-started the agent, the next message says so, unless that change set the lost
-setting again. A setting the agent refused or had stopped offering is
-forgotten. One it did not answer for is asked for again on its next start, and
-forgotten when it gets no answer the second time in a row, since it may be what
-stops the agent. All of a start's settings share one 30 second limit, since
-Stop waits behind them.
+A restarted agent is set back to the settings it had last confirmed, and to
+those `createSession` named that it took, before its next message goes out. If
+one does not go back, that message is not sent and the turn's error says which
+setting changed. When a settings change was what started the agent, the next
+message says so, unless that change set the lost setting again. A setting the
+agent refused or had stopped offering is forgotten. One it did not answer for
+is asked for again on its next start, and forgotten when it gets no answer the
+second time in a row, since it may be what stops the agent. All of a start's
+settings share one 30 second limit, since Stop waits behind them.
 
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
@@ -281,7 +290,9 @@ agents' own history.
   channel that applies backpressure rather than discarding. Adapter stderr and
   other non-protocol lines are redacted and cut to 2,048 characters. Lines no
   single owner's session may see (written before a session exists, or by a
-  Claude or custom adapter that several owners share) are logged, not forwarded. A
+  Claude or custom adapter that several owners share, or that is opening
+  another owner's session) are logged, not forwarded. An agent that gives a new
+  session an id one of its open sessions has is refused that session. A
   stdout frame over 16 MiB stops the adapter (see
   [Files and limits](#files-and-limits)).
 - **Client actions the agent cannot follow.** `chat/truncated` is refused

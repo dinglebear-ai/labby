@@ -1,7 +1,7 @@
 ---
 title: "Access Service"
 created: "2026-08-23"
-updated: "2026-09-30"
+updated: "2026-12-23"
 ---
 
 # Access Service
@@ -134,23 +134,38 @@ Access actions use the canonical agent error envelope
    removal fails with `service_unavailable` and the entry stays, so a retry
    revokes everything together.
 
-"No access yet" appears for an identity that signed in but is on neither the
-allowlist nor the admin list, for example one admitted by
+Until the owner has finished setup, accounts that are not listed in
+`LABBY_AUTH_ADMIN_EMAIL` see "No access yet" with a note that names that setting
+but not the addresses in it. To let another account finish setup, change the
+setting, restart Labby and reload the page. Where people sign in only with a
+token, the note says to run `labby doctor` on the host, finish an offline bootstrap
+if one is pending or else run `labby setup`, and restart Labby.
+
+A listed administrator sees this page instead of the setup form while an
+[offline bootstrap](../guides/LOCAL_ACCESS_BOOTSTRAP.md) is pending, or when the
+access store was unavailable as Labby started. Run `labby doctor`, fix what it
+reports and restart Labby. In the second case people who already had access see
+this page too, as long as they are still signed in; an `oidc` login refuses new
+sign-ins until the store is back. A store that is locked, damaged, insecure, read-only or from a
+newer Labby gives an error instead of this page.
+
+Once Labby is set up, "No access yet" appears for an identity that signed in but
+is on neither the allowlist nor the admin list, for example one admitted by
 `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` alone; add the email with a role to admit
 it. For such a domain-only identity the web UI's no-access screen makes one
 read-only `GET /v1/catalog` so the [automatic Viewer policy](#automatic-viewer-membership)
-can run, then reloads the session. It also appears whenever admission could
-not complete — before owner bootstrap, or while the access store is
-unavailable — in which case the next session read retries.
+can run, then reloads the session. It also appears when admission could not
+be written to the access store, for example while it is busy; the next session
+read retries.
 
 ### Using a second account (for example work and personal)
 
 Labby keys each Principal on the identity provider's issuer plus subject. A
 different Google account is a different Principal, even for the same person.
 It signs in as `unprovisioned` and must be onboarded with the steps above like
-any teammate, with its own Team memberships. Principals cannot be merged. The
-only identity-linking operation is the owner's
-[owner identity link](#owner-identity-link).
+any teammate, with its own Team memberships. Principals cannot be merged. Only an
+[owner identity link](#owner-identity-link) and an
+[identity move](#identity-move) add an identity to an existing Principal.
 
 ## Owner bootstrap
 
@@ -231,9 +246,9 @@ delivery remain outside that schema; the migration suite pins the current table 
 
 ## Owner identity link
 
-Owner-link adds one more external identity to the existing owner Principal. It
-is the only identity-linking operation; other Principals cannot be linked or
-merged.
+Owner-link adds one more external identity to the existing owner Principal. To
+take everybody to another login, use an [identity move](#identity-move). There
+is no other way to link or merge Principals.
 
 1. With the gateway stopped, approve the specific identity offline:
    `labby auth owner link --approval-file <file>`. The protected JSON
@@ -248,13 +263,74 @@ verified email equals `LABBY_AUTH_ADMIN_EMAIL`
 recorded as audit events, and consumption and linking commit in one
 transaction.
 
+## Identity move
+
+`labby auth identity move` lets people keep their Principals when the gateway
+[changes to another login](../runtime/OAUTH.md#changing-the-login). It runs
+offline only and is not an HTTP or MCP action. Four audit events belong to it:
+
+- `access.identity_move.prepare` is the operator's approval: this Principal's
+  link, for the fingerprint of one new issuer plus one normalized address, for
+  30 days. What a run says about one issuer leaves approvals for others alone. It holds until a later run skips that Principal or names it with
+  another address. A skipped
+  Principal gets a deny row, which withdraws its earlier approval. A run that
+  gives a Principal to another address, or skips one that is not refused at
+  sign-in, also removes the link that
+  the earlier approval created, or gives a link that was taken over back to its
+  account, and ends the sign-ins of that identity.
+- `access.identity_move.consume` is its one use. At sign-in, before any session,
+  code or account exists, a verified address with an approval adds the new
+  issuer and subject as a link of the approved Principal, in one transaction.
+  From then on the subject identifies the person and the address no longer
+  matters.
+- `access.identity_move.list` says that a confirmed run left this Principal
+  without an approval, because its address was unknown.
+- `access.sign_in.address` keeps the fingerprint of the address somebody signed
+  in with, so that a suspended person is known by it.
+
+An identity without an account is refused when its approval is used or expired.
+An identity that already has another account keeps it, and a warning is logged,
+with one exception: an account that automatic admission made for it
+(`team-member-…`) gives its link up and is disabled, if the operator skipped it
+or if its person loses nothing by that: it is active, has that one link, only the
+memberships that admission gave it, and nothing else in the access store names
+it. A new link copies the status of the old one, so a disabled link stays
+disabled.
+
+With an [OpenID Connect login](../runtime/OAUTH.md#openid-connect-login) the
+access store has the last word at sign-in and at every renewal: a disabled link
+or Principal, somebody whose every Team membership is suspended or ended (Project
+memberships, for somebody never in a Team), an identity whose subject belongs to
+a link of another issuer, and a store that cannot be read are all refused. An
+active platform administrator needs no membership. Somebody without a link is
+also refused when their address belongs to a refused Principal
+(`access.sign_in.address` and `access.identity_move.prepare` rows hold its
+fingerprint) that the operator did not
+skip, and as long as a refused Principal of an earlier login has no link here and
+was in no confirmed run (an approval, a deny or an `access.identity_move.list`
+row). Neither the last of these nor a store that cannot be read
+ends a grant at renewal; they only delay it. The
+other providers let the
+sign-in through when the store cannot be read, and leave suspension to the checks
+on each request.
+
+Removing an allowed address also revokes the allowlist grants of the Principal
+whose approval for that address waits to be used.
+
+Agent accounts and chats are filed under the first subject a Principal signed in
+with. The agent host looks that up, so they stay in place after any number of
+moves. While the access store cannot be read, it answers people who signed in
+with `service_unavailable`, at every login, rather than show them somebody new.
+
 ## Owner recovery
 
 Situations and what to do:
 
 - **The owner's IdP account changes or is lost.** The owner Principal is bound
   to issuer plus subject, not email. Link the replacement account with
-  [owner identity link](#owner-identity-link). Because consume requires the
+  [owner identity link](#owner-identity-link) (Google only; with another login,
+  use [labby auth identity move](../runtime/OAUTH.md): skip the owner, then name
+  the owner with the new address). Because consume requires the
   configured admin email, set `LABBY_AUTH_ADMIN_EMAIL` to the replacement
   account's verified email first (and restart) if it differs.
 - **`LABBY_AUTH_ADMIN_EMAIL` was changed after bootstrap.** Changing it moves

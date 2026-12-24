@@ -10,7 +10,7 @@ and [access contract](../../docs/services/ACCESS.md) before changing that bounda
 ## Authentication flows
 
 Inbound provider OAuth authenticates a person through one selected identity
-provider: Google or Authelia. Labby validates that provider's identity evidence,
+provider: Google, Authelia, Linear or another OpenID Connect login. Labby validates that provider's identity evidence,
 applies its local admission policy, and issues its own credentials. Provider
 ID tokens and refresh credentials are distinct from Labby access/refresh tokens.
 Google credential brokering can reuse one provider credential across downstream

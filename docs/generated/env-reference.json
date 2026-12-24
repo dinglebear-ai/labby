@@ -67,7 +67,7 @@
     "env_var": "LABBY_AUTH_ALLOWED_EMAIL_DOMAINS",
     "required": false,
     "secret": false,
-    "description": "Comma-separated admission-domain allowlist: Google Workspace hosted domains or verified Authelia email domains",
+    "description": "Comma-separated admission-domain allowlist: Google Workspace hosted domains, or verified Authelia or OIDC email domains",
     "example": "example.com",
     "default_port": null
   },
@@ -166,7 +166,7 @@
     "env_var": "LABBY_AUTH_PROVIDER",
     "required": false,
     "secret": false,
-    "description": "Inbound identity provider: google, authelia, or linear; inferred from credentials when omitted, with exactly one provider configured",
+    "description": "Inbound identity provider: google, authelia, linear, or oidc; google, authelia, or linear is inferred from credentials when omitted, with exactly one provider configured",
     "example": "authelia",
     "default_port": null
   },
@@ -294,6 +294,24 @@
     "secret": true,
     "description": "Static bearer token for protected HTTP routes in bearer mode",
     "example": "<labby_mcp_http_token>",
+    "default_port": null
+  },
+  {
+    "service": "auth",
+    "env_var": "LABBY_OIDC_CLIENT_ID",
+    "required": true,
+    "secret": false,
+    "description": "Public OpenID Connect client identifier, used with PKCE and no secret; required when OAuth mode selects OIDC (oidc)",
+    "example": "labby",
+    "default_port": null
+  },
+  {
+    "service": "auth",
+    "env_var": "LABBY_OIDC_ISSUER_URL",
+    "required": true,
+    "secret": false,
+    "description": "Exact OpenID Connect issuer URL; required when OAuth mode selects OIDC (oidc)",
+    "example": "https://login.example.com",
     "default_port": null
   },
   {
