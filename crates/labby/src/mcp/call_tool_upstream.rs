@@ -2489,6 +2489,7 @@ mod tests {
                 .unwrap(),
             ];
             let upstream = config.upstream[0].clone();
+            #[cfg(feature = "proxy-testkit")]
             if offered[1] == Offered::Gone {
                 pool.install_test_subject_tools_for_upstream(
                     &config.upstream[1],

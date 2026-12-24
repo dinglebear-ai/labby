@@ -2323,8 +2323,7 @@ mod tests {
                     HashMap::new(),
                 )
                 .await
-                .err()
-                .expect("post fails");
+                .expect_err("post fails");
             let get = client
                 .get_stream(url.clone(), None, None, None, HashMap::new())
                 .await

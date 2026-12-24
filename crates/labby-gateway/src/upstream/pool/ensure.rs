@@ -921,7 +921,7 @@ mod tests {
     }
 
     /// Callers who may not know the upstream's address are told why it is down.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_failed_connect_does_not_name_the_address() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

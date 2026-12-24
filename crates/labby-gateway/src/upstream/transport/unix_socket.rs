@@ -215,8 +215,7 @@ mod tests {
                 HashMap::new(),
             )
             .await
-            .err()
-            .expect("a redirect is no answer");
+            .expect_err("a redirect is no answer");
         assert!(error.to_string().contains("HTTP 307"), "{error}");
         let request = server.await.unwrap();
         assert!(request.starts_with("post /mcp "), "{request}");
