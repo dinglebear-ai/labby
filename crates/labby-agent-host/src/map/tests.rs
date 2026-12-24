@@ -3446,6 +3446,31 @@ async fn a_message_to_a_subagent_shows_whole_and_one_from_it_opens_no_turn() {
 }
 
 #[tokio::test]
+async fn a_user_message_that_starts_with_a_picture_is_the_users_after_an_agents() {
+    let f = Fixture::new().await;
+    announce(&f, "sub-1", json!({})).await;
+    from_child(&f, "sub-1", told("m1", "Look here")).await;
+    from_child(&f, "sub-1", says("ok")).await;
+    let from = |chat: ChatState| {
+        let message = serde_json::to_value(chat.active_turn.unwrap().message).unwrap();
+        message["origin"]["kind"].clone()
+    };
+    assert_eq!(from(worker(&f)), "agent");
+    for content in [
+        json!({"type": "image", "mimeType": "image/png", "data": "AA=="}),
+        json!({"type": "text", "text": "This one"}),
+    ] {
+        let chunk =
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "m2", "content": content});
+        from_child(&f, "sub-1", chunk).await;
+    }
+    from_child(&f, "sub-1", says("I see")).await;
+    let chat = worker(&f);
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(from(chat), "user");
+}
+
+#[tokio::test]
 async fn a_subagent_that_outlives_the_turn_is_background_work() {
     let mut f = Fixture::new().await;
     f.adapter.hold_prompts();

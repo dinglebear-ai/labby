@@ -1640,6 +1640,51 @@ async fn a_turn_lets_go_of_a_session_that_another_process_opened_since() {
 }
 
 #[tokio::test]
+async fn letting_go_of_a_session_ends_the_work_its_agent_was_still_doing() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    let worker = "ahp-chat:/sub-1";
+    let shown = crate::host::WorkerChat {
+        title: "Slow".to_owned(),
+        origin: None,
+        working_directories: None,
+        cancellable: true,
+    };
+    let dispatcher = host.dispatcher();
+    dispatcher.set_worker_chat("ahp-session:/s1", worker, shown, true);
+    for (channel, action) in [
+        (
+            worker,
+            json!({"type": "chat/turnStarted", "turnId": "w1", "startedAt": "2026-12-22T00:00:00Z",
+                "message": {"text": "Look", "origin": {"kind": "agent"}}}),
+        ),
+        (
+            chat.as_str(),
+            json!({"type": "chat/backgroundWorkSet", "work": {
+                "kind": "subagent", "id": "sub-1", "label": "Slow", "startedAt": "2026-12-22T00:00:00Z",
+            }}),
+        ),
+    ] {
+        dispatcher
+            .dispatch(channel, serde_json::from_value(action).unwrap())
+            .unwrap();
+    }
+
+    provider.1.held.lock().unwrap().insert("acp-s1".to_owned());
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    let refused = alice.wait(|m| action_of(m, "chat/error")).await;
+    assert_eq!(refused["params"]["action"]["turnId"], "t1");
+    let shown = dispatcher.chat_state(&chat).unwrap();
+    assert!(shown.background_work.iter().flatten().next().is_none());
+    let worker = dispatcher.chat_state(worker).unwrap();
+    assert!(worker.active_turn.is_none(), "{worker:?}");
+    assert_eq!(worker.turns.len(), 1);
+}
+
+#[tokio::test]
 async fn a_held_agent_session_is_never_resumed_into_another_host_session() {
     let (host, _, provider, _) = host(Limits::default());
     let mut alice = Client::new(&host, "alice");

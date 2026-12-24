@@ -2449,6 +2449,17 @@ impl Core {
         };
         entry.attached = false;
         entry.exits += 1;
+        self.end_work(uri, None, "providerExited", reason);
+        self.settle_archive(uri);
+    }
+
+    /// The agent no longer runs for the session: end what its chats show it
+    /// doing, but not the turn of the chat `except`, which waits for the next
+    /// start.
+    pub(super) fn end_work(&mut self, uri: &str, except: Option<&str>, kind: &str, reason: &str) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
         let chats: Vec<String> = entry
             .state
             .chats
@@ -2478,6 +2489,7 @@ impl Core {
             let Some(turn) = self
                 .chats
                 .get(&chat_uri)
+                .filter(|_| except != Some(chat_uri.as_str()))
                 .and_then(|c| c.state.active_turn.as_ref())
             else {
                 continue;
@@ -2488,13 +2500,12 @@ impl Core {
                 "duration": elapsed_ms(&turn.started_at),
                 "part": {
                     "kind": "error",
-                    "error": {"errorType": "providerExited", "message": reason},
+                    "error": {"errorType": kind, "message": reason},
                     "resumable": resumable,
                 },
             }));
             self.commit_internal(&chat_uri, next);
         }
-        self.settle_archive(uri);
     }
 
     /// Sessions whose adapter has been idle longer than the limit: attached,

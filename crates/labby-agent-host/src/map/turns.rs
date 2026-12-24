@@ -1128,6 +1128,7 @@ impl ChatMapper {
             if self.pending_user.is_none() {
                 self.pending_id = text(update, "messageId").map(str::to_owned);
                 self.pending_user = Some((String::new(), at));
+                self.pending_from = "user";
             }
             if actions.is_empty() {
                 return None;
@@ -1664,7 +1665,6 @@ pub(super) fn notice_part(update: &Value) -> Option<Value> {
     ))
 }
 
-/// `chat/usage` for ACP's context-window report.
 /// ACP's token counts that AHP has a field for.
 pub(super) const TOKEN_COUNTS: [(&str, &str); 3] = [
     ("inputTokens", "inputTokens"),
@@ -1708,6 +1708,7 @@ pub(super) fn add_count(counts: &mut Map<String, Value>, key: &str, count: u64) 
     counts.insert(key.to_owned(), json!(sum));
 }
 
+/// `chat/usage` with what the turn has used so far.
 fn usage_action(turn: &TurnContext) -> Value {
     json!({"type": "chat/usage", "turnId": turn.id, "usage": turn.usage})
 }

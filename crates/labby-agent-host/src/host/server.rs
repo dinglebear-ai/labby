@@ -1741,7 +1741,7 @@ where
         || matches!(action, StateAction::ChatTruncated(_))
         || (steer.is_some() && open_turn().is_none())
     {
-        let_go_if_held(inner, uri).await;
+        let_go_if_held(inner, uri, channel).await;
     }
     let record = {
         let core = inner.dispatcher.lock();
@@ -1833,7 +1833,7 @@ where
 /// Have the agent let go of a session that another process has opened since.
 /// The start that follows refuses it for as long as that lasts, and reads what
 /// the other one wrote once it is free.
-async fn let_go_if_held<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str)
+async fn let_go_if_held<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, channel: &str)
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -1852,7 +1852,11 @@ where
         );
     }
     inner.revoke_mcp(&session);
-    inner.dispatcher.lock().stopped();
+    let mut core = inner.dispatcher.lock();
+    // Such as a subagent still at work, which nothing reports on any more.
+    let reason = crate::AgentHostError::HeldElsewhere.to_string();
+    core.end_work(uri, Some(channel), HELD_ELSEWHERE, &reason);
+    core.stopped();
 }
 
 /// A message ended before it got to its agent.
