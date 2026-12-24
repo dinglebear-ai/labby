@@ -2086,6 +2086,7 @@ impl LabMcpServer {
                                         crate::dispatch::access::dispatch(
                                             crate::dispatch::access::AccessDispatchContext {
                                                 store,
+                                                sign_ins: self.access_runtime.sign_ins(),
                                                 identity,
                                                 ceiling,
                                                 installation_id,

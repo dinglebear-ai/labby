@@ -23,6 +23,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `access` | `access.team_invitation.accept` | false | false | false |  | `resource_capability` | `scope.operate` | `platform` | `token*: string` | `object` | mcp, api |
 | `access` | `access.team_invitation.create` | false | false | false |  | `resource_capability` | `membership.manage` | `platform` | `team_id*: string`<br>`principal_id*: string`<br>`role*: string`<br>`token*: string`<br>`ttl_seconds*: integer` | `object` | mcp, api |
 | `access` | `access.team_project.assign` | false | false | false |  | `resource_capability` | `scope.manage` | `platform` | `team_id*: string`<br>`project_id*: string`<br>`role*: string` | `object` | mcp, api |
+| `access` | `access.whoami` | false | false | false |  | `caller_identity_projection` | `-` | `-` |  | `object` | mcp, api |
 | `access` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `access` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `artifacts` | `artifacts.activate` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string`<br>`expected_revision_id*: string`<br>`expected_library_version*: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api, web |

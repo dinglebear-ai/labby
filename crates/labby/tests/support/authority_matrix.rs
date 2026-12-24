@@ -138,9 +138,10 @@ pub(crate) fn classify_labby(action: &CatalogAction) -> Option<AuthorityClassifi
         operation
     } else {
         match action.authorization_boundary.as_str() {
-            // Caller-membership projections: visibility is filtered inside
-            // the store, so the evaluator gate is a read.
-            "caller_membership_projection" => OperationClass::Read,
+            // Projections of the caller's own identity or memberships: what
+            // they show is decided inside the store, so the evaluator gate is
+            // a read.
+            "caller_identity_projection" | "caller_membership_projection" => OperationClass::Read,
             // Transport-ceiling services (not yet on the capability evaluator).
             "transport_admin" => OperationClass::Administer,
             "transport" => OperationClass::Read,
