@@ -20,6 +20,11 @@ pub enum AgentHostError {
     /// The request conflicts with current state, such as a turn already running.
     #[error("agent host state conflict: {0}")]
     Conflict(String),
+    /// A process that the host did not start has the agent session open.
+    #[error(
+        "this chat is open in another Claude Code, for example in a terminal; close it there and try again, or go on with the chat there"
+    )]
+    HeldElsewhere,
     /// The adapter answered with an error or broke the protocol.
     #[error("agent provider failed: {0}")]
     Provider(String),
@@ -45,7 +50,7 @@ impl AgentHostError {
             Self::InvalidRequest(_) | Self::Json(_) => "invalid_param",
             Self::NotFound(_) => "not_found",
             Self::Forbidden => "forbidden",
-            Self::Conflict(_) => "conflict",
+            Self::Conflict(_) | Self::HeldElsewhere => "conflict",
             Self::Provider(_) => "upstream_error",
             Self::ProviderExited(_) => "not_connected",
             Self::Io(_) | Self::Store(_) => "internal_error",

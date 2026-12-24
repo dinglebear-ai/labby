@@ -245,6 +245,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/titleChanged` from the host | `session_info_update` title, and the title the agent stored when it differs from the one it was given |
 | `session/titleChanged` from a client | `session/set_title`, when the agent offers it, one at a time so that the last title stays. The host keeps the title for every agent. When no agent of that kind has run since Labby started, the host cannot know what it offers, so the title waits for the session's next start. A title that the agent gave before a client's, or that it gives while the client's is on its way, does not come back; a new one after that shows. When the host knew of no title from the agent, one that a replay tells before the agent has the client's counts as given before. A refusal reaches clients under `_meta.acp` with `method` `session/titleChanged` |
 | `disposeSession` with `_meta.acp.delete` `true` | `session/delete`: the agent removes its own history of the session too. A plain `disposeSession` only takes the session out of Labby. If the agent cannot delete, refuses or takes over 10 seconds, the command fails with that reason and the session stays. Asking again is safe: a session the agent no longer has counts as deleted. A client that disconnects meanwhile does not stop it |
+| `disposeSession` with `_meta.acp.wait` `true` | `session/close`: a plain `disposeSession` is answered at once, and with this it is answered once the agent has closed the session, so that something else can go on with it. The session leaves Labby either way. If the agent refuses, does not answer or takes over 30 seconds, the command fails and says that the agent may still have the session open |
 | `session/metaChanged` `_meta.acpOffers` | which of `fork`, `delete` and `title` this session's agent takes, so a client can show only what works. Missing means none, or not known yet: the host learns it when the session starts, and again after Labby restarts |
 | `session/metaChanged` `_meta.acpAuth` | the answer to `auth/status`, asked at each start when the agent offers it, then `auth/status_update`. Not asked for a Claude account whose token Labby gives each session: the process's own login says nothing about it. An agent process that sessions of several owners share is not asked either, and what its first owner was shown goes away when a second one joins |
 | `session/metaChanged` `_meta.acpQuota` | `quota/status` and `quota/status_update`, the same way |
@@ -349,7 +350,7 @@ v2 is also the only version with [`session/rewind`](#going-back).
 | `config.account` | the Labby account the adapter runs under, fixed for the session. The name is reserved: a custom agent's own option with the id `account` cannot be set here, only once the session is ready |
 | `workingDirectories` | the agent's working folder (`file:` URIs on the host). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind, and one that fails to start removes the folder made for it. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
 | any other `config` key | the agent's mode or config option of that id, set before the session is ready. One that did not take is under `_meta.refusedConfig` with why, and reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error"}` |
-| `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
+| `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner. A Claude session that is [open outside the host](#a-claude-session-open-elsewhere) is not started |
 | `_meta.acp.fork` | `{"session", "cursorId"?}`: `session/fork` of another of the owner's sessions, then its history. Without `cursorId` it copies all of it; with one, an `acpCursors` entry whose `capabilities` have `fork`, up to there. The copy keeps the provider, account and working directories, and takes over the MCP servers, the system prompt and the settings. A session without a working directory gets a private folder of its own, so files in the original's are not copied. The original must have started once. An agent that cannot fork fails the new session after `createSession` was answered, with the reason as its creation error. An ACP v1 agent without `loadSession` gives no history, and one that fails to load it leaves the copy working without: `{"method": "session/load", "params": {"sessionId", "error"}}` under `_meta.acp` says so. Not together with `sessionId` |
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
@@ -377,6 +378,34 @@ none when no session of theirs has run. Another folder,
 account or model can offer others: starting values go in `createSession`'s
 `config` unchanged, `resolveSessionConfig` echoes them, and the new session's
 own config and `_meta.refusedConfig` say what took.
+
+### A Claude session open elsewhere
+
+Two Claude Code processes that go on with one session both write its history,
+and each loses what the other wrote. So the host does not resume a Claude
+session that a Claude Code it did not start has open, and looks again before
+each turn and before it goes back in the session:
+
+- **On start,** the session's creation error has the `errorType`
+  `heldElsewhere` and says to close the session there.
+- **On a later turn,** the agent lets go of the session and the turn ends with
+  a `chat/error` of the same `errorType`. The turn can be sent again: once the
+  session is free, the agent opens it anew and knows what was written
+  meanwhile. Those turns are not added to the chat that clients already have;
+  a new host session on the same agent session shows them.
+
+The host reads this from the records that Claude Code keeps of its running
+processes in `sessions/` under its config folder. It cannot tell when Claude
+Code runs with another config folder, on another machine or in another
+container, on Windows, or in a version that keeps no records. The session then
+starts as usual. Between the look and the start another process can still
+open the session; the next turn then refuses it. The records' format is not
+documented by Anthropic, and an unreadable one counts as none.
+
+`claude-agent-acp` has a guard like this (`sessionWriterGuard`), but only for
+clients that declare the JetBrains AIR extension. Declaring it also changes
+the tool calls, subagents and plans that the adapter sends, so the host does
+not.
 
 ## Labby's MCP endpoint for agents
 

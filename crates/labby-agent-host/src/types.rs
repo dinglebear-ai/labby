@@ -449,7 +449,14 @@ pub trait ProviderRuntime: Send + Sync {
         outcome: std::result::Result<Value, Value>,
     ) -> impl Future<Output = Result<()>> + Send;
 
-    /// Stop a session; the adapter exits when it has no sessions left.
+    /// Whether a process that this runtime did not start has the session open
+    /// too. Both would then write its history.
+    fn is_held_elsewhere(&self, _session_id: &SessionId) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Stop a session; the adapter exits when it has no sessions left. An
+    /// error says that the session may still run in it.
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
 
     /// [`ProviderRuntime::close`] a session its clients archived, and archive
@@ -558,6 +565,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         outcome: std::result::Result<Value, Value>,
     ) -> impl Future<Output = Result<()>> + Send {
         (**self).respond(session_id, request_id, outcome)
+    }
+
+    fn is_held_elsewhere(&self, session_id: &SessionId) -> impl Future<Output = bool> + Send {
+        (**self).is_held_elsewhere(session_id)
     }
 
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {

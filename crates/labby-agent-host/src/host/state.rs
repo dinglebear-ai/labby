@@ -21,7 +21,7 @@ use ahp_types::state::{
     SessionState, SessionSummary, ToolCallState,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
@@ -904,7 +904,11 @@ impl Core {
         queues
     }
 
-    pub(super) fn finish_create(&mut self, uri: &str, outcome: Result<SessionRecord, String>) {
+    pub(super) fn finish_create(
+        &mut self,
+        uri: &str,
+        outcome: Result<SessionRecord, super::NotStarted>,
+    ) {
         if outcome.is_err() {
             // Nothing runs it, so it may be resumed again.
             self.resumed.retain(|_, (held, _)| held != uri);
@@ -922,11 +926,18 @@ impl Core {
                 }
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
             }
-            Err(message) => self.commit_internal(
+            Err(failed) => self.commit_internal(
                 uri,
                 action(json!({
                     "type": "session/creationFailed",
-                    "error": {"errorType": "creationFailed", "message": message},
+                    "error": {
+                        "errorType": if failed.held_elsewhere {
+                            super::HELD_ELSEWHERE
+                        } else {
+                            "creationFailed"
+                        },
+                        "message": failed.message,
+                    },
                 })),
             ),
         }
@@ -1022,7 +1033,7 @@ impl Core {
     /// that asked has gone since. `inc` says which session of that URI it was.
     pub(super) fn dispose_deleted(&mut self, uri: &str, inc: u64) {
         if self.sessions.get(uri).is_some_and(|entry| entry.inc == inc) {
-            self.dispose(uri);
+            self.dispose(uri, None);
         }
     }
 
@@ -1121,21 +1132,27 @@ impl Core {
         self.agent_agrees(uri);
     }
 
-    pub(super) fn dispose_session(&mut self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
+    /// Remove a session. `closed` hears whether its agent closed it.
+    pub(super) fn dispose_session(
+        &mut self,
+        conn: ConnId,
+        uri: &str,
+        closed: Option<oneshot::Sender<Result<(), String>>>,
+    ) -> Result<(), RpcError> {
         if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
             return Err(not_found(uri));
         }
-        self.dispose(uri);
+        self.dispose(uri, closed);
         Ok(())
     }
 
-    fn dispose(&mut self, uri: &str) {
+    fn dispose(&mut self, uri: &str, closed: Option<oneshot::Sender<Result<(), String>>>) {
         let attached = self.sessions.get(uri).is_some_and(|s| s.attached);
         if attached {
             self.stopping += 1;
         }
         self.disposals += 1;
-        self.enqueue(uri, Job::Dispose { attached });
+        self.enqueue(uri, Job::Dispose { attached, closed });
         self.disposing.insert(uri.to_owned());
         self.remove_session(uri);
     }
@@ -2010,6 +2027,17 @@ impl Core {
         if !idle || entry.rewinding {
             return false;
         }
+        entry.attached = false;
+        self.stopping += 1;
+        true
+    }
+
+    /// Another process went on with the session: the adapter lets go of it, and
+    /// its slot is held until it has. Returns whether there was one.
+    pub(super) fn let_go(&mut self, uri: &str) -> bool {
+        let Some(entry) = self.sessions.get_mut(uri).filter(|entry| entry.attached) else {
+            return false;
+        };
         entry.attached = false;
         self.stopping += 1;
         true

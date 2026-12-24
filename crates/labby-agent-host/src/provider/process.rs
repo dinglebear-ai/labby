@@ -24,6 +24,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use super::redact::{redact_line, redact_value};
 use super::rpc::{self, Incoming};
 use super::v2::{self, Asked, Translator};
+use super::writers;
 use crate::{
     AgentHostError, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, Result, SessionId,
     Turnstile,
@@ -190,6 +191,8 @@ struct Routing {
 pub(super) struct AdapterProcess {
     provider: ProviderKind,
     pid: Option<u32>,
+    /// Where the Claude Code it starts keeps its files; `None` for other agents.
+    claude_config: Option<PathBuf>,
     /// Whole frames for the writer task; `None` once stdin is being closed.
     stdin: Mutex<Option<mpsc::Sender<String>>>,
     /// The exit reason, once the watcher has seen the adapter exit.
@@ -289,6 +292,14 @@ impl AdapterProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        let claude_config = (provider == ProviderKind::Claude)
+            .then(|| {
+                writers::config_dir(|name| {
+                    let set = command.as_std().get_envs().find(|(key, _)| *key == name)?;
+                    set.1?.to_str().map(str::to_owned)
+                })
+            })
+            .flatten();
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn().map_err(|error| {
@@ -312,6 +323,7 @@ impl AdapterProcess {
         let process = Arc::new(Self {
             provider,
             pid: child.id(),
+            claude_config,
             stdin: Mutex::new(stdin.map(|stdin| spawn_writer(stdin, Arc::clone(&kill)))),
             exit,
             kill: Arc::clone(&kill),
@@ -344,6 +356,18 @@ impl AdapterProcess {
 
     pub(super) fn provider(&self) -> ProviderKind {
         self.provider
+    }
+
+    /// Whether another process than this adapter's has the agent session open.
+    /// Only Claude Code tells.
+    pub(super) async fn is_held_elsewhere(&self, provider_session_id: &str) -> bool {
+        let Some(config) = self.claude_config.clone() else {
+            return false;
+        };
+        let (session, adapter) = (provider_session_id.to_owned(), self.pid);
+        tokio::task::spawn_blocking(move || writers::held_elsewhere(&config, &session, adapter))
+            .await
+            .unwrap_or(false)
     }
 
     pub(super) fn is_alive(&self) -> bool {

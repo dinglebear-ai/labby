@@ -291,7 +291,15 @@ while IFS= read -r line; do
         s-new) ok "$id" '{"status":"hibernating"}' ;;
         *) ok "$id" '{"status":"open"}' ;;
       esac ;;
-    session/close|session/set_mode)
+    session/close)
+      if [ -n "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "$method $(sid_of "$line")" >> "$LABBY_FAKE_ARCHIVE"; fi
+      case "$(sid_of "$line")" in
+        s-gone) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"no such session"}}\n' "$id" ;;
+        s-keeps) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"still busy"}}\n' "$id" ;;
+        s-silent) ;;
+        *) ok "$id" '{}' ;;
+      esac ;;
+    session/set_mode)
       if [ -n "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "$method $(sid_of "$line")" >> "$LABBY_FAKE_ARCHIVE"; fi
       ok "$id" '{}' ;;
     session/cancel)
@@ -1480,4 +1488,82 @@ async fn a_session_with_subagents_hears_of_its_agents_exit_once() {
         assert!(!is_exit(&event));
     }
     h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_says_when_the_agent_may_still_have_the_session() {
+    let h = harness();
+    let rt = &h.runtime;
+    let start = |id: &str, resume: Option<&str>| {
+        let mut request = start_request(id, ProviderKind::Codex, launch("x", &[]));
+        request.resume = resume.map(str::to_owned);
+        rt.start(request)
+    };
+    // Another session keeps the adapter running.
+    start("other", None).await.unwrap();
+    for (session, why) in [
+        ("s-fine", None),
+        ("s-gone", None),
+        ("s-keeps", Some("still busy")),
+        ("s-silent", Some("did not answer in time")),
+    ] {
+        start("h1", Some(session)).await.unwrap();
+        let closed = rt.close(&SessionId::new("h1")).await;
+        match (why, closed) {
+            (None, closed) => closed.unwrap(),
+            (Some(why), closed) => {
+                let error = closed.unwrap_err().to_string();
+                assert!(error.contains(why), "{error}");
+            }
+        }
+    }
+    // With the last session the adapter goes, and all that ran in it.
+    rt.close(&SessionId::new("other")).await.unwrap();
+    start("h1", Some("s-keeps")).await.unwrap();
+    rt.close(&SessionId::new("h1")).await.unwrap();
+}
+
+/// A Claude Code outside the host has the session open: a `sleep` with a
+/// record like the ones Claude Code keeps.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_claude_session_open_outside_the_host_is_not_resumed() {
+    let config = tempfile::tempdir().unwrap();
+    let sessions = config.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let folder = config.path().to_string_lossy().into_owned();
+    let h = harness();
+    let rt = &h.runtime;
+    let start = |id: &str, provider| {
+        let account = launch("c", &[("CLAUDE_CONFIG_DIR", &folder)]);
+        let mut request = start_request(id, provider, account);
+        request.resume = Some("s-7".into());
+        rt.start(request)
+    };
+    start("h1", ProviderKind::Claude).await.unwrap();
+    let h1 = SessionId::new("h1");
+    assert!(!rt.is_held_elsewhere(&h1).await);
+
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let record = json!({
+        "pid": other.id(),
+        "sessionId": "s-7",
+        "updatedAt": jiff::Timestamp::now().as_millisecond(),
+    });
+    let file = sessions.join(format!("{}.json", other.id()));
+    std::fs::write(file, record.to_string()).unwrap();
+    assert!(rt.is_held_elsewhere(&h1).await);
+    rt.close(&h1).await.unwrap();
+    let refused = start("h1", ProviderKind::Claude).await.err();
+    assert!(matches!(refused, Some(AgentHostError::HeldElsewhere)));
+    // The records say nothing about another agent's sessions.
+    start("h2", ProviderKind::Codex).await.unwrap();
+
+    other.kill().unwrap();
+    other.wait().unwrap();
+    start("h1", ProviderKind::Claude).await.unwrap();
 }

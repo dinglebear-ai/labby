@@ -14,13 +14,13 @@ use ahp_types::commands::{
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{AgentInfo, ChatState, SessionState};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::dispatchable::{self, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
-use super::{Job, MapContext, Mapper};
+use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -494,7 +494,7 @@ where
     let Some(id) = message.get("id").cloned() else {
         return;
     };
-    if method == "disposeSession" && wants_delete(&raw) {
+    if method == "disposeSession" && (wants(&raw, "delete") || wants(&raw, "wait")) {
         // The agent may take a while, or have to start for it. The client's
         // other messages do not wait behind that.
         let inner = Arc::clone(inner);
@@ -566,9 +566,15 @@ where
             if method == "resolveSessionConfig" {
                 return resolve_session_config(inner, conn, raw).await;
             }
-            if method == "disposeSession" && wants_delete(raw) {
+            if method == "disposeSession" && wants(raw, "delete") {
                 let channel = raw["channel"].as_str().unwrap_or_default();
                 return delete_session(inner, conn, channel)
+                    .await
+                    .map(|()| Value::Null);
+            }
+            if method == "disposeSession" && wants(raw, "wait") {
+                let channel = raw["channel"].as_str().unwrap_or_default();
+                return dispose_and_wait(inner, conn, channel)
                     .await
                     .map(|()| Value::Null);
             }
@@ -581,9 +587,10 @@ where
     }
 }
 
-/// Whether a `disposeSession` asks to delete the session with its agent too.
-fn wants_delete(raw: &Value) -> bool {
-    raw.pointer("/_meta/acp/delete") == Some(&Value::Bool(true))
+/// Whether a `disposeSession` asks for `what`: `delete` the session with its
+/// agent too, or `wait` until the agent has closed it.
+fn wants(raw: &Value, what: &str) -> bool {
+    raw["_meta"]["acp"][what] == true
 }
 
 fn ready_command<S, P, A, M>(
@@ -615,7 +622,7 @@ where
         "disposeSession" => inner
             .dispatcher
             .lock()
-            .dispose_session(conn, channel)
+            .dispose_session(conn, channel, None)
             .map(|()| Value::Null),
         "createChat" => {
             let p: CreateChatParams = params(raw)?;
@@ -1310,16 +1317,25 @@ async fn run_session<S, P, A, M>(
                 }
                 inner.dispatcher.lock().finish_create(&uri, outcome);
             }
-            Job::Dispose { attached } => {
+            Job::Dispose { attached, closed } => {
                 inner.mapper.session_disposed(&session);
                 inner.provider.forget(&session);
                 inner.revoke_mcp(&session);
-                if let Err(error) = inner.provider.close(&session).await {
-                    tracing::debug!(
-                        surface = "agent_host",
-                        kind = error.kind(),
-                        "adapter close on dispose"
-                    );
+                let outcome = match inner.provider.close(&session).await {
+                    // Nothing ran it.
+                    Ok(()) | Err(crate::AgentHostError::NotFound(_)) => Ok(()),
+                    Err(error) => {
+                        tracing::warn!(
+                            surface = "agent_host",
+                            kind = error.kind(),
+                            "a disposed session may still run in its agent"
+                        );
+                        Err(error.to_string())
+                    }
+                };
+                if let Some(closed) = closed {
+                    // The client may have gone.
+                    drop(closed.send(outcome));
                 }
                 if attached {
                     inner.dispatcher.lock().stopped();
@@ -1520,6 +1536,40 @@ async fn rename<S, P, A, M>(
     }
 }
 
+/// How long a client that disposes a session with `_meta.acp.wait` waits for
+/// its agent, which may first have to finish starting.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Remove a session and answer once its agent has closed it, so that something
+/// else can go on with the agent's session.
+async fn dispose_and_wait<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    uri: &str,
+) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let (closed, answer) = oneshot::channel();
+    inner
+        .dispatcher
+        .lock()
+        .dispose_session(conn, uri, Some(closed))?;
+    let why = match tokio::time::timeout(CLOSE_WAIT, answer).await {
+        Ok(Ok(Ok(()))) => return Ok(()),
+        Ok(Ok(Err(why))) => why,
+        Ok(Err(_)) => "the host stopped first".to_owned(),
+        Err(_) => format!("it took over {} seconds", CLOSE_WAIT.as_secs()),
+    };
+    Err(rpc_error(
+        rpc_codes::INTERNAL_ERROR,
+        format!("the session is removed here, but its agent may still have it open: {why}"),
+    ))
+}
+
 /// Delete a session from its agent's own history, then here. One the agent
 /// cannot delete stays as it is.
 async fn delete_session<S, P, A, M>(
@@ -1687,6 +1737,12 @@ where
         StateAction::SessionConfigChanged(change) => Some(&change.config),
         _ => None,
     };
+    if turn.is_some()
+        || matches!(action, StateAction::ChatTruncated(_))
+        || (steer.is_some() && open_turn().is_none())
+    {
+        let_go_if_held(inner, uri).await;
+    }
     let record = {
         let core = inner.dispatcher.lock();
         match core.sessions.get(uri) {
@@ -1713,11 +1769,19 @@ where
         let resume = record.and_then(|r| r.provider_session_id);
         let asked = match attach(inner, uri, account, resume, None).await {
             Ok((_, asked)) => asked,
-            Err(message) => {
+            Err(NotStarted {
+                message,
+                held_elsewhere,
+            }) => {
                 // The start may have taken it out of the agent's archive.
                 inner.dispatcher.lock().settle_archive(uri);
                 if let Some(turn_id) = turn {
-                    fail_turn(inner, uri, channel, turn_id, PROVIDER_UNAVAILABLE, &message);
+                    let kind = if held_elsewhere {
+                        HELD_ELSEWHERE
+                    } else {
+                        PROVIDER_UNAVAILABLE
+                    };
+                    fail_turn(inner, uri, channel, turn_id, kind, &message);
                 }
                 steer_failed(inner, uri, action, &message);
                 // A config change was already applied to the state. Say why the
@@ -1764,6 +1828,31 @@ where
         inner.dispatcher.lock().enqueue(uri, Job::EndHold);
     }
     Err(why)
+}
+
+/// Have the agent let go of a session that another process has opened since.
+/// The start that follows refuses it for as long as that lasts, and reads what
+/// the other one wrote once it is free.
+async fn let_go_if_held<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
+    if !inner.provider.is_held_elsewhere(&session).await || !inner.dispatcher.lock().let_go(uri) {
+        return;
+    }
+    if let Err(error) = inner.provider.close(&session).await {
+        tracing::warn!(
+            surface = "agent_host",
+            kind = error.kind(),
+            "could not let go of a session that another process has open"
+        );
+    }
+    inner.revoke_mcp(&session);
+    inner.dispatcher.lock().stopped();
 }
 
 /// A message ended before it got to its agent.
@@ -1912,7 +2001,7 @@ async fn attach<S, P, A, M>(
     account: Option<AccountId>,
     resume: Option<String>,
     fork: Option<ForkPoint>,
-) -> Result<(SessionRecord, serde_json::Map<String, Value>), String>
+) -> Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -1929,7 +2018,8 @@ where
             inner.starting.fetch_sub(1, Ordering::SeqCst);
             return Err(format!(
                 "{running} agents are running, the limit; close a session before starting another"
-            ));
+            )
+            .into());
         }
         let directories: Option<Vec<PathBuf>> = entry
             .state
@@ -1940,7 +2030,7 @@ where
             .collect();
         let Some(directories) = directories else {
             inner.starting.fetch_sub(1, Ordering::SeqCst);
-            return Err("working directories must be local file: URIs".to_owned());
+            return Err("working directories must be local file: URIs".into());
         };
         let created_at = entry.record.as_ref().map(|r| r.created_at);
         (
@@ -2018,7 +2108,7 @@ where
             discard_workspace(folder).await;
         }
         inner.starting.fetch_sub(1, Ordering::SeqCst);
-        return Err(error.to_string());
+        return Err(error.into());
     }
     if !hand_over(inner, uri, &record, started, exits) {
         // The adapter exited before the handoff, or the one before it was only
@@ -2040,7 +2130,7 @@ where
             }
         }
         inner.starting.fetch_sub(1, Ordering::SeqCst);
-        return Err("the agent exited while starting".to_owned());
+        return Err("the agent exited while starting".into());
     }
     Ok((record, asked))
 }
@@ -2106,7 +2196,7 @@ async fn launch<S, P, A, M>(
     fork: Option<ForkPoint>,
     extras: SessionExtras,
     fresh: bool,
-) -> Result<(AccountId, crate::StartedSession), String>
+) -> Result<(AccountId, crate::StartedSession), NotStarted>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -2135,8 +2225,7 @@ where
     let launch = inner
         .accounts
         .resolve(owner, provider, account.as_ref())
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
     let account_id = launch.account_id.clone();
     let mcp_servers = match inner.mcp_tokens.get().map(|tokens| tokens.issue(owner, id)) {
         Some(Ok(endpoint)) => vec![endpoint],
@@ -2164,10 +2253,7 @@ where
             extras,
         })
         .await
-        .map_err(|error| {
-            inner.revoke_mcp(id);
-            error.to_string()
-        })?;
+        .inspect_err(|_| inner.revoke_mcp(id))?;
     Ok((account_id, started))
 }
 

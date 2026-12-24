@@ -110,6 +110,8 @@ struct StartControl {
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Resumed agent sessions whose next start fails.
     fail_once: Mutex<std::collections::HashSet<String>>,
+    /// Agent sessions that a process outside the host has open.
+    held: Mutex<std::collections::HashSet<String>>,
     /// No agent has run yet, so nobody knows what it offers.
     offers_unknown: std::sync::atomic::AtomicBool,
 }
@@ -151,6 +153,11 @@ impl ProviderRuntime for Provider {
         {
             return Err(crate::AgentHostError::Provider("adapter refused".into()));
         }
+        if let Some(resume) = &request.resume
+            && self.1.held.lock().unwrap().contains(resume)
+        {
+            return Err(crate::AgentHostError::HeldElsewhere);
+        }
         // A resumed agent session keeps its id, as the adapters do.
         Ok(StartedSession {
             provider_session_id: request
@@ -180,8 +187,16 @@ impl ProviderRuntime for Provider {
         // An adapter that takes a while to stop, as a real one can.
         if session_id.as_str().starts_with("slow") {
             tokio::time::sleep(Duration::from_millis(300)).await;
+            self.0.lock().unwrap().push(format!("closed {session_id}"));
+        }
+        if session_id.as_str().starts_with("stuck") {
+            return Err(crate::AgentHostError::Provider("no answer".into()));
         }
         Ok(())
+    }
+    async fn is_held_elsewhere(&self, session_id: &SessionId) -> bool {
+        let held = self.1.held.lock().unwrap();
+        held.contains(&format!("acp-{session_id}"))
     }
     async fn close_archived(&self, session_id: &SessionId) -> Result<bool> {
         self.close(session_id).await?;
@@ -1530,6 +1545,98 @@ async fn an_agent_session_resumes_right_after_its_host_session_is_disposed() {
         )
         .await;
     assert!(resumed.get("error").is_none(), "{resumed}");
+}
+
+#[tokio::test]
+async fn a_client_can_wait_until_a_disposed_session_is_closed() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let wait = |channel: &str| json!({"channel": channel, "_meta": {"acp": {"wait": true}}});
+
+    ready_session(&mut alice, "ahp-session:/slow1").await;
+    let closed = alice
+        .call("disposeSession", wait("ahp-session:/slow1"))
+        .await;
+    assert!(closed.get("error").is_none(), "{closed}");
+    assert!(provider.calls().contains(&"closed slow1".to_owned()));
+
+    // The session goes all the same, and the client hears that it may still run.
+    ready_session(&mut alice, "ahp-session:/stuck1").await;
+    let stuck = alice
+        .call("disposeSession", wait("ahp-session:/stuck1"))
+        .await;
+    let why = stuck["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("may still have it open") && why.contains("no answer"),
+        "{stuck}"
+    );
+    let gone = alice
+        .call("disposeSession", wait("ahp-session:/stuck1"))
+        .await;
+    assert_eq!(
+        gone["error"]["code"],
+        ahp_types::errors::ahp_error_codes::SESSION_NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn a_session_open_in_another_process_is_not_started() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    provider.1.held.lock().unwrap().insert("theirs".to_owned());
+    alice
+        .call(
+            "createSession",
+            json!({
+                "channel": "ahp-session:/s1",
+                "provider": "claude",
+                "workingDirectories": ["file:///tmp/work"],
+                "_meta": {"acp": {"sessionId": "theirs"}},
+            }),
+        )
+        .await;
+    assert!(!wait_ready(&mut alice, "ahp-session:/s1").await);
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    let error = &snapshot["result"]["snapshot"]["state"]["creationError"];
+    assert_eq!(error["errorType"], "heldElsewhere", "{snapshot}");
+    let why = error["message"].as_str().unwrap_or_default();
+    assert!(why.contains("open in another Claude Code"), "{snapshot}");
+}
+
+#[tokio::test]
+async fn a_turn_lets_go_of_a_session_that_another_process_opened_since() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    assert!(!provider.calls().contains(&"close s1".to_owned()));
+
+    provider.1.held.lock().unwrap().insert("acp-s1".to_owned());
+    alice.dispatch(&chat, 2, turn("t2")).await;
+    let refused = alice.wait(|m| action_of(m, "chat/error")).await;
+    let error = &refused["params"]["action"]["part"]["error"];
+    assert_eq!(error["errorType"], "heldElsewhere", "{refused}");
+    assert!(provider.calls().contains(&"close s1".to_owned()));
+
+    // Once it is free, the next message reads what the other one wrote.
+    provider.1.held.lock().unwrap().clear();
+    alice.dispatch(&chat, 3, turn("t3")).await;
+    alice
+        .wait(|m| action_of(m, "chat/turnComplete") && m["params"]["action"]["turnId"] == "t3")
+        .await;
+    let starts = provider.calls();
+    let last = starts.iter().rfind(|call| call.starts_with("start s1"));
+    assert!(
+        last.is_some_and(|call| call.contains("acp-s1")),
+        "{starts:?}"
+    );
 }
 
 #[tokio::test]

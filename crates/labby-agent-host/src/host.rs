@@ -52,7 +52,11 @@ enum Job {
     },
     /// Stop the adapter and forget the session. `attached` says whether it
     /// held a running slot, which stays taken until the adapter has stopped.
-    Dispose { attached: bool },
+    /// `closed` hears how that went.
+    Dispose {
+        attached: bool,
+        closed: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    },
     /// An accepted action the mapper should see.
     Action {
         channel: String,
@@ -94,6 +98,36 @@ pub struct Rewind {
 impl Rewind {
     pub(crate) fn removed_ids(&self) -> Vec<String> {
         self.removed.iter().map(|turn| turn.id.clone()).collect()
+    }
+}
+
+/// The error type of a start or turn refused because another process has the
+/// agent's session open.
+const HELD_ELSEWHERE: &str = "heldElsewhere";
+
+/// Why a session's agent did not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NotStarted {
+    message: String,
+    /// Another process has the agent's session open.
+    held_elsewhere: bool,
+}
+
+impl<T: Into<String>> From<T> for NotStarted {
+    fn from(message: T) -> Self {
+        Self {
+            message: message.into(),
+            held_elsewhere: false,
+        }
+    }
+}
+
+impl From<crate::AgentHostError> for NotStarted {
+    fn from(error: crate::AgentHostError) -> Self {
+        Self {
+            held_elsewhere: matches!(error, crate::AgentHostError::HeldElsewhere),
+            message: error.to_string(),
+        }
     }
 }
 

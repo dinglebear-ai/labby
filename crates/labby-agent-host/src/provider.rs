@@ -41,6 +41,10 @@
 //! An agent that takes ACP v2 (with [`ProviderConfig::acp_v2`] on) is
 //! translated to and from the v1 messages above at its process, in `v2`.
 //!
+//! A Claude session that a Claude Code outside the host has open is not
+//! resumed, and [`ProviderRuntime::is_held_elsewhere`] tells whether one opened
+//! it since; see `writers`.
+//!
 //! Adapter stderr, non-JSON output and stray answers arrive as notifications
 //! named by the constants below, redacted, so no provider notice is lost.
 
@@ -50,6 +54,7 @@ pub(crate) use process::inherited_env;
 mod redact;
 mod rpc;
 mod v2;
+mod writers;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -695,6 +700,9 @@ impl AcpProviderRuntime {
                 process.provider().as_str()
             )));
         };
+        if process.is_held_elsewhere(provider_session_id).await {
+            return Err(AgentHostError::HeldElsewhere);
+        }
         let mut params = params;
         params.insert(
             "sessionId".to_owned(),
@@ -1149,6 +1157,14 @@ impl ProviderRuntime for AcpProviderRuntime {
         }
     }
 
+    async fn is_held_elsewhere(&self, session_id: &SessionId) -> bool {
+        match self.entry(session_id) {
+            Ok((process, id)) => process.is_held_elsewhere(&id).await,
+            // Its next start looks again.
+            Err(_) => false,
+        }
+    }
+
     fn forget(&self, session_id: &SessionId) {
         lock(&self.instructions).remove(session_id);
         lock(&self.instructed).remove(session_id);
@@ -1282,6 +1298,7 @@ impl AcpProviderRuntime {
             provider_session_id: &provider_session_id,
         };
         let mut kept = false;
+        let mut unclosed = None;
         if process.is_alive() {
             // Stop any running turn even when the adapter can't close sessions.
             let cancel = json!({ "sessionId": provider_session_id });
@@ -1296,14 +1313,20 @@ impl AcpProviderRuntime {
                     Err(error) => tracing::debug!(%error, "adapter session/archive failed"),
                 }
             }
-            if !kept && process.advertises("/sessionCapabilities/close") {
+            if kept {
+                // Archived, so closed.
+            } else if process.advertises("/sessionCapabilities/close") {
                 let params = json!({ "sessionId": provider_session_id });
                 let closing = process.request("session/close", params, Follow::Nothing);
                 match tokio::time::timeout(self.config.shutdown_grace, closing).await {
                     Ok(Ok(_)) => {}
-                    Ok(Err(error)) => tracing::debug!(%error, "adapter session/close failed"),
-                    Err(_) => tracing::debug!("adapter session/close timed out"),
+                    // One it no longer has is closed.
+                    Ok(Err(AgentHostError::Provider(error))) if is_unknown_session(&error) => {}
+                    Ok(Err(error)) => unclosed = Some(error.to_string()),
+                    Err(_) => unclosed = Some("it did not answer in time".to_owned()),
                 }
+            } else {
+                unclosed = Some("it cannot close one session by itself".to_owned());
             }
         }
         // Requests that arrived after the first settlement: unroute first so
@@ -1314,7 +1337,14 @@ impl AcpProviderRuntime {
         }
         drop(reservation);
         self.stop_if_idle(&process).await;
-        Ok(kept)
+        match unclosed {
+            // Other sessions keep the adapter running, and so maybe this one.
+            Some(why) if process.is_alive() => Err(AgentHostError::Provider(format!(
+                "the {} agent did not confirm that it closed the session: {why}",
+                process.provider().as_str()
+            ))),
+            _ => Ok(kept),
+        }
     }
 }
 
