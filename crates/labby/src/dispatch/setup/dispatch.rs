@@ -90,10 +90,7 @@ async fn dispatch_inner(
 ) -> Result<Value, ToolError> {
     match action {
         "help" => Ok(help_payload("setup", ACTIONS)),
-        "tailcat.enable"
-        | "tailcat.enroll"
-        | "tailcat.configure"
-        | "mcp.verification.tools"
+        "mcp.verification.tools"
         | "mcp.verification.call"
         | "clients.session.start"
         | "clients.session.revoke" => Err(ToolError::Forbidden {

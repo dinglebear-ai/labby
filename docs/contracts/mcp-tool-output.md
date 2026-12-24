@@ -23,7 +23,7 @@ the in-sandbox Code Mode `callTool` boundary. Keywords per RFC 2119.
 
 | Class | Examples | Result shape owner | `outputSchema` |
 |---|---|---|---|
-| **Builtin service** | `gateway`, `doctor`, `setup`, `server_logs`, `snippets`, `fs`, `lab_admin` | Labby (`format_dispatch_result`) | Dispatch envelope (C2) |
+| **Builtin service** | `gateway`, `doctor`, `setup`, `server_logs`, `snippets`, `lab_admin` | Labby (`format_dispatch_result`) | Dispatch envelope (C2) |
 | **Code Mode** | `codemode`, `codemode_read`, `codemode_ui` | Labby (`code_mode_execute_trace`) | Trace schema (C4) |
 | **Synthetic / app** | `mcp_app`, `add_server`, `gateway_status`, `settings` | Labby, per-tool | Per audit — accurate schema or none |
 | **Upstream (proxied)** | the upstream’s bare MCP tool name | The upstream server | Relayed (C5) |

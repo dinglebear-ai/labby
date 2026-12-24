@@ -6,7 +6,7 @@ updated: "2026-12-23"
 
 # Architecture
 
-`labby` is a Rust MCP gateway and operator control plane split between reusable runtime crates, shared product dispatch, and thin surface adapters. In addition to gateway, Code Mode, auth, and the direct stdio proxy, the current product owns access/Projects, Artifacts, Agents/Tasks, browser and development-container lifecycles, and operator services. The [generated service catalog](./generated/service-catalog.md) and [service index](./services/README.md) are authoritative for exact registration and platform/feature exposure.
+`labby` is a Rust MCP gateway and operator control plane split between reusable runtime crates, shared product dispatch, and thin surface adapters. In addition to gateway, Code Mode, auth, and the direct stdio proxy, the current product owns access/Projects, Artifacts, Agents/Tasks, the browser lifecycle, and operator services. The [generated service catalog](./generated/service-catalog.md) and [service index](./services/README.md) are authoritative for exact registration and platform/feature exposure.
 
 ## Core Shape
 
@@ -71,7 +71,7 @@ and extracted runtime crates:
 - backoff/jitter helpers
 - feature-gated pure DTO dependencies
 
-The runtime also owns shared Artifact/Skills, authority, Agent/task, development-container, and usage contracts. Gateway-specific dispatch helpers and transport/spawn guards remain in `labby-gateway`; generic SSRF vocabulary lives in `labby-primitives`. Follow the actual Cargo dependency graph rather than assuming auth or runtime crates do not consume primitives.
+The runtime also owns shared Artifact/Skills, authority, Agent/task, and usage contracts. Gateway-specific dispatch helpers and transport/spawn guards remain in `labby-gateway`; generic SSRF vocabulary lives in `labby-primitives`. Follow the actual Cargo dependency graph rather than assuming auth or runtime crates do not consume primitives.
 
 ### `crates/labby-codemode`
 
@@ -82,7 +82,7 @@ and TypeScript descriptor generation. Hosts inject tools through `CodeModeHost`.
 ### `crates/labby-gateway`
 
 `labby-gateway` is the reusable gateway runtime. It owns upstream MCP proxy
-pools, discovery/import orchestration, virtual servers, protected routes,
+pools, discovery/import orchestration, protected routes,
 gateway OAuth lifecycle, manager state, the Code Mode host adapter, its own
 `action`/`params` dispatch helpers, and the stdio spawn-guard/SSRF security
 checks. Its public direct-stdio connector gives the product proxy the same
@@ -90,19 +90,6 @@ environment scrubbing, stderr draining, lifecycle negotiation, Unix process
 group, and Windows Job Object ownership without routing through the aggregate
 gateway catalog. It does not own product config rendering or `.env` writes;
 those are injected by the host through `GatewayConfigStore`.
-
-### `crates/labby-tailcat`
-
-`labby-tailcat` is an experimental native supervisor for the pinned Go Tailcat
-helper and its bounded control protocol. It reuses the gateway's process-group
-guard. The matching browser transport lives in `packages/labby-tailcat-browser`;
-Go source and its dependency lock live in `tools/tailcat-bridge`.
-
-The supervisor crate does not mount product routes or authorize browser access.
-The `labby` product implements pairing and the restricted MCP projection; the
-browser transport and Depot assets provide the integration described in the
-[Tailcat browser guide](guides/TAILCAT_BROWSER.md). The experimental transport
-remains explicitly enabled by the operator.
 
 ### `crates/labby-browser`
 
@@ -183,7 +170,7 @@ The workspace uses modern Rust module layout:
 - a module `foo` is declared in `foo.rs`
 - its submodules live in `foo/`
 
-`labby-apis` contains `core`, `doctor`, `setup`, and the provider-neutral `artifact_control` client contracts. Do not add a new SDK module merely to connect another external capability: normally configure an upstream MCP server. For a genuine Labby-owned lifecycle, follow [Service Onboarding](./dev/SERVICE_ONBOARDING.md).
+`labby-apis` contains `core`, `doctor`, and `setup`. Do not add a new SDK module merely to connect another external capability: normally configure an upstream MCP server. For a genuine Labby-owned lifecycle, follow [Service Onboarding](./dev/SERVICE_ONBOARDING.md).
 
 Per-service layout in `labby` typically includes:
 

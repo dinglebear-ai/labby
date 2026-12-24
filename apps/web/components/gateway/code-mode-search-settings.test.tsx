@@ -15,7 +15,7 @@ const initialConfig: CodeModeConfig = {
   max_response_bytes: 24 * 1024,
   max_response_tokens: 6000,
   search: {
-    sources: ['personal_labby', 'team_depot', 'public_depot'],
+    sources: ['personal_labby'],
     kinds: ['tool', 'skill', 'command', 'prompt', 'subagent', 'snippet'],
   },
 }
@@ -73,13 +73,11 @@ test('Code Mode search settings load all sources and kinds and save the selected
         <CodeModeSearchSettings />
       </SWRConfig>,
     )
-    await waitFor(() => assert.equal(view.container.querySelectorAll('[role="switch"]').length, 9))
+    await waitFor(() => assert.equal(view.container.querySelectorAll('[role="switch"]').length, 7))
 
     const labels = [...view.container.querySelectorAll('[role="switch"]')]
       .map((element) => element.getAttribute('aria-label'))
     assert.deepEqual(labels, [
-      'Search Public Depot',
-      'Search Team Depot',
       'Search Personal Labby',
       'Search Tools',
       'Search Skills',
@@ -89,7 +87,7 @@ test('Code Mode search settings load all sources and kinds and save the selected
       'Search Snippets',
     ])
 
-    await click(view.container.querySelector('[aria-label="Search Public Depot"]'))
+    await click(view.container.querySelector('[aria-label="Search Personal Labby"]'))
     await click(view.container.querySelector('[aria-label="Search Skills"]'))
     assert.match(view.container.textContent ?? '', /Unsaved changes/)
 
@@ -99,10 +97,10 @@ test('Code Mode search settings load all sources and kinds and save the selected
 
     await click(findButton(view.container, 'Save'))
     await waitFor(() => assert.ok(received))
-    assert.deepEqual(received?.search_sources, ['team_depot', 'personal_labby'])
+    assert.deepEqual(received?.search_sources, [])
     assert.deepEqual(received?.search_kinds, ['tool', 'command', 'prompt', 'subagent', 'snippet'])
     await waitFor(() => assert.match(view.container.textContent ?? '', /Saved settings apply/))
-    assert.equal(view.container.querySelector('[aria-label="Search Public Depot"]')?.getAttribute('aria-checked'), 'false')
+    assert.equal(view.container.querySelector('[aria-label="Search Personal Labby"]')?.getAttribute('aria-checked'), 'false')
     assert.equal(view.container.querySelector('[aria-label="Search Skills"]')?.getAttribute('aria-checked'), 'false')
 
     await view.unmount()
@@ -148,13 +146,43 @@ test('Code Mode search settings preserve the draft after a failed save', async (
         <CodeModeSearchSettings />
       </SWRConfig>,
     )
-    await waitFor(() => assert.equal(view.container.querySelectorAll('[role="switch"]').length, 9))
-    await click(view.container.querySelector('[aria-label="Search Public Depot"]'))
+    await waitFor(() => assert.equal(view.container.querySelectorAll('[role="switch"]').length, 7))
+    await click(view.container.querySelector('[aria-label="Search Personal Labby"]'))
     await click(findButton(view.container, 'Save'))
     await waitFor(() => assert.match(view.container.querySelector('[role="alert"]')?.textContent ?? '', /save rejected/))
-    assert.equal(view.container.querySelector('[aria-label="Search Public Depot"]')?.getAttribute('aria-checked'), 'false')
+    assert.equal(view.container.querySelector('[aria-label="Search Personal Labby"]')?.getAttribute('aria-checked'), 'false')
     assert.match(view.container.textContent ?? '', /Unsaved changes/)
     assert.equal(findButton(view.container, 'Save')?.disabled, false)
+    await view.unmount()
+  } finally {
+    gatewayApi.getCodeModeConfig = originalGet
+    gatewayApi.setCodeModeConfig = originalSet
+  }
+})
+
+test('Code Mode search settings ignore sources a newer Labby no longer offers', async () => {
+  installTestDom()
+  const originalGet = gatewayApi.getCodeModeConfig
+  const originalSet = gatewayApi.setCodeModeConfig
+  const older = { ...initialConfig, search: { sources: ['personal_labby', 'team_depot', 'public_depot'], kinds: ['tool', 'skill'] } } as unknown as CodeModeConfig
+  let received: CodeModeConfigInput | undefined
+  gatewayApi.getCodeModeConfig = async () => older
+  gatewayApi.setCodeModeConfig = async (input) => {
+    received = input
+    return { ...initialConfig, search: { sources: input.search_sources ?? [], kinds: input.search_kinds ?? [] } }
+  }
+
+  try {
+    const view = await renderClient(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <CodeModeSearchSettings />
+      </SWRConfig>,
+    )
+    await waitFor(() => assert.equal(view.container.querySelectorAll('[role="switch"]').length, 7))
+    assert.doesNotMatch(view.container.textContent ?? '', /Unsaved changes/)
+    await click(view.container.querySelector('[aria-label="Search Skills"]'))
+    await click(findButton(view.container, 'Save'))
+    await waitFor(() => assert.deepEqual(received, { search_sources: ['personal_labby'], search_kinds: ['tool'] }))
     await view.unmount()
   } finally {
     gatewayApi.getCodeModeConfig = originalGet

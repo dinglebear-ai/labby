@@ -36,7 +36,7 @@ export function protectedRouteForGateway(
   routes: ProtectedMcpRoute[],
   publicHost: string,
 ): ProtectedMcpRoute | null {
-  if (!gateway || gateway.source === 'in_process') return null
+  if (!gateway) return null
 
   const gatewayName = gateway.name
   const host = publicHost.toLowerCase()

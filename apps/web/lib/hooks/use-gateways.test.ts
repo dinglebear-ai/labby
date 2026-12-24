@@ -21,20 +21,20 @@ test('mock Code Mode updates project flat search inputs into the nested server s
     max_response_bytes: 24 * 1024,
     max_response_tokens: 6000,
     search: {
-      sources: ['personal_labby', 'team_depot', 'public_depot'],
+      sources: ['personal_labby'],
       kinds: ['tool', 'skill', 'command', 'prompt', 'subagent', 'snippet'],
     },
   }
 
   const updated = applyCodeModeConfigInput(current, {
     enabled: true,
-    search_sources: ['public_depot'],
+    search_sources: [],
     search_kinds: ['skill', 'prompt'],
   })
 
   assert.equal(updated.enabled, true)
   assert.deepEqual(updated.search, {
-    sources: ['public_depot'],
+    sources: [],
     kinds: ['skill', 'prompt'],
   })
   assert.equal('search_sources' in updated, false)

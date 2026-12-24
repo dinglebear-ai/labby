@@ -132,7 +132,7 @@ pub(crate) struct ProtectedRouteUpdateParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct VirtualServerNameParams {
+pub(crate) struct ServerIdParams {
     pub id: String,
 }
 
@@ -145,19 +145,6 @@ pub(crate) struct ServiceConfigGetParams {
 pub(crate) struct ServiceConfigSetParams {
     pub service: String,
     pub values: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct VirtualServerSurfaceParams {
-    pub id: String,
-    pub surface: String,
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct VirtualServerMcpPolicyParams {
-    pub id: String,
-    pub allowed_actions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

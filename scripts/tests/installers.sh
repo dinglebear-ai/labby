@@ -232,6 +232,32 @@ test_artifact_retention_keeps_only_current_and_rollback() {
     [ "$($home/bin/labby)" = release-v3 ] || fail "bounded retention broke offline rollback"
 }
 
+test_install_removes_only_retired_tailcat_companions() {
+    local case_root="$test_root/retired-companions"
+    local fixtures="$case_root/fixtures" fake_bin="$case_root/fake-bin" home="$case_root/home" artifact
+    mkdir -p "$fixtures" "$home/bin/tailcat"
+    make_release "$fixtures" v1.0.0 release-v1
+    make_fake_tools "$fake_bin" "$fixtures"
+    printf 'mine' > "$home/bin/tailcat/notes"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >/dev/null 2>&1
+    [ -f "$home/bin/tailcat/notes" ] || fail "installer removed an unrelated tailcat directory"
+    rm "$home/bin/tailcat/notes"
+    printf '{}' > "$home/bin/tailcat/manifest.json"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >/dev/null 2>&1
+    [ ! -e "$home/bin/tailcat" ] || fail "installer kept retired tailcat companions"
+
+    # A rollback to a release that shipped companions brings them back.
+    artifact=$(find "$home/bin/.labby-install/artifacts" -mindepth 1 -maxdepth 1 -type d)
+    mkdir "$artifact/tailcat"
+    printf '{}' > "$artifact/tailcat/manifest.json"
+    make_release "$fixtures" v2.0.0 release-v2
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >/dev/null 2>&1
+    [ ! -e "$home/bin/tailcat" ] || fail "upgrade restored retired tailcat companions"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >/dev/null 2>&1
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "rollback did not restore the prior binary"
+    [ -f "$home/bin/tailcat/manifest.json" ] || fail "rollback did not restore the prior release's companions"
+}
+
 test_durability_barrier_failure_prevents_activation() {
     local case_root="$test_root/durability" fixtures="$test_root/durability/fixtures"
     local fake_bin="$test_root/durability/fake-bin" home="$test_root/durability/home"
@@ -759,8 +785,8 @@ test_latest_selects_newest_release_with_platform_asset() {
     cat >"$fixtures/releases.json" <<'EOF'
 [
   {
-    "tag_name": "incus-v9",
-    "draft": false, "prerelease": false, "assets": [{"name": "labby-incus.tar.gz"}]
+    "tag_name": "image-v9",
+    "draft": false, "prerelease": false, "assets": [{"name": "labby-image.tar.gz"}]
   },
   {
     "tag_name": "v1.0.0",
@@ -811,7 +837,7 @@ JSON
     python3 - "$fixtures" <<'PYTHON'
 import json, pathlib, sys
 root=pathlib.Path(sys.argv[1])
-(root / "releases.json").write_text(json.dumps([{"tag_name":"incus", "draft":False, "prerelease":False, "assets":[]}] * 100))
+(root / "releases.json").write_text(json.dumps([{"tag_name":"image", "draft":False, "prerelease":False, "assets":[]}] * 100))
 (root / "releases-2.json").write_text(json.dumps([{"tag_name":"v1.0.0", "draft":False, "prerelease":False, "assets":[{"name":"lab-x86_64-unknown-linux-gnu.tar.gz"}]}]))
 PYTHON
     run_installer "$home" "$fixtures" "$fake_bin" >"$case_root/out" 2>"$case_root/err"
@@ -1361,11 +1387,12 @@ SH
         LABBY_INSTALL_VERSION=v1.0.0 LABBY_INSTALL_NO_SETUP=0 \
         LABBY_SETUP_ROLE=server LABBY_SETUP_PUBLIC_URL=https://labby.example.com \
         LABBY_SETUP_AUTH=oauth LABBY_SETUP_OAUTH=google \
-        LABBY_SETUP_DESKTOP=0 LABBY_SETUP_NO_BROWSER=1 \
+        LABBY_SETUP_DESKTOP=1 LABBY_SETUP_NO_BROWSER=1 \
         LABBY_TEST_SETUP_ARGS="$case_root/args" > "$case_root/out" 2>&1
     printf '%s\n' setup --role server --yes --deployment native --public-url https://labby.example.com \
-        --auth oauth --oauth google --no-desktop --no-browser > "$case_root/expected"
+        --auth oauth --oauth google --no-browser > "$case_root/expected"
     cmp "$case_root/expected" "$case_root/args" || fail 'setup options were not preserved'
+    grep -Fq 'Ignoring LABBY_SETUP_DESKTOP' "$case_root/out" || fail 'the removed desktop option was dropped silently'
     if run_installer "$case_home" "$fixtures" "$fake_bin" \
         LABBY_INSTALL_LOCAL_BINARY="$case_root/labby" LABBY_INSTALL_LOCAL_SHA256="$digest" \
         LABBY_INSTALL_VERSION=v1.0.0 LABBY_INSTALL_NO_SETUP=0 \
@@ -1384,6 +1411,7 @@ fi
 
 test_installers_share_a_process_level_transaction_lock
 test_artifact_retention_keeps_only_current_and_rollback
+test_install_removes_only_retired_tailcat_companions
 test_durability_barrier_failure_prevents_activation
 test_launchd_integrates_updates_after_health_check
 test_root_installer_is_self_contained_when_piped_from_arbitrary_cwd

@@ -1,9 +1,5 @@
 # Agent setup
 
-## Built-in Agents
-
-Connect the gateway-host-reachable provider in Settings, select `openai` or `phoenix`, discover real model IDs, and create a personal starter Agent. Verify a bounded completed run. Saving provider credentials, a model list, or an Agent definition alone is not readiness.
-
 ## External applications
 
 Use existing user authorization to inspect and configure selected supported clients. `labby setup clients list --json` reports Codex and Claude Code detection. Review `labby setup clients plan --client <client> --gateway-url <url>` and its conflict/version information; registration uses that exact `--expected-version`. The recommended saved-connection helper is `labby setup clients connect --clients <client>`, which verifies the saved target, preserves other MCP entries, and creates protected backups. Consult its current `--help` before adding deployment-specific flags.

@@ -6,11 +6,15 @@ updated: "2026-07-30"
 
 # Unraid Plugin
 
-`unraid/` packages labby as a classic Unraid webGUI plugin (`.plg`) — a
-native, rc.d-managed process by default, with an optional Incus-backed mode
-for stdio MCP workloads. No Docker, no systemd on the host (Unraid does not
-run one). This is a separate deployment target from [INCUS.md](./INCUS.md),
-the recommended self-hosted gateway runtime.
+`unraid/` packaged labby as a classic Unraid webGUI plugin (`.plg`): a native,
+rc.d-managed process with no Docker and no systemd on the host (Unraid does not
+run one). The plugin sources left this repository in #845, so this page is the
+record of how the published plugin works. It is a separate deployment target
+from the [gateway host](./HOST_GATEWAY.md).
+
+Published plugin versions also offer an optional Incus-backed mode that pins the
+image from Labby release `v1.8.5`. That release is no longer on GitHub, and Labby
+no longer supports the mode.
 
 ## Why a native plugin
 
@@ -18,8 +22,7 @@ The `.plg` path exists because "installable as an Unraid plugin" specifically me
 `.plg`/Plugins-tab mechanism, and because labby is a single, dynamically
 linked (glibc) binary with no bundled shared libraries and its own embedded
 admin web UI — it does not need container isolation or a companion frontend
-service the way a plugin like `~/workspace/incus-unraid` (packaging Incus,
-a system-container manager with real host-library dependencies) does.
+service.
 
 Empirically verified on real hardware (Unraid 7.3.1, glibc 2.43): the
 `lab-x86_64-unknown-linux-gnu.tar.gz` release binary runs unmodified —
@@ -31,119 +34,13 @@ before plugin development started. All later end-to-end plugin testing —
 install/start/stop/settings-form/OAuth-login flows — moved to a dedicated
 test box, `tower` (Unraid 7.3.2); see "Validated end-to-end" below.)
 
-## Two runtime modes
+## Runtime
 
-`labby.cfg`'s `RUNTIME_MODE` selects how the gateway actually runs:
-
-- **`native`** (default) — the bare rc.d process described above. It has no
-  dependency on Incus and is the lowest-risk install path, but it **cannot
-  run most stdio MCP servers**: Unraid's bare host ships neither `npx`/Node
-  nor `uv`/Python, which is what most community MCP servers are distributed
-  as. Use this mode for the core gateway API, catalog, and Code Mode
-  surfaces that do not need a host toolchain.
-- **`incus`** — runs labby inside an Incus system container using labby's own
-  pre-built `labby-incus` release image. The image bakes in Node,
-  uv-managed Python, Rust, Go, the agent CLIs, and Tailscale; see
-  [INCUS.md](./INCUS.md) for the full toolchain floor. This is the
-  capability-complete mode for real stdio MCP server workloads.
-
-`incus` mode has a hard dependency: the `~/workspace/incus-unraid` plugin
-must already be installed, enabled (`SERVICE=enabled` in its own
-`incus.cfg`), and running after the array starts. This plugin does not bundle
-a second Incus daemon. `scripts/labby-incus-env.sh` points the Incus CLI at
-incus-unraid's private prefix (`/usr/local/incus`) and daemon state
-(`INCUS_DIR` from incus-unraid's persisted config, falling back to the
-environment and then `/mnt/user/appdata/incus`), and every Incus operation in
-`scripts/labby-incus-init.sh` goes through that environment.
-
-The Incus container layout is intentionally separate from incus-unraid's own
-agent-jail defaults. `labby-incus-init.sh` creates a dedicated `labby-dir`
-storage pool, a dedicated `labby-gateway` profile, and a dedicated bridge named
-by `INCUS_BRIDGE_NAME` (`labbybr0` by default). It never touches
-incus-unraid's `agentbr0`, its default profile, its storage pool, or its daemon
-lifecycle, and the labby container launches with only the dedicated profile.
-The bridge CIDR comes from `INCUS_BRIDGE_SUBNET` (`10.99.99.1/24` by default)
-and is checked for host-route collisions before creation. If the bridge already
-exists but is not Incus-managed, startup fails closed instead of deleting or
-reusing an unmanaged host interface.
-
-Bridge egress is explicit but deliberately narrow. `INCUS_EGRESS_POLICY="block-lan"`
-is the default and installs verified host `FORWARD` rejects for traffic entering
-from the Incus bridge and targeting private IPv4/Cgnat ranges (`10.0.0.0/8`,
-`172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`). This blocks
-bridge-forwarded private destinations over `eth0`; it is **not** a full tailnet
-or in-container firewall policy. Tailscale traffic originates inside the
-container, so use a tagged Tailscale auth key and tailnet ACLs for tailnet
-egress control. Set `INCUS_EGRESS_POLICY="allow-lan"` to remove those reject
-rules and allow normal bridge-forwarded NAT egress from the container. The
-plugin also removes the rules it owns when Incus mode stops or the plugin is
-uninstalled.
-
-Reachability for `incus` mode is via Tailscale running inside the container,
-not host port forwarding. `INCUS_TS_AUTHKEY` is a write-only, one-shot
-Settings > Labby field: the value is never echoed back into the form, is
-written into the container only as a mode-0600 temporary file, is removed
-after `tailscale up`, and is cleared/redacted from both `labby.cfg` and
-`labby.cfg.bak` after an attempted consumption. Leaving the password field
-blank when saving also clears any previously stored key, which is how to
-recover from an expired or failed preauth key.
-
-The current Unraid plugin still pins a legacy, versioned Incus image that
-contains a Labby binary. Its image pin is separate from the plugin package
-version and bundled native `labbyVersion`. New Incus substrate images are
-published independently under `incus-<commit>` tags and contain no Labby
-binary. Do not point this legacy plugin at one of those images: its startup
-path still expects a bundled executable. The normal Labby release no longer
-produces a new versioned image asset; updating the plugin's Incus consumer is
-a separate packaging change.
-
-`INCUS_IMAGE_VERSION` defaults to `"1.8.5"`, the newest release whose
-`labby-incus-x86_64-unknown-linux-gnu.tar.xz` asset both exists and was
-verified to contain the expected labby. Its published `.sha256` is shipped
-as the default `INCUS_IMAGE_SHA256`:
-
-```text
-851f5bae716834307ae0f65a592c2d733afdd8864f98bd700509cc5c10e887f6
-```
-
-**Image tags do not reliably indicate the labby version inside the image.**
-The `v1.2.0` image, for example, actually runs labby `1.3.0` (confirmed from
-a live container), because that asset was rebuilt from later source and
-re-uploaded to the old release. The `1.8.5` default above was checked the
-only reliable way — by extracting `rootfs/usr/local/bin/labby` from the
-image and running `labby --version` (it reported `1.8.5`). Always verify the
-binary, never trust the tag, before pinning a new image.
-
-`INCUS_IMAGE_SHA256` must be set to the digest for the configured
-`INCUS_IMAGE_VERSION` before `incus` mode can start. Cached image bytes live
-under `${LABBY_DIR}/incus-images`, include the image version in the filename,
-and are verified against the configured SHA256 before import; corrupt caches
-are removed and redownloaded once, then fail closed if verification still does
-not match. Imported Incus images and launched containers are stamped with the
-configured image version and SHA256; if an existing alias or container does not
-match the configured pin, startup fails with explicit delete/recreate guidance
-instead of silently reusing stale runtime bytes.
-
-Historical publication incident (not the current image release contract): the
-`labby-incus-x86_64-unknown-linux-gnu.tar.xz` asset stopped publishing after
-`v1.8.5`. `build-incus-image.yml`'s `publish-image` job had no
-`actions/checkout` step, and `gh` resolves its target repository from git
-remotes — so every `gh release` call aborted with `failed to run git: fatal:
-not a git repository` *before uploading anything*. The image itself built
-and checksum-verified fine every time, which is why this looked like a
-mysterious "asset gap" rather than an outright build failure, and why
-nothing downstream flagged it: a missing asset only surfaces when someone
-tries to pin a newer `INCUS_IMAGE_VERSION`. That job now checks out first
-(ordered *before* `download-artifact`, since `actions/checkout` cleans the
-workspace and would otherwise delete `dist/`) and pins `GH_REPO`;
-`incus_publish_job_checks_out_before_downloading_artifacts` in
-`crates/labby/tests/ci_changed_paths.rs` guards both halves.
-
-For this plugin version, keep the verified legacy `1.8.5` image pin until the
-Unraid Incus bootstrap is updated to install the plugin's selected Labby
-binary into an independent substrate image. The plugin's native binary pin
-can change separately; a native update does not update its Incus binary.
-The historical image publication gap was tracked as `lab-26zqj`.
+The gateway runs as the bare rc.d process described above. It **cannot run most
+stdio MCP servers**: Unraid's bare host ships neither `npx`/Node nor
+`uv`/Python, which is what most community MCP servers are distributed as. Use it
+for the core gateway API, catalog, and Code Mode surfaces that do not need a
+host toolchain.
 
 ## Layout
 
@@ -158,21 +55,16 @@ unraid/
     labby.cfg                                  default config template (flash-persisted copy is the source of truth once installed)
     images/labby.png                            460px brand avatar — Plugins page (PLUGIN icon attr), Settings panel grid (Icon=), and the CA <Icon> URL
     icons/labby.png                             64px favicon cut — webGUI tab_title() renders Tag=".png" from icons/ at 18px
-    Labby.page                                  status + settings form (SERVICE/LABBY_DIR/HTTP_HOST/HTTP_PORT/RUNTIME_MODE/INCUS_IMAGE_SHA256/...) plus native gateway reload/upstream controls
+    Labby.page                                  status + settings form (SERVICE/LABBY_DIR/HTTP_HOST/HTTP_PORT/...) plus native gateway reload/upstream controls
     LabbyDashboard.page                         dependency-free Main/Dashboard tile for live aggregate gateway health
-    include/dashboard-status.php                authenticated native/Incus status endpoint used only by the dashboard tile
-    scripts/rc.labby                            start/stop/restart/status, branches on RUNTIME_MODE between the native rc.d path and the Incus container path
-    scripts/labby-preflight.sh                   read-only glibc/binary sanity check for native mode; rc.labby refuses to start if this fails
-    scripts/labby-incus-env.sh                   points the Incus CLI at incus-unraid's private-prefixed daemon — incus mode only
-    scripts/labby-incus-init.sh                  idempotent Incus-mode converger: storage pool, bridge, egress policy, profile, image import, container launch, in-container provisioning — incus mode only
-    incus/labby-gateway-profile.yaml             vendored copy of .config/incus/labby-gateway-profile.yaml
-    event/disks_mounted                          array-start hook — calls rc.labby start, which is RUNTIME_MODE-aware
-    event/unmounting_disks                       array-stop hook — calls rc.labby stop, which is RUNTIME_MODE-aware
+    include/dashboard-status.php                authenticated status endpoint used only by the dashboard tile
+    scripts/rc.labby                            start/stop/restart/status
+    scripts/labby-preflight.sh                   read-only glibc/binary sanity check; rc.labby refuses to start if this fails
+    event/disks_mounted                          array-start hook — calls rc.labby start
+    event/unmounting_disks                       array-stop hook — calls rc.labby stop
 ```
 
-`labby.plg` does not bundle a `.txz`/Slackware package the way
-`incus-unraid` does — that exists there because Incus ships multiple
-binaries plus host libraries Unraid doesn't provide. labby is one binary
+`labby.plg` does not bundle a `.txz`/Slackware package. labby is one binary
 with no extra libs, so the `.plg` downloads the existing GitHub Release
 tarball directly (the same asset `scripts/install.sh` consumes) plus each
 small companion file under `source/`, each pinned by its own `<MD5>` entity.
@@ -182,12 +74,6 @@ small companion file under `source/`, each pinned by its own `<MD5>` entity.
 - **Persistent config**: `/boot/config/plugins/labby/labby.cfg` (flash).
   Seeded once at install, never overwritten if already present. Edit
   `SERVICE=enabled` here to autostart on array start.
-- **One-shot Incus Tailscale key**:
-  `/boot/config/plugins/labby/incus-ts-authkey` (flash, best-effort
-  mode `0600`). The settings page writes it separately from the
-  bash-sourceable config; `labby-incus-init.sh` consumes it, deletes it,
-  and redacts any legacy `INCUS_TS_AUTHKEY` value from `labby.cfg` and
-  `labby.cfg.bak` after every attempted use.
 - **Runtime OS files**: `/usr/local/emhttp/plugins/labby/*` (RAM). Rebuilt
   fresh from the flash-cached tarball + `source/` files on every boot.
 - **Native gateway state** (`auth.db`, `access.db`, `config.toml`, and the MCP
@@ -196,8 +82,7 @@ small companion file under `source/`, each pinned by its own `<MD5>` entity.
   `/mnt/user/appdata/labby` (array,
   survives reboots — the same convention every Unraid Docker app's appdata
   mount already uses). `rc.labby` exports `HOME`/`XDG_*` to point there
-  instead of root's RAM-only `/root`. Incus mode uses its separate
-  container-owned `/home/labby/.labby` root.
+  instead of root's RAM-only `/root`.
 
 ## Settings page conventions
 
@@ -212,8 +97,7 @@ implementation matched them. Both are still retrievable from git history —
 needed again.) Status cards and counts come from `rc.labby` plus the live
 gateway catalog. Gateway controls expose reload, filter,
 add-HTTP/add-stdio, enable/disable, remove, and stale-process cleanup
-actions. Settings owns SERVICE, LABBY_DIR, HTTP_HOST, HTTP_PORT,
-RUNTIME_MODE, and all Incus image/network/Tailscale fields from
+actions. Settings owns SERVICE, LABBY_DIR, HTTP_HOST, and HTTP_PORT from
 `labby.cfg`, with backup-first atomic persistence.
 
 `LabbyDashboard.page` adds a native Main > Dashboard tile. It polls
@@ -225,10 +109,7 @@ logs, and tool arguments are never included. Set
 `DASHBOARD_WIDGET_ENABLE="false"` in Settings to hide the tile without
 disabling the gateway.
 
-In native mode gateway actions run the host plugin binary against
-`LABBY_DIR`; in Incus mode the same actions execute
-the plugin's pinned binary inside the gateway container as the `labby` user
-so they operate on the live container-owned gateway state. The visual shell
+Gateway actions run the host plugin binary against `LABBY_DIR`. The visual shell
 uses the same role patterns and theme contract as the components under
 `~/workspace/upstream/unraid-api/unraid-ui`, adapted to the classic Unraid
 PHP/Markdown runtime that actually hosts third-party plugin pages.
@@ -246,8 +127,7 @@ though its Tailwind/Vue tokens aren't directly usable from a classic
   `Markdown()`, which turns this into a real `<dl>`. No custom wrapper divs.
 - **Selects**: `mk_option($current, $value, $label)` (a core webGUI global,
   loaded unconditionally via `webGui/template.php`) — used for every
-  enum-valued field (SERVICE, HTTP_HOST, RUNTIME_MODE,
-  INCUS_EGRESS_POLICY), matching how every real
+  enum-valued field (SERVICE, HTTP_HOST), matching how every real
   first-party page handles booleans/enums (no switchbutton widget; that's
   a real but unconfirmed-markup asset pulled from a separate `unraid/webgui`
   repo at dev time, not worth the risk of hand-rolling incorrectly).
@@ -289,11 +169,7 @@ an unvalidated value containing a `"`, `$`, backtick, or newline would be
 interpreted as shell syntax the next time the file is sourced, not just a
 bad config value. SERVICE/HTTP_HOST are checked against an exact-match
 enum (not just constrained by the `<select>`, which a crafted raw POST can
-bypass), RUNTIME_MODE and INCUS_EGRESS_POLICY against exact enums,
-INCUS_CONTAINER_NAME against a DNS-label pattern, INCUS_IMAGE_VERSION
-against plain `X.Y.Z`, INCUS_IMAGE_SHA256 against a lowercase 64-character
-hex digest when provided, INCUS_TS_AUTHKEY against a short token-safe
-character set, INCUS_BRIDGE_SUBNET against IPv4 CIDR syntax, HTTP_PORT
+bypass), HTTP_PORT
 against a numeric 1–65535 range, and LABBY_DIR against a path-character
 allowlist (`^/[A-Za-z0-9_./-]+$`) with no shell metacharacters permitted at
 all.
@@ -354,16 +230,13 @@ scripts/ci/unraid-plugin-checksums.sh --tag vX.Y.Z --tarball PATH       # also c
   fails the run and the fix must be applied locally (`--fix`) and committed
   like any other change.
 - The `version` entity itself has no automated check — it's a plugin-package
-  concern bumped by hand, the same way `incus-unraid` hand-bumps its own
-  `.plg` version per content change, decoupled from any upstream Incus
-  version.
+  concern bumped by hand.
 
 ### Required step: tag every commit that touches `labby.plg` or `unraid/source/`
 
-`srcURL` (all thirteen companion-file downloads: `labby.cfg`, `Labby.page`,
+`srcURL` (every companion-file download: `labby.cfg`, `Labby.page`,
 `LabbyDashboard.page`, its aggregate status endpoint, `rc.labby`,
-`labby-preflight.sh`, `labby-incus-env.sh`, `labby-incus-init.sh`, the
-vendored Incus profile, both event hooks, and both brand PNGs) is pinned to
+`labby-preflight.sh`, both event hooks, and both brand PNGs) is pinned to
 an immutable tag —
 `unraid-v&version;` — not to `main`. This is deliberate: every file under
 `srcURL` is MD5-verified against a value baked into whatever `version` is
@@ -457,15 +330,6 @@ CA's field describes the open-source license only.
   in place and valid, but until the `/submit` Validate+Scan flow is
   completed, install via the Plugins tab's "Install Plugin" URL field
   pointed at the raw `labby.plg` URL.
-- The checked-in Incus consumer still pins image `1.8.5`, while the native
-  manifest pins binary `1.8.9`. Independent current substrate images contain
-  no binary, so a future normal release cannot automatically bring these
-  versions together. Migrating the consumer remains a packaging follow-up.
-- `RUNTIME_MODE="incus"` has not yet been exercised across a real Unraid
-  reboot or a real incus-unraid uninstall/reinstall cycle. The current
-  implementation is designed for array-start/stop and plugin
-  install/update/uninstall of the labby plugin itself; full lifecycle
-  validation is still pending.
 - Historical validation recorded on real hardware (tower, Unraid 7.3.2) via Unraid's
   actual `plugin` command: fresh install (checksum-verified download of
   every file), `rc.labby` start/status/ready/stop, `plugin remove

@@ -42,20 +42,20 @@ async fn sessions_are_principal_bound_and_all_selected_clients_need_observed_suc
     let state = readiness::state_for_identity(store.clone(), identity.clone())
         .await
         .unwrap();
-    assert_eq!(state["checks"][3]["status"], "pending");
+    assert_eq!(state["checks"][1]["status"], "pending");
     let claude = validate(&store, "bootstrap-owner", &issued.sessions["claude-code"]).unwrap();
     observed_success(store.clone(), claude).await.unwrap();
     let state = readiness::state_for_identity(store.clone(), identity.clone())
         .await
         .unwrap();
-    assert_eq!(state["checks"][3]["status"], "verified");
+    assert_eq!(state["checks"][1]["status"], "verified");
     revoke(store.clone(), identity.clone()).await.unwrap();
     assert!(validate(&store, "bootstrap-owner", &issued.sessions["codex"]).is_err());
     assert!(observed_success(store.clone(), codex).await.is_err());
     assert_eq!(
         readiness::state_for_identity(store, identity)
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "pending"
     );
 }
@@ -235,7 +235,7 @@ async fn actual_http_tool_completion_records_client_use_but_listing_and_errors_d
     assert_eq!(
         readiness::state_for_identity(store.clone(), identity.clone())
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "pending"
     );
     client
@@ -246,7 +246,7 @@ async fn actual_http_tool_completion_records_client_use_but_listing_and_errors_d
     assert_eq!(
         readiness::state_for_identity(store.clone(), identity.clone())
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "pending"
     );
     client
@@ -257,7 +257,7 @@ async fn actual_http_tool_completion_records_client_use_but_listing_and_errors_d
     assert_eq!(
         readiness::state_for_identity(store.clone(), identity.clone())
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "verified"
     );
     drop(client.cancel().await);
@@ -296,7 +296,7 @@ async fn actual_http_tool_completion_records_client_use_but_listing_and_errors_d
         assert_eq!(
             readiness::state_for_identity(store.clone(), identity.clone())
                 .await
-                .unwrap()["checks"][3]["status"],
+                .unwrap()["checks"][1]["status"],
             "pending"
         );
     }
@@ -328,7 +328,7 @@ async fn actual_http_tool_completion_records_client_use_but_listing_and_errors_d
     assert_eq!(
         readiness::state_for_identity(store.clone(), identity.clone())
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "pending"
     );
     revoke(store.clone(), identity.clone()).await.unwrap();
@@ -345,7 +345,7 @@ async fn actual_http_tool_completion_records_client_use_but_listing_and_errors_d
     assert_eq!(
         readiness::state_for_identity(store, identity)
             .await
-            .unwrap()["checks"][3]["status"],
+            .unwrap()["checks"][1]["status"],
         "pending"
     );
     stop.cancel();

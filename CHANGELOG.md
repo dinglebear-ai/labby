@@ -68,6 +68,34 @@ identifiers were removed. Commit links remain the authoritative historical recor
   configuration, environment, service, action, CLI, API, and OpenAPI inventory
   coverage with drift tests.
 
+### Removed
+
+- **gateway (breaking):** virtual servers are gone: the eight
+  `gateway.virtual_server.*` actions, `labby server quarantine`, the Virtual
+  Servers page, and the per-service surface and action switches behind them.
+  Leftover `[[virtual_servers]]` and `[[quarantined_virtual_servers]]` entries in
+  `config.toml` are ignored and kept. If a `[[virtual_servers]]` entry hides a
+  built-in service, or some of its surfaces or actions, Labby refuses to load the
+  file until the entry is deleted, so nothing hidden becomes reachable silently.
+- **access (breaking):** the `projects` service is gone: `projects.list`, `.create`,
+  `.get`, `.update`, `.archive`, and `.activate`, the `projects` MCP tool,
+  `POST /v1/projects`, and the Projects page. The default Project that access
+  checks, credentials, Loadouts, protected routes, Artifacts, and Skills are
+  bound to stays, and so do any other Projects already in the access store.
+  Archive any Project whose access should end before upgrading, because no action
+  archives one afterwards.
+- **depot:** the built-in Depot client is gone: the Discover, sources, jobs,
+  uploads, bundles, and Depot administration pages; the `artifact_publish`,
+  `sources`, `jobs`, `uploads`, and `bundles` services; the remote `artifacts.*`
+  actions; Depot sources in Code Mode search; `/v1/depot/*`; signed Depot
+  delegation and access projection; the `/auth/reauth` step-up flow that only
+  Depot administration used; and the Depot ingestion monitor with its Apprise
+  alerts. Connect Depot as an ordinary MCP upstream instead. Local Artifacts,
+  the Skill library, managed copies, and repository sources are unchanged.
+  Existing databases and config files still open: `[depot]` tables, `depot`
+  Artifact sources, and retired Code Mode search source names are ignored, and
+  `[depot.private_hosts]` still applies until `[artifacts.private_hosts]` is set.
+
 ### Changed
 
 - **auth/cli:** remote stdio MCP bridges share the CLI's encrypted session and

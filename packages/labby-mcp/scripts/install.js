@@ -180,59 +180,18 @@ async function main() {
   }
 }
 
-function requiresCompanions(version) {
-  const match = /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-dev\.[1-9][0-9]*)?$/.exec(version);
-  if (!match || match[0] !== version) throw new Error("invalid release version");
-  // Published v2.5.0 archives contain only the binary. Later releases require the bundle.
-  const [, major, minor, patch] = match.map(Number);
-  return major > 2 || (major === 2 && (minor > 5 || (minor === 5 && patch > 0)));
+const RELEASE_MARKER = ".labby-release-version";
+
+function requireReleaseBinary(root, target) {
+  if (!fs.lstatSync(path.join(root, target.binary)).isFile()) throw new Error("release binary is not regular");
 }
 
-function validateInstallation(root, target, version) {
-  const binary = path.join(root, target.binary);
-  if (!fs.lstatSync(binary).isFile()) throw new Error("release binary is not regular");
-  const companions = path.join(root, "tailcat");
-  if (!fs.existsSync(companions)) {
-    if (requiresCompanions(version)) throw new Error("release companions missing");
-    return;
-  }
-  if (!fs.lstatSync(companions).isDirectory()) throw new Error("invalid companion directory");
-  const manifestPath = path.join(companions, "manifest.json");
-  if (!fs.lstatSync(manifestPath).isFile() || fs.statSync(manifestPath).size > 2 * 1024 * 1024) throw new Error("invalid companion manifest");
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  if (manifest.schemaVersion !== 1 || manifest.protocol !== 1 || manifest.version !== version.replace(/^v/, "") || manifest.target !== target.asset.replace(/^lab-/, "").replace(/\.tar\.gz$/, "") || !Array.isArray(manifest.components) || manifest.components.length > 8192) throw new Error("companion release mismatch");
-  const expected = new Set();
-  let total = 0;
-  for (const entry of manifest.components) {
-    if (typeof entry.path !== "string" || !entry.path || entry.path.includes("\\") || entry.path.split("/").some(part => !part || part === "." || part === "..") || path.isAbsolute(entry.path) || expected.has(entry.path) || !/^[a-f0-9]{64}$/.test(entry.sha256)) throw new Error("invalid companion entry");
-    expected.add(entry.path);
-    let file = companions;
-    for (const part of entry.path.split("/")) {
-      file = path.join(file, part);
-      if (fs.lstatSync(file).isSymbolicLink()) throw new Error("symlink companion");
-    }
-    const stat = fs.statSync(file);
-    total += stat.size;
-    if (!stat.isFile() || stat.size > 128 * 1024 * 1024 || total > 512 * 1024 * 1024 || crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== entry.sha256) throw new Error("companion checksum mismatch");
-  }
-  let count = 0;
-  function inventory(directory, prefix = "", depth = 0) {
-    if (depth > 64) throw new Error("companion depth exceeded");
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      if (++count > 16384) throw new Error("companion inventory exceeded");
-      const relative = prefix + entry.name;
-      if (entry.isDirectory()) inventory(path.join(directory, entry.name), relative + "/", depth + 1);
-      else if (!entry.isFile() || (relative !== "manifest.json" && !expected.has(relative))) throw new Error("unlisted companion");
-    }
-  }
-  inventory(companions);
-  for (const required of ["native/tailcat-bridge", "browser/hook.mjs", "browser/transport.mjs", "browser/http.mjs", "browser/wasm.mjs", "browser/tailcat.wasm", "browser/tailcat.wasm.gz", "browser/wasm_exec.js", "browser/THIRD_PARTY_NOTICES.md", "adapter/server.mjs", "adapter/cleanup.mjs", "adapter/package.json", "adapter/package-lock.json"]) {
-    if (!expected.has(required)) throw new Error("incomplete companion inventory");
-  }
-}
-
+/** True only for a published directory whose marker names this exact release. */
 function installationValid(root, target, version) {
-  try { validateInstallation(root, target, version); return true; } catch { return false; }
+  try {
+    requireReleaseBinary(root, target);
+    return fs.readFileSync(path.join(root, RELEASE_MARKER), "utf8") === `${version}\n`;
+  } catch { return false; }
 }
 
 function recoverInstallation(root) {
@@ -246,13 +205,14 @@ function installArchive(archive, root, target, version) {
   const backup = root + ".previous";
   try {
     extract(archive, stage, target.archiveType);
-    validateInstallation(stage, target, version);
+    requireReleaseBinary(stage, target);
     fs.chmodSync(path.join(stage, target.binary), 0o755);
     // Publish the selected channel with the verified binary directory, so a
     // failed activation restores both through the existing directory backup.
     const channel = /-dev\.[1-9][0-9]*$/.test(version) ? "dev" : "stable";
     fs.writeFileSync(path.join(stage, ".labby-update-channel"), `${channel}\n`, { mode: 0o600 });
-    // Preserve the prior complete directory until the new pair has been published.
+    fs.writeFileSync(path.join(stage, RELEASE_MARKER), `${version}\n`, { mode: 0o600 });
+    // Preserve the prior complete directory until the new one has been published.
     if (fs.existsSync(backup)) fs.rmSync(backup, { recursive: true, force: true });
     if (fs.existsSync(root)) fs.renameSync(root, backup);
     try { fs.renameSync(stage, root); }

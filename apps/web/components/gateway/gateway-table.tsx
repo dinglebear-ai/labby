@@ -125,14 +125,6 @@ function exposureTone(exposed: number, discovered: number): string {
   return 'text-aurora-text-primary'
 }
 
-function isStaleVirtualServer(gateway: Gateway): boolean {
-  return gateway.source === 'in_process' && gateway.warnings.some((warning) => warning.code === 'unknown_service')
-}
-
-export function canRemoveGateway(gateway: Gateway): boolean {
-  return gateway.source !== 'in_process' || isStaleVirtualServer(gateway)
-}
-
 interface GatewayTableProps extends GatewayBatchCallbacks {
   gateways: Gateway[]
   density: 'comfortable' | 'condensed'
@@ -253,15 +245,8 @@ export function GatewayTable({
   }
 
   // gateway.remove is destructive (permanent, hard to recover); confirm
-  // before it fires. removeVirtualServer (in_process "stale service" rows)
-  // clears derived runtime bookkeeping, not persisted config, and is
-  // classified non-destructive in the shared action catalog — so it skips
-  // the extra step, matching the metadata instead of inventing a UI-only rule.
+  // before it fires.
   const requestRemoveGateway = (gateway: Gateway) => {
-    if (gateway.source === 'in_process') {
-      onDelete(gateway)
-      return
-    }
     setRemoveConfirmationGatewayId(gateway.id)
   }
 
@@ -478,8 +463,6 @@ export function GatewayTable({
 
   /** One desktop row, laid out on the mock's six-track grid. */
   const renderDesktopRow = (gateway: Gateway) => {
-    const supportsProbeControls = gateway.source !== 'in_process'
-    const canRemoveGatewayRow = canRemoveGateway(gateway)
     const endpointPreview = buildGatewayEndpointPreview(gateway)
     const showsCommandLine = gateway.transport === 'stdio'
     const isDisabled = !(gateway.enabled ?? true)
@@ -643,7 +626,7 @@ export function GatewayTable({
             ) : null}
 
             <span data-hoverreveal="1" className="inline-flex items-center gap-0.5">
-              {supportsProbeControls && density === 'comfortable' ? (
+              {density === 'comfortable' ? (
                 <button
                   type="button"
                   className={GW_ROW_ACTION}
@@ -656,17 +639,6 @@ export function GatewayTable({
                     aria-hidden="true"
                   />
                   <span className="sr-only">Reload server</span>
-                </button>
-              ) : null}
-              {isStaleVirtualServer(gateway) && density === 'comfortable' ? (
-                <button
-                  type="button"
-                  className={cn(GW_ROW_ACTION, 'text-aurora-error hover:text-aurora-error')}
-                  onClick={() => requestRemoveGateway(gateway)}
-                  title="Remove stale service"
-                >
-                  <Trash2 className="size-[11px]" aria-hidden="true" />
-                  <span className="sr-only">Remove stale service</span>
                 </button>
               ) : null}
               <Link href={`${gatewayDetailHref(gateway.id)}&tab=logs`} className={GW_ROW_ACTION} title="View server logs" aria-label={`View logs for ${gateway.name}`}><FileText size={11}/></Link>
@@ -702,56 +674,48 @@ export function GatewayTable({
                       </>
                     )}
                   </DropdownMenuItem>
-                  {supportsProbeControls ? (
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => onTest(gateway)}>
+                    <Play className="mr-2 size-4" />
+                    Test connection
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onReload(gateway)}>
+                    <RefreshCw className="mr-2 size-4" />
+                    Reload server
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}>
+                    <Search className="mr-2 size-4" />
+                    Preview cleanup
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}>
+                    <Wrench className="mr-2 size-4" />
+                    Cleanup runtime
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}>
+                    <Search className="mr-2 size-4" />
+                    Preview aggressive cleanup
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}>
+                    <TriangleAlert className="mr-2 size-4" />
+                    Aggressive cleanup
+                  </DropdownMenuItem>
+                  {cleanupSummary ? (
                     <>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={() => onTest(gateway)}>
-                        <Play className="mr-2 size-4" />
-                        Test connection
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onReload(gateway)}>
-                        <RefreshCw className="mr-2 size-4" />
-                        Reload server
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}>
-                        <Search className="mr-2 size-4" />
-                        Preview cleanup
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}>
-                        <Wrench className="mr-2 size-4" />
-                        Cleanup runtime
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}>
-                        <Search className="mr-2 size-4" />
-                        Preview aggressive cleanup
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}>
-                        <TriangleAlert className="mr-2 size-4" />
-                        Aggressive cleanup
-                      </DropdownMenuItem>
-                      {cleanupSummary ? (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}>
-                            <Trash2 className="mr-2 size-4" />
-                            Clear cleanup history
-                          </DropdownMenuItem>
-                        </>
-                      ) : null}
-                    </>
-                  ) : null}
-                  {canRemoveGatewayRow ? (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onClick={() => requestRemoveGateway(gateway)}
-                        className="text-destructive focus:text-destructive"
-                      >
+                      <DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}>
                         <Trash2 className="mr-2 size-4" />
-                        {gateway.source === 'in_process' ? 'Remove stale service' : 'Remove server'}
+                        Clear cleanup history
                       </DropdownMenuItem>
                     </>
                   ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() => requestRemoveGateway(gateway)}
+                    className="text-destructive focus:text-destructive"
+                  >
+                    <Trash2 className="mr-2 size-4" />
+                    Remove server
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </span>
@@ -811,8 +775,6 @@ export function GatewayTable({
         )}
       >
         {sortedGateways.map((gateway) => {
-          const supportsProbeControls = gateway.source !== 'in_process'
-          const canRemoveGatewayRow = canRemoveGateway(gateway)
           const isDisabled = !(gateway.enabled ?? true)
           const operational = describeGatewayOperationalState(gateway)
           const statusTone = gatewayStatusTone(operational.kind)
@@ -886,19 +848,16 @@ export function GatewayTable({
                       <DropdownMenuItem onClick={() => requestToggleEnabled(gateway)}>
                         {gateway.enabled ?? true ? <><Power className="mr-2 size-4" />Disable server</> : <><Play className="mr-2 size-4" />Enable server</>}
                       </DropdownMenuItem>
-                      {supportsProbeControls ? (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem onClick={() => onTest(gateway)}><Play className="mr-2 size-4" />Test connection</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => onReload(gateway)}><RefreshCw className="mr-2 size-4" />Reload server</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}><Search className="mr-2 size-4" />Preview cleanup</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}><Wrench className="mr-2 size-4" />Cleanup runtime</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}><Search className="mr-2 size-4" />Preview aggressive cleanup</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}><TriangleAlert className="mr-2 size-4" />Aggressive cleanup</DropdownMenuItem>
-                          {cleanupSummary ? <><DropdownMenuSeparator /><DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}><Trash2 className="mr-2 size-4" />Clear cleanup history</DropdownMenuItem></> : null}
-                        </>
-                      ) : null}
-                      {canRemoveGatewayRow ? <><DropdownMenuSeparator /><DropdownMenuItem onClick={() => requestRemoveGateway(gateway)} className="text-aurora-error focus:text-aurora-error"><Trash2 className="mr-2 size-4" />{gateway.source === 'in_process' ? 'Remove stale service' : 'Remove server'}</DropdownMenuItem></> : null}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onClick={() => onTest(gateway)}><Play className="mr-2 size-4" />Test connection</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onReload(gateway)}><RefreshCw className="mr-2 size-4" />Reload server</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}><Search className="mr-2 size-4" />Preview cleanup</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}><Wrench className="mr-2 size-4" />Cleanup runtime</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}><Search className="mr-2 size-4" />Preview aggressive cleanup</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}><TriangleAlert className="mr-2 size-4" />Aggressive cleanup</DropdownMenuItem>
+                      {cleanupSummary ? <><DropdownMenuSeparator /><DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}><Trash2 className="mr-2 size-4" />Clear cleanup history</DropdownMenuItem></> : null}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onClick={() => requestRemoveGateway(gateway)} className="text-aurora-error focus:text-aurora-error"><Trash2 className="mr-2 size-4" />Remove server</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
@@ -935,8 +894,8 @@ export function GatewayTable({
 
                 {presentation === 'cards' ? <div className="grid grid-cols-3 gap-2">
                   <Button asChild variant="outline" size="sm" className="min-h-11"><Link href={gatewayDetailHref(gateway.id)}><Eye className="mr-1.5 size-4" />Open</Link></Button>
-                  {supportsProbeControls ? <Button variant="outline" size="sm" className="min-h-11" onClick={() => onTest(gateway)}><Play className="mr-1.5 size-4" />Test</Button> : <Button variant="outline" size="sm" className="min-h-11" onClick={() => onEdit(gateway)}><Pencil className="mr-1.5 size-4" />Edit</Button>}
-                  {supportsProbeControls ? <Button variant="outline" size="sm" className="min-h-11" onClick={() => onReload(gateway)}><RefreshCw className="mr-1.5 size-4" />Reload</Button> : <Button variant="outline" size="sm" className="min-h-11" onClick={() => requestToggleEnabled(gateway)}>{gateway.enabled ?? true ? 'Disable' : 'Enable'}</Button>}
+                  <Button variant="outline" size="sm" className="min-h-11" onClick={() => onTest(gateway)}><Play className="mr-1.5 size-4" />Test</Button>
+                  <Button variant="outline" size="sm" className="min-h-11" onClick={() => onReload(gateway)}><RefreshCw className="mr-1.5 size-4" />Reload</Button>
                 </div> : null}
               </div>
             </article>

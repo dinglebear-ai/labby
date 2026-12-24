@@ -2,36 +2,25 @@ import {
   Activity,
   Archive,
   Bot,
-  Boxes,
   Brain,
   Cable,
   CirclePlus,
-  Clock3,
-  Container,
   Cpu,
   Download,
-  FileBadge,
   FileCode2,
-  Folder,
-  FolderKanban,
   GitBranch,
   Layers,
   LayoutDashboard,
   LibraryBig,
-  ListChecks,
   MessageSquareText,
   MonitorSmartphone,
-  Package,
   Plug,
   RadioTower,
   Route,
   ScrollText,
-  Send,
   Server,
-  Sparkles,
   SquareCode,
   TriangleAlert,
-  Upload,
   Warehouse,
   Wrench,
   type LucideIcon,
@@ -39,7 +28,7 @@ import {
 
 /**
  * Unified Labby information architecture, grouped into the five Orbit spaces
- * the dock shows. Labby owns Discover, Create, and Library; Loadouts and
+ * the dock shows. Labby owns Create and Library; Loadouts and
  * Snippets are Library tabs rather than parallel products. Workspace collects
  * the agent-facing execution surfaces, and Observe keeps operational
  * investigation apart from control-plane configuration.
@@ -47,7 +36,7 @@ import {
 
 export type SpaceId = 'home' | 'gateway' | 'catalog' | 'workspace' | 'observe' | 'settings'
 
-export type MapKind = 'gateway' | 'fleet' | 'galaxy'
+export type MapKind = 'gateway' | 'fleet'
 
 export type ConsoleNavItem = {
   /** Stable key for the destination. */
@@ -112,7 +101,6 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
       { id: 'Capabilities', label: 'Capabilities', href: '/tools', icon: Wrench, capability: 'scope.read', tooltipDetail: 'tools, resources and prompts' },
       { id: 'Loadouts', label: 'Loadouts', href: '/loadouts', icon: Layers, capability: 'scope.read', tooltipDetail: 'curated tool sets' },
       { id: 'Routes', label: 'Routes', href: '/routes', icon: Route, capability: 'platform.manage', tooltipDetail: 'protected MCP routes' },
-      { id: 'Virtual', label: 'Virtual servers', href: '/virtual-servers', icon: Boxes, capability: 'platform.manage', tooltipDetail: 'built-in Labby services' },
       { id: 'CodeMode', label: 'Code Mode', href: '/code-mode', icon: SquareCode, capability: 'platform.manage', tooltipDetail: 'sandboxed tool scripting' },
     ],
   },
@@ -121,18 +109,12 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     label: 'Catalog',
     icon: LibraryBig,
     key: '3',
-    alsoResolves: ['/administration'],
+    alsoResolves: [],
     items: [
-      { id: 'Discover', label: 'Discover', href: '/depot', icon: Sparkles, capability: 'scope.read', tooltipDetail: 'search the Labby catalog', map: 'galaxy' },
-      { id: 'Create', label: 'Create', href: '/create', icon: CirclePlus, capability: 'scope.create', tooltipDetail: 'author artifacts and bundles' },
+      { id: 'Create', label: 'Create', href: '/create', icon: CirclePlus, capability: 'scope.create', tooltipDetail: 'author artifacts' },
       { id: 'Skills', label: 'Skills', href: '/skills', icon: Brain, capability: 'scope.read', tooltipDetail: 'Agent Skills' },
       { id: 'Artifacts', label: 'Artifacts', href: '/library', icon: Warehouse, capability: 'scope.read', tooltipDetail: 'your library' },
       { id: 'Snippets', label: 'Snippets', href: '/snippets', icon: FileCode2, capability: 'scope.read', tooltipDetail: 'saved Code Mode scripts' },
-      { id: 'Bundles', label: 'Bundles', href: '/bundles', icon: Package, capability: 'scope.read', tooltipDetail: 'artifact bundles' },
-      { id: 'Sources', label: 'Sources', href: '/sources', icon: GitBranch, capability: 'platform.manage', tooltipDetail: 'catalog sources' },
-      { id: 'Publishing', label: 'Publishing', href: '/publishing', icon: Send, capability: 'platform.manage', tooltipDetail: 'publish requests' },
-      { id: 'Jobs', label: 'Jobs', href: '/jobs', icon: ListChecks, capability: 'platform.manage', tooltipDetail: 'catalog jobs' },
-      { id: 'Uploads', label: 'Uploads', href: '/uploads', icon: Upload, capability: 'platform.manage', tooltipDetail: 'uploaded packages' },
     ],
   },
   {
@@ -144,12 +126,7 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     items: [
       { id: 'Devices', label: 'Devices', href: '/devices', icon: RadioTower, capability: 'platform.manage', tooltipDetail: 'devices, agents and servers', map: 'fleet' },
       { id: 'Sessions', label: 'Sessions', href: '/agents', icon: Bot, capability: 'scope.operate', tooltipDetail: 'agent sessions' },
-      { id: 'Definitions', label: 'Definitions', href: '/definitions', icon: FileBadge, capability: 'scope.operate', tooltipDetail: 'agent definitions' },
-      { id: 'Tasks', label: 'Tasks', href: '/tasks', icon: Clock3, capability: 'scope.operate', tooltipDetail: 'scheduled agent tasks' },
-      { id: 'Projects', label: 'Projects', href: '/projects', icon: FolderKanban, capability: 'scope.read', tooltipDetail: 'project workspaces' },
-      { id: 'DevContainers', label: 'Dev containers', href: '/dev-containers', icon: Container, capability: 'scope.operate', tooltipDetail: 'development containers' },
       { id: 'Stash', label: 'Stash', href: '/stash', icon: Archive, capability: 'scope.read', tooltipDetail: 'shared files' },
-      { id: 'Files', label: 'Files', href: '/files', icon: Folder, capability: 'scope.read', tooltipDetail: 'workspace files' },
     ],
   },
   {
@@ -218,12 +195,11 @@ export function spaceForPath(pathname: string): SpaceId | null {
  * path prefix that `usePathname` reports for them. Every shipped route must
  * resolve here or through the sidebar model: `capabilityForPath` returning
  * `undefined` fails closed, so a missing entry locks a real page out
- * (`/projects` and `/stash` shipped that way once). `nav-model.test.ts`
+ * (`/stash` shipped that way once). `nav-model.test.ts`
  * enumerates `app/(admin)/**\/page.tsx` to keep this manifest complete.
  */
 const DIRECT_ROUTE_MANIFEST: ReadonlyArray<readonly [prefix: string, capability: string]> = [
   ['/gateway', 'platform.manage'],
-  ['/administration', 'platform.manage'],
   ['/docs', 'platform.manage'],
   ['/design-system', 'platform.manage'],
   ['/settings', 'platform.manage'],

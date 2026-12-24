@@ -301,7 +301,6 @@ fn canonical_commands_use_resources_and_consistent_operands() {
     for args in [
         vec!["auth", "login", "--server", "https://example.invalid"],
         vec!["host", "service", "status"],
-        vec!["host", "incus", "backup", "validate"],
         vec!["config", "draft", "discard", "--dry-run"],
         vec!["state", "access", "migrate"],
         vec!["help", "--all"],
@@ -443,7 +442,7 @@ fn parser_errors_do_not_mistake_global_values_for_commands() {
 #[test]
 fn retired_hyphenated_commands_are_rejected_instead_of_hidden_aliases() {
     assert!(Cli::try_parse_from(["labby", "setup", "host-service", "status"]).is_err());
-    assert!(Cli::try_parse_from(["labby", "setup", "incusbackup", "validate"]).is_err());
+    assert!(Cli::try_parse_from(["labby", "setup", "draft", "discard"]).is_err());
 }
 
 fn runtime_command(home: &std::path::Path, args: &[&str]) -> Command {
@@ -726,8 +725,6 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "server pending list"
         | "server pending approve"
         | "server pending reject"
-        | "server quarantine list"
-        | "server quarantine restore"
         | "route list"
         | "route get"
         | "route add"
@@ -800,14 +797,8 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "host service status"
         | "host service restart"
         | "host service rollback"
-        | "host service uninstall"
-        | "host incus setup"
-        | "host incus sync"
-        | "host incus backup validate"
-        | "host incus backup apply"
-        | "host incus ssh bootstrap"
-        | "host incus ssh verify" => {
-            LeafPlan::Exempt("inspects or mutates the host installation, service manager, or Incus")
+        | "host service uninstall" => {
+            LeafPlan::Exempt("inspects or mutates the host installation or service manager")
         }
         "config draft discard"
         | "config proxy set"
@@ -823,9 +814,6 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         "serve mcp" | "mcp" | "proxy" => {
             LeafPlan::Exempt("starts a long-running transport and requires lifecycle orchestration")
         }
-        "tailcat pair" | "tailcat status" | "tailcat stop" => LeafPlan::Exempt(
-            "requires the owned authenticated Tailcat controller; lifecycle and browser pairing are qualified by the isolated Tailcat acceptance fixture",
-        ),
         "completions refresh" | "completions clear" => {
             LeafPlan::Exempt("intentionally mutates the persistent shell completion cache")
         }

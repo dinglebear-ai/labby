@@ -1,9 +1,0 @@
-{
-  "name": "@dinglebear/labby-tailcat-browser",
-  "version": "2.11.0",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node --test *.test.mjs"
-  }
-}

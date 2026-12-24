@@ -39,7 +39,7 @@ the full history) — the rules that keep it correct:
 ## Structure
 
 - `authorize.rs` — authorization, registration, selected-provider callbacks,
-  and native/desktop handoffs. `routes.rs::auth_route_specs` owns the provider-aware route inventory.
+  and native handoffs. `routes.rs::auth_route_specs` owns the provider-aware route inventory.
 - `google.rs` — outbound Google OAuth client (`GoogleProvider`): authorize
   URL construction, code exchange, id_token verification, JWKS caching.
 - `sqlite.rs` — `SqliteStore`: all persisted OAuth/session state

@@ -1,8 +1,8 @@
 //! `labby setup` — role-aware Labby onboarding and deployment.
 //!
-//! Bare `labby setup` interactively configures a server or client, with native
-//! and Incus server backends where supported. `labby setup state` inspects the
-//! shared configuration snapshot without running onboarding.
+//! Bare `labby setup` interactively configures a server or client. A server can
+//! run as a managed native service. `labby setup state` inspects the shared
+//! configuration snapshot without running onboarding.
 //!
 //! Honors `LABBY_SKIP_SETUP=1` and `--no-setup` for CI / power users.
 //!
@@ -27,18 +27,14 @@ mod browser_handoff;
 mod chatgpt;
 mod client_registration;
 mod onboarding;
-#[cfg(all(feature = "tailcat", feature = "gateway", unix))]
-mod tailcat;
-
-const DEFAULT_INCUS_SSH_KEY_PATH: &str = "/home/labby/.ssh/id_ed25519";
 
 #[derive(Debug, Args, Default)]
 pub struct SetupArgs {
-    /// Provision this Ubuntu 26.04/Incus box for the Labby gateway.
+    /// Provision this Ubuntu 26.04 machine for the Labby gateway.
     #[arg(long)]
     pub provision: bool,
 
-    /// Print the default Incus/provisioning plan and do not mutate anything.
+    /// Print the provisioning plan and do not mutate anything.
     #[arg(long)]
     pub dry_run: bool,
 
@@ -55,22 +51,18 @@ pub struct SetupArgs {
     pub role: Option<SetupRoleArg>,
 
     /// Connect ChatGPT to local Microsandbox sandboxes through Google OAuth and Tailscale Funnel.
-    #[arg(long, conflicts_with_all = ["role", "deployment", "provision", "config_only", "desktop", "clients", "apply_plan", "bootstrap_static_owner"])]
+    #[arg(long, conflicts_with_all = ["role", "deployment", "provision", "config_only", "clients", "apply_plan", "bootstrap_static_owner"])]
     pub chatgpt: bool,
-
-    /// Prepare native dashboard access through Tailcat without installing a daemon.
-    #[arg(long, conflicts_with_all = ["role", "deployment", "provision", "config_only", "desktop", "clients", "apply_plan", "bootstrap_static_owner", "chatgpt"])]
-    pub tailcat: bool,
 
     /// Ask about deployment, listen address, port, and authentication instead of using local defaults.
     #[arg(long)]
     pub advanced: bool,
 
     /// Prepare server authentication in LABBY_HOME without installing or starting a service.
-    #[arg(long, requires = "role", conflicts_with_all = ["provision", "deployment", "desktop", "apply_plan", "bootstrap_static_owner"])]
+    #[arg(long, requires = "role", conflicts_with_all = ["provision", "deployment", "apply_plan", "bootstrap_static_owner"])]
     pub config_only: bool,
 
-    /// Install a managed server explicitly: native service or isolated Incus container.
+    /// Install a managed server explicitly as a native service.
     #[arg(long, value_enum, requires = "role")]
     pub deployment: Option<SetupDeploymentArg>,
 
@@ -102,12 +94,9 @@ pub struct SetupArgs {
     #[arg(long, value_enum, value_delimiter = ',')]
     pub clients: Vec<client_registration::ClientArg>,
 
-    /// Install the Labby desktop app when a published package is available for this platform.
-    #[arg(long, conflicts_with = "no_desktop")]
-    pub desktop: bool,
-
-    /// Do not install the Labby desktop app.
-    #[arg(long, conflicts_with = "desktop")]
+    /// Accepted and ignored. Installers and scripts written for releases that
+    /// offered a desktop app still pass it.
+    #[arg(long, hide = true)]
     pub no_desktop: bool,
 
     /// Internal setup-plan handoff used for privilege elevation.
@@ -141,7 +130,6 @@ pub enum SetupRoleArg {
 #[serde(rename_all = "snake_case")]
 pub enum SetupDeploymentArg {
     Native,
-    Incus,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -190,12 +178,6 @@ pub enum SetupCommand {
     /// Configure defaults for the ephemeral stdio MCP proxy.
     #[command(skip)]
     Proxy(SetupProxyArgs),
-    /// Validate or apply local Incus backup policy.
-    #[command(skip)]
-    Incusbackup(IncusBackupArgs),
-    /// Bootstrap container SSH trust from the host ~/.ssh/config.
-    #[command(skip)]
-    IncusSsh(IncusSshArgs),
     /// Copy the labby binary into ~/.local/bin so it is callable in your own terminal.
     #[command(skip)]
     Install,
@@ -399,125 +381,6 @@ pub struct SetupProxyArgs {
     /// Preview exact file changes without mutating config or secret files.
     #[arg(long)]
     pub dry_run: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct IncusBackupArgs {
-    #[command(subcommand)]
-    pub command: IncusBackupCommand,
-}
-
-#[derive(Debug, Args)]
-pub struct IncusSshArgs {
-    #[command(subcommand)]
-    pub command: IncusSshCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum IncusSshCommand {
-    /// Generate an id_ed25519 key in the container and authorize it on configured hosts.
-    Bootstrap {
-        /// Incus container name.
-        #[arg(long, default_value = "labby")]
-        container: String,
-        /// User inside the Incus container.
-        #[arg(long, default_value = "labby")]
-        user: String,
-        /// Host SSH config to read.
-        #[arg(long)]
-        ssh_config: Option<PathBuf>,
-        /// Private key path inside the container.
-        #[arg(long, default_value = DEFAULT_INCUS_SSH_KEY_PATH, hide_default_value = true)]
-        key_path: String,
-        /// Print the plan without mutating the container or remote hosts.
-        #[arg(long)]
-        dry_run: bool,
-        /// Only process hosts whose alias or HostName matches this filter. Repeatable.
-        #[arg(long)]
-        include: Vec<String>,
-        /// Skip hosts whose alias or HostName matches this filter. Repeatable.
-        #[arg(long)]
-        exclude: Vec<String>,
-        /// Abort on the first failed host instead of continuing and reporting failures.
-        #[arg(long, conflicts_with = "continue_on_error")]
-        fail_fast: bool,
-        /// Continue past failed hosts and report them at the end (default).
-        #[arg(long)]
-        continue_on_error: bool,
-        /// Install a sanitized SSH config into the container. Default for unfiltered runs.
-        #[arg(long, conflicts_with = "no_install_config")]
-        install_config: bool,
-        /// Do not install a sanitized SSH config into the container. Default for filtered runs.
-        #[arg(long, conflicts_with = "install_config")]
-        no_install_config: bool,
-        /// SSH connection timeout in seconds.
-        #[arg(long, default_value_t = 10)]
-        timeout_seconds: u64,
-        /// Confirm remote authorized_keys updates.
-        #[arg(short = 'y', long, alias = "no-confirm")]
-        yes: bool,
-    },
-    /// Verify container-side SSH access to configured hosts.
-    Verify {
-        /// Incus container name.
-        #[arg(long, default_value = "labby")]
-        container: String,
-        /// User inside the Incus container.
-        #[arg(long, default_value = "labby")]
-        user: String,
-        /// Host SSH config to read.
-        #[arg(long)]
-        ssh_config: Option<PathBuf>,
-        /// Private key path inside the container.
-        #[arg(long, default_value = DEFAULT_INCUS_SSH_KEY_PATH, hide_default_value = true)]
-        key_path: String,
-        /// Only process hosts whose alias or HostName matches this filter. Repeatable.
-        #[arg(long)]
-        include: Vec<String>,
-        /// Skip hosts whose alias or HostName matches this filter. Repeatable.
-        #[arg(long)]
-        exclude: Vec<String>,
-        /// Abort on the first failed host instead of continuing and reporting failures.
-        #[arg(long, conflicts_with = "continue_on_error")]
-        fail_fast: bool,
-        /// Continue past failed hosts and report them at the end (default).
-        #[arg(long)]
-        continue_on_error: bool,
-        /// Refresh the sanitized SSH config before verifying. Default for unfiltered runs.
-        #[arg(long, conflicts_with = "no_install_config")]
-        install_config: bool,
-        /// Do not refresh the sanitized SSH config before verifying. Default for filtered runs.
-        #[arg(long, conflicts_with = "install_config")]
-        no_install_config: bool,
-        /// SSH connection timeout in seconds.
-        #[arg(long, default_value_t = 10)]
-        timeout_seconds: u64,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum IncusBackupCommand {
-    /// Validate a backup policy YAML without mutating Incus.
-    Validate {
-        /// Backup policy YAML to validate.
-        #[arg(long, default_value = ".config/incus/labby-backup.yaml")]
-        config: PathBuf,
-    },
-    /// Apply a backup policy YAML to an Incus instance.
-    Apply {
-        /// Incus container name.
-        #[arg(long)]
-        name: String,
-        /// Backup policy YAML to apply.
-        #[arg(long, default_value = ".config/incus/labby-backup.yaml")]
-        config: PathBuf,
-        /// Print the changes without mutating Incus.
-        #[arg(long)]
-        dry_run: bool,
-        /// Confirm applying the backup policy without prompting.
-        #[arg(short = 'y', long, alias = "no-confirm")]
-        yes: bool,
-    },
 }
 
 fn install_self() -> Result<PathBuf> {
@@ -736,12 +599,6 @@ async fn run_command(command: SetupCommand, format: OutputFormat) -> Result<Exit
         SetupCommand::Proxy(args) => {
             run_setup_proxy(args, format).await?;
         }
-        SetupCommand::Incusbackup(args) => {
-            run_incus_backup_command(args, format).await?;
-        }
-        SetupCommand::IncusSsh(args) => {
-            run_incus_ssh_command(args, format).await?;
-        }
         SetupCommand::Install => {
             let dest = install_self()?;
             println!("installed -> {}", dest.display());
@@ -940,315 +797,8 @@ fn prompt_value(
     })
 }
 
-async fn run_incus_ssh_command(args: IncusSshArgs, format: OutputFormat) -> Result<()> {
-    match args.command {
-        IncusSshCommand::Bootstrap {
-            container,
-            user,
-            ssh_config,
-            key_path,
-            dry_run,
-            include,
-            exclude,
-            fail_fast,
-            continue_on_error: _,
-            install_config,
-            no_install_config,
-            timeout_seconds,
-            yes,
-        } => {
-            let options = incus_ssh_options(IncusSshOptionInput {
-                container,
-                user,
-                ssh_config,
-                key_path,
-                fail_fast,
-                include,
-                exclude,
-                install_config,
-                no_install_config,
-                dry_run,
-                timeout_seconds,
-            });
-            let plan = crate::dispatch::setup::incus::incus_ssh_bootstrap_plan(&options)?;
-            if format.is_json() {
-                if dry_run {
-                    print(&serde_json::to_value(plan)?, format)?;
-                    return Ok(());
-                }
-            } else {
-                println!(
-                    "will bootstrap SSH key for container `{}` user `{}`:",
-                    plan.container, plan.user
-                );
-                for step in &plan.steps {
-                    println!("  - {step}");
-                }
-                print_incus_ssh_skips(
-                    &plan.skipped_unsafe,
-                    &plan.unsupported_include,
-                    &plan.skipped_excluded,
-                    &plan.skipped_not_included,
-                );
-            }
-            if dry_run {
-                return Ok(());
-            }
-            require_incus_ssh_confirmation(&plan.container, plan.targets.len(), yes)?;
-            let outcome = crate::dispatch::setup::incus::incus_ssh_bootstrap(&options)?;
-            if format.is_json() {
-                print(&serde_json::to_value(outcome)?, format)?;
-            } else {
-                println!(
-                    "bootstrapped {} SSH targets for container `{}` ({} failed)",
-                    outcome.authorized.len(),
-                    outcome.container,
-                    outcome.failed.len()
-                );
-                if outcome.config_installed {
-                    println!("installed sanitized SSH config in container");
-                }
-                print_incus_ssh_skips(
-                    &outcome.skipped_unsafe,
-                    &outcome.unsupported_include,
-                    &outcome.skipped_excluded,
-                    &outcome.skipped_not_included,
-                );
-                for failure in &outcome.failed {
-                    println!("  failed: {} - {}", failure.target, failure.error);
-                }
-            }
-        }
-        IncusSshCommand::Verify {
-            container,
-            user,
-            ssh_config,
-            key_path,
-            include,
-            exclude,
-            fail_fast,
-            continue_on_error: _,
-            install_config,
-            no_install_config,
-            timeout_seconds,
-        } => {
-            let options = incus_ssh_options(IncusSshOptionInput {
-                container,
-                user,
-                ssh_config,
-                key_path,
-                fail_fast,
-                include,
-                exclude,
-                install_config,
-                no_install_config,
-                dry_run: false,
-                timeout_seconds,
-            });
-            let outcome = crate::dispatch::setup::incus::incus_ssh_verify(&options)?;
-            if format.is_json() {
-                print(&serde_json::to_value(outcome)?, format)?;
-            } else {
-                println!(
-                    "verified {} SSH targets for container `{}` ({} failed)",
-                    outcome.verified.len(),
-                    outcome.container,
-                    outcome.failed.len()
-                );
-                print_incus_ssh_skips(
-                    &outcome.skipped_unsafe,
-                    &outcome.unsupported_include,
-                    &outcome.skipped_excluded,
-                    &outcome.skipped_not_included,
-                );
-                for failure in &outcome.failed {
-                    println!("  failed: {} - {}", failure.target, failure.error);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-struct IncusSshOptionInput {
-    container: String,
-    user: String,
-    ssh_config: Option<PathBuf>,
-    key_path: String,
-    fail_fast: bool,
-    include: Vec<String>,
-    exclude: Vec<String>,
-    install_config: bool,
-    no_install_config: bool,
-    dry_run: bool,
-    timeout_seconds: u64,
-}
-
-fn incus_ssh_options(
-    input: IncusSshOptionInput,
-) -> crate::dispatch::setup::incus::IncusSshBootstrapOptions {
-    let IncusSshOptionInput {
-        container,
-        user,
-        ssh_config,
-        key_path,
-        fail_fast,
-        include,
-        exclude,
-        install_config,
-        no_install_config,
-        dry_run,
-        timeout_seconds,
-    } = input;
-    let ssh_config = ssh_config.unwrap_or_else(default_ssh_config_path);
-    let install_config =
-        should_install_incus_ssh_config(install_config, no_install_config, &include, &exclude);
-    crate::dispatch::setup::incus::IncusSshBootstrapOptions {
-        container,
-        user,
-        ssh_config,
-        key_path,
-        dry_run,
-        fail_fast,
-        include,
-        exclude,
-        install_config,
-        timeout_seconds,
-    }
-}
-
-fn print_incus_ssh_skips(
-    skipped_unsafe: &[String],
-    unsupported_include: &[String],
-    skipped_excluded: &[String],
-    skipped_not_included: &[String],
-) {
-    for alias in skipped_unsafe {
-        println!("  skipped unsafe SSH host alias: {alias}");
-    }
-    for include in unsupported_include {
-        println!("  unsupported SSH Include ignored: {include}");
-    }
-    for alias in skipped_excluded {
-        println!("  skipped excluded SSH host: {alias}");
-    }
-    for alias in skipped_not_included {
-        println!("  skipped non-included SSH host: {alias}");
-    }
-}
-
-async fn run_incus_backup_command(args: IncusBackupArgs, format: OutputFormat) -> Result<()> {
-    match args.command {
-        IncusBackupCommand::Validate { config } => {
-            let entries = crate::dispatch::setup::incus::parse_backup_config(&config)?;
-            if format.is_json() {
-                print(&serde_json::to_value(&entries)?, format)?;
-            } else {
-                println!("validated {} backup config entries", entries.len());
-            }
-        }
-        IncusBackupCommand::Apply {
-            name,
-            config,
-            dry_run,
-            yes,
-        } => {
-            if !dry_run {
-                require_incus_backup_confirmation(&name, yes)?;
-            }
-            let outcome =
-                crate::dispatch::setup::incus::apply_backup_config(&name, &config, dry_run)?;
-            if format.is_json() {
-                print(&serde_json::to_value(&outcome)?, format)?;
-            } else if dry_run {
-                println!(
-                    "dry-run: would apply {} backup config entries to {}",
-                    outcome.applied.len(),
-                    outcome.container
-                );
-            } else {
-                println!(
-                    "applied {} backup config entries to {}",
-                    outcome.applied.len(),
-                    outcome.container
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-fn default_ssh_config_path() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".ssh")
-        .join("config")
-}
-
-fn should_install_incus_ssh_config(
-    install_config: bool,
-    no_install_config: bool,
-    include: &[String],
-    exclude: &[String],
-) -> bool {
-    if install_config {
-        return true;
-    }
-    if no_install_config {
-        return false;
-    }
-    include.is_empty() && exclude.is_empty()
-}
-
 fn setup_skip_requested() -> bool {
     std::env::var("LABBY_SKIP_SETUP").as_deref() == Ok("1")
-}
-
-fn require_incus_ssh_confirmation(container: &str, target_count: usize, yes: bool) -> Result<()> {
-    if yes {
-        return Ok(());
-    }
-    if !crate::cli::helpers::interactive_allowed() {
-        return Err(crate::dispatch::error::ToolError::Sdk {
-                sdk_kind: "confirmation_required".into(),
-                message: "host incus ssh bootstrap requires --yes when interactive confirmation is disabled. Review the operation before confirming; no operation was executed.".into(),
-            }.into());
-    }
-    eprintln!(
-        "This will generate an SSH key in container `{container}` and update authorized_keys on {target_count} host(s)."
-    );
-    eprint!("Proceed? [y/N] ");
-    io::stderr().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    if matches!(answer.trim(), "y" | "Y" | "yes" | "YES") {
-        Ok(())
-    } else {
-        anyhow::bail!("host incus ssh bootstrap cancelled");
-    }
-}
-
-fn require_incus_backup_confirmation(container: &str, yes: bool) -> Result<()> {
-    if yes {
-        return Ok(());
-    }
-    if !crate::cli::helpers::interactive_allowed() {
-        return Err(crate::dispatch::error::ToolError::Sdk {
-                sdk_kind: "confirmation_required".into(),
-                message: "host incus backup apply requires --yes when interactive confirmation is disabled. Review the operation before confirming; no operation was executed.".into(),
-            }.into());
-    }
-    eprintln!("This will apply Incus snapshot policy config to container `{container}`.");
-    eprint!("Proceed? [y/N] ");
-    io::stderr().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    if matches!(answer.trim(), "y" | "Y" | "yes" | "YES") {
-        Ok(())
-    } else {
-        anyhow::bail!("host incus backup apply cancelled");
-    }
 }
 
 async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -> Result<()> {
@@ -1440,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn bare_setup_parses_as_default_incus_bootstrap() {
+    fn bare_setup_parses_without_a_subcommand() {
         let cli = crate::cli::Cli::try_parse_from(["labby", "setup", "-y"]).unwrap();
         let crate::cli::Command::Setup(args) = cli.command.into_operation() else {
             panic!("expected setup command");
@@ -1572,113 +1122,6 @@ mod tests {
         assert!(args.dry_run);
         assert!(args.skip_deps);
         assert!(args.command.is_none());
-    }
-
-    #[test]
-    fn parses_incusbackup_apply_subcommand() {
-        let cli = crate::cli::Cli::try_parse_from([
-            "labby",
-            "host",
-            "incus",
-            "backup",
-            "apply",
-            "--name",
-            "labby",
-            "--config",
-            ".config/incus/labby-backup.yaml",
-            "--dry-run",
-        ])
-        .unwrap();
-        let crate::cli::Command::Setup(args) = cli.command.into_operation() else {
-            panic!("expected setup command");
-        };
-        let Some(SetupCommand::Incusbackup(IncusBackupArgs {
-            command:
-                IncusBackupCommand::Apply {
-                    name,
-                    config,
-                    dry_run,
-                    yes,
-                },
-        })) = args.command
-        else {
-            panic!("expected host incus backup apply subcommand");
-        };
-        assert_eq!(name, "labby");
-        assert_eq!(config, PathBuf::from(".config/incus/labby-backup.yaml"));
-        assert!(dry_run);
-        assert!(!yes);
-    }
-
-    #[test]
-    fn accepts_hidden_hyphenated_incus_backup_alias() {
-        let cli = crate::cli::Cli::try_parse_from(["labby", "host", "incus", "backup", "validate"])
-            .unwrap();
-        let crate::cli::Command::Setup(args) = cli.command.into_operation() else {
-            panic!("expected setup command");
-        };
-        assert!(matches!(
-            args.command,
-            Some(SetupCommand::Incusbackup(IncusBackupArgs {
-                command: IncusBackupCommand::Validate { .. }
-            }))
-        ));
-    }
-
-    #[test]
-    fn rejects_setup_incus_subcommand() {
-        let err = crate::cli::Cli::try_parse_from(["labby", "setup", "incus"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);
-    }
-
-    #[test]
-    fn parses_top_level_incus_setup_subcommand() {
-        let cli = crate::cli::Cli::try_parse_from([
-            "labby",
-            "host",
-            "incus",
-            "setup",
-            "--version",
-            "v1.2.3",
-            "--storage-driver",
-            "dir",
-            "--name",
-            "labby-test",
-            "--dry-run",
-            "-y",
-        ])
-        .unwrap();
-        let crate::cli::Command::Incus(args) = cli.command.into_operation() else {
-            panic!("expected incus command");
-        };
-        let crate::cli::incus::IncusCommand::Setup(args) = args.command else {
-            panic!("expected incus setup subcommand");
-        };
-        assert_eq!(args.version.as_deref(), Some("v1.2.3"));
-        assert_eq!(args.storage_driver.as_deref(), Some("dir"));
-        assert_eq!(args.name.as_deref(), Some("labby-test"));
-        assert!(args.dry_run);
-        assert!(args.yes);
-    }
-
-    #[test]
-    fn incus_setup_defaults_to_latest_release() {
-        let cli = crate::cli::Cli::try_parse_from(["labby", "host", "incus", "setup", "--dry-run"])
-            .unwrap();
-        let crate::cli::Command::Incus(args) = cli.command.into_operation() else {
-            panic!("expected incus command");
-        };
-        let crate::cli::incus::IncusCommand::Setup(args) = args.command else {
-            panic!("expected incus setup subcommand");
-        };
-        assert_eq!(args.version.as_deref(), Some("latest"));
-    }
-
-    #[test]
-    fn rejects_hyphenated_incus_bootstrap_subcommand() {
-        let err =
-            crate::cli::Cli::try_parse_from(["labby", "setup", "incus-bootstrap"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);
     }
 
     #[test]

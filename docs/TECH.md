@@ -61,7 +61,6 @@ setup and WAL switch run under its `<db>.lock` file, because SQLite ignores
 | TTY detection | `is-terminal` |
 | progress | `indicatif` |
 | web app | Next.js 16, React 19, Tailwind CSS 4 |
-| desktop control plane | Tauri 2 shell hosting the canonical Gateway Admin web UI |
 
 Labby does **not** currently ship a Ratatui TUI. Historical plugin-manager TUI
 references are retired rather than treated as a supported surface.
@@ -81,13 +80,12 @@ The current Rust workspace is composed of:
 - `labby-openapi` — OpenAPI parsing/projection and hardened outbound execution
 - `labby-primitives` — leaf metadata and security primitives
 - `labby-runtime` — reusable runtime/config/skills contracts
-- `labby-tailcat` — experimental native supervisor for the Tailcat helper
 - `labby-web` — embedded static web assets and resolution helpers
 - `labby-winjob` — Windows process containment and verified filesystem primitives
 - `labby-js-heap` — memory limit of the Code Mode engine
 - `xtask` — repository automation
 
-The root workspace has 16 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
+The root workspace has 15 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
 
 ## Feature Gating
 
@@ -97,7 +95,7 @@ and keeps only empty compatibility aggregates plus test utilities.
 Current `labby` rules:
 
 - `default = ["gateway-host"]`
-- `all` enables `lab-admin`, `api-docs`, `gateway-host`, `fs`, `systemd`, and `skills`
+- `all` enables `lab-admin`, `api-docs`, `gateway-host`, `systemd`, and `skills`
 - `gateway-host` composes gateway support with the embedded web UI
 - `skills` enables Agent Skills over MCP support where the gateway is present
 - `doctor`, `server_logs`, `setup`, and `snippets` are always-on services

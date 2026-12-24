@@ -7,7 +7,6 @@ import { gatewayAction } from '@/lib/api/gateway-client'
 import { useGatewayNotifications } from '@/lib/notification-acknowledgements'
 
 import { ActivityMap } from './activity-map'
-import { DiscoverGalaxy } from './discover-galaxy'
 import { FleetMap } from './fleet-map'
 import { GatewayMap, type MapNote } from './gateway-map'
 import { gatewaysNeedingAttention } from './pages/home/attention-model'
@@ -48,12 +47,11 @@ function FleetMode() {
 
 /**
  * The live map behind a space's map page: Home shows the gateway map,
- * Workspace the fleet, Observe the gateway map with its 24-hour scrubber,
- * and Catalog the Discover galaxy. Mounted by the shell behind the sheet.
+ * Workspace the fleet, and Observe the gateway map with its 24-hour
+ * scrubber. Mounted by the shell behind the sheet.
  */
 export default function MapHost({ kind, activity }: { kind: MapKind; activity: boolean }) {
   if (kind === 'fleet') return <FleetMode />
-  if (kind === 'galaxy') return <DiscoverGalaxy />
   if (activity) return <ActivityMap />
   return <GatewayMode />
 }

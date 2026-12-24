@@ -1,4 +1,4 @@
-# Exact pnpm matches Gateway Admin and Labby Desktop packageManager contracts.
+# Exact pnpm matches the Gateway Admin packageManager contract.
 # Gateway Admin still uses package.json pnpm.overrides; do not select pnpm 11
 # without migrating that configuration. Node is selected separately according
 # to each package engine contract (Gateway Admin requires Node 22.x).

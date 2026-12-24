@@ -4,10 +4,13 @@ import React, { act } from 'react'
 import { installTestDom } from '../../lib/testing/dom-install.ts'
 import { __setBrowserSessionStateForTests } from '../../lib/auth/session-store.ts'
 import { OPEN_PHOENIX_EVENT } from '../../lib/command-palette-events.ts'
+import { installPhoenixTestHost, phoenixTestHost } from '../../lib/testing/phoenix-test-host.ts'
 installTestDom()
 Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
 Object.defineProperty(globalThis, 'NodeFilter', { configurable: true, value: window.NodeFilter })
 Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: window.HTMLInputElement })
+
+installPhoenixTestHost()
 
 // The dock button and ⌘J both toggle Phoenix through this window event.
 const openPhoenix = () => { window.dispatchEvent(new window.Event(OPEN_PHOENIX_EVENT)) }
@@ -35,17 +38,14 @@ test('Phoenix surfaces model discovery failures after available status', async (
   }
 })
 
-test('Phoenix cancels pending model discovery quietly on unmount', async () => {
+test('Phoenix ignores model discovery that fails after unmount', async () => {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
   const originalFetch = globalThis.fetch
-  let modelSignal: AbortSignal | null | undefined
+  let failModels: ((reason: Error) => void) | undefined
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     const { action } = JSON.parse(String(init?.body)) as { action: string }
     if (action === 'phoenix.status') return new Response(JSON.stringify({ available: true }), { status: 200 })
-    if (action === 'phoenix.models.list') {
-      modelSignal = init?.signal
-      return new Promise<Response>((_resolve, reject) => modelSignal?.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), { once: true }))
-    }
+    if (action === 'phoenix.models.list') return new Promise<Response>((_resolve, reject) => { failModels = reject })
     return new Response(JSON.stringify({ sessions: [] }), { status: 200 })
   }) as typeof fetch
   const { PhoenixAvailability } = await import('./console-global-tools.tsx')
@@ -54,10 +54,10 @@ test('Phoenix cancels pending model discovery quietly on unmount', async () => {
   try {
     await act(async () => openPhoenix())
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
-    assert.ok(modelSignal, 'model discovery started')
+    assert.ok(failModels, 'model discovery started')
     await view.unmount()
-    assert.equal(modelSignal.aborted, true)
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    const fail = failModels
+    await act(async () => { fail(new Error('connection closed')); await new Promise(resolve => setTimeout(resolve, 0)) })
   } finally {
     if (view.container.isConnected) await view.unmount()
     globalThis.fetch = originalFetch
@@ -75,7 +75,7 @@ test('Phoenix opens an explicit unavailable session panel without simulated send
     await act(async () => openPhoenix())
     const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
     assert.match(panel.textContent ?? '', /Session execution is unavailable/)
-    assert.match(panel.textContent ?? '', /configured by an operator/)
+    assert.match(panel.textContent ?? '', /runs on this Labby's agent host/)
     assert.equal(panel.querySelector('textarea'), null)
     assert.equal(panel.querySelector('button[aria-label="Send"]'), null)
     assert.equal(panel.querySelector('button[aria-label="Send message"]'), null)
@@ -86,6 +86,34 @@ test('Phoenix opens an explicit unavailable session panel without simulated send
     await act(async () => { close.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event) })
     assert.equal(document.querySelector('[aria-label="Phoenix session"]'), null)
   } finally { await view.unmount() }
+})
+
+test('Phoenix says why it is unavailable: no agent account, or an agent host it cannot reach', async () => {
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
+  const originalFetch = globalThis.fetch
+  const originalStatus = phoenixTestHost.status
+  const { PhoenixAvailability } = await import('./console-global-tools.tsx')
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
+  const shown = async () => {
+    const view = await renderClient(<PhoenixAvailability />)
+    try {
+      await act(async () => openPhoenix())
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+      assert.equal(document.querySelector('textarea[aria-label="Message Phoenix"]'), null)
+      return document.querySelector('[aria-label="Phoenix session"]')?.textContent ?? ''
+    } finally { await view.unmount() }
+  }
+  try {
+    phoenixTestHost.status = async () => ({ available: false, reason: 'You have no Claude or Codex account here.' })
+    assert.match(await shown(), /Session execution is unavailable.*You have no Claude or Codex account here\./)
+    phoenixTestHost.status = async () => { throw new Error('socket refused') }
+    globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'not found' }), { status: 404 })) as typeof fetch
+    assert.match(await shown(), /This Labby does not run the agent host/)
+  } finally {
+    phoenixTestHost.status = originalStatus
+    globalThis.fetch = originalFetch
+    __setBrowserSessionStateForTests({ status: 'unauthenticated' })
+  }
 })
 
 test('Phoenix docks as the left column and tells the shell while it is open', async () => {
@@ -122,15 +150,15 @@ test('Phoenix docks as the left column and tells the shell while it is open', as
   } finally { await view.unmount() }
 })
 
-test('Phoenix sends a real turn through the container-local service and renders the reply', async () => {
+test('Phoenix sends a real turn through the agent host and renders the reply', async () => {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
   const originalFetch = globalThis.fetch
   const actions: string[] = []
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as { action: string }
     actions.push(body.action)
-    if (body.action === 'phoenix.status') return new Response(JSON.stringify({ enabled: true, available: true, runtime: 'container_local', service: 'codex-app-server', sandbox: 'read-only' }), { status: 200 })
-    if (body.action === 'phoenix.models.list') return new Response(JSON.stringify({ models: [{ id: 'gpt', model: 'gpt', displayName: 'GPT', description: 'Fast model', isDefault: true, defaultReasoningEffort: 'medium', supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Balanced reasoning' }] }] }), { status: 200 })
+    if (body.action === 'phoenix.status') return new Response(JSON.stringify({ available: true }), { status: 200 })
+    if (body.action === 'phoenix.models.list') return new Response(JSON.stringify({ models: [{ id: 'gpt', model: 'gpt', displayName: 'GPT', description: 'Fast model', isDefault: true }] }), { status: 200 })
     if (body.action === 'phoenix.session.list') return new Response(JSON.stringify({ sessions: [] }), { status: 200 })
     if (body.action === 'phoenix.session.start') return new Response(JSON.stringify({ session_id: 'phoenix-1', status: 'ready', messages: [] }), { status: 200 })
     return new Response(JSON.stringify({ session_id: 'phoenix-1', status: 'ready', messages: [{ role: 'user', text: 'Is Labby healthy?' }, { role: 'assistant', text: 'The gateway is healthy.' }], events: [{ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { totalTokens: 4096 }, modelContextWindow: 200_000 } } }] }), { status: 200 })
@@ -143,17 +171,15 @@ test('Phoenix sends a real turn through the container-local service and renders 
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
     const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
     assert.equal(panel.querySelector('[title="Click to rename"]')?.textContent, 'Phoenix')
-    assert.equal(panel.querySelector('[data-phoenix-sees]'), null, 'no subtitle when the runtime reports no MCP connection')
     assert.equal(panel.querySelector('[aria-label^="Context usage"]'), null, 'no meter before the session reports usage')
-    assert.match(panel.textContent ?? '', /Attached to the container-local session/)
-    assert.match(panel.textContent ?? '', /Read-only/)
+    assert.match(panel.textContent ?? '', /Connected to this Labby's agent host/)
+    assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Agent host/)
     assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands, @ for a server')
     assert.equal(panel.querySelectorAll('button').length >= 5, true)
     assert.ok(panel.querySelector('button[aria-label="Switch Phoenix thread"]'))
     assert.ok(panel.querySelector('button[aria-label="Phoenix settings"]'))
     assert.equal(panel.querySelector('select'), null)
     assert.equal(panel.querySelector('button[aria-label="Choose Phoenix model"]')?.textContent, 'AI')
-    assert.ok(panel.querySelector('button[aria-label="Choose Phoenix reasoning"]'))
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]')
     assert.ok(input)
     await act(async () => {
@@ -186,7 +212,7 @@ test('Phoenix exposes a Stop control that interrupts an in-flight turn', async (
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as { action: string }
     actions.push(body.action)
-    if (body.action === 'phoenix.status') return new Response(JSON.stringify({ enabled: true, available: true, runtime: 'container_local', service: 'codex-app-server', sandbox: 'read-only', capabilities: { turn_lifecycle: ['start', 'completed', 'interrupt'] } }), { status: 200 })
+    if (body.action === 'phoenix.status') return new Response(JSON.stringify({ available: true, capabilities: { turn_lifecycle: ['start', 'completed', 'interrupt'] } }), { status: 200 })
     if (body.action === 'phoenix.models.list') return new Response(JSON.stringify({ models: [] }), { status: 200 })
     if (body.action === 'phoenix.session.list') return new Response(JSON.stringify({ sessions: [] }), { status: 200 })
     if (body.action === 'phoenix.session.start') return new Response(JSON.stringify({ session_id: 'phoenix-stop', status: 'ready', messages: [] }), { status: 200 })
@@ -617,13 +643,11 @@ for (const transition of ['logout', 'account status failure', 'workspace list fa
 test('Phoenix rejects a deferred history publication from the prior browser identity', async () => {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator-A' }, projectId: 'project-A', expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
   const originalFetch = globalThis.fetch
-  const { phoenixApi } = await import('../../lib/api/phoenix-client.ts')
-  const originalList = phoenixApi.list
-  let finishOld!: (result: Awaited<ReturnType<typeof phoenixApi.list>>) => void
-  let oldSignal: AbortSignal | undefined
+  const originalList = phoenixTestHost.list
+  let finishOld!: (result: Awaited<ReturnType<typeof phoenixTestHost.list>>) => void
   let calls = 0
   const summary = (title: string) => ({ session_id: title, title, preview: title, message_count: 1, turn_status: 'ready' as const })
-  phoenixApi.list = (signal) => ++calls === 1 ? new Promise(resolve => { oldSignal = signal; finishOld = resolve }) : Promise.resolve({ sessions: [summary('Conversation B')] })
+  phoenixTestHost.list = () => ++calls === 1 ? new Promise(resolve => { finishOld = resolve }) : Promise.resolve({ sessions: [summary('Conversation B')] })
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     const { action } = JSON.parse(String(init?.body)) as { action: string }
     return new Response(JSON.stringify(action === 'phoenix.status' ? { available: true } : { models: [] }))
@@ -639,7 +663,6 @@ test('Phoenix rejects a deferred history publication from the prior browser iden
     await view.rerender(<PhoenixAvailability />)
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Switch Phoenix thread"]')!.click())
-    assert.equal(oldSignal?.aborted, true, 'prior history request is revoked')
     assert.match(document.querySelector('[aria-label="Phoenix threads"]')?.textContent ?? '', /Conversation B/)
     // The transport may already have completed when cancellation arrives.
     await act(async () => finishOld({ sessions: [summary('Private conversation A')] }))
@@ -647,7 +670,7 @@ test('Phoenix rejects a deferred history publication from the prior browser iden
     assert.doesNotMatch(document.body.textContent ?? '', /Private conversation A/)
   } finally {
     await view.unmount()
-    phoenixApi.list = originalList
+    phoenixTestHost.list = originalList
     globalThis.fetch = originalFetch
     __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   }
@@ -852,105 +875,6 @@ test('Phoenix ignores a rename failure after opening another conversation', asyn
   }
 })
 
-for (const transition of ['identity replacement', 'A-B-A transition', 'batched A-B-A admission', 'batched A-B-A completion'] as const) {
-  for (const fails of [false, true]) {
-    test(`Phoenix preserves newer diagnostics after an obsolete ${fails ? 'failure' : 'success'} and ${transition}`, async () => {
-      const authenticated = (sub: string) => ({ status: 'authenticated' as const, user: { sub }, projectId: `project-${sub}`, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
-      __setBrowserSessionStateForTests(authenticated('A'))
-      const originalFetch = globalThis.fetch
-      const { phoenixApi } = await import('../../lib/api/phoenix-client.ts')
-      const originalDiagnostics = phoenixApi.diagnostics
-      type Diagnostics = Awaited<ReturnType<typeof phoenixApi.diagnostics>>
-      const pending: Array<{ resolve: (result: Diagnostics) => void; reject: (reason: Error) => void }> = []
-      phoenixApi.diagnostics = () => new Promise((resolve, reject) => { pending.push({ resolve, reject }) })
-      globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-        const { action } = JSON.parse(String(init?.body)) as { action: string }
-        const body = action === 'phoenix.status' ? { available: true, capabilities: { diagnostics: ['config'] } }
-          : action === 'phoenix.models.list' ? { models: [] } : { sessions: [] }
-        return new Response(JSON.stringify(body))
-      }) as typeof fetch
-      const { PhoenixAvailability } = await import('./console-global-tools.tsx')
-      const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
-      const view = await renderClient(<PhoenixAvailability />)
-      const readButton = () => document.querySelector<HTMLButtonElement>('[aria-label="Read Phoenix diagnostics"]')!
-      try {
-        await act(async () => openPhoenix())
-        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
-        await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Phoenix settings"]')!.click())
-        await act(async () => readButton().click())
-        assert.equal(pending.length, 1)
-        const finishOld = () => {
-          if (fails) pending[0].reject(new Error('OLD DIAGNOSTICS ERROR'))
-          else pending[0].resolve({ account: 'private diagnostics from A' })
-        }
-        if (transition.startsWith('batched')) {
-          await act(async () => {
-            __setBrowserSessionStateForTests(authenticated('B'))
-            __setBrowserSessionStateForTests(authenticated('A'))
-            if (transition === 'batched A-B-A completion') finishOld()
-            await view.rerender(<PhoenixAvailability />)
-            await new Promise(resolve => setTimeout(resolve, 0))
-          })
-          assert.doesNotMatch(document.body.textContent ?? '', /OLD DIAGNOSTICS ERROR|Diagnostics ready: account/)
-          assert.equal(readButton().disabled, false, 'a batched authority round-trip revokes obsolete diagnostics admission')
-        } else {
-          for (const sub of transition === 'A-B-A transition' ? ['B', 'A'] : ['B']) {
-            __setBrowserSessionStateForTests(authenticated(sub))
-            await view.rerender(<PhoenixAvailability />)
-            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
-          }
-        }
-        await act(async () => readButton().click())
-        assert.equal(pending.length, 2)
-        await act(async () => {
-          if (transition !== 'batched A-B-A completion') finishOld()
-          await new Promise(resolve => setTimeout(resolve, 0))
-        })
-        assert.doesNotMatch(document.body.textContent ?? '', /OLD DIAGNOSTICS ERROR|Diagnostics ready: account/)
-        assert.equal(readButton().disabled, true, 'the older completion cannot release the current diagnostics request')
-        await act(async () => pending[1].resolve({ config: {} }))
-        assert.match(document.body.textContent ?? '', /Diagnostics ready: config/)
-        assert.equal(readButton().disabled, false)
-      } finally {
-        await view.unmount()
-        phoenixApi.diagnostics = originalDiagnostics
-        globalThis.fetch = originalFetch
-        __setBrowserSessionStateForTests({ status: 'unauthenticated' })
-      }
-    })
-  }
-}
-
-test('Phoenix reports current diagnostics failures and releases the read control', async () => {
-  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    const { action } = JSON.parse(String(init?.body)) as { action: string }
-    const body = action === 'phoenix.status' ? { available: true, capabilities: { diagnostics: ['config'] } }
-      : action === 'phoenix.models.list' ? { models: [] }
-      : action === 'phoenix.diagnostics.read' ? { message: 'Diagnostics temporarily unavailable' } : { sessions: [] }
-    return new Response(JSON.stringify(body), { status: action === 'phoenix.diagnostics.read' ? 503 : 200 })
-  }) as typeof fetch
-  const { PhoenixAvailability } = await import('./console-global-tools.tsx')
-  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
-  const view = await renderClient(<PhoenixAvailability />)
-  try {
-    await act(async () => openPhoenix())
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
-    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Phoenix settings"]')!.click())
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>('[aria-label="Read Phoenix diagnostics"]')!.click()
-      await new Promise(resolve => setTimeout(resolve, 0))
-    })
-    assert.match(document.body.textContent ?? '', /Diagnostics temporarily unavailable/)
-    assert.equal(document.querySelector<HTMLButtonElement>('[aria-label="Read Phoenix diagnostics"]')!.disabled, false)
-  } finally {
-    await view.unmount()
-    globalThis.fetch = originalFetch
-    __setBrowserSessionStateForTests({ status: 'unauthenticated' })
-  }
-})
-
 for (const fails of [false, true]) {
   test(`Phoenix handles current thread-close ${fails ? 'failure visibly without deleting the thread' : 'success'}`, async () => {
     __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
@@ -990,10 +914,9 @@ for (const transition of ['thread', 'identity', 'batched identity'] as const) {
       const authenticated = (sub: string) => ({ status: 'authenticated' as const, user: { sub }, projectId: `project-${sub}`, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
       __setBrowserSessionStateForTests(authenticated('A'))
       const originalFetch = globalThis.fetch
-      const { phoenixApi } = await import('../../lib/api/phoenix-client.ts')
-      const originalClose = phoenixApi.close
+      const originalClose = phoenixTestHost.close
       let finishClose!: () => void
-      phoenixApi.close = () => new Promise((resolve, reject) => {
+      phoenixTestHost.close = () => new Promise((resolve, reject) => {
         finishClose = () => fails ? reject(new Error('OLD CLOSE ERROR')) : resolve({ session_id: 'A', status: 'closed' })
       })
       globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -1043,7 +966,7 @@ for (const transition of ['thread', 'identity', 'batched identity'] as const) {
         assert.doesNotMatch(document.body.textContent ?? '', /OLD CLOSE ERROR/)
       } finally {
         await view.unmount()
-        phoenixApi.close = originalClose
+        phoenixTestHost.close = originalClose
         globalThis.fetch = originalFetch
         __setBrowserSessionStateForTests({ status: 'unauthenticated' })
       }
@@ -1051,14 +974,14 @@ for (const transition of ['thread', 'identity', 'batched identity'] as const) {
   }
 }
 
-test('Phoenix header names what it sees and a suggestion chip sends through the real turn API', async () => {
+test('a suggestion chip sends a turn, and the reply shows its tool calls and context use', async () => {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
   const originalFetch = globalThis.fetch
   const requests: Array<{ action: string; params?: { input?: string } }> = []
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as { action: string; params?: { input?: string } }
     requests.push(body)
-    if (body.action === 'phoenix.status') return new Response(JSON.stringify({ enabled: true, available: true, runtime: 'container_local', service: 'codex-app-server', sandbox: 'read-only', mcp: { name: 'labby', transport: 'streamable_http', scope: 'container_loopback', authentication: 'bearer_token_env', configured: true } }), { status: 200 })
+    if (body.action === 'phoenix.status') return new Response(JSON.stringify({ available: true }), { status: 200 })
     if (body.action === 'phoenix.models.list') return new Response(JSON.stringify({ models: [] }), { status: 200 })
     if (body.action === 'phoenix.session.list') return new Response(JSON.stringify({ sessions: [] }), { status: 200 })
     if (body.action === 'phoenix.session.start') return new Response(JSON.stringify({ session_id: 'phoenix-chip', status: 'ready', messages: [] }), { status: 200 })
@@ -1075,8 +998,6 @@ test('Phoenix header names what it sees and a suggestion chip sends through the 
     await act(async () => openPhoenix())
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
     const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
-    assert.equal(panel.querySelector('[data-phoenix-sees]')?.textContent, 'Sees labby')
-    assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Read-only · Labby MCP/)
     const chips = [...panel.querySelectorAll<HTMLButtonElement>('[aria-label="Suggested prompts"] button')]
     assert.deepEqual(chips.map((chip) => chip.textContent), ['Summarise gateway health', 'What changed in the last hour?', 'Which servers are offline?'])
     await act(async () => { chips[1].click(); await new Promise((resolve) => setTimeout(resolve, 20)) })

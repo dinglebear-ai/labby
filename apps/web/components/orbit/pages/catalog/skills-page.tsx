@@ -6,7 +6,6 @@ import { Download, MoreHorizontal, Plus, Sparkles } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
 import { OrbitBanner, OrbitButton, OrbitPageHead, OrbitToolbar, type OrbitTone } from '@/components/orbit/orbit-page'
-import { ArtifactControlPlane } from '@/components/skills/artifact-control-plane'
 import { SkillLibraryPageContent } from '@/components/skills/skill-library-page'
 import { SkillsPageContent } from '@/components/skills/skills-page-content'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -25,7 +24,7 @@ export function skillState(item: SkillLibraryItem): { label: string; tone: Orbit
   return { label: 'Active', tone: 'success', chip: 'active' }
 }
 
-type Panel = { kind: 'library'; action?: 'create' | 'import' } | { kind: 'upstreams' } | { kind: 'control-plane' }
+type Panel = { kind: 'library'; action?: 'create' | 'import' } | { kind: 'upstreams' }
 
 /** Catalog · Library · Skills: the skills callers load through the gateway. */
 export function CatalogSkillsPage() {
@@ -36,7 +35,7 @@ export function CatalogSkillsPage() {
   const [error, setError] = React.useState<string | null>(null)
   const [filter, setFilter] = React.useState('')
   const [chip, setChip] = React.useState<SkillChip>('all')
-  const [panel, setPanel] = React.useState<Panel | null>(() => searchParams.get('view') === 'control-plane' ? { kind: 'control-plane' } : upstream ? { kind: 'upstreams' } : null)
+  const [panel, setPanel] = React.useState<Panel | null>(() => upstream ? { kind: 'upstreams' } : null)
 
   const load = React.useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
@@ -77,7 +76,6 @@ export function CatalogSkillsPage() {
               <DropdownMenuTrigger asChild><button type="button" className="orbit-icon-btn" aria-label="More skill views" title="More skill views"><MoreHorizontal size={16} aria-hidden="true" /></button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={() => setPanel({ kind: 'upstreams' })}>Upstream skills, trust and exposure</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setPanel({ kind: 'control-plane' })}>Artifact control plane</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <OrbitButton icon={<Download />} onClick={() => setPanel({ kind: 'library', action: 'import' })}>Import</OrbitButton>
@@ -113,13 +111,12 @@ export function CatalogSkillsPage() {
       <Sheet open={panel !== null} onOpenChange={open => { if (!open) closePanel() }}>
         <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-[min(1100px,92vw)]">
           <SheetHeader>
-            <SheetTitle>{panel?.kind === 'upstreams' ? 'Upstream skills' : panel?.kind === 'control-plane' ? 'Artifact control plane' : 'Skill library'}</SheetTitle>
-            <SheetDescription>{panel?.kind === 'upstreams' ? 'Per-upstream skill discovery, trust and exposure.' : panel?.kind === 'control-plane' ? 'Authority connections, discovery, intake, lineage and policy.' : 'Create, import, validate, activate and archive revisioned skills.'}</SheetDescription>
+            <SheetTitle>{panel?.kind === 'upstreams' ? 'Upstream skills' : 'Skill library'}</SheetTitle>
+            <SheetDescription>{panel?.kind === 'upstreams' ? 'Per-upstream skill discovery, trust and exposure.' : 'Create, import, validate, activate and archive revisioned skills.'}</SheetDescription>
           </SheetHeader>
           <div className="px-4 pb-6">
             {panel?.kind === 'library' ? <SkillLibraryPageContent initialAction={panel.action} /> : null}
             {panel?.kind === 'upstreams' ? <SkillsPageContent upstream={upstream} embedded /> : null}
-            {panel?.kind === 'control-plane' ? <ArtifactControlPlane /> : null}
           </div>
         </SheetContent>
       </Sheet>

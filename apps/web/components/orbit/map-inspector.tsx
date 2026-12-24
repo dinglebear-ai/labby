@@ -4,7 +4,7 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import useSWR from 'swr'
 import { toast } from 'sonner'
-import { Bot, Clock, Copy, MonitorSmartphone, Package, Sparkles, RotateCcw, ScanSearch, Server, ServerCog, ShieldCheck, Trash2, WandSparkles, Zap, type LucideIcon } from 'lucide-react'
+import { Bot, Clock, MonitorSmartphone, RotateCcw, ScanSearch, Server, ServerCog, ShieldCheck, Trash2, WandSparkles, Zap, type LucideIcon } from 'lucide-react'
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { connectionAge, formatHostBytes, useOverviewRuntime } from '@/components/dashboard/runtime-panels'
@@ -16,8 +16,6 @@ import { doctorApi } from '@/lib/api/doctor-client'
 import { gatewayAction } from '@/lib/api/gateway-client'
 import { fetchServerUsage, fetchUsageSlice } from '@/lib/api/metrics-client'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
-import { artifactInstallCommand } from '@/components/depot/install-command'
-import type { FederatedArtifact } from '@/lib/api/depot-client'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { useDashboardMetrics } from '@/lib/hooks/use-dashboard-metrics'
 import { useGatewayMutations } from '@/lib/hooks/use-gateways'
@@ -32,7 +30,6 @@ import { useFleetMapData } from './use-fleet-map-data'
 
 /** How a server authenticates upstream, from its config. */
 export function serverAuthLabel(gateway: Pick<Gateway, 'transport' | 'config'>): { badge: string; field: string } {
-  if (gateway.transport === 'in_process') return { badge: 'Built-in', field: 'Built into Labby' }
   if (gateway.config.oauth_enabled) return { badge: 'OAuth', field: 'OAuth' }
   if (gateway.config.bearer_token_env) return { badge: 'Bearer', field: `Bearer token · ${gateway.config.bearer_token_env}` }
   if (gateway.transport === 'stdio') return { badge: 'Local', field: 'Local process' }
@@ -40,8 +37,7 @@ export function serverAuthLabel(gateway: Pick<Gateway, 'transport' | 'config'>):
 }
 
 /** Where the server came from: an imported client config or the console. */
-export function serverOriginLabel(gateway: Pick<Gateway, 'config' | 'source' | 'transport'>): string {
-  if (gateway.transport === 'in_process') return 'Built into Labby'
+export function serverOriginLabel(gateway: Pick<Gateway, 'config' | 'source'>): string {
   const imported = gateway.config.imported_from
   if (imported) return `Imported from ${imported.client}`
   return gateway.source && gateway.source !== 'config' ? gateway.source : 'Added in console'
@@ -140,16 +136,16 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
       const result = await testGateway(gateway.id)
       return result.success ? `${gateway.name} answered${typeof result.latency_ms === 'number' ? ` in ${formatLatency(result.latency_ms)}` : ''}` : result.message
     }) },
-    ...(gateway.transport === 'in_process' ? [] : [{ label: 'Restart process', icon: RotateCcw, action: 'gateway.mcp.restart', busy: busy === 'gateway.mcp.restart', run: () => void run('gateway.mcp.restart', async () => {
+    { label: 'Restart process', icon: RotateCcw, action: 'gateway.mcp.restart', busy: busy === 'gateway.mcp.restart', run: () => void run('gateway.mcp.restart', async () => {
       await reloadGateway(gateway.id)
       return `Restarted ${gateway.name}`
-    }) }]),
+    }) },
     { label: 'Enrich descriptions', icon: WandSparkles, action: 'gateway.enrich.preview', busy: busy === 'gateway.enrich.preview', run: () => void run('gateway.enrich.preview', async () => {
       const preview = await gatewayAction<{ proposals?: unknown[] }>('gateway.enrich.preview', { upstreams: [gateway.name] })
       const count = preview.proposals?.length ?? 0
       return count ? `${count} ${count === 1 ? 'description' : 'descriptions'} ready` : 'No descriptions to improve'
     }) },
-    ...(gateway.transport === 'in_process' ? [] : [{ label: 'Remove server', icon: Trash2, action: 'gateway.remove', danger: true, run: () => setRemoving(true) }]),
+    { label: 'Remove server', icon: Trash2, action: 'gateway.remove', danger: true, run: () => setRemoving(true) },
   ]
 
   return (
@@ -159,7 +155,7 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
         tone="protocol"
         title={gateway.name}
         mono
-        meta={`${gateway.transport === 'in_process' ? 'built-in' : gateway.transport} · ${status.exposed_tool_count} of ${status.discovered_tool_count} tools exposed`}
+        meta={`${gateway.transport} · ${status.exposed_tool_count} of ${status.discovered_tool_count} tools exposed`}
         badges={[{ tone, label: operational.label === 'Healthy' ? 'Connected' : operational.label }, { tone: 'neutral', label: auth.badge }]}
         big={u && u.calls ? formatLatency(u.p95Ms) : '—'}
         bigTone={operational.kind === 'healthy' ? 'accent' : 'warn'}
@@ -175,7 +171,7 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
         ]}
         list={{ title: 'Most-called tools', rows: (u?.top ?? []).map((tool) => ({ a: tool.tool, b: tool.calls.toLocaleString() })), empty: 'No calls in 24 h.' }}
         actions={actions}
-        secondary={gateway.transport === 'in_process' ? undefined : { label: 'Edit', run: () => setEditing(true) }}
+        secondary={{ label: 'Edit', run: () => setEditing(true) }}
         primary={{ label: 'Open server', href: `/gateway?id=${encodeURIComponent(gateway.id)}` }}
         onClose={onClose}
       />
@@ -330,49 +326,6 @@ export function HourInspector({ since, onClose }: { since: number; onClose: () =
       list={{ title: 'Top tools this hour', rows: (s?.top ?? []).map((tool) => ({ a: tool.tool.split('::').pop() ?? tool.tool, b: tool.calls.toLocaleString() })), empty: 'No calls this hour.' }}
       secondary={{ label: 'Ask Phoenix', run: () => window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT)) }}
       primary={{ label: 'Open Logs', run: () => shell?.setLogsOpen(true) }}
-      onClose={onClose}
-    />
-  )
-}
-
-/** A catalog artifact picked in the Discover galaxy. */
-export function GalaxyInspector({ artifact, providerName, onClose }: { artifact: FederatedArtifact; providerName: string; onClose: () => void }) {
-  const kind = artifact.kind ?? artifact.descriptor?.kind ?? 'artifact'
-  const name = artifact.title ?? artifact.descriptor?.title ?? artifact.name ?? artifact.descriptor?.name ?? artifact.artifactId
-  const namespace = artifact.namespace ?? artifact.descriptor?.namespace
-  const install = artifactInstallCommand(artifact)
-  const behind = artifact.upstreamBehind ?? 0
-  const copy = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      toast.success(`Copied ${label}`)
-    } catch {
-      toast.error(`Could not copy the ${label}.`)
-    }
-  }
-  return (
-    <OrbitInspector
-      icon={/mcp/i.test(kind) ? Package : Sparkles}
-      tone={/mcp/i.test(kind) ? 'protocol' : 'pink'}
-      title={name}
-      mono
-      meta={`${kind} · ${providerName}`}
-      badges={[
-        ...(behind ? [{ tone: 'accent' as const, label: 'Update available' }] : []),
-        ...(artifact.publisherVerified ? [{ tone: 'success' as const, label: 'Verified publisher' }] : []),
-        ...(artifact.publication?.visibility ? [{ tone: 'neutral' as const, label: artifact.publication.visibility }] : []),
-      ]}
-      fields={[
-        { label: 'Kind', value: kind },
-        { label: 'Where', value: providerName },
-        ...(namespace ? [{ label: 'Publisher', value: namespace, mono: true }] : []),
-        ...(artifact.updatedLabel ? [{ label: 'Updated', value: artifact.updatedLabel }] : []),
-        ...(artifact.metrics?.installs !== undefined ? [{ label: 'Installs', value: artifact.metrics.installs.toLocaleString() }] : []),
-        ...(artifact.description ?? artifact.descriptor?.description ? [{ label: 'About', value: artifact.description ?? artifact.descriptor?.description }] : []),
-      ]}
-      actions={install ? [{ label: 'Copy install command', icon: Copy, action: 'depot add', run: () => void copy(install, 'install command') }] : []}
-      secondary={{ label: 'Copy ID', run: () => void copy(artifact.artifactId, 'artifact ID') }}
-      primary={{ label: behind ? 'Update' : 'Open', href: `/depot?artifactProvider=${encodeURIComponent(artifact.providerId)}&artifact=${encodeURIComponent(artifact.artifactId)}` }}
       onClose={onClose}
     />
   )

@@ -19,14 +19,81 @@ forbidden_paths=(
   crates/labby-apis/src/device_runtime
   crates/labby-apis/src/deploy.rs
   crates/labby-apis/src/deploy
+  crates/labby/src/access/dev_container.rs
+  crates/labby/src/dispatch/dev_containers.rs
+  crates/labby/src/dispatch/dev_containers
+  crates/labby-runtime/src/dev_container_runtime.rs
+  crates/labby-primitives/src/dev_container.rs
   apps/web/components/registry
   apps/web/lib/api/mcpregistry-client.ts
   apps/web/lib/hooks/use-registry.ts
   config/acp-adapters.package.json
   config/acp-providers.docker.json
   plugins/scripts/acp-smoke-check
+  .config/incus
+  .github/workflows/build-incus-image.yml
+  .github/workflows/incus-image.yml
+  crates/labby/src/cli/incus.rs
+  crates/labby/src/dispatch/setup/incus.rs
+  scripts/incus-bootstrap.sh
   crates/labby-agent-host/src/acp.rs
   crates/labby-agent-host/src/acp
+  crates/labby-tailcat
+  crates/labby/src/dispatch/tailcat.rs
+  crates/labby/src/dispatch/tailcat
+  packages/labby-tailcat-browser
+  packages/labby-microsandbox
+  tools/tailcat-bridge
+  apps/tauri
+  crates/labby/src/desktop_install.rs
+  crates/labby-auth/src/authorize/desktop_handoff.rs
+  .github/workflows/build-desktop.yml
+  crates/labby/src/dispatch/fs
+  crates/labby/src/dispatch/fs.rs
+  crates/labby/src/api/services/fs.rs
+  crates/labby/src/mcp/services/fs.rs
+  apps/web/lib/fs
+  crates/labby-apis/src/artifact_control.rs
+  crates/labby-auth/src/depot_delegation.rs
+  crates/labby-auth/src/managed_depot_delegation.rs
+  crates/labby-auth/src/reauth.rs
+  crates/labby-auth/src/reauth_browser.rs
+  crates/labby-auth/src/sqlite/reauth.rs
+  crates/labby-auth/src/sqlite/reauth_browser.rs
+  crates/labby-primitives/src/authority_projection.rs
+  crates/labby-primitives/src/canonical_json.rs
+  crates/labby-runtime/src/phabby_delivery.rs
+  crates/labby/src/access/outbox.rs
+  crates/labby/src/api/services/depot.rs
+  crates/labby/src/api/services/depot_publish.rs
+  crates/labby/src/api/services/depot_read_access.rs
+  crates/labby/src/api/services/depot_readiness.rs
+  crates/labby/src/api/services/remote_control.rs
+  crates/labby/src/config/depot.rs
+  crates/labby/src/dispatch/artifact_control.rs
+  crates/labby/src/dispatch/depot.rs
+  crates/labby/src/dispatch/depot
+  crates/labby/src/dispatch/depot_publish.rs
+  crates/labby/src/dispatch/remote_control.rs
+  'apps/web/app/(admin)/administration'
+  'apps/web/app/(admin)/bundles'
+  'apps/web/app/(admin)/depot'
+  'apps/web/app/(admin)/jobs'
+  'apps/web/app/(admin)/publishing'
+  'apps/web/app/(admin)/settings/depot'
+  'apps/web/app/(admin)/sources'
+  'apps/web/app/(admin)/uploads'
+  apps/web/components/auth/reauth-dialog.tsx
+  apps/web/components/depot
+  apps/web/components/settings/depot-managed-sources.tsx
+  apps/web/components/settings/depot-provider-dialog.tsx
+  apps/web/components/settings/depot-providers-page.tsx
+  apps/web/components/skills/artifact-control-plane.tsx
+  apps/web/lib/api/artifact-control-client.ts
+  apps/web/lib/api/artifact-upload-workflow.ts
+  apps/web/lib/api/depot-client.ts
+  apps/web/lib/auth/reauth.ts
+  apps/web/lib/depot
 )
 
 for path in "${forbidden_paths[@]}"; do
@@ -51,7 +118,7 @@ active_roots=(
 
 forbidden_pattern='pub mod (acp|acp_registry|mcpregistry|marketplace|device_runtime|deploy)|feature = "(acp_registry|mcpregistry|marketplace|deploy|stash)"|labby_apis::(acp|acp_registry|mcpregistry|marketplace|device_runtime|deploy)|mcpregistry.url|ACP_SESSION_CWD|NodeRuntimeRole|DevicePreferences|ResolvedDeviceRuntime|Stash(Component|Revision|Origin|Provider|Target)|marketplace-stash|/v1/(acp|marketplace|nodes|fleet)|/dev/api/marketplace|marketplaceActionUrl|nodeDetailUrl|nodeLogsSearchUrl'
 retired_stash_action_pattern='"(components\.list|component\.(get|create|import|workspace|save|revisions|export|deploy)|provider\.(link|push|pull)|target\.(add|remove))"'
-colliding_stash_action_pattern='"(providers\.list|targets\.list)"'
+retired_stash_listing_pattern='"(providers\.list|targets\.list)"'
 
 # Portable POSIX grep, not ripgrep: this guard runs in the lightweight `changes`
 # CI job, which installs no extra tooling. A missing `rg` previously made the
@@ -114,27 +181,25 @@ case "$stash_action_status" in
     ;;
 esac
 
-# `providers.list` is also a legitimate Depot action. Permit its one canonical
-# definition while rejecting either plural legacy Stash action everywhere else.
+# The plural provider and target listings belonged to the same retired vocabulary.
 set +e
 grep -rEn --binary-files=without-match \
   --exclude-dir=.git \
   --exclude-dir=target \
   --exclude-dir=node_modules \
   --exclude='check-retired-features.sh' \
-  -- "$colliding_stash_action_pattern" crates apps plugins \
-  | grep -vE '^crates/labby/src/dispatch/depot/operations\.rs:'
-colliding_action_status=$?
+  -- "$retired_stash_listing_pattern" crates apps plugins
+stash_listing_status=$?
 set -e
 
-case "$colliding_action_status" in
+case "$stash_listing_status" in
   0)
-    printf 'retired-feature guard: colliding retired Stash action found outside its explicit allowlist\n' >&2
+    printf 'retired-feature guard: retired Stash listing action found\n' >&2
     failed=1
     ;;
   1) ;;
   *)
-    printf 'retired-feature guard: colliding action scan failed (grep exit %s)\n' "$colliding_action_status" >&2
+    printf 'retired-feature guard: retired listing scan failed (grep exit %s)\n' "$stash_listing_status" >&2
     failed=1
     ;;
 esac

@@ -72,7 +72,7 @@ export function SettingsScalarField({
     typeof value === 'string' ||
     typeof value === 'number' ||
     typeof value === 'boolean'
-  const stacked = field.section === 'agents' || field.control === 'url' || field.secret ||
+  const stacked = field.control === 'url' || field.secret ||
     field.control === 'text' ||
     field.control === 'string_list' ||
     (field.control === 'read_only' && !isPrimitive)

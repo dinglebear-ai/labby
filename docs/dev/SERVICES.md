@@ -1,7 +1,7 @@
 ---
 title: "Service Model"
 created: "2026-07-30"
-updated: "2026-09-29"
+updated: "2026-12-23"
 ---
 
 # Service Model
@@ -31,8 +31,7 @@ checks separate:
   determine whether the requested operation is authorized.
 
 Not every catalog entry represents a registered multi-surface service. The
-`proxy` entry describes the direct stdio-proxy CLI runtime; protected-route
-publication has its own `artifact_publish` contract. Neither should be inferred
+`proxy` entry describes the direct stdio-proxy CLI runtime. It should not be inferred
 from a hand-maintained list of ordinary context-free dispatchers.
 
 Caller-bound services need a host-established identity and transport

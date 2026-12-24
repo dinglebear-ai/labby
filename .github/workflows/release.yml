@@ -69,10 +69,7 @@ jobs:
           npm_version="$(node -p "require('./packages/labby-mcp/package.json').version")"
           registry_version="$(python3 -c "import json; print(json.load(open('server.json'))['version'])")"
           manifest_version="$(python3 -c "import json; print(json.load(open('.release-please-manifest.json'))['.'])")"
-          desktop_package_version="$(node -p "require('./apps/tauri/package.json').version")"
-          desktop_tauri_version="$(node -p "require('./apps/tauri/src-tauri/tauri.conf.json').version")"
-          desktop_cargo_version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' apps/tauri/src-tauri/Cargo.toml | head -1)"
-          for pair in "Cargo.toml:$cargo_version" "package.json:$npm_version" "server.json:$registry_version" "release manifest:$manifest_version" "desktop package:$desktop_package_version" "desktop tauri:$desktop_tauri_version" "desktop cargo:$desktop_cargo_version"; do
+          for pair in "Cargo.toml:$cargo_version" "package.json:$npm_version" "server.json:$registry_version" "release manifest:$manifest_version"; do
             [[ "${pair#*:}" == "$expected" ]] || { echo "::error::${pair%%:*} version ${pair#*:} != $expected"; exit 1; }
           done
           npm test --prefix packages/labby-mcp
@@ -184,15 +181,6 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        with:
-          go-version: "1.27.1"
-          cache-dependency-path: tools/tailcat-bridge/go.sum
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: "24"
-          package-manager-cache: false
-
       - name: Build natively
         # CI checks every workspace member. The release archives contain only
         # the product CLI, so avoid compiling unrelated workspace binaries and
@@ -204,8 +192,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/${{ matrix.binary }}"
-          scripts/package-tailcat-release.sh "$PWD/dist" "${GITHUB_REF_NAME#v}" "${{ matrix.target }}"
-          tar -C dist -czf "${{ matrix.archive }}" "${{ matrix.binary }}" tailcat
+          tar -C dist -czf "${{ matrix.archive }}" "${{ matrix.binary }}"
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
           else
@@ -270,11 +257,6 @@ jobs:
             runner: macos-15
             artifact: lab-aarch64-apple-darwin
             archive: lab-aarch64-apple-darwin.tar.gz
-            binary: labby
-          - deployment: incus
-            runner: ubuntu-24.04
-            artifact: lab-x86_64-unknown-linux-gnu
-            archive: lab-x86_64-unknown-linux-gnu.tar.gz
             binary: labby
           - deployment: host-service
             runner: ubuntu-24.04
@@ -433,28 +415,13 @@ jobs:
           DEPLOYMENT: ${{ matrix.deployment }}
         run: scripts/ci/n-minus-one-diagnostics.sh "$DEPLOYMENT"
 
-  desktop-candidate:
-    # Advisory: build-desktop.yml marks its build job continue-on-error, so a
-    # missing Apple signing identity or a failed bundle never blocks stable
-    # promotion. Its assets are uploaded when present.
-    # This is an additive artifact with no registry side effects. Build it in
-    # parallel with CLI binaries and N-1 qualification, then keep waiting for
-    # it before creating the complete release manifest.
-    needs: preflight
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/build-desktop.yml
-    secrets: inherit
-
   npm-candidate:
     # The MCP Registry only accepts a manifest whose npm version is already
     # published with a matching mcpName, so the candidate-tagged npm version
     # must exist before mcp-candidate runs. Keep irreversible publication
     # behind the binary and deployment qualification gates.
     name: Publish npm candidate
-    needs: [build, upgrade-qualification, desktop-candidate]
+    needs: [build, upgrade-qualification]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -509,7 +476,6 @@ jobs:
       ${{ always() && !cancelled() &&
           needs.build.result == 'success' &&
           needs.upgrade-qualification.result == 'success' &&
-          needs.desktop-candidate.result == 'success' &&
           needs.npm-candidate.result == 'success' &&
           (needs.mcp-candidate.result == 'success' ||
            (contains(github.ref_name, '-dev.') && needs.mcp-candidate.result == 'skipped')) }}
@@ -518,7 +484,7 @@ jobs:
     concurrency:
       group: labby-stable-release-promotion
       cancel-in-progress: false
-    needs: [build, upgrade-qualification, desktop-candidate, npm-candidate, mcp-candidate]
+    needs: [build, upgrade-qualification, npm-candidate, mcp-candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -567,16 +533,12 @@ jobs:
           MCP_MANIFEST_SHA256: ${{ needs.mcp-candidate.outputs.manifest_sha256 }}
         run: |
           set -euo pipefail
-          # Desktop assets are additive: the advisory desktop leg may have
-          # produced none of them, and an unmatched glob must not become a
-          # literal "missing subject".
           shopt -s nullglob
           python3 scripts/ci/create-release-manifest.py \
             --tag "$GITHUB_REF_NAME" \
             --repository "$GITHUB_REPOSITORY" \
             --mcp-manifest-sha256 "$MCP_MANIFEST_SHA256" \
             lab-*.tar.gz lab-*.sha256 lab-*.spdx.json \
-            labby-desktop-*.tar.gz labby-desktop-*.AppImage labby-desktop-*.sha256 labby-desktop-*.spdx.json \
             labby-install.sh.spdx.json labby-install.sh labby-install.sh.sha256
       - name: Upload qualified assets to draft release
         env:
@@ -585,7 +547,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(lab-*.tar.gz lab-*.tar.gz.sha256 lab-*.spdx.json labby-desktop-*.tar.gz labby-desktop-*.AppImage labby-desktop-*.sha256 labby-desktop-*.spdx.json labby-install.sh labby-install.sh.sha256 labby-install.sh.spdx.json release-manifest.json)
+          files=(lab-*.tar.gz lab-*.tar.gz.sha256 lab-*.spdx.json labby-install.sh labby-install.sh.sha256 labby-install.sh.spdx.json release-manifest.json)
           gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft | grep -Fx true
           touch /tmp/labby-release-was-draft
           scripts/ci/upload-immutable-release-assets.sh -- "${files[@]}"
@@ -596,10 +558,6 @@ jobs:
             lab-*.tar.gz
             lab-*.spdx.json
             lab-*.sha256
-            labby-desktop-*.tar.gz
-            labby-desktop-*.AppImage
-            labby-desktop-*.sha256
-            labby-desktop-*.spdx.json
             labby-install.*.spdx.json
             labby-install.sh
             labby-install.sh.sha256
@@ -611,7 +569,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          artifacts=(lab-*.tar.gz lab-*.spdx.json lab-*.sha256 labby-desktop-*.tar.gz labby-desktop-*.AppImage labby-desktop-*.sha256 labby-desktop-*.spdx.json labby-install.sh labby-install.sh.sha256 labby-install.sh.spdx.json release-manifest.json)
+          artifacts=(lab-*.tar.gz lab-*.spdx.json lab-*.sha256 labby-install.sh labby-install.sh.sha256 labby-install.sh.spdx.json release-manifest.json)
           scripts/ci/export-release-attestation-bundles.sh "${artifacts[@]}"
           bundles=(*.sigstore.jsonl)
           scripts/ci/upload-immutable-release-assets.sh -- "${bundles[@]}"
@@ -625,7 +583,7 @@ jobs:
           trap 'rm -rf "$verifier_dir"' EXIT
           source scripts/ci/github-verifier-bootstrap.sh
           ensure_github_verifier "$verifier_dir"
-          for artifact in lab-*.tar.gz lab-*.sha256 lab-*.spdx.json labby-desktop-*.tar.gz labby-desktop-*.AppImage labby-desktop-*.sha256 labby-desktop-*.spdx.json labby-install.sh labby-install.sh.sha256 labby-install.sh.spdx.json release-manifest.json; do
+          for artifact in lab-*.tar.gz lab-*.sha256 lab-*.spdx.json labby-install.sh labby-install.sh.sha256 labby-install.sh.spdx.json release-manifest.json; do
             GH_VERIFIER="$GH_VERIFIER" scripts/ci/verify-release-provenance.sh --repo ${{ github.repository }} --workflow release.yml --ref ${{ github.ref }} --artifact "$artifact"
           done
       - name: Prepare npm stable pointer transaction
@@ -691,7 +649,7 @@ jobs:
           fi
           # Successful candidate dependencies prove immutable publication, even if this job fails early.
           python3 scripts/ci/compound-release-rollback.py \
-            --pointer-rc 0 --github-rc "$github_rc" --npm-pointer-rc "$npm_rc" \
+            --github-rc "$github_rc" --npm-pointer-rc "$npm_rc" \
             --npm-candidate-published true \
             --mcp-version-published "${{ needs.mcp-candidate.result == 'success' }}" \
             --output "$ROLLBACK_STATUS_FILE"

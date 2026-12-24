@@ -154,17 +154,9 @@ pub trait ArtifactProvider: Send + Sync {
     fn acquire<'a>(&'a self, request: &'a ArtifactProviderRequest) -> ArtifactProviderFuture<'a>;
 }
 
-/// Optional remote source families normalized through the same Artifact acquisition contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExactArtifactSource {
-    Depot,
-    Repository,
-}
-
 /// Exact, server-selected remote acquisition request. Moving refs and client paths are absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExactArtifactRequest {
-    pub source: ExactArtifactSource,
     pub source_id: String,
     pub artifact_id: String,
     pub revision_id: String,
@@ -256,19 +248,6 @@ impl ArtifactFetchPolicy {
     }
 }
 
-/// Per-request headers a host attaches to every guarded remote acquisition
-/// request (for example a signed delegated read assertion bound to the exact
-/// method and path). The runtime stays free of signing logic: it only reports
-/// the method and the path without query string it is about to request and
-/// forwards whatever the host returns.
-pub trait ArtifactRequestHeaderProvider: Send + Sync {
-    fn headers(
-        &self,
-        method: &reqwest::Method,
-        path: &str,
-    ) -> Result<reqwest::header::HeaderMap, ArtifactError>;
-}
-
 /// Remote transport seam. Implementations perform I/O only through the bounded transfer gate.
 pub trait ArtifactAcquisitionTransport: Send + Sync {
     fn fetch<'a>(
@@ -276,7 +255,6 @@ pub trait ArtifactAcquisitionTransport: Send + Sync {
         request: &'a ExactArtifactRequest,
         deadlines: ArtifactTransportDeadlines,
         gate: &'a mut ArtifactTransferGate,
-        headers: Option<&'a dyn ArtifactRequestHeaderProvider>,
     ) -> ArtifactTransportFuture<'a>;
 }
 
@@ -332,29 +310,7 @@ struct ExactHttpComponent {
     url: String,
 }
 
-/// Depot operation names enforced by the exact-acquisition routes. A delegated
-/// read assertion must carry the operation the route checks.
-pub const EXACT_ARTIFACT_OPERATION: &str = "depot.artifacts.exact";
-pub const ACQUIRE_ARTIFACT_OPERATION: &str = "depot.artifacts.acquire";
-pub const ARTIFACT_COMPONENT_OPERATION: &str = "depot.artifacts.component";
-
-/// Classify a Depot exact-acquisition path into the operation its route
-/// enforces. Unknown paths fail closed instead of guessing an operation.
-#[must_use]
-pub fn acquisition_operation_for_path(path: &str) -> Option<&'static str> {
-    let path = path.trim_end_matches('/');
-    if path.ends_with("/api/artifacts/exact") {
-        Some(EXACT_ARTIFACT_OPERATION)
-    } else if path.ends_with("/api/artifacts/acquire") {
-        Some(ACQUIRE_ARTIFACT_OPERATION)
-    } else if path.contains("/api/artifacts/components/") {
-        Some(ARTIFACT_COMPONENT_OPERATION)
-    } else {
-        None
-    }
-}
-
-/// Concrete guarded HTTP transport shared by Depot and repository acquisition.
+/// Concrete guarded HTTP transport for repository acquisition.
 ///
 /// DNS is resolved by configuration, filtered to public addresses (or private addresses the host
 /// granted exactly), and pinned into the HTTP client before any request. Redirect following is
@@ -416,23 +372,14 @@ impl GuardedHttpTransport {
         })
     }
 
-    /// Build one outbound request. The host's header provider, when present,
-    /// sees only the method and the path without query string; the runtime
-    /// never signs anything itself.
-    fn request(
-        &self,
-        method: reqwest::Method,
-        url: Url,
-        headers: Option<&dyn ArtifactRequestHeaderProvider>,
-    ) -> Result<reqwest::RequestBuilder, ArtifactError> {
-        let mut request = self.client.request(method.clone(), url.clone());
-        if let Some(credential) = &self.credential {
-            request = request.header(reqwest::header::AUTHORIZATION, credential.0.clone());
+    fn request(&self, method: reqwest::Method, url: Url) -> reqwest::RequestBuilder {
+        let request = self.client.request(method, url);
+        match &self.credential {
+            Some(credential) => {
+                request.header(reqwest::header::AUTHORIZATION, credential.0.clone())
+            }
+            None => request,
         }
-        if let Some(provider) = headers {
-            request = request.headers(provider.headers(&method, url.path())?);
-        }
-        Ok(request)
     }
 
     async fn bounded_json(
@@ -493,7 +440,6 @@ impl ArtifactAcquisitionTransport for GuardedHttpTransport {
         request: &'a ExactArtifactRequest,
         deadlines: ArtifactTransportDeadlines,
         gate: &'a mut ArtifactTransferGate,
-        headers: Option<&'a dyn ArtifactRequestHeaderProvider>,
     ) -> ArtifactTransportFuture<'a> {
         Box::pin(async move {
             if request.endpoint != self.endpoint
@@ -502,8 +448,7 @@ impl ArtifactAcquisitionTransport for GuardedHttpTransport {
             {
                 return Err(ArtifactError::Conflict("provider_connection_mismatch"));
             }
-            let mut metadata_request =
-                self.request(reqwest::Method::POST, self.endpoint.clone(), headers)?;
+            let mut metadata_request = self.request(reqwest::Method::POST, self.endpoint.clone());
             metadata_request = metadata_request.json(&ExactHttpRequest {
                 source_id: &request.source_id,
                 artifact_id: &request.artifact_id,
@@ -545,7 +490,7 @@ impl ArtifactAcquisitionTransport for GuardedHttpTransport {
                     .await?;
                 let response = tokio::time::timeout(
                     deadlines.read,
-                    self.request(reqwest::Method::GET, url, headers)?.send(),
+                    self.request(reqwest::Method::GET, url).send(),
                 )
                 .await
                 .map_err(|_| ArtifactError::Conflict("provider_read_timeout"))?
@@ -647,16 +592,6 @@ where
         &self,
         request: &ExactArtifactRequest,
     ) -> Result<ArtifactAcquisition, ArtifactError> {
-        self.acquire_exact_with_headers(request, None).await
-    }
-
-    /// Acquire one exact revision, attaching the host's per-request headers
-    /// (for example signed delegated read assertions) to every remote request.
-    pub async fn acquire_exact_with_headers(
-        &self,
-        request: &ExactArtifactRequest,
-        headers: Option<&dyn ArtifactRequestHeaderProvider>,
-    ) -> Result<ArtifactAcquisition, ArtifactError> {
         request.validate()?;
         let permit = tokio::time::timeout(
             self.policy.queue_deadline,
@@ -673,7 +608,7 @@ where
         };
         let fetch = tokio::time::timeout(
             self.policy.total_deadline,
-            self.transport.fetch(request, deadlines, &mut gate, headers),
+            self.transport.fetch(request, deadlines, &mut gate),
         )
         .await;
         let interchange = match fetch {
@@ -1092,9 +1027,10 @@ fn public_address(address: IpAddr) -> bool {
 /// link-local, IPv4-mapped and cloud-metadata addresses are never grantable.
 ///
 /// IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is refused even when the mapped IPv4
-/// address is public: the host's Depot network policy refuses every mapped
-/// form, and a pin the host policy rejects must not be admitted here either.
-fn admissible_address(address: IpAddr, trusted_private: &BTreeSet<IpAddr>) -> bool {
+/// address is public: a mapped form would let one address be
+/// granted or blocked under two spellings.
+#[must_use]
+pub fn admissible_address(address: IpAddr, trusted_private: &BTreeSet<IpAddr>) -> bool {
     if matches!(address, IpAddr::V6(ip) if ip.to_ipv4_mapped().is_some()) {
         return false;
     }
@@ -1267,7 +1203,6 @@ mod tests {
             request: &'a ExactArtifactRequest,
             _deadlines: ArtifactTransportDeadlines,
             gate: &'a mut ArtifactTransferGate,
-            _headers: Option<&'a dyn ArtifactRequestHeaderProvider>,
         ) -> ArtifactTransportFuture<'a> {
             Box::pin(async move {
                 if matches!(self.behavior, MockBehavior::Rebind) {
@@ -1348,17 +1283,13 @@ mod tests {
             .unwrap()
     }
 
-    fn exact_request(
-        acquisition: &ArtifactAcquisition,
-        source: ExactArtifactSource,
-    ) -> ExactArtifactRequest {
+    fn exact_request(acquisition: &ArtifactAcquisition) -> ExactArtifactRequest {
         ExactArtifactRequest {
-            source,
             source_id: "configured-connection".to_owned(),
             artifact_id: acquisition.interchange.descriptor.id.clone(),
             revision_id: acquisition.interchange.revision.id.clone(),
-            endpoint: Url::parse("https://depot.example/v1/exact").unwrap(),
-            credential_origin: Some(Url::parse("https://depot.example/").unwrap()),
+            endpoint: Url::parse("https://repo.example/v1/exact").unwrap(),
+            credential_origin: Some(Url::parse("https://repo.example/").unwrap()),
             pinned_addresses: BTreeSet::from([IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))]),
             trusted_private_addresses: BTreeSet::new(),
         }
@@ -1380,7 +1311,7 @@ mod tests {
         assert!(validate_immutable_selector("sha256:ABC").is_err());
         assert!(validate_immutable_selector(&format!("sha256:{}", "a".repeat(64))).is_ok());
         for locator in [
-            "https://depot.example/file",
+            "https://repo.example/file",
             "/absolute",
             "../escape",
             "files/../escape",
@@ -1414,7 +1345,7 @@ mod tests {
         );
         assert!(
             GuardedExactArtifactProvider::configured_http(
-                Url::parse("https://depot.example/exact").unwrap(),
+                Url::parse("https://repo.example/exact").unwrap(),
                 BTreeSet::new(),
                 BTreeSet::new(),
                 None,
@@ -1432,7 +1363,7 @@ mod tests {
         let lan = IpAddr::V4(Ipv4Addr::new(10, 1, 0, 8));
         let configure = |pinned: IpAddr, trusted: BTreeSet<IpAddr>| {
             GuardedExactArtifactProvider::configured_http(
-                Url::parse("https://depot.example/api/artifacts/exact").unwrap(),
+                Url::parse("https://repo.example/api/artifacts/exact").unwrap(),
                 BTreeSet::from([pinned]),
                 trusted,
                 None,
@@ -1454,8 +1385,8 @@ mod tests {
             IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
             &BTreeSet::new()
         ));
-        // A public address in IPv4-mapped IPv6 form is refused, matching the
-        // host's Depot network policy, which refuses every mapped form.
+        // A public address in IPv4-mapped IPv6 form is refused, like every
+        // other mapped form.
         assert!(!admissible_address(
             "::ffff:8.8.8.8".parse().unwrap(),
             &BTreeSet::new()
@@ -1485,11 +1416,10 @@ mod tests {
     fn exact_requests_admit_only_granted_private_peers() {
         let lan = IpAddr::V4(Ipv4Addr::new(10, 1, 0, 8));
         let request = |trusted: BTreeSet<IpAddr>| ExactArtifactRequest {
-            source: ExactArtifactSource::Depot,
             source_id: "public".to_owned(),
             artifact_id: "artifact".to_owned(),
             revision_id: format!("sha256:{}", "0".repeat(64)),
-            endpoint: Url::parse("https://depot.example/api/artifacts/exact").unwrap(),
+            endpoint: Url::parse("https://repo.example/api/artifacts/exact").unwrap(),
             credential_origin: None,
             pinned_addresses: BTreeSet::from([lan]),
             trusted_private_addresses: trusted,
@@ -1499,26 +1429,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn depot_and_repository_exact_revisions_share_one_canonical_pipeline() {
+    async fn exact_revision_is_acquired_unchanged_and_leaves_no_staging() {
         let acquisition = remote_fixture().await;
-        for source in [ExactArtifactSource::Depot, ExactArtifactSource::Repository] {
-            let staging = private_staging();
-            let provider = ExactArtifactProvider::new(
-                MockRemote {
-                    acquisition: acquisition.clone(),
-                    behavior: MockBehavior::Good,
-                },
-                staging.path(),
-                ArtifactFetchPolicy::default(),
-            )
+        let staging = private_staging();
+        let provider = ExactArtifactProvider::new(
+            MockRemote {
+                acquisition: acquisition.clone(),
+                behavior: MockBehavior::Good,
+            },
+            staging.path(),
+            ArtifactFetchPolicy::default(),
+        )
+        .unwrap();
+        let result = provider
+            .acquire_exact(&exact_request(&acquisition))
+            .await
             .unwrap();
-            let result = provider
-                .acquire_exact(&exact_request(&acquisition, source))
-                .await
-                .unwrap();
-            assert_eq!(result, acquisition);
-            assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
-        }
+        assert_eq!(result, acquisition);
+        assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
     }
 
     #[tokio::test]
@@ -1543,7 +1471,7 @@ mod tests {
             .unwrap();
             assert!(
                 provider
-                    .acquire_exact(&exact_request(&acquisition, ExactArtifactSource::Depot))
+                    .acquire_exact(&exact_request(&acquisition))
                     .await
                     .is_err()
             );
@@ -1575,22 +1503,17 @@ mod tests {
         );
         assert!(
             provider
-                .acquire_exact(&exact_request(&acquisition, ExactArtifactSource::Depot))
+                .acquire_exact(&exact_request(&acquisition))
                 .await
                 .is_err()
         );
         assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
 
-        let request = exact_request(&acquisition, ExactArtifactSource::Repository);
+        let request = exact_request(&acquisition);
         let task_provider = Arc::clone(&provider);
         let task = tokio::spawn(async move { task_provider.acquire_exact(&request).await });
         tokio::task::yield_now().await;
-        let saturated = provider
-            .acquire_exact(&exact_request(
-                &acquisition,
-                ExactArtifactSource::Repository,
-            ))
-            .await;
+        let saturated = provider.acquire_exact(&exact_request(&acquisition)).await;
         assert!(matches!(saturated, Err(ArtifactError::Busy)));
         task.abort();
         let _cancelled = task.await;
@@ -1623,7 +1546,7 @@ mod tests {
             ArtifactFetchPolicy::default(),
         )
         .unwrap();
-        let request = exact_request(&acquisition, ExactArtifactSource::Depot);
+        let request = exact_request(&acquisition);
         let acquisition = provider.acquire_exact(&request);
         tokio::pin!(acquisition);
         let mut heartbeat = tokio::time::interval(Duration::from_millis(1));
@@ -1654,7 +1577,7 @@ mod tests {
             ArtifactFetchPolicy::default(),
         )
         .unwrap();
-        let mut request = exact_request(&acquisition, ExactArtifactSource::Repository);
+        let mut request = exact_request(&acquisition);
         request.revision_id = "branch-main".to_owned();
         assert!(provider.acquire_exact(&request).await.is_err());
         request.revision_id = acquisition.interchange.revision.id.clone();
@@ -1675,10 +1598,7 @@ mod tests {
         removed.close().unwrap();
         assert!(
             provider
-                .acquire_exact(&exact_request(
-                    &acquisition,
-                    ExactArtifactSource::Repository,
-                ))
+                .acquire_exact(&exact_request(&acquisition))
                 .await
                 .is_err()
         );

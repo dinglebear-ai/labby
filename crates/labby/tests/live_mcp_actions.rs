@@ -37,7 +37,6 @@ fn mcp_intents() -> Vec<&'static action_matrix::CaseIntent> {
 fn expected_service_tools() -> BTreeSet<String> {
     mcp_intents()
         .into_iter()
-        .filter(|intent| cfg!(feature = "fs") || intent.service != "fs")
         .map(|intent| intent.service.clone())
         .collect()
 }
@@ -89,7 +88,6 @@ fn mcp_transition_params(intent: &action_matrix::CaseIntent) -> serde_json::Valu
             params = serde_json::json!({"name":"matrix-restart-owned", "wait_ms":5000})
         }
         "setup:draft.commit" | "setup:finalize" => params = serde_json::json!({"force":true}),
-        "projects:projects.update" => params["name"] = serde_json::json!("matrix-project-updated"),
         _ => {}
     }
     params
@@ -698,52 +696,25 @@ async fn assert_mcp_transition_readback(
                     .as_u64()
                     .is_some_and(|epoch| epoch > 0)
             );
-            let (ok, text) = read("projects", "projects.get", params.clone()).await;
-            assert!(ok, "{key} exact assignment readback: {text}");
-            let project = mcp_action_data(&text, "projects", "projects.get");
-            for key in ["team_id", "project_id", "role"] {
-                assert_eq!(
-                    project[key], params[key],
-                    "persisted assignment must match the requested owned role"
-                );
-            }
-            true
-        }
-        "agents:agents.create" | "agents:agents.delete" => {
-            let (ok, text) = read("agents", "agents.list", serde_json::json!({})).await;
-            assert!(ok, "{key} readback: {text}");
-            let present = text.contains("matrix-agent");
-            assert_eq!(
-                present,
-                key.ends_with("create"),
-                "{key} agent visibility did not follow the mutation: {text}"
+            // The assignment itself carries the role; the effective projection
+            // proves it was persisted as a live Team path to the same Project.
+            let (ok, text) = read(
+                "access",
+                "access.project.effective.list",
+                serde_json::json!({}),
+            )
+            .await;
+            assert!(ok, "{key} effective Project readback: {text}");
+            let effective = mcp_action_data(&text, "access", "access.project.effective.list");
+            assert!(
+                effective["projects"].as_array().is_some_and(|projects| {
+                    projects.iter().any(|project| {
+                        project["project_id"] == params["project_id"]
+                            && project["team_derived"] == true
+                    })
+                }),
+                "assignment must reach the caller through the Team: {text}"
             );
-            true
-        }
-        "projects:projects.create"
-        | "projects:projects.update"
-        | "projects:projects.archive"
-        | "projects:projects.activate" => {
-            // Archived Projects intentionally leave projects.list. Read the
-            // exact owned Project so unrelated visible rows cannot prove it.
-            let params = mcp_transition_params(intent);
-            let (ok, text) = read("projects", "projects.get", params.clone()).await;
-            assert!(ok, "{key} readback: {text}");
-            let project = mcp_action_data(&text, "projects", "projects.get");
-            assert_eq!(project["project_id"], params["project_id"]);
-            assert_eq!(project["team_id"], params["team_id"]);
-            assert_eq!(
-                project["status"],
-                if key.ends_with("archive") {
-                    "disabled"
-                } else {
-                    "active"
-                },
-                "{key} must persist the requested Project status"
-            );
-            if key.ends_with("create") || key.ends_with("update") {
-                assert_eq!(project["name"], params["name"]);
-            }
             true
         }
         _ => false,
@@ -803,21 +774,6 @@ async fn prepare_mcp_transition(runner: &BuiltinMcpRunner, intent: &action_matri
                 .as_u64()
                 .is_some_and(|epoch| epoch > 0)
         );
-        // This projection joins the exact Team assignment; effective membership
-        // can mask its role with a higher direct Project membership.
-        let before = runner
-            .call(
-                "projects",
-                "projects.get",
-                params.as_object().unwrap().clone(),
-            )
-            .await
-            .expect("owned assignment baseline readback");
-        assert_ne!(before.is_error, Some(true));
-        let before = mcp_action_data(&result_text(&before), "projects", "projects.get");
-        for key in ["team_id", "project_id", "role"] {
-            assert_eq!(before[key], params[key]);
-        }
     }
 
     if matches!(
@@ -839,31 +795,6 @@ async fn prepare_mcp_transition(runner: &BuiltinMcpRunner, intent: &action_matri
             .await
             .expect("disable unreachable owned upstream before audit");
         assert_ne!(result.is_error, Some(true));
-    }
-    if intent.key() == "projects:projects.update" {
-        let params = action_scenarios::fixture_params(intent);
-        let before = runner
-            .call(
-                "projects",
-                "projects.get",
-                params
-                    .as_object()
-                    .cloned()
-                    .expect("Project baseline params"),
-            )
-            .await
-            .expect("Project baseline readback");
-        assert_ne!(before.is_error, Some(true));
-        let before = mcp_action_data(&result_text(&before), "projects", "projects.get");
-        assert_eq!(
-            before["name"], params["name"],
-            "owned Project starts with create name"
-        );
-        assert_ne!(
-            before["name"],
-            mcp_transition_params(intent)["name"],
-            "Project update must change the persisted name"
-        );
     }
     // Team-scoped Gateway policy may reference only upstreams carrying an
     // active Team credential binding, so bind the harness Team before any
@@ -1103,12 +1034,7 @@ async fn raw_mode_catalog_is_exact_and_builtin_help_executes_live() {
     let all_services = expected_service_tools();
     let mut expected = all_services
         .iter()
-        .filter(|service| {
-            !matches!(
-                service.as_str(),
-                "lab_admin" | "artifact_publish" | "bundles" | "jobs" | "sources" | "uploads"
-            )
-        })
+        .filter(|service| service.as_str() != "lab_admin")
         .cloned()
         .collect::<BTreeSet<_>>();
     if !cfg!(target_os = "linux") {
@@ -1231,10 +1157,9 @@ async fn every_http_feasible_surface_action_reaches_live_dispatch() {
     action_scenarios::initialize_browser_fixture(runner.http_base_url()).await;
     let expected = mcp_intents()
         .into_iter()
-        // lab_admin is intentionally local-only. artifact_publish is owned by a
-        // protected team route and requires a bound user grant. Neither can be
-        // exercised through the root HTTP MCP route owned by this runner.
-        .filter(|intent| !matches!(intent.service.as_str(), "lab_admin" | "artifact_publish"))
+        // lab_admin is intentionally local-only and cannot be exercised through
+        // the root HTTP MCP route owned by this runner.
+        .filter(|intent| intent.service != "lab_admin")
         .collect::<Vec<_>>();
     let expected_count = expected.len();
 
@@ -1483,55 +1408,6 @@ async fn every_http_feasible_surface_action_reaches_live_dispatch() {
         "snippet identity cleanup: {:?}",
         cleanup.failures
     );
-    let cleanup = runner.finish().await;
-    assert!(cleanup.is_clean(), "cleanup: {:?}", cleanup.failures);
-}
-
-#[tokio::test]
-async fn artifact_publish_service_requires_the_protected_team_route_contract() {
-    let runner = BuiltinMcpRunner::start().await.expect("live MCP runner");
-    let intents = mcp_intents()
-        .into_iter()
-        .filter(|intent| intent.service == "artifact_publish")
-        .collect::<Vec<_>>();
-    assert_eq!(intents.len(), 3);
-
-    for intent in intents {
-        let params = action_scenarios::fixture_params(intent)
-            .as_object()
-            .cloned()
-            .expect("fixture params are an object");
-        let result = runner
-            .call(&intent.service, &intent.action, params)
-            .await
-            .expect("root MCP returns a protocol result");
-        let body = result_text(&result);
-        assert_eq!(result.is_error, Some(true));
-        let error_kind = result_error_kind(&body).unwrap_or_else(|| "mcp_error".to_owned());
-        assert!(
-            action_scenarios::dedicated_contract_accepts_for(
-                &intent.key(),
-                Surface::Mcp,
-                &error_kind,
-            ),
-            "unexpected root-route error kind {error_kind}: {body}"
-        );
-        let reason = action_scenarios::dedicated_contract_reason_for(&intent.key(), Surface::Mcp)
-            .expect("dedicated protected-route contract");
-        action_scenarios::ActionOutcome {
-            key: intent.key(),
-            surface: Surface::Mcp,
-            disposition: action_scenarios::disposition(intent),
-            evidence: EvidenceLevel::LiveErrorPath,
-            owner: intent.scenario_owner,
-            outcome_kind: format!("dedicated_contract:{reason}:{error_kind}"),
-            recovery: "isolated_root_route_probe".into(),
-            side_effects: "none_observed".into(),
-            canary_free: !body.contains(action_scenarios::SECRET_CANARY),
-        }
-        .record();
-    }
-
     let cleanup = runner.finish().await;
     assert!(cleanup.is_clean(), "cleanup: {:?}", cleanup.failures);
 }

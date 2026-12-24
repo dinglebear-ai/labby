@@ -730,8 +730,8 @@ mod serve_tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let selector = serde_json::json!({
             "source": {
-                "kind": "depot",
-                "connection_id": "configured-depot",
+                "kind": "repository",
+                "connection_id": "configured-repo",
                 "artifact_id": "artifact",
                 "revision_id": format!("sha256:{}", "0".repeat(64))
             },
@@ -740,18 +740,14 @@ mod serve_tests {
         });
         let result = dispatch_public_import(selector, |params| async {
             calls.fetch_add(1, Ordering::SeqCst);
-            match params.source {
-                crate::dispatch::skill_library::params::SourceSelector::Depot {
-                    connection_id,
-                    artifact_id,
-                    revision_id,
-                } => {
-                    assert_eq!(connection_id, "configured-depot");
-                    assert_eq!(artifact_id, "artifact");
-                    assert_eq!(revision_id, format!("sha256:{}", "0".repeat(64)));
-                }
-                _ => panic!("MCP selector changed source family"),
-            }
+            let crate::dispatch::skill_library::params::SourceSelector::Repository {
+                connection_id,
+                artifact_id,
+                revision_id,
+            } = params.source;
+            assert_eq!(connection_id, "configured-repo");
+            assert_eq!(artifact_id, "artifact");
+            assert_eq!(revision_id, format!("sha256:{}", "0".repeat(64)));
             Ok(serde_json::json!({"outcome": "committed"}))
         })
         .await

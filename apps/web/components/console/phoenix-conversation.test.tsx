@@ -128,59 +128,6 @@ test('Phoenix keeps reasoning collapsed while preserving its chronological slot'
   assert.doesNotMatch(html, /hidden reasoning details/)
 })
 
-test('Phoenix renders a hydrated direct MCP App inline while preserving tool activity', () => {
-  const html = renderToStaticMarkup(<PhoenixConversation
-    messages={[]}
-    events={[{
-      method: 'item/completed', received_at_ms: 50, sequence: 1,
-      params: { item: { type: 'mcpToolCall', server: 'connexin', tool: 'echo', status: 'completed' } },
-      mcp_apps: [{
-        resourceUri: 'ui://connexin/echo.html',
-        resource: { contents: [{ uri: 'ui://connexin/echo.html', mimeType: 'text/html;profile=mcp-app', text: '<main>Connexin Echo</main>' }] },
-      }],
-    }]}
-    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
-  />)
-  assert.match(html, /connexin · echo/)
-  assert.match(html, /data-phoenix-mcp-app="ready"/)
-  assert.match(html, /ui:\/\/connexin\/echo\.html MCP UI/)
-  assert.match(html, /Connexin Echo/)
-})
-
-test('Phoenix renders nested Code Mode MCP Apps from hydrated events', () => {
-  const html = renderToStaticMarkup(<PhoenixConversation
-    messages={[]}
-    events={[{
-      method: 'item/completed', received_at_ms: 60, sequence: 1,
-      params: { item: { type: 'mcpToolCall', server: 'labby', tool: 'codemode', status: 'completed' } },
-      mcp_apps: [{
-        resourceUri: 'ui://connexin/countdown.html',
-        resource: { contents: [{ uri: 'ui://connexin/countdown.html', mime_type: 'text/html;profile=mcp-app', text: '<main>Countdown</main>' }] },
-      }],
-    }]}
-    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
-  />)
-  assert.match(html, /labby · codemode/)
-  assert.match(html, /ui:\/\/connexin\/countdown\.html MCP UI/)
-  assert.match(html, /Countdown/)
-})
-
-test('Phoenix falls back safely when MCP App hydration fails', () => {
-  const html = renderToStaticMarkup(<PhoenixConversation
-    messages={[]}
-    events={[{
-      method: 'item/completed', received_at_ms: 70, sequence: 1,
-      params: { item: { type: 'mcpToolCall', server: 'connexin', tool: 'shutdown', status: 'completed' } },
-      mcp_apps: [{ resourceUri: 'ui://connexin/shutdown.html', errorKind: 'upstream_error' }],
-    }]}
-    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
-  />)
-  assert.match(html, /connexin · shutdown/)
-  assert.match(html, /data-phoenix-mcp-app="fallback"/)
-  assert.match(html, /upstream_error/)
-  assert.match(html, /underlying tool result is still preserved/)
-})
-
 test('tool calls render as one card with monospace calls and durations, not in the icon rail', () => {
   const html = renderToStaticMarkup(<PhoenixConversation
     messages={[
@@ -205,19 +152,4 @@ test('tool calls render as one card with monospace calls and durations, not in t
   assert.match(html, /aria-label="Reasoning\. 1 event"/, 'other activity stays in the rail')
   assert.ok(html.indexOf('Why is youtube slow?') < html.indexOf('2 CALLS'))
   assert.ok(html.indexOf('2 CALLS') < html.indexOf('youtube is rate limited.'))
-})
-
-test('an approval the read-only runtime declined is shown without Approve or Deny controls', () => {
-  const html = renderToStaticMarkup(<PhoenixConversation
-    messages={[]}
-    events={[
-      { method: 'phoenix/serverRequestDeclined', received_at_ms: 200, sequence: 1, params: { requestMethod: 'item/commandExecution/requestApproval', category: 'approval', decision: 'declined' } },
-      { method: 'phoenix/serverRequestDeclined', received_at_ms: 210, sequence: 2, params: { requestMethod: 'item/tool/call', category: 'tool', decision: 'declined' } },
-    ]}
-    copiedIndex={undefined} onRetry={noop} onCopy={noop} onEdit={noop}
-  />)
-  assert.equal((html.match(/data-phoenix-approval="declined"/g) ?? []).length, 1)
-  assert.match(html, /APPROVAL DECLINED/)
-  assert.match(html, /item\/commandExecution\/requestApproval/)
-  assert.doesNotMatch(html, />Approve<|>Deny</)
 })

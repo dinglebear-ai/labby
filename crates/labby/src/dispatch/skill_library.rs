@@ -6,8 +6,8 @@ pub(crate) mod blocking;
 pub(crate) mod catalog;
 #[cfg(test)]
 pub(crate) mod client;
-pub(crate) mod depot;
 pub(crate) mod dispatch;
+pub(crate) mod exact_source;
 pub(crate) mod follow_reconciler;
 pub(crate) mod import;
 pub(crate) mod params;
@@ -26,7 +26,6 @@ type ProcessSkillLibrary = dispatch::SkillLibraryService<FirstPartyGeneration>;
 pub(crate) struct ProcessSkillLibraryRuntime {
     pub(crate) service: Arc<ProcessSkillLibrary>,
     pub(crate) imports: Arc<import::ImportCoordinator>,
-    pub(crate) controls: Arc<crate::dispatch::artifact_control::ArtifactControlPlane>,
 }
 
 static PROCESS_SKILL_LIBRARY_RUNTIME: OnceLock<Arc<ProcessSkillLibraryRuntime>> = OnceLock::new();
@@ -47,13 +46,6 @@ pub(crate) fn process_imports() -> Option<Arc<import::ImportCoordinator>> {
     PROCESS_SKILL_LIBRARY_RUNTIME
         .get()
         .map(|runtime| Arc::clone(&runtime.imports))
-}
-
-pub(crate) fn process_controls()
--> Option<Arc<crate::dispatch::artifact_control::ArtifactControlPlane>> {
-    PROCESS_SKILL_LIBRARY_RUNTIME
-        .get()
-        .map(|runtime| Arc::clone(&runtime.controls))
 }
 
 /// Closed, redacted projection of internal management failures to the shared surface contract.
@@ -244,8 +236,7 @@ pub(crate) fn map_import_error(error: import::ImportAdapterError) -> ToolError {
             "provider_connect_failed"
             | "provider_http_failure"
             | "provider_peer_unavailable"
-            | "provider_read_failed"
-            | "catalog_binding_unavailable",
+            | "provider_read_failed",
         )) => ToolError::Sdk {
             sdk_kind: "source_unavailable".into(),
             message: "Artifact source is unavailable".into(),

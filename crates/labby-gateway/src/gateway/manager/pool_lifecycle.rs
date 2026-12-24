@@ -1,5 +1,5 @@
 //! Pool bootstrap and reload: swap-and-drain reconciliation, catalog snapshot
-//! diffing, and quarantine of virtual servers with unregistered services.
+//! diffing.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -12,7 +12,6 @@ use tokio::time::Instant;
 use crate::gateway::config::{load_gateway_config, parse_gateway_config};
 use crate::gateway::protected_routes::ProtectedRouteIndex;
 use crate::gateway::runtime::runtime_origin_tag;
-use crate::gateway::service_registry::GatewayServiceRegistry;
 use crate::gateway::types::GatewayCatalogDiff;
 use crate::upstream::pool::UpstreamPool;
 use crate::upstream::types::UpstreamRuntimeOwner;
@@ -115,17 +114,6 @@ impl CatalogToolDelta {
                 names.truncate(MAX_LOGGED_DELTA_NAMES);
             }
         }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct VirtualServerMigration {
-    quarantined: Vec<String>,
-}
-
-impl VirtualServerMigration {
-    pub(super) fn changed(&self) -> bool {
-        !self.quarantined.is_empty()
     }
 }
 
@@ -474,17 +462,6 @@ impl GatewayManager {
         crate::upstream::pool::install_upstream_discovery_concurrency_default(
             cfg.gateway.upstream_discovery_concurrency,
         );
-        let registry = self.builtin_service_registry();
-        let (cfg, migration) = quarantine_unregistered_virtual_servers(cfg, registry.as_ref());
-        if migration.changed() {
-            tracing::warn!(
-                action = "gateway.config.migrate",
-                stale_virtual_server_count = migration.quarantined.len(),
-                stale_virtual_servers = ?migration.quarantined,
-                "quarantined virtual servers with unregistered backing services"
-            );
-            self.persist_config(cfg.clone()).await?;
-        }
         let runtime_cfg = {
             let current = self.config.read().await;
             super::config_transaction::runtime_config_for_desired(&current, &cfg)
@@ -496,8 +473,6 @@ impl GatewayManager {
             event = "catalog.config.loaded",
             phase = "config.load.finish",
             upstream_count = cfg.upstream.len(),
-            virtual_server_count = cfg.virtual_servers.len(),
-            quarantined_virtual_server_count = cfg.quarantined_virtual_servers.len(),
             "gateway reconcile"
         );
         self.reconcile_upstream_oauth_managers(&cfg);
@@ -522,7 +497,6 @@ impl GatewayManager {
                         .code_mode
                         .advertised_surface_differs(&runtime_cfg.code_mode)
                     || current.mcp_apps != runtime_cfg.mcp_apps
-                    || current.virtual_servers != runtime_cfg.virtual_servers
                     || current.protected_mcp_routes != runtime_cfg.protected_mcp_routes,
             )
         };
@@ -1025,33 +999,6 @@ async fn probe_reload_upstreams(
         .buffer_unordered(concurrency)
         .collect::<Vec<_>>()
         .await;
-}
-
-pub(super) fn quarantine_unregistered_virtual_servers(
-    mut cfg: GatewayConfig,
-    registry: &dyn GatewayServiceRegistry,
-) -> (GatewayConfig, VirtualServerMigration) {
-    let mut migration = VirtualServerMigration::default();
-    let mut active = Vec::with_capacity(cfg.virtual_servers.len());
-
-    for virtual_server in std::mem::take(&mut cfg.virtual_servers) {
-        if registry.contains_service(&virtual_server.service) {
-            active.push(virtual_server);
-            continue;
-        }
-
-        migration.quarantined.push(virtual_server.id.clone());
-        let already_quarantined = cfg
-            .quarantined_virtual_servers
-            .iter()
-            .any(|existing| existing.id == virtual_server.id);
-        if !already_quarantined {
-            cfg.quarantined_virtual_servers.push(virtual_server);
-        }
-    }
-
-    cfg.virtual_servers = active;
-    (cfg, migration)
 }
 
 /// Fingerprint of pool-wide settings that require rebuilding the whole pool.

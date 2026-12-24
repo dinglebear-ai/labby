@@ -1,7 +1,7 @@
 ---
 title: "Multi-user ownership migration and recovery"
 created: "2026-09-05"
-updated: "2026-09-30"
+updated: "2026-12-23"
 status: "implemented-runbook"
 ---
 
@@ -276,10 +276,8 @@ The restore set contains:
 - AccessStore database and required WAL/SHM state or a verified consolidated
   SQLite backup;
 - schema and capability registry generations;
-- signing private/public keys and active/overlap key generations;
-- authority outbox head, Depot acknowledged watermark, and snapshot digest;
-- bootstrap and enforcement generations; and
-- configuration that selects standalone/managed authority mode.
+- signing private/public keys;
+- bootstrap and enforcement generations.
 
 Restore occurs into a new owner-only directory. The operator verifies every
 manifest digest before atomically selecting it, starts without traffic, opens

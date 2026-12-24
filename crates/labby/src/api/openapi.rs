@@ -2633,14 +2633,8 @@ mod tests {
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0].0, "/v1/gateway-alpha");
         assert_eq!(paths[1].0, "/v1/gateway-beta");
-        let mounted = build_service_paths(&[
-            "access".to_string(),
-            "dev_containers".to_string(),
-            "projects".to_string(),
-        ]);
+        let mounted = build_service_paths(&["access".to_string()]);
         assert_eq!(mounted[0].0, "/v1/access/admin");
-        assert_eq!(mounted[1].0, "/v1/dev-containers");
-        assert_eq!(mounted[2].0, "/v1/projects");
     }
 
     /// Every documented path must be a route the router actually mounts
@@ -2786,19 +2780,6 @@ mod tests {
             .expect("paths should be an object");
         assert!(paths.contains_key("/health"), "missing /health path");
         assert!(paths.contains_key("/ready"), "missing /ready path");
-        assert!(
-            !paths.contains_key("/v1/depot_publish"),
-            "MCP-only Depot publishing must not be advertised as an HTTP route"
-        );
-        let schemas = spec["components"]["schemas"]
-            .as_object()
-            .expect("component schemas should be an object");
-        assert!(
-            schemas
-                .keys()
-                .all(|name| !name.starts_with("Depot_publish")),
-            "MCP-only Depot publishing must not inject unreachable HTTP schemas"
-        );
         assert!(
             paths.contains_key(APPS_MANIFEST_API_ROUTE),
             "missing {APPS_MANIFEST_API_ROUTE} path"

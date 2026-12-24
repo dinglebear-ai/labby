@@ -41,8 +41,7 @@ installed tool has the required version.
 The root [Cargo manifest](../../Cargo.toml) declares Rust workspace membership.
 The verification toolkit under
 [tools/verification](../../tools/verification/README.md) is a separate workspace
-with a separate lockfile. The native desktop shell also has its own Cargo
-manifest; root workspace tests do not replace either set of checks.
+with a separate lockfile; root workspace tests do not replace its checks.
 
 The Gateway Admin manifest currently requires Node 22.x and pins pnpm 9.15.9.
 Install its locked dependencies from that package before frontend work:
@@ -71,7 +70,7 @@ build as a routine workaround.
 | OpenAPI parsing and hardened outbound execution | `crates/labby-openapi` |
 | Shared runtime, Artifact, task, and authority contracts | `crates/labby-runtime` |
 | Product operations and thin CLI/MCP/API adapters | `crates/labby/src` |
-| Static operator UI / native shell | `apps/web` / `apps/tauri` |
+| Static operator UI | `apps/web` |
 
 Do not add a built-in service for an external capability that can be an upstream
 MCP server. Follow [Service Onboarding](./SERVICE_ONBOARDING.md) for a genuine
@@ -106,8 +105,8 @@ just web-build
 ```
 
 The static export is consumed by the Rust host. A development page loading is
-not evidence that the embedded production export works. Desktop and verification
-changes use their respective nested instructions and package-specific gates.
+not evidence that the embedded production export works. Verification
+changes use their nested instructions and package-specific gates.
 
 ## Documentation-only changes
 

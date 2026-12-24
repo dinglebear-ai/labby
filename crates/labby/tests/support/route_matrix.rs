@@ -125,9 +125,8 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
     },
 ];
 
-// Reviewed union: five multi-user service routes, the Phoenix assistant route,
-// four desktop handoff routes, owner-link consume, the GET/POST Depot publish
-// pair, native CLI metadata, and the handler-authenticated
+// Reviewed union: the access service route, owner-link consume, native CLI
+// metadata, and the handler-authenticated
 // POST /auth/bearer-session exchange, and the admin-only GET /v1/notifications
 // inbox route and POST /v1/notifications/agent publication, the caller-authenticated
 // GET /v1/stash/folders listing, and
@@ -138,9 +137,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby (GET /v1/agent-host/peers/{name}), and its
 // POST account-action dispatch.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 152;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 119;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "971665e7004482a6c00bd4303b88c08929e4ed6ba56b71542d4758337052bfcd";
+    "6278468d036a145e91e708ea9d82b8cc41cc30ec6b8fc1fa5e4cdd8f5120594c";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
@@ -154,10 +153,8 @@ impl SecurityInvariant {
             RequestClass::Bearer => (true, false, false, false, false, false),
             RequestClass::MessageBridgeProof => (true, true, false, false, false, false),
             RequestClass::BrowserSession => {
-                let host = matches!(
-                    route.handler_group.as_str(),
-                    "doctor" | "setup" | "bundles" | "jobs" | "sources" | "uploads"
-                ) || route.path == "/auth/local-session";
+                let host = matches!(route.handler_group.as_str(), "doctor" | "setup")
+                    || route.path == "/auth/local-session";
                 (true, false, false, true, mutation, host)
             }
             RequestClass::BootstrapProof => (true, false, true, false, false, true),
@@ -299,7 +296,6 @@ fn classify(route: &RouteDescriptor) -> RequestClass {
 
 fn feature_is_compiled(feature: &str) -> bool {
     (feature == "gateway" && cfg!(feature = "gateway"))
-        || (feature == "fs" && cfg!(feature = "fs"))
         || (feature == "skills" && cfg!(feature = "skills"))
         || (feature == "lab-admin" && cfg!(feature = "lab-admin"))
         || (feature == "api-docs" && cfg!(feature = "api-docs"))

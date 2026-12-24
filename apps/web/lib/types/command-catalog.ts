@@ -1,9 +1,5 @@
 /**
  * Types for the /v1/catalog endpoint consumed by the ⌘K palette.
- *
- * These are intentionally separate from `ServiceAction` in `lib/types/gateway.ts`
- * because `CatalogAction` includes `params` and `returns` fields that
- * `ServiceAction` does not have.
  */
 
 export interface CatalogParam {

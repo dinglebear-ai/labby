@@ -74,8 +74,7 @@ docs-check:
     python3 -m unittest discover -s scripts/ci -p 'test_native_plugin_generation.py'
     python3 -m unittest discover -s scripts/ci -p 'test_product_docs.py'
     bash scripts/tests/bin_link_claude_mds_test.sh
-    python3 scripts/check-depot-control-plane-contract.py
-    python3 -m unittest scripts/ci/test_depot_control_plane_contract.py scripts/ci/test_product_doc_cli_options.py
+    python3 -m unittest scripts/ci/test_product_doc_cli_options.py
 
 # Inspect an item from the canonical standalone Aurora shadcn registry.
 aurora-view item="aurora-base":
@@ -198,8 +197,7 @@ _install-labby-bin profile:
     echo "labby → $LABBY_BIN"
 
 # Build release-fast binary, copy it to the system service path, and restart the
-# system Labby gateway service. The primary self-hosted runtime is the Incus
-# system-container path; this source checkout shortcut assumes sudo access.
+# system Labby gateway service. This source checkout shortcut assumes sudo access.
 host-sync: web-build
     #!/usr/bin/env bash
     set -euo pipefail
@@ -431,11 +429,3 @@ runtime-current:
 # Compile check for the lean gateway-only slice (base services excluded).
 check-gateway-slice:
     RUSTFLAGS="" cargo check -p labby --no-default-features --features gateway --all-targets
-
-# Launch the Labby desktop Control Plane shell in dev mode.
-desktop-dev:
-    cd apps/tauri && pnpm tauri dev
-
-# Build the Labby desktop Control Plane shell release bundle.
-desktop-build:
-    cd apps/tauri && pnpm tauri build

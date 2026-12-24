@@ -25,60 +25,24 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `access` | `access.team_project.assign` | false | false | false |  | `resource_capability` | `scope.manage` | `platform` | `team_id*: string`<br>`project_id*: string`<br>`role*: string` | `object` | mcp, api |
 | `access` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `access` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `agents` | `agents.create` | false | false | false |  | `resource_capability` | `scope.create` | `agent` | `agent_id*: string`<br>`owner_kind*: string`<br>`owner_id*: string`<br>`instructions*: string`<br>`model: string`<br>`content_digest: string`<br>`repository_digest: string`<br>`image_digest: string`<br>`harness_digest: string`<br>`loadout_digest: string`<br>`catalog_generation: string` | `object` | mcp, api |
-| `agents` | `agents.delete` | false | true | false |  | `resource_capability` | `scope.delete` | `agent` | `agent_id*: string` | `object` | mcp, api |
-| `agents` | `agents.get` | false | false | false |  | `resource_capability` | `scope.read` | `agent` | `agent_id*: string` | `object` | mcp, api |
-| `agents` | `agents.list` | false | false | false |  | `resource_capability` | `scope.read` | `agent` | `cursor: string`<br>`limit: string` | `object` | mcp, api |
-| `agents` | `agents.models.list` | false | false | false |  | `resource_capability` | `scope.read` | `agent` | `owner_kind*: string`<br>`owner_id*: string` | `object` | mcp, api |
-| `agents` | `agents.run` | false | false | false |  | `resource_capability` | `scope.operate` | `agent` | `agent_id*: string`<br>`input: string` | `object` | mcp, api |
-| `agents` | `agents.session.cancel` | false | false | false |  | `resource_capability` | `scope.operate` | `agent` | `agent_id*: string`<br>`session_id*: string` | `object` | mcp, api |
-| `agents` | `agents.session.status` | false | false | false |  | `resource_capability` | `scope.read` | `agent` | `agent_id*: string`<br>`session_id*: string` | `object` | mcp, api |
-| `agents` | `agents.suspend` | false | false | false |  | `resource_capability` | `scope.manage` | `agent` | `agent_id*: string` | `object` | mcp, api |
-| `agents` | `agents.update` | false | false | false |  | `resource_capability` | `scope.manage` | `agent` | `agent_id*: string`<br>`content_digest: string`<br>`repository_digest: string`<br>`image_digest: string`<br>`harness_digest: string`<br>`loadout_digest: string`<br>`catalog_generation: string`<br>`instructions: string`<br>`model: string` | `object` | mcp, api |
-| `agents` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `agents` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `artifact_publish` | `artifacts.publish_skill_archive` | false | false | false |  | `project_artifact_publish` | `-` | `artifact_library` | `filename*: string`<br>`archive_base64*: string`<br>`namespace: string` | `IngestJobReceipt` | mcp |
-| `artifact_publish` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp |
-| `artifact_publish` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp |
 | `artifacts` | `artifacts.activate` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string`<br>`expected_revision_id*: string`<br>`expected_library_version*: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api, web |
 | `artifacts` | `artifacts.archive` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string`<br>`expected_library_version*: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api, web |
-| `artifacts` | `artifacts.authority_status` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string` | `ArtifactAuthorityStatus` | mcp, api, web |
 | `artifacts` | `artifacts.create` | false | false | false |  | `transport` | `-` | `-` | `name*: string`<br>`files*: array`<br>`visibility: string`<br>`expected_library_version*: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api, web |
 | `artifacts` | `artifacts.deactivate` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string`<br>`expected_library_version*: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api |
-| `artifacts` | `artifacts.delete_remote` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`namespace*: string`<br>`name*: string`<br>`expected_version*: string` | `DeleteReceipt` | mcp, api |
-| `artifacts` | `artifacts.follow` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string`<br>`expected_version*: string`<br>`upstream_artifact_id: string`<br>`upstream_revision_id: string`<br>`following: boolean` | `RemoteArtifact` | mcp, api, web |
 | `artifacts` | `artifacts.follow_managed` | false | false | false |  | `transport` | `-` | `-` | `source*: object`<br>`assignment_id*: string`<br>`idempotency_key*: string`<br>`update_policy*: string` | `ManagedArtifactReceipt` | mcp, api |
 | `artifacts` | `artifacts.follow_update` | false | false | false |  | `transport` | `-` | `-` | `source*: object`<br>`idempotency_key*: string` | `ManagedArtifactReceipt` | mcp, api |
-| `artifacts` | `artifacts.fork` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`source_artifact_id*: string`<br>`revision_id: string`<br>`namespace*: string`<br>`name*: string`<br>`following: boolean` | `RemoteArtifact` | mcp, api, web |
 | `artifacts` | `artifacts.fork_personal` | false | false | false |  | `transport` | `-` | `-` | `source*: object`<br>`assignment_id*: string`<br>`name*: string`<br>`title: string`<br>`idempotency_key*: string` | `PersonalArtifactForkReceipt` | mcp, api |
 | `artifacts` | `artifacts.get` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string` | `VersionedSkillLibrarySummary` | mcp, api |
-| `artifacts` | `artifacts.get_remote` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`id*: string` | `RemoteArtifact` | mcp, api, web |
-| `artifacts` | `artifacts.get_remote_skill` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`uri*: string` | `RemoteSkill` | mcp, api |
 | `artifacts` | `artifacts.history` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string`<br>`cursor: string`<br>`limit: integer` | `VersionedRevisionPage` | mcp, api |
 | `artifacts` | `artifacts.import` | false | false | false |  | `transport` | `-` | `-` | `source*: object`<br>`expected_library_version*: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api, web |
 | `artifacts` | `artifacts.import_batch` | false | false | false |  | `transport` | `-` | `-` | `sources*: array`<br>`expected_library_version*: integer`<br>`idempotency_key*: string` | `ArtifactImportBatchReceipt` | mcp, api |
-| `artifacts` | `artifacts.intake_candidate` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`candidate*: object` | `ArtifactCandidate` | mcp, api, web |
 | `artifacts` | `artifacts.list` | false | false | false |  | `transport` | `-` | `-` | `cursor: string`<br>`limit: integer` | `VersionedSkillLibraryPage` | mcp, api, web |
-| `artifacts` | `artifacts.list_acp_registry` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string` | `AcpRegistryPage` | mcp, api, web |
-| `artifacts` | `artifacts.list_candidates` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`cursor: string`<br>`limit: integer` | `ArtifactCandidatePage` | mcp, api, web |
-| `artifacts` | `artifacts.list_connections` | false | false | false |  | `transport` | `-` | `-` |  | `ArtifactAuthorityConnectionPage` | mcp, api, web |
-| `artifacts` | `artifacts.list_mcp_registry` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`query: string`<br>`category: string`<br>`tag: string`<br>`version: string`<br>`updated_since: string`<br>`include_deleted: boolean`<br>`cursor: string`<br>`limit: integer` | `McpRegistryPage` | mcp, api, web |
-| `artifacts` | `artifacts.list_remote` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`cursor: string`<br>`kind: string`<br>`limit: integer`<br>`query: string` | `RemoteArtifactPage` | mcp, api, web |
-| `artifacts` | `artifacts.list_remote_skills` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`cursor: string`<br>`limit: integer` | `RemoteSkillPage` | mcp, api |
-| `artifacts` | `artifacts.load_remote_skill` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`uri*: string`<br>`offset: integer`<br>`max_bytes: integer` | `RemoteSkillContent` | mcp, api |
 | `artifacts` | `artifacts.pin` | false | false | false |  | `transport` | `-` | `-` | `source*: object`<br>`assignment_id*: string`<br>`idempotency_key*: string` | `ManagedArtifactReceipt` | mcp, api |
 | `artifacts` | `artifacts.read` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string`<br>`revision_id*: string`<br>`path*: string` | `VersionedRevisionFile` | mcp, api, web |
-| `artifacts` | `artifacts.read_remote_skill` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`uri*: string`<br>`offset: integer`<br>`max_bytes: integer`<br>`cursor: string`<br>`limit: integer` | `RemoteSkillResource` | mcp, api |
 | `artifacts` | `artifacts.refresh` | false | false | false |  | `transport` | `-` | `-` | `expected_library_version*: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api |
 | `artifacts` | `artifacts.rollback` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string`<br>`expected_revision_id*: string`<br>`expected_library_version*: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api |
 | `artifacts` | `artifacts.save` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string`<br>`expected_revision_id: string`<br>`files*: array`<br>`expected_library_version: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api, web |
 | `artifacts` | `artifacts.search` | false | false | false |  | `transport` | `-` | `-` | `query*: string`<br>`cursor: string`<br>`limit: integer` | `VersionedArtifactPage` | mcp, api, web |
-| `artifacts` | `artifacts.search_ard` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`registry*: string`<br>`query*: string`<br>`page_token: string` | `RemoteArtifactSearch` | mcp, api, web |
-| `artifacts` | `artifacts.search_marketplace` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`source*: string`<br>`ref: string`<br>`only: array` | `RemoteArtifactSearch` | mcp, api, web |
-| `artifacts` | `artifacts.search_remote` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`query*: string`<br>`limit: integer` | `RemoteArtifactSearch` | mcp, api, web |
-| `artifacts` | `artifacts.search_skills_sh` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`query*: string`<br>`limit: integer` | `RemoteArtifactSearch` | mcp, api, web |
-| `artifacts` | `artifacts.set_license` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string`<br>`expected_version*: string`<br>`declared: string\|null`<br>`detected: array`<br>`notices: array`<br>`redistribution: string`<br>`review_state: unreviewed\|reviewed\|disputed`<br>`takedown_state: none\|requested\|restricted\|removed`<br>`evidence_at: string`<br>`metadata: object` | `RemoteArtifact` | mcp, api, web |
-| `artifacts` | `artifacts.set_publication` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string`<br>`expected_version*: string`<br>`state: draft\|listed\|published\|withdrawn`<br>`visibility: private\|unlisted\|public`<br>`distribution: metadata\|bytes` | `RemoteArtifact` | mcp, api, web |
 | `artifacts` | `artifacts.transfer_options` | false | false | false |  | `transport` | `-` | `-` | `source*: object`<br>`assignment_id: string` | `ArtifactTransferOptions` | mcp, api |
 | `artifacts` | `artifacts.validate` | false | false | false |  | `transport` | `-` | `-` | `name*: string`<br>`files*: array` | `SkillValidation` | mcp, api, web |
 | `artifacts` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
@@ -94,33 +58,6 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `browser` | `browser.status` | false | false | false |  | `transport` | `-` | `-` |  | `BrowserBridgeStatus` | mcp, api |
 | `browser` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `browser` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `bundles` | `bundles.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`slug*: string`<br>`namespace*: string`<br>`name*: string` | `Bundle` | mcp, api, web |
-| `bundles` | `bundles.create` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`slug*: string`<br>`description: string`<br>`visibility: public\|bearer\|oauth` | `Bundle` | mcp, api, web |
-| `bundles` | `bundles.delete` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`slug*: string` | `DeleteReceipt` | mcp, api |
-| `bundles` | `bundles.get` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string`<br>`slug*: string` | `Bundle` | mcp, api, web |
-| `bundles` | `bundles.list` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string` | `Bundle[]` | mcp, api, web |
-| `bundles` | `bundles.publish` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`slug*: string` | `BundlePublishReceipt` | mcp, api, web |
-| `bundles` | `bundles.remove` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`slug*: string`<br>`namespace*: string`<br>`name*: string` | `Bundle` | mcp, api, web |
-| `bundles` | `bundles.set_visibility` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`slug*: string`<br>`visibility*: public\|bearer\|oauth` | `Bundle` | mcp, api, web |
-| `bundles` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `bundles` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `dev_containers` | `dev_containers.build` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `template_id*: string`<br>`expected_revision*: integer`<br>`request_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.build.get` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `build_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.create` | false | false | false |  | `resource_capability` | `scope.create` | `dev_container` | `instance_id*: string`<br>`template_id*: string`<br>`owner_kind*: installation\|team\|project\|personal`<br>`owner_id*: string`<br>`secret_references: string[]` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.destroy` | false | true | false |  | `resource_capability` | `scope.delete` | `dev_container` | `instance_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.draft.create` | false | false | false |  | `resource_capability` | `scope.create` | `dev_container` | `template_id*: string`<br>`base_template_id*: string`<br>`owner_kind*: installation\|team\|project\|personal`<br>`owner_id*: string`<br>`definition*: object` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.draft.update` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `template_id*: string`<br>`expected_revision*: integer`<br>`definition*: object` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.environment.replace` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `template_id*: string`<br>`expected_revision*: integer`<br>`environment*: object[]` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.launch_reference` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `template_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.list` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `cursor: string`<br>`limit: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.rebuild` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `template_id*: string`<br>`expected_revision*: integer`<br>`request_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.reconcile` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `instance_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.start` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `instance_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.stop` | false | false | false |  | `resource_capability` | `scope.operate` | `dev_container` | `instance_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.templates.get` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `template_id*: string` | `object` | mcp, api |
-| `dev_containers` | `dev_containers.templates.list` | false | false | false |  | `resource_capability` | `scope.read` | `dev_container` | `owner_kind*: installation\|team\|project\|personal`<br>`owner_id*: string`<br>`cursor: string`<br>`limit: string` | `object` | mcp, api |
-| `dev_containers` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `dev_containers` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `doctor` | `access.check` | false | false | false |  | `transport` | `-` | `-` |  | `DoctorReport` | mcp, api |
 | `doctor` | `audit.full` | false | false | false |  | `transport` | `-` | `-` |  | `stream&lt;Finding&gt;` | cli, mcp, api |
 | `doctor` | `auth.check` | false | false | false |  | `transport` | `-` | `-` | `live: boolean` | `DoctorReport` | cli, mcp, api |
@@ -131,10 +68,6 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `doctor` | `proxy.preflight` | false | false | false |  | `transport` | `-` | `-` |  | `DoctorReport` | cli, mcp, api |
 | `doctor` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `doctor` | `system.checks` | false | false | false |  | `transport` | `-` | `-` |  | `DoctorReport` | cli, mcp, api |
-| `fs` | `fs.list` | false | false | false |  | `transport` | `-` | `-` | `path: string` | `{entries: [{name, path, kind, size, modified, accessible}], truncated: bool}` | mcp, api |
-| `fs` | `fs.preview` | false | false | false |  | `transport` | `-` | `-` | `path*: string`<br>`max_bytes: integer` | `binary (streamed); mime from safe-MIME whitelist or application/octet-stream` | api, web |
-| `fs` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `fs` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `gateway` | `gateway.add` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `spec*: json`<br>`bearer_token_value: string`<br>`secret_env_values: object`<br>`protected_route: object` | `GatewayView` | cli, mcp, api, web |
 | `gateway` | `gateway.client_config.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string` | `McpClientConfigView` | mcp, api |
 | `gateway` | `gateway.clients.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `GatewayClientView[]` | cli, mcp, api, web |
@@ -197,9 +130,9 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `gateway` | `gateway.schema` | false | false | false |  | `transport` | `-` | `-` | `name*: string` | `GatewayServerSchema` | mcp, api |
 | `gateway` | `gateway.server.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | mcp, api, web |
 | `gateway` | `gateway.servers` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `GatewayServersDoc` | mcp, api |
-| `gateway` | `gateway.service_actions` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string` | `ServiceActionView[]` | mcp, api, web |
-| `gateway` | `gateway.service_config.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string` | `ServiceConfigView` | mcp, api, web |
-| `gateway` | `gateway.service_config.set` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string`<br>`values*: json` | `ServiceConfigView` | mcp, api, web |
+| `gateway` | `gateway.service_actions` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string` | `ServiceActionView[]` | mcp, api |
+| `gateway` | `gateway.service_config.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string` | `ServiceConfigView` | mcp, api |
+| `gateway` | `gateway.service_config.set` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `service*: string`<br>`values*: json` | `ServiceConfigView` | mcp, api |
 | `gateway` | `gateway.skills.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream: string` | `UpstreamSkillsView[]` | cli, mcp, api |
 | `gateway` | `gateway.ssh_hosts.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `string[]` | mcp, api |
 | `gateway` | `gateway.status` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name: string` | `GatewayRuntimeView[]` | mcp, api, web |
@@ -208,34 +141,11 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `gateway` | `gateway.update` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string`<br>`patch*: json`<br>`bearer_token_value: string`<br>`secret_env_values: object`<br>`protected_route: object` | `GatewayView` | cli, mcp, api, web |
 | `gateway` | `gateway.usage.calls` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `since_unix: integer`<br>`until_unix: integer`<br>`upstream: string`<br>`tool: string`<br>`capability: string`<br>`operation: string`<br>`subject_scoped: boolean`<br>`actor: string`<br>`client_name: string`<br>`client_version: string`<br>`agent_id: string`<br>`outcome: string`<br>`search: string`<br>`limit: integer`<br>`cursor: string`<br>`include_total: boolean` | `GatewayUsageCallsView` | cli, mcp, api, web |
 | `gateway` | `gateway.usage.metrics` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `since_unix: integer`<br>`until_unix: integer`<br>`upstream: string`<br>`tool: string`<br>`capability: string`<br>`operation: string`<br>`subject_scoped: boolean`<br>`actor: string`<br>`client_name: string`<br>`client_version: string`<br>`agent_id: string`<br>`outcome: string`<br>`search: string`<br>`bucket_count: integer`<br>`timezone: string`<br>`timezone_offset_minutes: integer`<br>`include_upstream_timeseries: boolean`<br>`include_client_edges: boolean`<br>`include_facets: boolean` | `GatewayUsageMetricsView` | cli, mcp, api, web |
-| `gateway` | `gateway.virtual_server.disable` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.enable` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.get_mcp_policy` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `VirtualServerMcpPolicyView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.quarantine.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `ServerView[]` | cli, mcp, api |
-| `gateway` | `gateway.virtual_server.quarantine.restore` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | cli, mcp, api |
-| `gateway` | `gateway.virtual_server.remove` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ServerView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.set_mcp_policy` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string`<br>`allowed_actions*: string[]` | `VirtualServerMcpPolicyView` | mcp, api, web |
-| `gateway` | `gateway.virtual_server.set_surface` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string`<br>`surface*: string`<br>`enabled*: boolean` | `ServerView` | mcp, api, web |
 | `gateway` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
-| `gateway` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api, web |
-| `jobs` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `jobs` | `jobs.cancel` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string` | `IngestJob` | mcp, api, web |
-| `jobs` | `jobs.get` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string` | `IngestJob` | mcp, api, web |
-| `jobs` | `jobs.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`limit: integer` | `IngestJob[]` | mcp, api, web |
-| `jobs` | `jobs.retry` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string` | `IngestJob` | mcp, api, web |
-| `jobs` | `jobs.start` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`kind*: string`<br>`arguments*: object`<br>`idempotency_key: string` | `IngestJobReceipt` | mcp, api, web |
-| `jobs` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
+| `gateway` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `lab_admin` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp |
 | `lab_admin` | `onboarding.audit` | false | false | false |  | `transport` | `-` | `-` | `services*: string[]` | `AuditReport` | mcp |
 | `lab_admin` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp |
-| `projects` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `projects` | `projects.activate` | false | false | false |  | `resource_capability` | `scope.manage` | `project` | `team_id*: string`<br>`project_id*: string` | `object` | mcp, api |
-| `projects` | `projects.archive` | false | false | false |  | `resource_capability` | `scope.manage` | `project` | `team_id*: string`<br>`project_id*: string` | `object` | mcp, api |
-| `projects` | `projects.create` | false | false | false |  | `resource_capability` | `scope.create` | `project` | `team_id*: string`<br>`project_id*: string`<br>`name*: string` | `object` | mcp, api |
-| `projects` | `projects.get` | false | false | false |  | `resource_capability` | `scope.read` | `project` | `team_id*: string`<br>`project_id*: string` | `object` | mcp, api |
-| `projects` | `projects.list` | false | false | false |  | `team_project_membership` | `-` | `-` |  | `object` | mcp, api |
-| `projects` | `projects.update` | false | false | false |  | `resource_capability` | `scope.manage` | `project` | `team_id*: string`<br>`project_id*: string`<br>`name*: string` | `object` | mcp, api |
-| `projects` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `server_logs` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `server_logs` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `server_logs` | `server_logs.query` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `limit: integer`<br>`level: string`<br>`levels: string[]`<br>`target: string`<br>`service: string`<br>`action: string`<br>`kind: string`<br>`query: string`<br>`file: string`<br>`max_scan_bytes: integer`<br>`stop_after_limit: boolean`<br>`correlated_only: boolean` | `ServerLogsQueryResult` | cli, mcp, api |
@@ -255,7 +165,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `readiness.clients.defer` | false | false | false |  | `transport` | `-` | `-` |  | `ReadinessState` | api |
 | `setup` | `readiness.state` | false | false | false |  | `transport` | `-` | `-` |  | `ReadinessState` | api |
 | `setup` | `repair` | false | true | true | lab:admin | `transport_admin` | `-` | `-` |  | `SetupReport` | cli, mcp, api |
-| `setup` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api, web |
+| `setup` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `setup` | `schema.get` | false | false | false |  | `transport` | `-` | `-` | `services: string[]` | `ServiceSchemaMap` | mcp, api, web |
 | `setup` | `settings.advanced_state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SettingsState` | mcp, api |
 | `setup` | `settings.config.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `entries*: SettingsUpdateEntry[]` | `SettingsMutationOutcome` | mcp, api, web |
@@ -265,9 +175,6 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `settings.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `section: string` | `SettingsState` | mcp, api, web |
 | `setup` | `settings.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `services.built_in_upstream_apis_enabled*: boolean` | `SettingsState` | mcp, api, web |
 | `setup` | `state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SetupSnapshot` | cli, mcp, api, web |
-| `setup` | `tailcat.configure` | false | false | false |  | `transport` | `-` | `-` | `project_id*: string`<br>`public_resource*: string`<br>`derp_map_url*: string`<br>`node_path*: string`<br>`dry_run: boolean` | `TailcatSetupOutcome` | mcp, api, web |
-| `setup` | `tailcat.enable` | false | false | false |  | `transport` | `-` | `-` | `project_id*: string`<br>`credential_id*: string` | `TailcatEnableOutcome` | mcp, api, web |
-| `setup` | `tailcat.enroll` | false | false | false |  | `transport` | `-` | `-` | `project_id*: string`<br>`idempotency_key*: string` | `TailcatEnrollmentOutcome` | mcp, api, web |
 | `skill_sources` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `skill_sources` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `skill_sources` | `skill_sources.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`url*: string`<br>`ref: string`<br>`path: string`<br>`interval_secs: integer` | `SkillSourceList` | mcp, api |
@@ -291,12 +198,6 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `snippets` | `snippets.replay` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `execution_id*: string`<br>`params*: object`<br>`expected_preview_fingerprint*: string`<br>`acknowledged_drift*: array` | `CodeModeExecutionResponse` | mcp, api |
 | `snippets` | `snippets.test` | false | false | false |  | `transport` | `-` | `-` | `fixture: object`<br>`live: boolean`<br>`name: string`<br>`params: object`<br>`all: boolean` | `SnippetTestResult` | cli, mcp, api |
 | `snippets` | `snippets.validate` | false | false | false |  | `transport` | `-` | `-` | `name: string`<br>`body: string` | `SnippetValidation` | cli, mcp, api |
-| `sources` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `sources` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `sources` | `sources.configure` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string`<br>`enabled: boolean`<br>`interval_seconds: integer` | `Source` | mcp, api, web |
-| `sources` | `sources.delete` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string` | `DeleteReceipt` | mcp, api |
-| `sources` | `sources.list` | false | false | false |  | `transport` | `-` | `-` | `connection_id: string` | `Source[]` | mcp, api, web |
-| `sources` | `sources.refresh` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string` | `SourceRefreshReceipt` | mcp, api, web |
 | `stash` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `stash` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `stash` | `stash.delete` | false | true | false |  | `resource_capability` | `scope.delete` | `stash` | `file_id*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `Deleted` | mcp, api, web |
@@ -312,24 +213,3 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `stash` | `stash.save_text` | false | false | false |  | `resource_capability` | `scope.create` | `stash` | `filename*: string`<br>`content*: string`<br>`format: markdown\|text`<br>`folder: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api |
 | `stash` | `stash.search` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `folder: string`<br>`query*: string`<br>`cursor: string`<br>`limit: integer`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `FilePage` | mcp, api, web |
 | `stash` | `stash.stats` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `owner_kind: personal\|team`<br>`owner_id: string` | `StashStats` | mcp, api, web |
-| `tasks` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `tasks` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `tasks` | `tasks.cancel` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `task_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.create` | false | false | false |  | `resource_capability` | `scope.create` | `task` | `task_id*: string`<br>`idempotency_key*: string`<br>`owner_kind*: string`<br>`owner_id*: string`<br>`agent_id*: string`<br>`input*: string`<br>`input_digest: string` | `object` | mcp, api |
-| `tasks` | `tasks.get` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `task_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.list` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `cursor: string`<br>`limit: string` | `object` | mcp, api |
-| `tasks` | `tasks.queue` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `task_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.result` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `task_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_arm` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `schedule_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_create` | false | false | false |  | `resource_capability` | `scope.create` | `task` | `schedule_id*: string`<br>`name*: string`<br>`owner_kind*: string`<br>`owner_id*: string`<br>`agent_id*: string`<br>`input*: string`<br>`schedule*: string`<br>`project_id: string`<br>`armed: string`<br>`retry_policy: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_delete` | false | false | false |  | `resource_capability` | `scope.delete` | `task` | `schedule_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_edit` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `schedule_id*: string`<br>`name: string`<br>`agent_id: string`<br>`input: string`<br>`schedule: string`<br>`retry_policy: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_get` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `schedule_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_list` | false | false | false |  | `resource_capability` | `scope.read` | `task` | `cursor: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_pause` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `schedule_id*: string` | `object` | mcp, api |
-| `tasks` | `tasks.schedule_run_now` | false | false | false |  | `resource_capability` | `scope.operate` | `task` | `schedule_id*: string`<br>`idempotency_key*: string` | `object` | mcp, api |
-| `uploads` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
-| `uploads` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
-| `uploads` | `uploads.create` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`filename*: string` | `Upload` | mcp, api, web |
-| `uploads` | `uploads.delete` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string` | `DeleteReceipt` | mcp, api |
-| `uploads` | `uploads.get` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `connection_id: string`<br>`id*: string` | `Upload` | mcp, api, web |

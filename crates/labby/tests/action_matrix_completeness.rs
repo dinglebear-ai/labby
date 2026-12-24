@@ -15,10 +15,7 @@ use action_matrix::{
     PersistenceClass, ScenarioKind, ScenarioOwner, Surface, catalog_map, intent_map,
     intent_map_from, intents, validate_intent_shape,
 };
-use authority_matrix::{
-    DEPOT_OPERATIONS, OperationClass, OwnerKind, ResourceFamily, classify_labby,
-    depot_fixture_operation_names, depot_snapshot_operation_names, duplicate_depot_operations,
-};
+use authority_matrix::{OperationClass, OwnerKind, ResourceFamily, classify_labby};
 use labby_primitives::access::{Capability, CapabilitySchemaVersion, RoleTemplate};
 use serde_json::Value;
 
@@ -210,54 +207,6 @@ fn every_registered_action_has_an_authority_classification() {
                 "{}: operation class {:?} disagrees with the reviewed team_member expectation",
                 action.key(),
                 classification.operation
-            );
-        }
-    }
-}
-
-#[test]
-fn depot_operation_authority_snapshot_matches_the_golden_fixture() {
-    // D-I3: the hand-maintained snapshot must name exactly the operations
-    // published by docs/contracts/fixtures/depot-control-plane/operations-v1.json.
-    let golden = depot_fixture_operation_names();
-    let snapshot = depot_snapshot_operation_names();
-    let missing = golden.difference(&snapshot).collect::<Vec<_>>();
-    let stale = snapshot.difference(&golden).collect::<Vec<_>>();
-    assert!(
-        missing.is_empty() && stale.is_empty(),
-        "DEPOT_OPERATIONS drifted from the golden fixture\nmissing: {missing:#?}\nstale: {stale:#?}"
-    );
-    assert_eq!(DEPOT_OPERATIONS.len(), golden.len());
-    assert!(duplicate_depot_operations().is_empty());
-}
-
-#[test]
-fn depot_operation_authority_snapshot_is_well_formed() {
-    for operation in DEPOT_OPERATIONS {
-        assert!(operation.name.starts_with("depot."));
-        assert!(
-            !operation.owners.is_empty(),
-            "{} has no owner kind",
-            operation.name
-        );
-        if operation.resource == ResourceFamily::Platform {
-            assert_eq!(operation.owners, [OwnerKind::Installation]);
-            assert!(
-                !operation.delegated,
-                "{} leaks platform authority",
-                operation.name
-            );
-        } else {
-            assert_eq!(
-                operation.owners,
-                [OwnerKind::Team, OwnerKind::Project, OwnerKind::Personal]
-            );
-        }
-        if operation.operation == OperationClass::Delete {
-            assert!(
-                operation.resource == ResourceFamily::Platform || operation.delegated,
-                "{} has no authorized execution path",
-                operation.name
             );
         }
     }
@@ -469,7 +418,6 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
         "api-docs",
         "base",
         "default",
-        "fs",
         "gateway-host",
         "lab-admin",
         "no-default",
@@ -489,21 +437,8 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
             intent.key()
         );
         match intent.service.as_str() {
-            "setup"
-                if matches!(
-                    intent.action.as_str(),
-                    "tailcat.configure" | "tailcat.enable" | "tailcat.enroll"
-                ) =>
-            {
-                assert_eq!(
-                    intent.applicable_features,
-                    BTreeSet::from(["all".to_owned()])
-                );
-            }
-            "fs" => assert!(intent.applicable_features.contains("fs")),
             "lab_admin" => assert!(intent.applicable_features.contains("lab-admin")),
-            "artifacts" | "bundles" | "jobs" | "skill_sources" | "skills" | "sources"
-            | "uploads" => {
+            "artifacts" | "skill_sources" | "skills" => {
                 assert!(intent.applicable_features.contains("skills"));
             }
             "browser" | "gateway" | "snippets" => {
@@ -516,38 +451,18 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
 
 #[test]
 fn independently_defined_feature_shapes_match_intent_projections() {
-    let base = BTreeSet::from([
-        "access",
-        "agents",
-        "dev_containers",
-        "artifact_publish",
-        "projects",
-        "doctor",
-        "server_logs",
-        "setup",
-        "stash",
-        "tasks",
-    ]);
+    let base = BTreeSet::from(["access", "doctor", "server_logs", "setup", "stash"]);
     let gateway = BTreeSet::from([
         "artifacts",
         "access",
-        "agents",
         "browser",
-        "bundles",
-        "artifact_publish",
         "doctor",
-        "dev_containers",
         "gateway",
-        "jobs",
-        "projects",
         "server_logs",
         "setup",
         "snippets",
-        "sources",
         "skill_sources",
         "stash",
-        "uploads",
-        "tasks",
     ]);
     let shapes = BTreeMap::from([
         ("base", base.clone()),
@@ -556,56 +471,26 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         ("default", gateway.clone()),
         ("gateway-host", gateway),
         (
-            "fs",
-            BTreeSet::from([
-                "access",
-                "agents",
-                "dev_containers",
-                "artifact_publish",
-                "doctor",
-                "fs",
-                "projects",
-                "server_logs",
-                "setup",
-                "stash",
-                "tasks",
-            ]),
-        ),
-        (
             "skills",
             BTreeSet::from([
                 "artifacts",
                 "access",
-                "agents",
-                "bundles",
-                "artifact_publish",
                 "doctor",
-                "dev_containers",
-                "jobs",
-                "projects",
                 "server_logs",
                 "setup",
-                "sources",
                 "skill_sources",
                 "stash",
-                "uploads",
-                "tasks",
             ]),
         ),
         (
             "lab-admin",
             BTreeSet::from([
                 "access",
-                "agents",
-                "dev_containers",
-                "artifact_publish",
                 "doctor",
                 "lab_admin",
-                "projects",
                 "server_logs",
                 "setup",
                 "stash",
-                "tasks",
             ]),
         ),
         (
@@ -613,25 +498,15 @@ fn independently_defined_feature_shapes_match_intent_projections() {
             BTreeSet::from([
                 "browser",
                 "access",
-                "agents",
-                "artifact_publish",
                 "doctor",
-                "dev_containers",
-                "fs",
                 "gateway",
                 "lab_admin",
-                "projects",
                 "server_logs",
                 "setup",
                 "artifacts",
-                "bundles",
-                "jobs",
                 "snippets",
-                "sources",
                 "skill_sources",
                 "stash",
-                "uploads",
-                "tasks",
             ]),
         ),
     ]);
@@ -640,16 +515,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         let independently_expected = catalog
             .iter()
             .filter(|action| services.contains(action.service.as_str()))
-            // Tailcat setup additionally requires the opt-in native Tailcat feature.
-            // Among these independent product slices only `all` includes it.
-            .filter(|action| {
-                !(action.service == "setup"
-                    && matches!(
-                        action.action.as_str(),
-                        "tailcat.configure" | "tailcat.enable" | "tailcat.enroll"
-                    ))
-                    || shape == "all"
-            })
             .map(CatalogAction::key)
             .collect::<BTreeSet<_>>();
         let declared = intents()
@@ -672,8 +537,6 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         "all"
     } else if cfg!(feature = "gateway") {
         "gateway-host"
-    } else if cfg!(feature = "fs") {
-        "fs"
     } else if cfg!(feature = "skills") {
         "skills"
     } else if cfg!(feature = "lab-admin") {
@@ -804,18 +667,6 @@ fn security_invariants_are_independent_of_execution_intent() {
         BTreeSet::from([(false, false), (false, true), (true, false), (true, true)]),
         "all allowed admin x destructive combinations must remain covered"
     );
-    let preview = catalog
-        .iter()
-        .find(|a| a.key() == "fs:fs.preview")
-        .expect("fs.preview action");
-    assert!(preview.requires_http_subject);
-    assert!(!preview.surface_availability.cli);
-    assert!(
-        !preview.surface_availability.mcp,
-        "HTTP-only action must be denied in MCP discovery"
-    );
-    assert!(preview.surface_availability.api && preview.surface_availability.web_ui);
-
     let local_only = catalog
         .iter()
         .filter(|action| action.service == "lab_admin")
@@ -849,7 +700,6 @@ fn security_invariants_are_independent_of_execution_intent() {
         }
         assert!(
             intent.fixture_params.fixture == "catalog_metadata"
-                || intent.fixture_params.fixture == "fs_browser_subject"
                 || intent.fixture_params.fixture == "synthetic_external"
                 || intent.fixture_params.fixture.starts_with("isolated_"),
             "{key}: fixture may not use developer state or ambient credentials"

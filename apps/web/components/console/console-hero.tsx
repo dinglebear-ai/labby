@@ -28,7 +28,6 @@ export type ConsoleHeroStat = {
 export function ConsoleHero({
   eyebrow,
   icon,
-  iconTone,
   pulse,
   title,
   description,
@@ -37,18 +36,10 @@ export function ConsoleHero({
   stats,
   children,
   footer,
-  variant = 'default',
 }: {
-  /**
-   * `default` renders `children` inside the stats strip. `discover` and `authoring`
-   * use the compact composition, where `children` follow the stats strip and
-   * `footer` comes last.
-   */
-  variant?: 'default' | 'discover' | 'authoring'
   eyebrow: string
   /** Optional page identity beside the heading; omitted on existing heroes. */
   icon?: React.ReactNode
-  iconTone?: 'success'
   pulse?: { color: string; label?: string }
   title: string
   description?: React.ReactNode
@@ -56,15 +47,14 @@ export function ConsoleHero({
   /** Hero actions are glyph-only by default; use mixed when a labeled primary action must remain visible. */
   actionPresentation?: 'icons' | 'mixed'
   stats?: ConsoleHeroStat[]
-  /** Custom strip content, when `stats` is not expressive enough; see `variant` for placement. */
+  /** Custom strip content, when `stats` is not expressive enough. */
   children?: React.ReactNode
   /** Navigation or other content attached below the stats, outside their padding. */
   footer?: React.ReactNode
 }) {
-  const compact = variant !== 'default'
   return (
     <div
-      data-console-hero-variant={variant}
+      data-console-hero="1"
       style={{
         borderRadius: 'var(--radius-3)',
         border:
@@ -81,12 +71,12 @@ export function ConsoleHero({
           alignItems: 'flex-end',
           justifyContent: 'space-between',
           gap: 16,
-          padding: variant === 'authoring' ? '20px 24px 14px' : compact ? '14px 24px 0' : '22px 24px 18px',
+          padding: '22px 24px 18px',
           flexWrap: 'wrap',
         }}
       >
-        <div data-console-hero-copy="1" style={{ minWidth: 0, ...(icon ? { display: 'flex', flex: '1 1 20rem', gap: variant === 'authoring' ? 16 : compact ? 14 : 'var(--space-5)', alignItems: 'flex-start' } : {}) }}>
-          {icon ? <span data-console-hero-icon="1" aria-hidden="true" className="grid size-12 shrink-0 place-items-center rounded-aurora-1 border border-aurora-border-strong bg-aurora-control-surface text-aurora-accent-strong" style={compact ? { width: 44, height: 44, marginTop: 3, borderRadius: 13, borderColor: iconTone === 'success' ? 'color-mix(in srgb, var(--aurora-success) 34%, transparent)' : variant === 'authoring' ? 'color-mix(in srgb, var(--aurora-accent-pink-deep) 40%, transparent)' : 'color-mix(in srgb, var(--aurora-accent-primary) 34%, transparent)', background: iconTone === 'success' ? 'color-mix(in srgb, var(--aurora-success) 10%, transparent)' : variant === 'authoring' ? 'color-mix(in srgb, var(--aurora-accent-pink) 10%, transparent)' : 'color-mix(in srgb, var(--aurora-accent-primary) 10%, transparent)', boxShadow: 'var(--aurora-highlight-strong)' } : undefined}>{icon}</span> : null}
+        <div data-console-hero-copy="1" style={{ minWidth: 0, ...(icon ? { display: 'flex', flex: '1 1 20rem', gap: 'var(--space-5)', alignItems: 'flex-start' } : {}) }}>
+          {icon ? <span data-console-hero-icon="1" aria-hidden="true" className="grid size-12 shrink-0 place-items-center rounded-aurora-1 border border-aurora-border-strong bg-aurora-control-surface text-aurora-accent-strong">{icon}</span> : null}
           <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span
@@ -123,10 +113,10 @@ export function ConsoleHero({
           <h1
             data-console-hero-title="1"
             style={{
-              margin: compact ? '5px 0 0' : '8px 0 0',
+              margin: '8px 0 0',
               fontFamily: 'var(--font-display)',
               fontSize: 30,
-              lineHeight: compact ? 1.02 : 1.04,
+              lineHeight: 1.04,
               fontWeight: 800,
               color: 'var(--aurora-text-primary)',
               whiteSpace: 'nowrap',
@@ -135,7 +125,7 @@ export function ConsoleHero({
             {title}
           </h1>
           {description ? (
-            <div style={{ marginTop: compact ? 4 : 7, maxWidth: 560, fontSize: 12.5, lineHeight: compact ? 1.45 : 1.55, color: 'var(--aurora-text-muted)' }}>
+            <div style={{ marginTop: 7, maxWidth: 560, fontSize: 12.5, lineHeight: 1.55, color: 'var(--aurora-text-muted)' }}>
               {description}
             </div>
           ) : null}
@@ -149,15 +139,14 @@ export function ConsoleHero({
         ) : null}
       </div>
 
-      {stats?.length || (!compact && children) ? (
+      {stats?.length || children ? (
         <div
           data-console-hero-stats="1"
           style={{
             padding: '11px 12px 12px',
-            marginTop: compact ? 14 : undefined,
             borderTop:
               '1px solid color-mix(in srgb, var(--aurora-border-default) 55%, var(--aurora-page-bg))',
-            background: compact ? undefined : 'var(--gw0-0_30)',
+            background: 'var(--gw0-0_30)',
             borderRadius: '0 0 var(--radius-3) var(--radius-3)',
           }}
         >
@@ -239,10 +228,9 @@ export function ConsoleHero({
               ))}
             </div>
           ) : null}
-          {variant === 'default' ? children : null}
+          {children}
         </div>
       ) : null}
-      {compact ? children : null}
       {footer}
     </div>
   )

@@ -7,8 +7,6 @@ import type {
   GatewayCleanupResult,
   ExposurePolicy,
   ExposurePolicyPreview,
-  ServiceConfig,
-  ServiceAction,
   SupportedService,
   CodeModeConfig,
   CodeModeConfigInput,
@@ -45,8 +43,7 @@ import { testResultFromProbe } from '../server/gateway-test-result.ts'
 import { gatewayActionUrl } from './gateway-config'
 import { getBrowserSessionContextIdentity, getBrowserSessionEpoch } from '../auth/session-store'
 import { confirmGatewayParams } from './gateway-request'
-import { EXPOSE_NONE_PATTERN, stripExposeNonePattern } from './tool-exposure-draft'
-import { synthesizeLabGateway } from './gateway-list-model'
+import { stripExposeNonePattern } from './tool-exposure-draft'
 import { performServiceAction, safeFanout, type ServiceActionError } from './service-action-client'
 import { gatewayDegradedWarningCounts, hasGatewayDegradedWarnings } from './gateway-degradation'
 
@@ -190,45 +187,6 @@ async function findServerView(id: string, signal?: AbortSignal): Promise<Backend
   return gatewayAction<BackendServerView>('gateway.server.get', { id }, signal)
 }
 
-function compiledTools(actions: ServiceAction[]): ServiceAction[] {
-  return [...actions].sort((left, right) => left.name.localeCompare(right.name))
-}
-
-async function fetchSortedServiceActions(
-  service: string,
-  signal?: AbortSignal,
-): Promise<ServiceAction[]> {
-  return compiledTools(
-    await gatewayAction<ServiceAction[]>(
-      'gateway.service_actions',
-      { service },
-      signal,
-    ),
-  )
-}
-
-async function fetchVirtualServerAllowedActions(
-  id: string,
-  signal?: AbortSignal,
-): Promise<string[] | undefined> {
-  try {
-    const policy = await gatewayAction<{ allowed_actions: string[] }>(
-      'gateway.virtual_server.get_mcp_policy',
-      { id },
-      signal,
-    )
-    return policy.allowed_actions
-  } catch (error) {
-    if (signal?.aborted) {
-      throw error
-    }
-    if (error instanceof GatewayApiError && (error.status === 404 || error.code === 'method_not_found')) {
-      return undefined
-    }
-    throw error
-  }
-}
-
 function logGatewayDegradation(gateways: Gateway[]) {
   const counts = gatewayDegradedWarningCounts(gateways)
   if (hasGatewayDegradedWarnings(counts)) {
@@ -321,61 +279,6 @@ function applyRuntimeRow(gateway: Gateway, runtime: BackendGatewayMcpRuntimeView
   }
 }
 
-async function normalizeLabServiceServer(
-  serverView: BackendServerView,
-  signal?: AbortSignal,
-): Promise<Gateway> {
-  const [serviceConfig, actions, allowedActions] = await Promise.all([
-    gatewayAction<ServiceConfig>(
-      'gateway.service_config.get',
-      { service: serverView.name },
-      signal,
-    ),
-    fetchSortedServiceActions(serverView.name, signal),
-    fetchVirtualServerAllowedActions(serverView.id, signal),
-  ])
-  const serviceView = normalizeServerView(serverView, {
-    tools: actions,
-    allowed_actions: allowedActions,
-  })
-
-  return {
-    ...serviceView,
-    config: {
-      ...serviceView.config,
-      url: fieldPreview(serviceConfig, '_URL'),
-    },
-  }
-}
-
-async function fallbackSupportedServiceGateway(
-  id: string,
-  signal?: AbortSignal,
-): Promise<Gateway | null> {
-  const supportedServices = await gatewayAction<SupportedService[]>('gateway.supported_services', {}, signal)
-  const supported = supportedServices.find((service) => service.key === id)
-
-  if (!supported) {
-    return null
-  }
-
-  const [serviceConfig, actions] = await Promise.all([
-    gatewayAction<ServiceConfig>('gateway.service_config.get', { service: supported.key }, signal),
-    fetchSortedServiceActions(supported.key, signal),
-  ])
-
-  return synthesizeLabGateway(supported, serviceConfig, actions)
-}
-
-async function mutateVirtualServer(
-  action: 'gateway.virtual_server.enable' | 'gateway.virtual_server.disable',
-  id: string,
-  signal?: AbortSignal,
-): Promise<Gateway> {
-  const view = await gatewayAction<BackendServerView>(action, confirmGatewayParams({ id }), signal)
-  return normalizeLabServiceServer(view, signal)
-}
-
 async function mutateGatewayEnabled(
   action: 'gateway.mcp.enable' | 'gateway.mcp.disable',
   id: string,
@@ -396,10 +299,6 @@ async function mutateGatewayEnabled(
     signal,
   )
   return normalizeGatewayView(result.gateway, true, undefined, signal)
-}
-
-function fieldPreview(config: ServiceConfig, suffix: string): string | undefined {
-  return config.fields.find((field) => field.name.endsWith(suffix))?.value_preview ?? undefined
 }
 
 function importTombstoneParams(server: DiscoveredMcpServer) {
@@ -508,14 +407,13 @@ export const gatewayApi = {
             message,
           },
         ],
-      }, result.item.source === 'in_process' ? { tools: [] } : undefined)
+      })
     })
     logGatewayDegradation(gateways)
     return gateways
   },
 
   async refreshRuntime(gateway: Gateway, signal?: AbortSignal): Promise<Gateway> {
-    if (gateway.source === 'in_process') return gateway
     const rows = await gatewayAction<BackendGatewayMcpRuntimeView[]>('gateway.mcp.list', { name: gateway.id }, signal)
     const refreshed = applyRuntimeRow(gateway, rows.find(row => row.name === gateway.id))
     // The cheap runtime response does not contain complete health observations.
@@ -548,7 +446,6 @@ export const gatewayApi = {
       gateways,
       async (gateway) => {
         assertCurrent()
-        if (gateway.source === 'in_process') return gateway.discovery.tools
         const tools = await gatewayAction<Array<string | BackendGatewayToolRow>>(
           'gateway.discovered_tools', { name: gateway.id }, signal,
         )
@@ -601,21 +498,8 @@ export const gatewayApi = {
   },
 
   async get(id: string, signal?: AbortSignal): Promise<Gateway> {
-    let serverView: BackendServerView
-    try {
-      serverView = await findServerView(id, signal)
-    } catch (error) {
-      if (error instanceof GatewayApiError) {
-        const fallback = await fallbackSupportedServiceGateway(id, signal)
-        if (fallback) {
-          return fallback
-        }
-      }
-      throw error
-    }
-    if (serverView.source === 'in_process') {
-      return normalizeLabServiceServer(serverView, signal)
-    }
+    // Resolve the server first so an unknown id fails before the detail fan-out.
+    await findServerView(id, signal)
 
     const [view, runtimeResult] = await Promise.all([
       gatewayAction<BackendGatewayView>('gateway.get', { name: id }, signal),
@@ -662,14 +546,6 @@ export const gatewayApi = {
 
   async remove(id: string, signal?: AbortSignal): Promise<void> {
     await gatewayAction<BackendGatewayView>('gateway.remove', confirmGatewayParams({ name: id }), signal)
-  },
-
-  async removeVirtualServer(id: string, signal?: AbortSignal): Promise<void> {
-    await gatewayAction<BackendServerView>(
-      'gateway.virtual_server.remove',
-      confirmGatewayParams({ id }),
-      signal,
-    )
   },
 
   async test(id: string, signal?: AbortSignal): Promise<TestGatewayResult> {
@@ -724,48 +600,11 @@ export const gatewayApi = {
   },
 
   async getExposurePolicy(id: string, signal?: AbortSignal): Promise<ExposurePolicy> {
-    const serverView = await findServerView(id, signal)
-    if (serverView.source === 'in_process') {
-      const policy = await gatewayAction<{ allowed_actions: string[] }>(
-        'gateway.virtual_server.get_mcp_policy',
-        { id },
-        signal,
-      )
-      const patterns = stripExposeNonePattern(policy.allowed_actions)
-      return {
-        mode: policy.allowed_actions.length === 0 ? 'expose_all' : 'allowlist',
-        patterns,
-      }
-    }
-
     const view = await gatewayAction<BackendGatewayView>('gateway.get', { name: id }, signal)
     return exposurePolicyFromConfig(view.config)
   },
 
   async setExposurePolicy(id: string, policy: ExposurePolicy, signal?: AbortSignal): Promise<ExposurePolicy> {
-    const serverView = await findServerView(id, signal)
-    if (serverView.source === 'in_process') {
-      // Virtual servers genuinely still need the sentinel: on this surface
-      // `allowed_actions: []` means expose-ALL (see `matchVirtualServerAction`
-      // and `getExposurePolicy`), so an empty list cannot express expose-none
-      // and a pattern matching nothing is the only encoding available.
-      const allowedActions = policy.mode === 'allowlist'
-        ? policy.patterns.length === 0 ? [EXPOSE_NONE_PATTERN] : policy.patterns
-        : []
-      await gatewayAction<{ allowed_actions: string[] }>(
-        'gateway.virtual_server.set_mcp_policy',
-        confirmGatewayParams({
-          id,
-          allowed_actions: allowedActions,
-        }),
-        signal,
-      )
-      return {
-        mode: policy.mode,
-        patterns: stripExposeNonePattern(allowedActions),
-      }
-    }
-
     // Custom gateways express "expose nothing" as a real empty allowlist.
     // They used to need EXPOSE_NONE_PATTERN here because `update_upstream`
     // collapsed `[]` to null (expose-all); it no longer does, so writing the
@@ -793,32 +632,14 @@ export const gatewayApi = {
     patterns: string[],
     signal?: AbortSignal,
   ): Promise<ExposurePolicyPreview> {
-    const serverView = await findServerView(id, signal)
-    const tools =
-      serverView.source === 'in_process'
-        ? (await gatewayAction<ServiceAction[]>(
-            'gateway.service_actions',
-            { service: serverView.name },
-            signal,
-          )).map(
-            (action) => action.name,
-          )
-        : (await gatewayAction<BackendGatewayToolRow[]>('gateway.discovered_tools', { name: id }, signal)).map(
-            (tool) => tool.name,
-          )
+    const tools = (await gatewayAction<BackendGatewayToolRow[]>('gateway.discovered_tools', { name: id }, signal)).map(
+      (tool) => tool.name,
+    )
     return previewExposurePolicy(tools, patterns)
   },
 
   async supportedServices(signal?: AbortSignal): Promise<SupportedService[]> {
     return gatewayAction<SupportedService[]>('gateway.supported_services', {}, signal)
-  },
-
-  async getServiceConfig(service: string, signal?: AbortSignal): Promise<ServiceConfig> {
-    return gatewayAction<ServiceConfig>('gateway.service_config.get', { service }, signal)
-  },
-
-  async serviceActions(service: string, signal?: AbortSignal): Promise<ServiceAction[]> {
-    return gatewayAction<ServiceAction[]>('gateway.service_actions', { service }, signal)
   },
 
   async getCodeModeConfig(signal?: AbortSignal): Promise<CodeModeConfig> {
@@ -1004,39 +825,11 @@ export const gatewayApi = {
     )
   },
 
-  async setServiceConfig(
-    service: string,
-    values: Record<string, string>,
-    signal?: AbortSignal,
-  ): Promise<ServiceConfig> {
-    return gatewayAction<ServiceConfig>(
-      'gateway.service_config.set',
-      confirmGatewayParams({ service, values }),
-      signal,
-    )
-  },
-
-  async enableVirtualServer(id: string, signal?: AbortSignal): Promise<Gateway> {
-    return mutateVirtualServer('gateway.virtual_server.enable', id, signal)
-  },
-
-  async disableVirtualServer(id: string, signal?: AbortSignal): Promise<Gateway> {
-    return mutateVirtualServer('gateway.virtual_server.disable', id, signal)
-  },
-
   async enableGateway(id: string, signal?: AbortSignal): Promise<Gateway> {
-    const serverView = await findServerView(id, signal)
-    if (serverView.source === 'in_process') {
-      return mutateVirtualServer('gateway.virtual_server.enable', id, signal)
-    }
     return mutateGatewayEnabled('gateway.mcp.enable', id, signal)
   },
 
   async disableGateway(id: string, signal?: AbortSignal): Promise<Gateway> {
-    const serverView = await findServerView(id, signal)
-    if (serverView.source === 'in_process') {
-      return mutateVirtualServer('gateway.virtual_server.disable', id, signal)
-    }
     return mutateGatewayEnabled('gateway.mcp.disable', id, signal)
   },
 
@@ -1051,19 +844,5 @@ export const gatewayApi = {
       confirmGatewayParams({ name: id, aggressive, dry_run: dryRun }),
       signal,
     )
-  },
-
-  async setVirtualServerSurface(
-    id: string,
-    surface: 'cli' | 'api' | 'mcp' | 'webui',
-    enabled: boolean,
-    signal?: AbortSignal,
-  ): Promise<Gateway> {
-    const view = await gatewayAction<BackendServerView>(
-      'gateway.virtual_server.set_surface',
-      confirmGatewayParams({ id, surface, enabled }),
-      signal,
-    )
-    return normalizeLabServiceServer(view, signal)
   },
 }

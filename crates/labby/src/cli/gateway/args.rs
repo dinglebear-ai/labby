@@ -29,9 +29,6 @@ pub enum GatewayCommand {
     /// Remove a gateway and reconcile runtime state.
     #[command(skip)]
     Remove(GatewayRemoveArgs),
-    /// Manage Labby-backed virtual servers quarantined during config migration.
-    #[command(skip)]
-    Quarantine(GatewayQuarantineArgs),
     /// Manage public MCP routes protected by Labby OAuth.
     #[command(skip)]
     ProtectedRoute(GatewayProtectedRouteArgs),
@@ -428,7 +425,7 @@ pub enum GatewayCodeSearchConfigCommand {
         #[arg(
             long = "source",
             value_delimiter = ',',
-            value_parser = ["personal_labby", "team_depot", "public_depot"],
+            value_parser = ["personal_labby"],
             conflicts_with = "clear_sources"
         )]
         sources: Vec<String>,
@@ -655,25 +652,6 @@ pub struct GatewayUpdateArgs {
 #[derive(Debug, Args)]
 pub struct GatewayRemoveArgs {
     pub name: String,
-}
-
-#[derive(Debug, Args)]
-pub struct GatewayQuarantineArgs {
-    #[command(subcommand)]
-    pub command: GatewayQuarantineCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum GatewayQuarantineCommand {
-    /// List Labby-backed virtual servers quarantined during config migration.
-    List,
-    /// Restore a quarantined Labby-backed virtual server into the active gateway list.
-    Restore(GatewayQuarantineRestoreArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct GatewayQuarantineRestoreArgs {
-    pub id: String,
 }
 
 #[derive(Debug, Args)]

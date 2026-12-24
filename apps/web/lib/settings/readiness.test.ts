@@ -18,6 +18,6 @@ test('incomplete or fabricated readiness cannot earn a completion state', () => 
 test('only an explicit application deferral can satisfy an optional check', () => {
   const state = { ready: true, evidence_max_age_seconds: 86400, checks: READINESS_CHECKS.map((check) => ({ check, status: check === 'selected_clients' ? 'deferred' : 'verified', verified_at: 100, resource_id: 'actual-result' })) }
   assert.equal(parseReadinessState(state).ready, true)
-  state.checks[2].status = 'deferred'
+  state.checks[0].status = 'deferred'
   assert.throws(() => parseReadinessState(state))
 })

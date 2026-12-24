@@ -1,6 +1,6 @@
 //! Palette-facing launcher catalog and execution helpers.
 //!
-//! This module owns the gateway portion of the desktop launcher contract. It
+//! This module owns the gateway portion of the launcher contract. It
 //! projects already-discovered upstream MCP tools without cold-connecting, then
 //! re-resolves the live tool at execution time before validating parameters and
 //! dispatching through the same upstream call helper used by Code Mode.

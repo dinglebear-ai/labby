@@ -1,7 +1,7 @@
 ---
 title: "Setup Service"
 created: "2026-08-18"
-updated: "2026-10-04"
+updated: "2026-12-23"
 ---
 
 # Setup Service
@@ -57,10 +57,10 @@ entry with a separate application-owned OAuth grant instead. See
 [shared CLI sign-in](../design/REMOTE_GATEWAY_TARGET.md#share-the-cli-sign-in-with-a-local-mcp-client).
 
 Direct `labby setup --role server` prepares authentication in `LABBY_HOME` by
-default, without installing or starting a daemon. Use `--deployment native` or
-`--deployment incus` to install a managed server. Bare interactive `labby setup`
-offers ChatGPT sandbox setup, a Tailcat dashboard connection, an existing
-gateway connection, or a managed native gateway. The one-line installer explicitly selects native deployment when
+default, without installing or starting a daemon. Use `--deployment native`
+to install a managed server. Bare interactive `labby setup`
+offers ChatGPT sandbox setup, an existing gateway connection, or a managed
+native gateway. The one-line installer explicitly selects native deployment when
 server installation is requested.
 
 Labby's supported ChatGPT web connection requires the server to run in OAuth mode and to have a publicly reachable HTTPS origin. A bearer-only Labby server is appropriate for local or explicitly token-configured CLI clients, but it is not the supported ChatGPT web connection path.
@@ -103,7 +103,6 @@ labby setup \
   --auth both \
   --oauth google \
   --public-url https://labby.example.com \
-  --no-desktop \
   --yes
 ```
 
@@ -150,7 +149,7 @@ reports required recovery without changing the installation.
 A verified newer stable release replaces the executable atomically. The server stops accepting connections,
 allows existing requests up to 30 seconds to finish, and exits. launchd restarts
 the updated executable. Long-lived connections must reconnect after the restart.
-The update applies to the local executable, not Incus containers.
+The update applies to the local executable only.
 
 Server and updater messages use `~/.labby/serve.log` and `~/.labby/serve.error.log`
 (or the configured `LABBY_STATE_DIR`). The existing verified installer retains
@@ -182,7 +181,7 @@ Local host mutations are additionally constrained by the product's local-action 
 
 ### Config validation
 
-`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: Public Depot acquisition binding, local Depot credentials, Depot host policy, the Artifact control plane, and Skill Library exact-source adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled on every Artifact path, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
+`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
 
 ### Access-store projection
 
@@ -225,37 +224,49 @@ configure or repair the Labby server host. Capability-affecting configuration
 problems are surfaced through `doctor capabilities.status`, Doctor, and the
 global admin warning surface.
 
-Settings includes a Notifications section for inbox retention, Depot failure
-polling, and optional Apprise delivery. These are environment-backed,
-restart-required settings with stale-write protection; `APPRISE_TOKEN` is
-write-only and is projected as a configured marker with an opaque fingerprint.
-The recent inbox is a separate admin-only HTTP feed. See
-[operator notifications](../OPERATIONS.md#operator-notifications).
+### First-use checks
+
+`readiness.state` reports five required checks for the signed-in owner:
+`gateway_authenticated`, `agent_provider`, `agent_run`, `selected_clients`, and
+`mcp_tool_call`. Each verified result is bound to the configuration it was
+earned under, so a relevant change asks for a new check. `selected_clients` can
+be deferred when no external client is selected.
+
+`mcp_tool_call` is earned on a server's **Catalog** tab in Gateway, under **Verify a
+tool call**. The page uses two administrator-only HTTP actions:
+
+1. `mcp.verification.tools` lists the exposed tools of one named upstream that
+   declare read-only, non-destructive behavior and take supported scalar
+   inputs. The caller sends the upstream name and the endpoint it reviewed.
+   Each tool carries a review fingerprint covering its schema, description,
+   annotations, and catalog publication.
+2. `mcp.verification.call` makes one approved call with that same fingerprint.
+   Labby rechecks the endpoint, exposure, schema, caller authorization, and
+   catalog publication before dispatch, and rejects configuration or runtime
+   changes during the call.
+
+A call has a 10-second deadline, an 8 KiB input limit, and a 16 KiB response
+limit. Only a completed, non-error result counts. The response names the
+tool and its response size; tool output is neither returned nor stored. Server annotations
+are hints, not trust decisions, so the caller approves the named tool, its
+inputs, and its destination.
 
 ## CLI
 
 `labby setup` is the supported operator entrypoint. Use `labby setup --help` and the generated [CLI help](../generated/cli-help.md) for the exact current command grammar.
 
-Bare interactive `labby setup` offers four workflows: connect ChatGPT to local
-sandboxes, connect a dashboard through Tailcat, connect to an existing Labby
-gateway, or install a managed Labby gateway. The managed choice selects native
+Bare interactive `labby setup` offers three workflows: connect ChatGPT to local
+sandboxes, connect to an existing Labby gateway, or install a managed Labby gateway. The managed choice selects native
 deployment. Explicit `--role server` without `--deployment` saves authentication
 and configuration only; it does not install or start a service. Select
-`--deployment native` for managed native installation, or `--deployment incus`
-on Linux x86_64 hosts with a reachable Incus daemon. Native loopback setup
+`--deployment native` for managed native installation. Native loopback setup
 prefers `127.0.0.1:8765`; a fresh configuration automatically selects an
 OS-assigned port if that port is occupied. Setup persists and reports the
 selected port. Existing configuration keeps its recorded port, and explicit
 port choices remain authoritative.
 Server authentication topology is selected independently from the OAuth provider: `--auth bearer` uses only the generated static credential, `--auth oauth` uses OAuth without a static bearer, and `--auth both` uses OAuth plus a generated static bearer break-glass credential. OAuth then selects exactly one inbound provider with `--oauth google|authelia`; Google and Authelia are alternatives, not simultaneous providers. Provider configuration requires credentials, a bootstrap admin email, and a public URL. Existing invocations that pass `--oauth google|authelia` without `--auth` retain the historical OAuth + bearer behavior for compatibility. Switching a server back to bearer-only setup clears the inactive OAuth provider, bootstrap-admin, and provider client credential entries from the protected `.env`.
 Client setup saves the selected gateway URL and uses browser OAuth or a bearer
-token. The optional desktop app is off by default in the interactive prompt;
-`--desktop` or `LABBY_SETUP_DESKTOP=1` selects it. It is downloaded from the
-matching release and its provenance is verified before installation. When no
-published desktop package exists for the platform or version, or its download
-or verification fails, setup still succeeds because the server or client
-configuration is already complete: the summary reports `desktop_installed:
-false` with `desktop_error` naming the reason, and a warning goes to stderr.
+token.
 
 For a fresh bearer-only server, explicit setup creates the durable first owner
 for its static credential. It preserves an existing owner and refuses a blocked
@@ -272,22 +283,22 @@ so the exchange is accepted behind it. Bearer tokens presented directly in the
 `Authorization` header by CLI and MCP clients are unaffected.
 
 Run setup as your ordinary user. Native Linux setup requests elevation for the
-service portion, then installs an optional desktop app as the original user.
+service portion.
 OAuth client setup requires a browser; `--no-browser` rejects that combination
 before changing configuration. A bearer client can be configured without a browser.
 
 ```bash
 # Inspect a native bearer-only server setup without changing host state.
-labby setup --role server --deployment native --auth bearer --oauth none --no-desktop --yes --dry-run
+labby setup --role server --deployment native --auth bearer --oauth none --yes --dry-run
 
 # Inspect OAuth-only Google setup. Provider credentials remain in protected env vars.
-labby setup --role server --auth oauth --oauth google --public-url https://labby.example.com --no-desktop --yes --dry-run
+labby setup --role server --auth oauth --oauth google --public-url https://labby.example.com --yes --dry-run
 
 # Preserve OAuth plus the generated static bearer break-glass credential.
-labby setup --role server --auth both --oauth authelia --public-url https://labby.example.com --no-desktop --yes --dry-run
+labby setup --role server --auth both --oauth authelia --public-url https://labby.example.com --yes --dry-run
 
 # Connect this machine to an existing OAuth gateway.
-labby setup --role client --server-url https://labby.example.com --oauth google --no-desktop --yes
+labby setup --role client --server-url https://labby.example.com --oauth google --yes
 
 # Inspect first-run and draft state without running onboarding.
 labby setup state --json
@@ -299,11 +310,22 @@ The legacy `labby setup wizard` command, `--mode` and `--smoke` flags, and
 Settings pages for ongoing configuration. `--no-setup` and `LABBY_SKIP_SETUP=1`
 still skip onboarding; `--no-browser` remains supported for bearer clients.
 
+The desktop app has been removed, along with `--desktop` and the
+`/auth/desktop/*` sign-in routes that only it used. Setup still accepts
+`--no-desktop` and ignores it, so older installers keep working. A copy that is
+already installed can no longer sign in; delete it by hand:
+
+- Linux: `~/.local/bin/labby-desktop`,
+  `~/.local/share/applications/labby.desktop` and
+  `~/.config/tv.tootie.labby.desktop`
+- macOS: `~/Applications/Labby.app` and
+  `~/Library/Application Support/tv.tootie.labby.desktop`
+
 The Linux/macOS release installer invokes this same setup flow after verifying
 and installing the binary. This contract requires an installer-bearing release that includes the first-run role interface; public `v1.13.3` predates it and rejects `labby setup --role ...`. The verified installer also requires an attestation-capable, authenticated GitHub CLI; Ubuntu 26.04's packaged `gh 2.46.0` is too old. Verify `gh attestation verify --help` and `gh auth status --hostname github.com` before bootstrap. Unattended callers must select `LABBY_SETUP_ROLE`;
 other shell options include `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`,
 `LABBY_SETUP_PORT`, `LABBY_SETUP_SERVER_URL`, `LABBY_SETUP_PUBLIC_URL`,
-`LABBY_SETUP_AUTH`, `LABBY_SETUP_OAUTH`, `LABBY_SETUP_DESKTOP`, and
+`LABBY_SETUP_AUTH`, `LABBY_SETUP_OAUTH`, and
 `LABBY_SETUP_NO_BROWSER`.
 Provider/client secrets use the normal credential environment variables, not
 command-line arguments. Set `LABBY_INSTALL_NO_SETUP=1` to install only the binary.
@@ -314,6 +336,6 @@ Updates set this flag automatically so they cannot restart onboarding.
 - [Configuration](../runtime/CONFIG.md)
 - [Environment](../runtime/ENV.md)
 - [Host gateway runtime](../runtime/HOST_GATEWAY.md)
-- [Incus runtime](../runtime/INCUS.md)
+- [Gateway host runtime](../runtime/HOST_GATEWAY.md)
 - [Plugins](../PLUGINS.md)
 - [Service model](../dev/SERVICES.md)

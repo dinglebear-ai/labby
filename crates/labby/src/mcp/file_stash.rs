@@ -51,7 +51,7 @@ impl LabMcpServer {
             == Some(crate::registry::DispatchCapability::CallerBound)
     }
 
-    pub(super) async fn file_stash_resources_visible(
+    pub(super) fn file_stash_resources_visible(
         &self,
         context: &RequestContext<RoleServer>,
     ) -> bool {
@@ -69,10 +69,7 @@ impl LabMcpServer {
         let _ = context;
         self.file_stash_caller_bound()
             && self.route_scope.exposes_resources()
-            && self.service_visible_on_mcp("stash").await
-            && self
-                .action_allowed_on_mcp("stash", "stash.resources.read")
-                .await
+            && self.service_visible_on_mcp("stash")
     }
 
     /// Transport authority ceiling for the caller. Absent auth is trusted as
@@ -108,62 +105,6 @@ impl LabMcpServer {
         context: &RequestContext<RoleServer>,
     ) -> Result<serde_json::Value, ToolError> {
         match service {
-            "agents" | "tasks" | "projects" => {
-                let identity = verified_identity_from_extensions(&context.extensions)
-                    .cloned()
-                    .ok_or_else(forbidden)?;
-                let mut ceiling = self.authority_ceiling(context)?;
-                ceiling.bound_team = self.route_scope.bound_team_id().map(str::to_owned);
-                // Store lifecycle failures are typed outages, never denials.
-                let store = self.access_runtime.store().await.map_err(|error| {
-                    crate::dispatch::access_errors::map_runtime_error(
-                        match service {
-                            "agents" => "agents",
-                            "tasks" => "tasks",
-                            _ => "projects",
-                        },
-                        error,
-                    )
-                })?;
-                match service {
-                    "agents" => {
-                        crate::dispatch::agents::dispatch(
-                            crate::dispatch::agents::AgentDispatchContext {
-                                store,
-                                identity,
-                                ceiling,
-                            },
-                            action,
-                            params,
-                        )
-                        .await
-                    }
-                    "tasks" => {
-                        crate::dispatch::tasks::dispatch(
-                            crate::dispatch::tasks::TaskDispatchContext {
-                                store,
-                                identity,
-                                ceiling,
-                            },
-                            action,
-                            params,
-                        )
-                        .await
-                    }
-                    _ => {
-                        crate::dispatch::projects::dispatch(
-                            crate::dispatch::projects::ProjectDispatchContext {
-                                store,
-                                identity,
-                                ceiling,
-                            },
-                            action,
-                            params,
-                        )
-                        .await
-                    }
-                }
-            }
             "stash" => {
                 let recipient = if action == "stash.grants.create" {
                     Some(
@@ -304,9 +245,7 @@ impl LabMcpServer {
             None,
             false,
             async {
-                if !self.file_stash_resources_visible(context).await
-                    || !self.action_allowed_on_mcp("stash", "stash.list").await
-                {
+                if !self.file_stash_resources_visible(context) {
                     return Ok(Vec::new());
                 }
                 let principal = {
@@ -676,12 +615,7 @@ mod tests {
         #[cfg(feature = "gateway")]
         {
             let mut unavailable = context_for(4, identity.clone());
-            assert!(
-                running
-                    .service()
-                    .file_stash_resources_visible(&unavailable)
-                    .await
-            );
+            assert!(running.service().file_stash_resources_visible(&unavailable));
             unavailable
                 .extensions
                 .get_mut::<axum::http::request::Parts>()

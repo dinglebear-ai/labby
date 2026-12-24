@@ -281,7 +281,6 @@ fn setup_command(home: &std::path::Path, state: &std::path::Path, dry_run: bool)
             "google",
             "--public-url",
             "https://node.example.ts.net:8443",
-            "--no-desktop",
             "--yes",
             "--json",
         ]);

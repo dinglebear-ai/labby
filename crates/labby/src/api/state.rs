@@ -27,11 +27,7 @@ pub struct AppState {
     pub registry: Arc<ToolRegistry>,
     /// Pre-built service clients for connection pool reuse.
     pub clients: Arc<ServiceClients>,
-    /// Optional Depot control-plane client. Authority remains server-held.
-    pub depot: Arc<crate::dispatch::depot::DepotClient>,
-    /// Resolved discovery runtime shared by all browser adapters.
-    pub depot_manager: Arc<crate::dispatch::depot::manager::Manager>,
-    /// Bounded operator notification inbox shared by the API and background monitors.
+    /// Operator notification inbox kept from earlier releases.
     pub notifications: Arc<crate::notifications::NotificationCenter>,
     /// Separate recipient-scoped store; never exposes the operator feed to agents.
     #[cfg(feature = "gateway")]
@@ -41,10 +37,6 @@ pub struct AppState {
     #[cfg(feature = "gateway")]
     pub(crate) agent_messages:
         Option<Arc<crate::dispatch::agent_messages::http::HttpMessageRuntime>>,
-    /// Durable provider lifecycle dispatch, available only with browser OAuth authority.
-    pub depot_admin: Option<Arc<crate::dispatch::depot::admin::Admin>>,
-    depot_store: Option<Arc<crate::dispatch::depot::store::Store>>,
-    depot_policy: crate::dispatch::depot::network::NetworkPolicy,
     /// Shared HTTP client for protected MCP reverse proxy requests.
     pub protected_mcp_http_client: reqwest::Client,
     /// Shared public OAuth callback relay forwarder.
@@ -100,11 +92,6 @@ pub struct AppState {
     pub embedded_web_assets: bool,
     /// Instant at which the server became ready (used by `/health` uptime_s).
     pub server_start: std::time::Instant,
-    /// Canonical absolute path of the configured workspace root, or
-    /// `None` when `workspace.root` is invalid at startup.
-    /// Backs the `dispatch/fs/` service (workspace filesystem browser).
-    #[allow(dead_code)] // Used by fs HTTP routes when that surface is mounted.
-    pub workspace_root: Option<Arc<PathBuf>>,
     /// When true, `/v1/*` skips auth middleware for hosted UI requests.
     pub web_ui_auth_disabled: bool,
     /// Static bearer token (LABBY_MCP_HTTP_TOKEN), if configured.
@@ -121,8 +108,9 @@ pub struct AppState {
     /// startup replaces it after resolving and observing the configured store.
     pub(crate) access_runtime: Arc<crate::access::AccessRuntime>,
     pub(crate) file_stash_runtime: Arc<crate::file_stash::FileStashRuntime>,
-    /// Container-local Codex App Server adapter for Phoenix.
-    pub(crate) phoenix_runtime: Arc<crate::dispatch::phoenix::PhoenixRuntime>,
+    /// Host of the bound HTTP listener, which root `/mcp` accepts beside the
+    /// loopback names and configured hosts. Unset without a TCP listener.
+    pub(crate) listener_host: Option<String>,
     /// Subsystems that started degraded. Defaults to the process-wide record
     /// written by `labby serve`; tests inject an isolated instance.
     pub(crate) subsystem_health: Arc<crate::runtime_health::SubsystemHealth>,
@@ -178,8 +166,6 @@ impl AppState {
             catalog,
             registry: Arc::new(registry),
             clients,
-            depot: Arc::new(crate::dispatch::depot::DepotClient::disabled()),
-            depot_manager: Arc::new(crate::dispatch::depot::manager::Manager::default()),
             notifications: Arc::new(crate::notifications::NotificationCenter::default()),
             #[cfg(feature = "gateway")]
             agent_notifications: crate::dispatch::codemode_notices::NoticeStore::default(),
@@ -187,9 +173,6 @@ impl AppState {
             agent_events: None,
             #[cfg(feature = "gateway")]
             agent_messages: None,
-            depot_admin: None,
-            depot_store: None,
-            depot_policy: Default::default(),
             protected_mcp_http_client,
             // `PublicRelayForwarder::new()` only fails on reqwest client
             // build errors (e.g. TLS backend init failure), the same class
@@ -213,13 +196,12 @@ impl AppState {
             gateway_manager: None,
             web_assets_dir: None,
             embedded_web_assets: false,
-            workspace_root: None,
             web_ui_auth_disabled: false,
             bearer_token: None,
             http_bind_host: None,
             access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
             file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
-            phoenix_runtime: Arc::new(crate::dispatch::phoenix::PhoenixRuntime::default()),
+            listener_host: None,
             subsystem_health: crate::runtime_health::SubsystemHealth::process(),
             access_bootstrap_proof: None,
             access_credential_adapter: None,
@@ -322,70 +304,14 @@ impl AppState {
 
     #[must_use]
     pub fn with_config(mut self, config: LabConfig) -> Self {
-        self.depot_manager = Arc::new(crate::dispatch::depot::manager::Manager::new(
-            &config.depot,
-            Default::default(),
-            Default::default(),
-        ));
-        self.phoenix_runtime = Arc::new(crate::dispatch::phoenix::PhoenixRuntime::new(
-            config.phoenix.clone(),
-        ));
         self.config = Arc::new(config);
         self
     }
 
-    /// Point Phoenix's container-local Codex process at this listener's MCP endpoint.
+    /// Record the host clients on this machine use to reach the bound listener.
     #[must_use]
-    pub(crate) fn with_phoenix_mcp_url(mut self, url: impl Into<Arc<str>>) -> Self {
-        self.phoenix_runtime =
-            Arc::new(crate::dispatch::phoenix::PhoenixRuntime::new_with_mcp_url(
-                self.config.phoenix.clone(),
-                url,
-            ));
-        self
-    }
-
-    #[must_use]
-    pub fn with_depot_snapshot(
-        mut self,
-        secrets: crate::dispatch::depot::manager::SecretSnapshot,
-        policy: crate::dispatch::depot::network::NetworkPolicy,
-    ) -> Self {
-        self.depot_policy = policy.clone();
-        self.depot_manager = Arc::new(crate::dispatch::depot::manager::Manager::new(
-            &self.config.depot,
-            secrets,
-            policy,
-        ));
-        self
-    }
-
-    /// Share the already-resolved provider topology with other daemon
-    /// runtimes (notably Code Mode) so provider publication is immediately
-    /// visible everywhere without a restart.
-    #[must_use]
-    pub(crate) fn with_depot_manager(
-        mut self,
-        manager: Arc<crate::dispatch::depot::manager::Manager>,
-        policy: crate::dispatch::depot::network::NetworkPolicy,
-    ) -> Self {
-        self.depot_policy = policy;
-        self.depot_manager = manager;
-        self
-    }
-
-    #[must_use]
-    pub fn with_depot_storage(
-        mut self,
-        config: PathBuf,
-        environment: PathBuf,
-        state: PathBuf,
-    ) -> Self {
-        self.depot_store = Some(Arc::new(crate::dispatch::depot::store::Store::new(
-            config,
-            environment,
-            state,
-        )));
+    pub(crate) fn with_listener_host(mut self, host: impl Into<String>) -> Self {
+        self.listener_host = Some(host.into());
         self
     }
 
@@ -406,20 +332,6 @@ impl AppState {
 
     #[must_use]
     pub fn with_oauth_state(mut self, auth_state: labby_auth::state::AuthState) -> Self {
-        self.depot = Arc::new(
-            crate::dispatch::depot::DepotClient::from_env().with_delegation_from_env(
-                Arc::clone(&auth_state.signing_keys),
-                auth_state.config.public_url.as_ref(),
-            ),
-        );
-        if let Some(store) = self.depot_store.clone() {
-            self.depot_admin = Some(Arc::new(crate::dispatch::depot::admin::Admin::new(
-                Arc::clone(&self.depot_manager),
-                store,
-                labby_auth::reauth::Proofs::new(auth_state.store.clone()),
-                self.depot_policy.clone(),
-            )));
-        }
         self.oauth_state = Some(Arc::new(auth_state));
         self
     }
@@ -504,17 +416,6 @@ impl AppState {
     #[must_use]
     pub fn web_assets_enabled(&self) -> bool {
         self.web_assets_dir.is_some() || self.embedded_web_assets
-    }
-
-    /// Attach the canonical workspace-root path for the filesystem browser
-    /// service. Callers should pass an already-canonicalized, existing
-    /// absolute path — the fs service assumes `starts_with` checks against
-    /// this value are sound.
-    #[must_use]
-    #[allow(dead_code)] // Called by `labby serve` when fs HTTP routes are enabled.
-    pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
-        self.workspace_root = Some(Arc::new(root));
-        self
     }
 
     /// Disable auth on `/v1/*` while leaving `/mcp` auth unchanged.

@@ -12,11 +12,8 @@ import { SettingsCard } from './SettingsChrome'
 
 export const FIRST_USE_TASKS: Record<ReadinessCheckName, { label: string; description: string; href: string }> = {
   gateway_authenticated: { label: 'Labby is running and authenticated', description: 'This server accepted your current identity and found your active Labby account.', href: '/settings/doctor/' },
-  agent_provider: { label: 'Connect your Agent provider', description: 'Test the provider from the Labby server and retrieve its available models. Saving a credential alone leaves this step pending.', href: '/settings/agents/' },
-  agent_run: { label: 'Create and test your starter Agent', description: 'Run an Agent using your connected provider and confirm it returns a response. This test may incur your provider’s usage charges.', href: '/agents/' },
   selected_clients: { label: 'Connect your selected applications', description: 'Register Labby with the applications on your computer, finish their login, and verify their connection. Browser settings cannot configure applications on another computer.', href: '/settings/surfaces/' },
-  catalog_search: { label: 'Search Discover', description: 'Read the configured catalog and obtain real search results. Access denied and a catalog that is still indexing remain incomplete.', href: '/depot/' },
-  mcp_tool_call: { label: 'Add an MCP server and use a tool', description: 'Authorize a supported server, check its exposed tools, and approve a safe first tool call. Adding an artifact to Library does not complete this step.', href: '/gateways/' },
+  mcp_tool_call: { label: 'Add an MCP server and use a tool', description: 'Add a server, then open it and use Verify a tool call on its Catalog tab. It works with servers on an HTTPS address that need no OAuth sign-in.', href: '/gateways/' },
 }
 
 export function FirstUseReadiness(): React.ReactElement {
@@ -71,7 +68,7 @@ export function FirstUseReadiness(): React.ReactElement {
     const status = state.checks.find((item) => item.check === name)?.status
     return status !== 'verified' && status !== 'deferred'
   })
-  return <SettingsCard title={state?.ready ? 'Your first-use checks passed' : 'Complete your first setup'} description="Follow these steps to get from installation to a working Agent and MCP tool. Verified results are saved so you can return later.">
+  return <SettingsCard title={state?.ready ? 'Your first-use checks passed' : 'Complete your first setup'} description="Follow these steps to get from installation to a working MCP tool. Verified results are saved so you can return later.">
     <div className="space-y-4 px-4 py-4 sm:px-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-aurora-text-muted" role="status">{loading ? 'Reading your saved checks…' : state ? `${completed} ${completed === 1 ? 'check' : 'checks'} verified of ${READINESS_CHECKS.length}${state.checks.some((item) => item.status === 'deferred') ? '; external applications deferred' : ''}` : session.status === 'authenticated' ? 'Your checks could not be verified.' : 'Sign in to read your setup progress.'}</p>
@@ -104,6 +101,6 @@ export function FirstUseReadiness(): React.ReactElement {
         </li>
       })}
     </ol>
-    <p className="border-t border-aurora-border-default/50 px-4 py-4 text-xs leading-relaxed text-aurora-text-muted sm:px-5">Configuration changes and expired evidence require another check. Refresh reads saved results and checks your sign-in; it does not run an Agent or invoke a tool.</p>
+    <p className="border-t border-aurora-border-default/50 px-4 py-4 text-xs leading-relaxed text-aurora-text-muted sm:px-5">Configuration changes and expired evidence require another check. Refresh reads saved results and checks your sign-in; it does not invoke a tool.</p>
   </SettingsCard>
 }

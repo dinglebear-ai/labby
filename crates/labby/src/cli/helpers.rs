@@ -116,19 +116,6 @@ where
     // These adapters run once per invocation; one allocation avoids stacking
     // copies of the dispatch state on Windows' small main-thread stack.
     Box::pin(async move {
-        #[cfg(feature = "gateway")]
-        {
-            if let Some(manager) = crate::dispatch::gateway::current_gateway_manager() {
-                if !manager.surface_enabled_for_service(service, "cli").await {
-                    let error = ToolError::Sdk {
-                        sdk_kind: "not_found".to_string(),
-                        message: format!("service `{service}` is not enabled on the cli surface"),
-                    };
-                    return Err(anyhow::Error::new(error));
-                }
-            }
-        }
-
         let start = std::time::Instant::now();
         let result = dispatch(action.clone(), params).await;
         let elapsed_ms = start.elapsed().as_millis();
@@ -173,19 +160,6 @@ where
     F: FnOnce(String, Value) -> Fut,
     Fut: Future<Output = Result<Value, ToolError>>,
 {
-    #[cfg(feature = "gateway")]
-    {
-        if let Some(manager) = crate::dispatch::gateway::current_gateway_manager() {
-            if !manager.surface_enabled_for_service(service, "cli").await {
-                let error = ToolError::Sdk {
-                    sdk_kind: "not_found".to_string(),
-                    message: format!("service `{service}` is not enabled on the cli surface"),
-                };
-                return Err(anyhow::Error::new(error));
-            }
-        }
-    }
-
     if !yes
         && actions
             .iter()

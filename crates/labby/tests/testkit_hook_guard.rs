@@ -1,8 +1,7 @@
 //! Release-profile guard for the live end-to-end hooks.
 //!
 //! The `LABBY_E2E_*` environment hooks (`LABBY_E2E_TEAM_ID`,
-//! `LABBY_E2E_BOOTSTRAP_STATIC_OWNER`, `LABBY_E2E_DETERMINISTIC_EXECUTORS`)
-//! may only be consulted by product code that is compiled under the
+//! `LABBY_E2E_BOOTSTRAP_STATIC_OWNER`) may only be consulted by product code that is compiled under the
 //! `proxy-testkit` cargo feature. This test walks every non-test line of
 //! `crates/labby/src` and fails when a hook is read without a `proxy-testkit`
 //! gate in the immediately preceding lines, so a future edit cannot quietly
@@ -11,11 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-const HOOKS: [&str; 3] = [
-    "LABBY_E2E_TEAM_ID",
-    "LABBY_E2E_BOOTSTRAP_STATIC_OWNER",
-    "LABBY_E2E_DETERMINISTIC_EXECUTORS",
-];
+const HOOKS: [&str; 2] = ["LABBY_E2E_TEAM_ID", "LABBY_E2E_BOOTSTRAP_STATIC_OWNER"];
 const GATE: &str = "proxy-testkit";
 /// How far above a hook read the gate must appear.
 const WINDOW: usize = 8;
@@ -48,11 +43,14 @@ fn every_e2e_hook_read_in_product_code_is_gated_on_proxy_testkit() {
     for file in files {
         let text = std::fs::read_to_string(&file).expect("read source");
         let lines: Vec<&str> = text.lines().collect();
-        // Everything from `#[cfg(test)]` onwards in a file is test code and
-        // may mention the hook freely (the guard tests themselves do).
+        // Everything from the `#[cfg(test)] mod …` onwards in a file is test
+        // code and may mention the hook freely (the guard tests themselves
+        // do). A `#[cfg(test)]` on a single item does not end product code.
         let test_start = lines
-            .iter()
-            .position(|line| line.trim() == "#[cfg(test)]")
+            .windows(2)
+            .position(|pair| {
+                pair[0].trim() == "#[cfg(test)]" && pair[1].trim_start().starts_with("mod ")
+            })
             .unwrap_or(lines.len());
         for (index, line) in lines.iter().enumerate().take(test_start) {
             if !reads_hook(line) {
@@ -73,9 +71,10 @@ fn every_e2e_hook_read_in_product_code_is_gated_on_proxy_testkit() {
             }
         }
     }
+    // The team hook in `cli.rs` and the owner bootstrap hook in `cli/serve.rs`.
     assert!(
-        reads >= 3,
-        "expected the three live hooks to be read somewhere in product code; found {reads}"
+        reads >= 2,
+        "expected the scan to find at least two live hook reads in product code; found {reads}"
     );
     assert!(
         violations.is_empty(),

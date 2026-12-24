@@ -466,12 +466,6 @@ because that catalog describes product configuration.
   Production OAuth owner setup uses the authenticated browser flow; bearer-only
   installations also support server-host `labby setup` and the explicit local
   bootstrap lifecycle. The test hook does not replace those production paths.
-- `LABBY_E2E_DETERMINISTIC_EXECUTORS` selects the deterministic Agent and Task
-  executor and the deterministic Dev Container runtime, so live matrices can
-  drive those lifecycles without a real execution backend or container engine.
-  The deterministic executor materializes a fixed output through the same
-  content-addressed store as a real run, so the `output_digest` it settles
-  resolves through `tasks.result` and `agents.run` like any other.
 
 ## Ownership Summary
 

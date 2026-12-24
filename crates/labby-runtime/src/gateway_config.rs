@@ -1,8 +1,8 @@
 //! Gateway configuration DTOs shared across the Lab gateway-extraction crates.
 //!
 //! These types are the surface-neutral data model for the MCP gateway:
-//! upstream definitions, Code Mode limits, protected MCP routes, outbound
-//! OAuth, and virtual-server persistence. They are deserialized from
+//! upstream definitions, Code Mode limits, protected MCP routes, and outbound
+//! OAuth. They are deserialized from
 //! `config.toml` and serialized back out, so their serde shape (defaults,
 //! renames, skip rules) is a stability contract — changing it silently
 //! corrupts operator config.
@@ -152,10 +152,6 @@ pub enum CodeModeSearchSource {
     /// Capabilities owned by this Labby installation.
     #[serde(alias = "personal")]
     PersonalLabby,
-    /// The authenticated organization/team Depot catalog.
-    TeamDepot,
-    /// Depot's public catalog.
-    PublicDepot,
 }
 
 /// Artifact families queried by `codemode.search()`.
@@ -176,15 +172,14 @@ pub enum CodeModeSearchKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
 pub struct CodeModeSearchConfig {
     /// Providers included in subsequent searches. An empty set disables search providers.
-    #[serde(default = "default_code_mode_search_sources")]
+    #[serde(
+        default = "default_code_mode_search_sources",
+        deserialize_with = "deserialize_code_mode_search_sources"
+    )]
     pub sources: std::collections::BTreeSet<CodeModeSearchSource>,
     /// Artifact families included in subsequent searches. An empty set disables all families.
     #[serde(default = "default_code_mode_search_kinds")]
     pub kinds: std::collections::BTreeSet<CodeModeSearchKind>,
-    /// MCP Skill upstream name to Depot provider ID. When that provider is
-    /// searched through its index, Code Mode skips the duplicate MCP listing.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub depot_skill_upstreams: BTreeMap<String, String>,
 }
 
 impl Default for CodeModeSearchConfig {
@@ -192,19 +187,31 @@ impl Default for CodeModeSearchConfig {
         Self {
             sources: default_code_mode_search_sources(),
             kinds: default_code_mode_search_kinds(),
-            depot_skill_upstreams: BTreeMap::new(),
         }
     }
 }
 
 fn default_code_mode_search_sources() -> std::collections::BTreeSet<CodeModeSearchSource> {
-    [
-        CodeModeSearchSource::PersonalLabby,
-        CodeModeSearchSource::TeamDepot,
-        CodeModeSearchSource::PublicDepot,
-    ]
-    .into_iter()
-    .collect()
+    std::collections::BTreeSet::from([CodeModeSearchSource::PersonalLabby])
+}
+
+/// Accepts the retired Depot source names so existing files still load. A list
+/// that named only those falls back to the default instead of searching nothing.
+fn deserialize_code_mode_search_sources<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeSet<CodeModeSearchSource>, D::Error> {
+    use serde::de::IntoDeserializer as _;
+
+    let names = Vec::<String>::deserialize(deserializer)?;
+    let sources = names
+        .iter()
+        .filter(|name| !matches!(name.as_str(), "team_depot" | "public_depot"))
+        .map(|name| CodeModeSearchSource::deserialize(name.as_str().into_deserializer()))
+        .collect::<Result<std::collections::BTreeSet<_>, D::Error>>()?;
+    if sources.is_empty() && !names.is_empty() {
+        return Ok(default_code_mode_search_sources());
+    }
+    Ok(sources)
 }
 
 fn default_code_mode_search_kinds() -> std::collections::BTreeSet<CodeModeSearchKind> {
@@ -2376,51 +2383,6 @@ pub enum UpstreamOauthRegistration {
     Dynamic,
 }
 
-// ─── Virtual servers ─────────────────────────────────────────────────────────
-
-/// Persisted state for a Labby-backed virtual server shown in the gateway.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
-pub struct VirtualServerConfig {
-    /// Stable virtual-server identifier.
-    pub id: String,
-    /// Built-in Labby service projected by this virtual server.
-    pub service: String,
-    /// Whether the virtual server is enabled.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Product surfaces on which the virtual server is exposed.
-    #[serde(default)]
-    pub surfaces: VirtualServerSurfacesConfig,
-    /// Optional action-level MCP allowlist policy.
-    #[serde(default)]
-    pub mcp_policy: Option<VirtualServerMcpPolicyConfig>,
-}
-
-/// Per-surface exposure flags for a virtual server.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
-pub struct VirtualServerSurfacesConfig {
-    /// Expose the service through the CLI.
-    #[serde(default)]
-    pub cli: bool,
-    /// Expose the service through the HTTP API.
-    #[serde(default)]
-    pub api: bool,
-    /// Expose the service through MCP.
-    #[serde(default)]
-    pub mcp: bool,
-    /// Expose the service through the operator web UI.
-    #[serde(default)]
-    pub webui: bool,
-}
-
-/// Action-level policy for Labby-backed single-tool MCP services.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
-pub struct VirtualServerMcpPolicyConfig {
-    /// Service actions exposed by the virtual server's MCP tool.
-    #[serde(default)]
-    pub allowed_actions: Vec<String>,
-}
-
 // ─── Web preferences ─────────────────────────────────────────────────────────
 
 /// Web UI preferences.
@@ -2570,12 +2532,6 @@ pub struct GatewayConfig {
     /// Public HTTP MCP routes protected by Lab OAuth and proxied by Lab.
     #[serde(default)]
     pub protected_mcp_routes: Vec<ProtectedMcpRouteConfig>,
-    /// Virtual MCP servers backed by canonically configured Lab services.
-    #[serde(default)]
-    pub virtual_servers: Vec<VirtualServerConfig>,
-    /// Virtual servers whose backing service is no longer registered.
-    #[serde(default)]
-    pub quarantined_virtual_servers: Vec<VirtualServerConfig>,
     /// Gateway spawn-guard and command-allowlist preferences.
     #[serde(default)]
     pub gateway: GatewayPreferences,
@@ -2889,16 +2845,12 @@ anything = "goes"
     }
 
     #[test]
-    fn code_mode_search_defaults_cover_all_sources_and_requested_kinds() {
+    fn code_mode_search_defaults_cover_this_installation_and_every_kind() {
         let search = CodeModeSearchConfig::default();
-        assert_eq!(search.sources.len(), 3);
-        assert!(
-            search
-                .sources
-                .contains(&CodeModeSearchSource::PersonalLabby)
+        assert_eq!(
+            search.sources,
+            std::collections::BTreeSet::from([CodeModeSearchSource::PersonalLabby])
         );
-        assert!(search.sources.contains(&CodeModeSearchSource::TeamDepot));
-        assert!(search.sources.contains(&CodeModeSearchSource::PublicDepot));
         assert_eq!(search.kinds.len(), 6);
         assert!(search.kinds.contains(&CodeModeSearchKind::Tool));
         assert!(search.kinds.contains(&CodeModeSearchKind::Skill));
@@ -2909,16 +2861,25 @@ anything = "goes"
     }
 
     #[test]
-    fn code_mode_search_sources_use_unambiguous_wire_names() {
-        let encoded = serde_json::to_value(CodeModeSearchConfig::default()).expect("serialize");
-        let sources = encoded["sources"].as_array().expect("source array");
-        assert!(sources.iter().any(|source| source == "personal_labby"));
-        assert!(sources.iter().any(|source| source == "team_depot"));
-        assert!(sources.iter().any(|source| source == "public_depot"));
-
-        let legacy: CodeModeSearchSource =
-            serde_json::from_str("\"personal\"").expect("legacy alias parses");
-        assert_eq!(legacy, CodeModeSearchSource::PersonalLabby);
+    fn code_mode_search_sources_accept_retired_names_and_never_write_them() {
+        let personal = std::collections::BTreeSet::from([CodeModeSearchSource::PersonalLabby]);
+        for (stored, expected) in [
+            (r#"sources = ["personal"]"#, personal.clone()),
+            (
+                r#"sources = ["personal_labby", "team_depot", "public_depot"]"#,
+                personal.clone(),
+            ),
+            (r#"sources = ["public_depot"]"#, personal),
+            ("sources = []", std::collections::BTreeSet::new()),
+        ] {
+            let config: CodeModeSearchConfig = toml::from_str(&format!(
+                "{stored}\n[depot_skill_upstreams]\nmarketplace = \"public\"\n"
+            ))
+            .expect(stored);
+            assert_eq!(config.sources, expected, "{stored}");
+            assert!(!toml::to_string(&config).unwrap().contains("depot"));
+        }
+        assert!(toml::from_str::<CodeModeSearchConfig>(r#"sources = ["elsewhere"]"#).is_err());
     }
 
     #[test]

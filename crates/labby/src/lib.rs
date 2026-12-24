@@ -36,7 +36,6 @@ pub mod cli;
 mod cli_mcp;
 pub(crate) mod composition;
 pub mod config;
-pub(crate) mod desktop_install;
 #[allow(unreachable_pub)]
 pub mod dispatch;
 #[allow(unreachable_pub)]
@@ -80,7 +79,5 @@ pub mod test_support;
 pub mod testkit;
 #[cfg(unix)]
 pub(crate) mod unix_listener;
-#[cfg(feature = "fs")]
-pub mod workspace;
 
 pub use entrypoint::run;

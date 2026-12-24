@@ -1,15 +1,13 @@
-//! MCP Task test fixtures shared by the native and tool task suites.
+//! MCP Task test fixtures shared by the tool task and Code Mode input suites.
 use std::sync::Arc;
 
 use rmcp::RoleServer;
 use rmcp::model::{
-    CallToolRequestParams, ClientCapabilities, Implementation, NumberOrString, ProtocolVersion,
-    RequestMetaObject,
+    ClientCapabilities, Implementation, NumberOrString, ProtocolVersion, RequestMetaObject,
 };
 use rmcp::service::RequestContext;
-use serde_json::{Value, json};
 
-use crate::dispatch::agents::test_support::{agent_context, agent_params, fixture};
+use crate::access::test_support::fixture;
 use crate::mcp::server::LabMcpServer;
 
 pub(crate) async fn server_fixture() -> (
@@ -19,13 +17,6 @@ pub(crate) async fn server_fixture() -> (
     labby_auth::VerifiedIdentity,
 ) {
     let (directory, store, owner) = fixture().await;
-    crate::dispatch::agents::dispatch(
-        agent_context(&store, &owner),
-        "agents.create",
-        agent_params("mcp-native-agent"),
-    )
-    .await
-    .unwrap();
     let server = LabMcpServer {
         registry: Arc::new(crate::registry::build_default_registry()),
         access_runtime: Arc::new(
@@ -71,7 +62,7 @@ pub(crate) fn context(
     context.extensions.insert(parts);
     context.meta = RequestMetaObject::with_client_context(
         ProtocolVersion::V_2026_07_28,
-        Implementation::new("native-task-test", "1"),
+        Implementation::new("task-test", "1"),
         if tasks {
             ClientCapabilities::builder().enable_tasks().build()
         } else {
@@ -79,13 +70,4 @@ pub(crate) fn context(
         },
     );
     context
-}
-
-pub(crate) fn request(action: &str, params: Value) -> CallToolRequestParams {
-    CallToolRequestParams::new("tasks").with_arguments(
-        json!({"action":action,"params":params})
-            .as_object()
-            .unwrap()
-            .clone(),
-    )
 }

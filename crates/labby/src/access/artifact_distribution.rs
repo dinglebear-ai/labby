@@ -1693,139 +1693,6 @@ impl AccessStore {
             }).transpose()
         }).await
     }
-
-    pub(crate) async fn auto_approved_artifact_subscriptions_due(
-        &self,
-        checked_before: i64,
-        limit: usize,
-    ) -> AccessStoreResult<Vec<ManagedArtifactSubscription>> {
-        if !(1..=64).contains(&limit) {
-            return Err(AccessStoreError::InvalidArtifactDistributionInput);
-        }
-        let limit =
-            i64::try_from(limit).map_err(|_| AccessStoreError::InvalidArtifactDistributionInput)?;
-        self.with_connection(move |connection| {
-            let mut statement = connection.prepare(
-                "SELECT s.mirror_id,s.update_policy,s.last_observed_revision_id,s.last_applied_revision_id,s.last_checked_at,s.status,s.updated_at
-                 FROM artifact_subscriptions s
-                 JOIN artifact_mirrors m ON m.mirror_id=s.mirror_id
-                 WHERE s.status='active'
-                   AND s.update_policy='auto_approved'
-                   AND m.mode='followed'
-                   AND m.status IN ('active','committing')
-                   AND (s.last_checked_at IS NULL OR s.last_checked_at<=?1)
-                 ORDER BY COALESCE(s.last_checked_at,-9223372036854775808),s.mirror_id
-                 LIMIT ?2",
-            ).map_err(map_sqlite_error)?;
-            let rows = statement.query_map(params![checked_before,limit], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<i64>>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, i64>(6)?,
-                ))
-            }).map_err(map_sqlite_error)?;
-            let mut subscriptions = Vec::new();
-            for row in rows {
-                let (mirror_id,policy,observed,applied,checked,status,updated_at) = row.map_err(map_sqlite_error)?;
-                subscriptions.push(ManagedArtifactSubscription {
-                    mirror_id,
-                    update_policy: ArtifactSubscriptionUpdatePolicy::from_wire(&policy)?,
-                    last_observed_revision_id: observed,
-                    last_applied_revision_id: applied,
-                    last_checked_at: checked,
-                    active: status == "active",
-                    updated_at,
-                });
-            }
-            Ok(subscriptions)
-        }).await
-    }
-
-    pub(crate) async fn mark_artifact_subscription_checked(
-        &self,
-        mirror_id: String,
-        now: i64,
-    ) -> AccessStoreResult<()> {
-        self.with_connection(move |connection| {
-            connection
-                .execute(
-                    "UPDATE artifact_subscriptions SET last_checked_at=?2
-                 WHERE mirror_id=?1 AND status='active' AND update_policy='auto_approved'",
-                    params![mirror_id, now],
-                )
-                .map_err(map_sqlite_error)?;
-            Ok(())
-        })
-        .await
-    }
-
-    pub(crate) async fn observe_artifact_subscription(
-        &self,
-        mirror_id: String,
-        observed_revision_id: Option<String>,
-        checked_at: i64,
-    ) -> AccessStoreResult<ManagedArtifactSubscription> {
-        validate_text(&mirror_id, 256)?;
-        if let Some(revision_id) = observed_revision_id.as_deref() {
-            validate_text(revision_id, 2048)?;
-        }
-        self.with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
-            let mirror = query_mirror(&transaction, &mirror_id)?
-                .ok_or(AccessStoreError::ArtifactMirrorUnavailable)?;
-            if mirror.mode != ManagedArtifactMirrorMode::Followed
-                || mirror.status != ManagedArtifactMirrorStatus::Active
-            {
-                return Err(AccessStoreError::ArtifactMirrorStateConflict);
-            }
-            let changed = transaction
-                .execute(
-                    "UPDATE artifact_subscriptions
-                     SET last_observed_revision_id=COALESCE(?2,last_observed_revision_id),
-                         last_checked_at=?3,
-                         updated_at=?3
-                     WHERE mirror_id=?1 AND status='active'",
-                    params![mirror_id, observed_revision_id, checked_at],
-                )
-                .map_err(map_sqlite_error)?;
-            if changed != 1 {
-                return Err(AccessStoreError::ArtifactMirrorStateConflict);
-            }
-            let row = transaction
-                .query_row(
-                    "SELECT update_policy,last_observed_revision_id,last_applied_revision_id,last_checked_at,status,updated_at FROM artifact_subscriptions WHERE mirror_id=?1",
-                    [&mirror_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, Option<i64>>(3)?,
-                            row.get::<_, String>(4)?,
-                            row.get::<_, i64>(5)?,
-                        ))
-                    },
-                )
-                .map_err(map_sqlite_error)?;
-            transaction.commit().map_err(map_sqlite_error)?;
-            Ok(ManagedArtifactSubscription {
-                mirror_id,
-                update_policy: ArtifactSubscriptionUpdatePolicy::from_wire(&row.0)?,
-                last_observed_revision_id: row.1,
-                last_applied_revision_id: row.2,
-                last_checked_at: row.3,
-                active: row.4 == "active",
-                updated_at: row.5,
-            })
-        })
-        .await
-    }
 }
 
 async fn transition_artifact_authority(
@@ -2891,16 +2758,11 @@ mod tests {
             labby_runtime::artifacts::ArtifactStore::new(directory.path().join("artifacts"))
                 .unwrap(),
         );
-        let controls = crate::dispatch::artifact_control::ArtifactControlPlane::from_config(
-            &crate::config::ArtifactPreferences::default(),
-        )
-        .unwrap();
         let started = tokio::time::Instant::now();
         crate::dispatch::skill_library::follow_reconciler::reconcile_due_mirrors(
             &store,
             &runtime,
             &artifacts,
-            &controls,
             30,
             10,
             started + std::time::Duration::from_secs(10),
@@ -2930,7 +2792,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_follow_due_scan_is_bounded_filters_policy_and_recovers_committing_work() {
+    async fn mirror_due_scan_is_bounded_and_covers_every_policy_and_committing_work() {
         let (_directory, store) = bootstrapped_store().await;
         install_source_policy(&store).await;
         install_assignment(&store).await;
@@ -3074,76 +2936,6 @@ mod tests {
             store
                 .managed_artifact_mirrors_for_reconciliation(10, 65)
                 .await,
-            Err(AccessStoreError::InvalidArtifactDistributionInput)
-        ));
-
-        let due = store
-            .auto_approved_artifact_subscriptions_due(10, 64)
-            .await
-            .unwrap();
-        assert_eq!(
-            due.iter()
-                .map(|subscription| subscription.mirror_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["mirror-auto-active", "mirror-auto-recover"]
-        );
-        for subscription in &due {
-            let mirror = store
-                .managed_artifact_mirror(subscription.mirror_id.clone())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(mirror.authorization_project_id, "bootstrap-default");
-            assert!(mirror.authorization_team_id.is_none());
-            assert_ne!(mirror.identity_ref_json, "");
-        }
-
-        let observed = store
-            .observe_artifact_subscription(
-                "mirror-auto-active".into(),
-                Some("revision-c".into()),
-                30,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            observed.last_observed_revision_id.as_deref(),
-            Some("revision-c")
-        );
-        assert_eq!(
-            observed.last_applied_revision_id.as_deref(),
-            Some("revision-a")
-        );
-        assert_eq!(observed.last_checked_at, Some(30));
-        let observed_mirror = store
-            .managed_artifact_mirror("mirror-auto-active".into())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            observed_mirror.authorization_project_id,
-            "bootstrap-default"
-        );
-        assert_ne!(observed_mirror.identity_ref_json, "");
-
-        let due_after_observation = store
-            .auto_approved_artifact_subscriptions_due(10, 64)
-            .await
-            .unwrap();
-        assert_eq!(
-            due_after_observation
-                .iter()
-                .map(|subscription| subscription.mirror_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["mirror-auto-recover"]
-        );
-
-        assert!(matches!(
-            store.auto_approved_artifact_subscriptions_due(10, 0).await,
-            Err(AccessStoreError::InvalidArtifactDistributionInput)
-        ));
-        assert!(matches!(
-            store.auto_approved_artifact_subscriptions_due(10, 65).await,
             Err(AccessStoreError::InvalidArtifactDistributionInput)
         ));
     }

@@ -9,8 +9,7 @@ use crate::gateway::manager::{
 use crate::upstream::pool::{MAX_UPSTREAM_RESOURCES, WithheldSnapshot};
 use labby_runtime::gateway_config::{
     GatewayLoadoutConfig, ProtectedGatewaySubsetTarget, ProtectedMcpRouteConfig,
-    ProtectedMcpRouteTarget, VirtualServerConfig, VirtualServerMcpPolicyConfig,
-    VirtualServerSurfacesConfig,
+    ProtectedMcpRouteTarget,
 };
 use rmcp::model::{Prompt, Resource, ResourceTemplate};
 
@@ -932,21 +931,6 @@ fn ordered_publication_registry() -> Arc<PublicationRegistry> {
     ]))
 }
 
-fn mcp_virtual_server(id: &str, service: &str, allowed: &[&str]) -> VirtualServerConfig {
-    VirtualServerConfig {
-        id: id.to_string(),
-        service: service.to_string(),
-        enabled: true,
-        surfaces: VirtualServerSurfacesConfig {
-            mcp: true,
-            ..Default::default()
-        },
-        mcp_policy: (!allowed.is_empty()).then(|| VirtualServerMcpPolicyConfig {
-            allowed_actions: allowed.iter().map(|action| (*action).to_string()).collect(),
-        }),
-    }
-}
-
 fn project_route_config(project: &str, loadout_ref: Option<&str>) -> GatewayConfig {
     let named = loadout_ref.is_some();
     GatewayConfig {
@@ -957,10 +941,6 @@ fn project_route_config(project: &str, loadout_ref: Option<&str>) -> GatewayConf
             expose_code_mode: true,
             ..Default::default()
         }],
-        virtual_servers: vec![
-            mcp_virtual_server("setup", "setup", &[]),
-            mcp_virtual_server("gateway", "gateway", &[]),
-        ],
         protected_mcp_routes: vec![ProtectedMcpRouteConfig {
             name: "project-route".into(),
             enabled: true,
@@ -1024,22 +1004,21 @@ async fn project_route_publication_binds_canonical_identity_and_narrows() {
 }
 
 #[tokio::test]
-async fn project_route_publication_canonicalizes_service_alias_and_rejects_collision() {
+async fn project_route_publication_rejects_a_duplicate_service() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manager = GatewayManager::new(
         dir.path().join("config.toml"),
         GatewayRuntimeHandle::default(),
     );
     let mut config = project_route_config("project-a", Some("production"));
-    config.loadouts[0].services = vec!["setup-primary".into()];
-    config.virtual_servers = vec![mcp_virtual_server("setup-primary", "setup", &[])];
+    config.loadouts[0].services = vec!["setup".into()];
     manager
         .seed_config_unchecked_for_tests(config.clone())
         .await;
     let snapshot = manager
         .published_project_route_snapshot("project-route", "project-a", "production")
         .await
-        .expect("aliased route");
+        .expect("route");
     assert_eq!(snapshot.effective_service_names()[0].as_ref(), "setup");
 
     config.loadouts[0].services.push("setup".into());
@@ -1255,7 +1234,6 @@ fn unified_config(upstream: &str) -> GatewayConfig {
     selected.services = vec!["deploy".to_string()];
     GatewayConfig {
         loadouts: vec![selected],
-        virtual_servers: vec![mcp_virtual_server("deploy", "deploy", &["a.action"])],
         ..Default::default()
     }
 }
@@ -1994,7 +1972,7 @@ async fn unified_loadout_mcp_catalog_fails_closed_under_sustained_churn() {
 }
 
 #[tokio::test]
-async fn loadout_service_catalog_applies_alias_visibility_policy_and_metadata() {
+async fn loadout_service_catalog_publishes_action_metadata() {
     let dir = tempfile::tempdir().expect("tempdir");
     let registry = Arc::new(PublicationRegistry::new(vec![(
         "deploy",
@@ -2011,15 +1989,10 @@ async fn loadout_service_catalog_applies_alias_visibility_policy_and_metadata() 
     )
     .with_builtin_service_registry(registry);
     let mut selected = loadout("project", &[]);
-    selected.services = vec!["deploy-primary".to_string()];
+    selected.services = vec!["deploy".to_string()];
     manager
         .seed_config_unchecked_for_tests(GatewayConfig {
             loadouts: vec![selected],
-            virtual_servers: vec![mcp_virtual_server(
-                "deploy-primary",
-                "deploy",
-                &["deploy.plan"],
-            )],
             ..Default::default()
         })
         .await;
@@ -2038,14 +2011,15 @@ async fn loadout_service_catalog_applies_alias_visibility_policy_and_metadata() 
             .iter()
             .map(|action| action.name())
             .collect::<Vec<_>>(),
-        vec!["deploy.plan", "help", "schema"]
+        vec!["deploy.destroy", "deploy.plan", "help", "schema"]
     );
-    assert!(service.actions()[0].requires_admin());
-    assert!(!service.actions()[0].destructive());
+    assert!(service.actions()[0].destructive());
+    assert!(service.actions()[1].requires_admin());
+    assert!(!service.actions()[1].destructive());
 }
 
 #[tokio::test]
-async fn loadout_service_catalog_publishes_direct_services_and_hides_disabled_aliases() {
+async fn loadout_service_catalog_publishes_named_services_only() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manager = GatewayManager::new(
         dir.path().join("config.toml"),
@@ -2055,20 +2029,13 @@ async fn loadout_service_catalog_publishes_direct_services_and_hides_disabled_al
     let mut hidden = loadout("hidden", &[]);
     hidden.services = vec!["deploy".to_string()];
     hidden.expose_tools = false;
-    let mut absent = loadout("absent", &[]);
-    absent.services = vec!["deploy".to_string()];
-    let mut disabled = loadout("disabled", &[]);
-    disabled.services = vec!["deploy-off".to_string()];
-    let mut surface_off = loadout("surface-off", &[]);
-    surface_off.services = vec!["deploy-no-mcp".to_string()];
-    let mut disabled_server = mcp_virtual_server("deploy-off", "deploy", &[]);
-    disabled_server.enabled = false;
-    let mut surface_off_server = mcp_virtual_server("deploy-no-mcp", "deploy", &[]);
-    surface_off_server.surfaces.mcp = false;
+    let mut direct = loadout("direct", &[]);
+    direct.services = vec!["deploy".to_string()];
+    let mut unknown = loadout("unknown", &[]);
+    unknown.services = vec!["deploy-alias".to_string()];
     manager
         .seed_config_unchecked_for_tests(GatewayConfig {
-            loadouts: vec![hidden, absent, disabled, surface_off],
-            virtual_servers: vec![disabled_server, surface_off_server],
+            loadouts: vec![hidden, direct, unknown],
             ..Default::default()
         })
         .await;
@@ -2082,22 +2049,14 @@ async fn loadout_service_catalog_publishes_direct_services_and_hides_disabled_al
     );
     assert_eq!(
         manager
-            .published_loadout_service_catalog_snapshot("disabled")
+            .published_loadout_service_catalog_snapshot("unknown")
             .await
-            .expect("disabled")
-            .services(),
-        Vec::<crate::gateway::manager::publication::PublishedLoadoutService>::new()
-    );
-    assert_eq!(
-        manager
-            .published_loadout_service_catalog_snapshot("surface-off")
-            .await
-            .expect("surface off")
+            .expect("unknown")
             .services(),
         Vec::<crate::gateway::manager::publication::PublishedLoadoutService>::new()
     );
     let direct = manager
-        .published_loadout_service_catalog_snapshot("absent")
+        .published_loadout_service_catalog_snapshot("direct")
         .await
         .expect("direct built-in service");
     assert_eq!(direct.services().len(), 1);
@@ -2120,7 +2079,7 @@ async fn loadout_service_catalog_publishes_direct_services_and_hides_disabled_al
 }
 
 #[tokio::test]
-async fn loadout_service_catalog_fails_closed_on_alias_collision() {
+async fn loadout_service_catalog_fails_closed_on_duplicate_service() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manager = GatewayManager::new(
         dir.path().join("config.toml"),
@@ -2128,15 +2087,10 @@ async fn loadout_service_catalog_fails_closed_on_alias_collision() {
     )
     .with_builtin_service_registry(publication_registry("deploy"));
     let mut selected = loadout("project", &[]);
-    selected.services = vec!["deploy".to_string(), "deploy-primary".to_string()];
+    selected.services = vec!["deploy".to_string(), "deploy".to_string()];
     manager
         .seed_config_unchecked_for_tests(GatewayConfig {
             loadouts: vec![selected],
-            virtual_servers: vec![mcp_virtual_server(
-                "deploy-primary",
-                "deploy",
-                &["a.action"],
-            )],
             ..Default::default()
         })
         .await;
@@ -2162,7 +2116,6 @@ async fn loadout_service_catalog_retries_registry_swap_and_rejects_sustained_chu
     manager
         .seed_config_unchecked_for_tests(GatewayConfig {
             loadouts: vec![selected],
-            virtual_servers: vec![mcp_virtual_server("new", "new", &[])],
             ..Default::default()
         })
         .await;
@@ -2212,10 +2165,6 @@ async fn loadout_service_catalog_binds_registry_aba_and_sorts_services() {
     manager
         .seed_config_unchecked_for_tests(GatewayConfig {
             loadouts: vec![selected],
-            virtual_servers: vec![
-                mcp_virtual_server("zulu", "zulu", &[]),
-                mcp_virtual_server("alpha", "alpha", &[]),
-            ],
             ..Default::default()
         })
         .await;
@@ -2250,18 +2199,17 @@ async fn loadout_service_catalog_retries_and_rejects_config_churn() {
         dir.path().join("config.toml"),
         GatewayRuntimeHandle::default(),
     )
-    .with_builtin_service_registry(publication_registry("deploy"));
-    fn service_config(action: &'static str) -> GatewayConfig {
+    .with_builtin_service_registry(ordered_publication_registry());
+    fn service_config(service: &'static str) -> GatewayConfig {
         let mut selected = loadout("project", &[]);
-        selected.services = vec!["deploy".to_string()];
+        selected.services = vec![service.to_string()];
         GatewayConfig {
             loadouts: vec![selected],
-            virtual_servers: vec![mcp_virtual_server("deploy", "deploy", &[action])],
             ..Default::default()
         }
     }
     manager
-        .seed_config_unchecked_for_tests(service_config("a.action"))
+        .seed_config_unchecked_for_tests(service_config("alpha"))
         .await;
     let changing = manager.clone();
     let snapshot = manager
@@ -2270,14 +2218,14 @@ async fn loadout_service_catalog_retries_and_rejects_config_churn() {
             async move {
                 if attempt == 0 {
                     manager
-                        .seed_config_unchecked_for_tests(service_config("z.action"))
+                        .seed_config_unchecked_for_tests(service_config("zulu"))
                         .await;
                 }
             }
         })
         .await
         .expect("config retry");
-    assert_eq!(snapshot.services()[0].actions()[0].name(), "z.action");
+    assert_eq!(snapshot.services()[0].name(), "zulu");
 
     let changing = manager.clone();
     let result = manager
@@ -2286,9 +2234,9 @@ async fn loadout_service_catalog_retries_and_rejects_config_churn() {
             async move {
                 manager
                     .seed_config_unchecked_for_tests(service_config(if attempt % 2 == 0 {
-                        "a.action"
+                        "alpha"
                     } else {
-                        "z.action"
+                        "zulu"
                     }))
                     .await;
             }

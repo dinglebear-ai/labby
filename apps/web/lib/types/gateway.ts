@@ -1,6 +1,6 @@
 // Gateway data model types
 
-export type TransportType = 'http' | 'stdio' | 'in_process'
+export type TransportType = 'http' | 'stdio'
 
 export interface GatewayConfig {
   url?: string
@@ -290,26 +290,7 @@ export interface SupportedService {
   default_port?: number | null
 }
 
-export interface ServiceConfigField {
-  name: string
-  present: boolean
-  secret: boolean
-  value_preview?: string | null
-}
-
-export interface ServiceConfig {
-  service: string
-  configured: boolean
-  fields: ServiceConfigField[]
-}
-
-export interface ServiceAction {
-  name: string
-  description: string
-  destructive: boolean
-}
-
-export type CodeModeSearchSource = 'personal_labby' | 'team_depot' | 'public_depot'
+export type CodeModeSearchSource = 'personal_labby'
 
 export type CodeModeSearchKind = 'tool' | 'skill' | 'command' | 'prompt' | 'subagent' | 'snippet'
 

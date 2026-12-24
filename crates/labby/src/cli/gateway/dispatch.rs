@@ -7,8 +7,8 @@ use crate::cli::gateway::{
     GatewayArgs, GatewayClientsCommand, GatewayCommand, GatewayEnrichCommand,
     GatewayLoadoutCommand, GatewayLoadoutCreateArgs, GatewayLoadoutUpdateArgs,
     GatewayMcpAuthCommand, GatewayMcpCommand, GatewayPendingCommand, GatewayProtectedRouteCommand,
-    GatewayProtectedRouteUpdateArgs, GatewayProtectedRouteUpsertArgs, GatewayQuarantineCommand,
-    GatewaySkillsCommand, GatewayUpdateArgs, GatewayUsageCommand, LazyGatewayManager,
+    GatewayProtectedRouteUpdateArgs, GatewayProtectedRouteUpsertArgs, GatewaySkillsCommand,
+    GatewayUpdateArgs, GatewayUsageCommand, LazyGatewayManager,
 };
 use crate::cli::helpers::{run_action_command, run_confirmable_action_command};
 use crate::config::{GatewayLoadoutConfig, LabConfig, ProtectedMcpRouteConfig};
@@ -469,16 +469,6 @@ pub(super) async fn dispatch_command(
                     "gateway.remove".to_string(),
                     json!({ "name": args.name, "origin": cli_origin, "owner": cli_owner }),
                 ),
-                GatewayCommand::Quarantine(args) => match args.command {
-                    GatewayQuarantineCommand::List => (
-                        "gateway.virtual_server.quarantine.list".to_string(),
-                        json!({}),
-                    ),
-                    GatewayQuarantineCommand::Restore(args) => (
-                        "gateway.virtual_server.quarantine.restore".to_string(),
-                        json!({ "id": args.id }),
-                    ),
-                },
                 GatewayCommand::ProtectedRoute(args) => match args.command {
                     GatewayProtectedRouteCommand::List => {
                         ("gateway.protected_route.list_state".to_string(), json!({}))

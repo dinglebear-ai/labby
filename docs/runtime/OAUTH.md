@@ -208,9 +208,8 @@ stops their next sign-in and renewal. An access token already issued lasts until
 it expires, one hour by default. A browser session of somebody who is only
 suspended stays open until it runs out, with no more than its owner may still do.
 
-Three owner operations still need a Google sign-in and refuse any other: proving
-it is you again in the browser before a sensitive change, `POST
-/v1/access/owner-link/consume`, and the check before publishing to the Depot.
+One owner operation still needs a Google sign-in and refuses any other: `POST
+/v1/access/owner-link/consume`.
 
 ### Changing the login
 
@@ -267,10 +266,9 @@ then. If the wrong person already got the account, the run takes it back
 (`taken_back`) and ends that person's sign-ins; everybody else stays signed in.
 Skipping a suspended account does not do that, because its sign-in is what keeps
 its person out; name whose account it is instead.
-An access token they already hold works until it expires, one hour by default,
-and a [Tailcat](../guides/TAILCAT_BROWSER.md) enrollment for one day. Naming somebody who already signed in at
-the new login ends their sign-ins too, and they have the account from their next
-sign-in. If a person's account at the login was replaced, skip them first and
+An access token they already hold works until it expires, one hour by default.
+Naming somebody who already signed in at the new login ends their sign-ins too,
+and they have the account from their next sign-in. If a person's account at the login was replaced, skip them first and
 then name them again.
 
 The gateway drops the addresses the old login verified when it starts with the
@@ -534,7 +532,7 @@ OAuth JWTs, or the static bearer.
 Consequences for operators:
 
 - `requires_admin` actions (for example `setup` drafts, `snippets`,
-  `server_logs`, `doctor`, `fs`, and `browser` admin actions) are available to
+  `server_logs`, `doctor`, and `browser` admin actions) are available to
   the configured admin's browser session and to Principals granted
   `platform.manage`, not to every allowlisted colleague.
 - To give a colleague administrative reach, either allow their email with the
@@ -782,10 +780,11 @@ headers. Both start and poll responses use `Cache-Control: no-store`.
 
 This contract is advertised only through `native_poll_endpoint_v2` plus
 `native_authorization_start_media_type`. The legacy `native_poll_endpoint`
-field is deliberately absent. Older Palette releases consequently fall back
-to their loopback OAuth flow instead of attempting state-keyed polling. Deploy
-the Labby server first; upgraded Palette clients then discover v2
-automatically. Old and new clients remain safe during a rolling upgrade.
+field is deliberately absent. Clients that only know the legacy field
+consequently fall back to their loopback OAuth flow instead of attempting
+state-keyed polling. Deploy the Labby server first; upgraded clients then
+discover v2 automatically. Old and new clients remain safe during a rolling
+upgrade.
 
 Google-specific notes:
 
@@ -1613,7 +1612,7 @@ upstream they create does not exist yet, so there is nothing to check a name
 against — and they may create an upstream the route does not expose. Alongside
 them the gateway-global mutation surface — `gateway.reload`,
 `gateway.protected_route.*`,
-`gateway.loadout.*`, `gateway.virtual_server.*`, `gateway.service_config.set`,
+`gateway.loadout.*`, `gateway.service_config.set`,
 `gateway.code_mode.set`, `gateway.discover`, and `gateway.import` with
 `all: true` — is not bounded by the route's upstream allowlist. That exemption
 does not grant mutation authority: the token's transport scope is a ceiling,
@@ -1815,7 +1814,8 @@ FROM browser_sessions GROUP BY identity_issuer, provider_generation;
 
 The expected final `user_version` is `18`: provider metadata and identity
 backfill are installed by v15, v16 adds expiry-leading cleanup indexes, v17
-adds desktop login/handoff state, and v18 constrains allowed-user roles to
+adds two desktop sign-in tables that nothing uses since the desktop app was
+removed, and v18 constrains allowed-user roles to
 `member` or `admin`. Existing unknown roles make the v18 migration fail closed.
 `integrity_check` must return `ok`,
 `foreign_key_check` must return no rows, and the singleton provider query must
@@ -1878,17 +1878,6 @@ A deployed server should be verified through its real public surface:
 Use focused integration tests for exact protocol/status/header assertions; do not copy historical Marketplace, Fleet/node, or Registry-browser endpoint checks into current deployment runbooks.
 
 ## Related Docs
-
-### Desktop Control Plane origin
-
-The native Control Plane uses a server-owned, single-use browser-session handoff.
-When the UI and OAuth issuer use different origins, set
-`LABBY_AUTH_DESKTOP_ORIGIN` to the exact trusted UI origin. This setting defaults
-to the `LABBY_PUBLIC_URL` origin and does not change the OAuth issuer, resource
-audience, or provider callback URL. HTTPS is required except for HTTP loopback
-development; credentials, paths, queries, and fragments are rejected. Desktop
-start and redemption require matching Origin and Host headers. Keep the provider
-callback configured separately when it is served at the UI origin.
 
 - [CONFIG.md](./CONFIG.md) — config loading and env var conventions
 - [TRANSPORT.md](../surfaces/TRANSPORT.md) — HTTP transport setup and middleware

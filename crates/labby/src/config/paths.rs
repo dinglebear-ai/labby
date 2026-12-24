@@ -39,23 +39,6 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-#[must_use]
-pub fn workspace_root_for_home(config: &LabConfig, home: &Path) -> PathBuf {
-    config
-        .workspace
-        .root
-        .as_deref()
-        .map(|root| expand_home_path(root, home))
-        .unwrap_or_else(|| home.join(".labby/workspace"))
-}
-
-pub fn workspace_root_path(config: &LabConfig) -> Result<PathBuf> {
-    if let Some(root) = config.workspace.root.as_deref() {
-        return configured_root(root, home_dir().as_deref());
-    }
-    Ok(lab_home_dir()?.join("workspace"))
-}
-
 pub(crate) fn file_stash_root_path(config: &LabConfig) -> Result<PathBuf> {
     if let Some(root) = config.file_stash.root.as_deref() {
         return configured_root(root, home_dir().as_deref());

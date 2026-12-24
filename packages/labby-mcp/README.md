@@ -45,7 +45,7 @@ Labby is centered on the current gateway/operator surface:
 - **Filesystem service** - scoped, path-safety-checked file operations exposed
   through the same action dispatch as every other service.
 - **Server logs** - search and tail the local `labby serve` log stream.
-- **Incus and bare-metal setup** - provision and operate a dedicated Labby
+- **Dedicated host setup** - provision and operate a dedicated Labby
   gateway host without introducing a separate fleet or deployment product.
 - **Generated discovery** - publish code-owned service, action, environment,
   proxy configuration, API route, OpenAPI, MCP help, CLI help, and
@@ -74,7 +74,7 @@ This initial script is trusted through canonical HTTPS delivery and the explicit
 
 Labby release archives still require checksum and provenance verification against the exact repository, release workflow, immutable tag and hosted-runner policy. Releases with `<archive>.sigstore.jsonl` bundles need no GitHub account: verification runs without tokens and with an empty credential store. Older releases without bundles require your own GitHub authentication; the installer stops before downloading their archive if authentication is unavailable. No privileged credential is supplied or shared. Installing a binary does not establish complete onboarding; the subsequent product-owned setup checks remain required.
 
-The recommended local setup uses a native service, loopback listener, generated protected credentials, and a short-lived browser handoff. In Settings, connect your Agent provider, choose a discovered model and complete a starter Agent test, register selected supported clients, then use Discover to add and verify an MCP server. Required failures remain visible and resumable; installation alone is not full readiness. No manual configuration-file edits are needed on this path.
+The recommended local setup uses a native service, loopback listener, generated protected credentials, and a short-lived browser handoff. In Settings, register selected supported clients, then add an MCP server and verify a tool call. Required failures remain visible and resumable; installation alone is not full readiness. No manual configuration-file edits are needed on this path.
 
 #### Optional agent-assisted guidance
 
@@ -88,7 +88,7 @@ npx skills add https://github.com/dinglebear-ai/labby --skill install-labby
 $install-labby
 ```
 
-The skill inspects the selected host, follows binary-owned setup operations, helps with explicitly requested advanced deployment choices, and verifies the same required first-use checks. Built-in Agent configuration and external-client registration are separate steps. Security-sensitive durable writes remain owned by the Labby binary.
+The skill inspects the selected host, follows binary-owned setup operations, helps with explicitly requested advanced deployment choices, and verifies the same required first-use checks. Security-sensitive durable writes remain owned by the Labby binary.
 
 See [`skills/install-labby/SKILL.md`](./skills/install-labby/SKILL.md) for the canonical APM orchestration skill and [`docs/adr/0001-install-labby-first-class-install-orchestrator.md`](./docs/adr/0001-install-labby-first-class-install-orchestrator.md) for the architecture decision.
 
@@ -155,11 +155,9 @@ platform asset, prepare a verified GitHub CLI, verify the archive's attestation 
 Labby repository, `release.yml`, exact tag, and hosted-runner policy, verify its checksum, and install `labby` onto the
 user PATH. The shell installer then runs `labby setup`, which
 asks whether this machine should run a server or connect to an existing one.
-Server setup configures authentication and a managed native service, or an Incus
-container on supported Linux hosts. Client setup saves the explicit gateway URL
-and configures browser sign-in or a bearer token. Desktop installation is optional
-and off by default; if the published desktop package is unavailable, setup reports
-that and still completes.
+Server setup configures authentication and a managed native service. Client
+setup saves the explicit gateway URL and configures browser sign-in or a bearer
+token.
 For Labby's supported ChatGPT web connection, configure the server in OAuth mode
 and expose it through a publicly reachable HTTPS `LABBY_PUBLIC_URL`; bearer-only
 mode is for local/CLI clients and is not the supported ChatGPT web path. The web
@@ -314,20 +312,19 @@ include the operator UI; no separate web-assets step is needed.
 
 ### Self-Host The Gateway
 
-The recommended self-hosted gateway substrate is an amd64 Ubuntu 26.04 Incus
-system container. Bare metal is the secondary supported shape for a dedicated
-gateway host or VM. Labby does not ship a Docker image or Compose deployment;
-stdio MCP servers and agent CLIs are installed and launched at runtime.
+Run the gateway on a dedicated amd64 Ubuntu 26.04 host or VM. Labby does not
+ship a Docker image or Compose deployment; stdio MCP servers and agent CLIs are
+installed and launched at runtime.
 
 ```bash
-labby host incus setup --version vX.Y.Z
-incus exec labby -- systemctl status labby --no-pager
-incus exec labby -- curl -fsS http://127.0.0.1:8765/ready
+labby setup --provision --dry-run
+labby setup --provision --yes
+systemctl status labby --no-pager
+curl -fsS http://127.0.0.1:8765/ready
 ```
 
-See [docs/runtime/INCUS.md](./docs/runtime/INCUS.md) for the full Incus
-runbook, bare-metal variant, `/dev/net/tun` Tailscale passthrough, manual
-`claude`/`codex`/`gemini` login checklist, and rollback commands.
+See [docs/runtime/HOST_GATEWAY.md](./docs/runtime/HOST_GATEWAY.md) for the full
+runbook, including updates and rollback.
 
 ### Proxy One Stdio MCP Server
 
@@ -564,7 +561,7 @@ Configuration is split deliberately:
 | Data | Location | Examples |
 | --- | --- | --- |
 | Secrets and endpoint values | `$LABBY_HOME/.env` | `LABBY_MCP_HTTP_TOKEN`, `LABBY_GOOGLE_CLIENT_SECRET`, upstream bearer token env values |
-| Preferences | `$LABBY_HOME/config.toml` | transport, CORS, auth mode, workspace root, gateway spawn guard, and upstream behavior |
+| Preferences | `$LABBY_HOME/config.toml` | transport, CORS, auth mode, gateway spawn guard, and upstream behavior |
 
 `LABBY_HOME` selects the one authoritative configuration and durable-state
 root and must be absolute. It defaults to `~/.labby`; Labby does not implicitly
@@ -664,12 +661,12 @@ revision are maintained in [Cargo.toml](./Cargo.toml);
 | [crates/labby-auth](./crates/labby-auth) | OAuth/JWT/session middleware, route support, and upstream OAuth runtime. |
 | [crates/labby-runtime](./crates/labby-runtime) | Surface-neutral contracts and helpers: `ToolError`, gateway config DTOs, dispatch helpers, redaction, path safety, and security helpers. |
 | [crates/labby-codemode](./crates/labby-codemode) | Client-neutral Code Mode runner kernel, broker, result shaping, snippets, and TypeScript descriptor generation. |
-| [crates/labby-gateway](./crates/labby-gateway) | Gateway manager, upstream MCP proxy pool, Code Mode host adapter, discovery/imports, virtual servers, protected routes, and OAuth lifecycle. |
+| [crates/labby-gateway](./crates/labby-gateway) | Gateway manager, upstream MCP proxy pool, Code Mode host adapter, discovery/imports, protected routes, and OAuth lifecycle. |
 | [crates/labby-openapi](./crates/labby-openapi) | OpenAPI-to-Code-Mode derivation and hardened outbound HTTP execution. |
 | [crates/labby-browser](./crates/labby-browser) | Reusable browser bridge, pairing, permission, and invocation runtime. |
 | [crates/labby-model](./crates/labby-model) | Model-checking and verification support; never a product dependency. |
 | [crates/labby-web](./crates/labby-web) | Embedded/filesystem web asset serving with symlink escape defense. |
-| [crates/labby](./crates/labby) | Product binary crate: CLI, MCP, HTTP API, config loading, gateway dispatch, logs, setup, snippets, filesystem access, and output rendering. |
+| [crates/labby](./crates/labby) | Product binary crate: CLI, MCP, HTTP API, config loading, gateway dispatch, logs, setup, snippets, and output rendering. |
 | [crates/labby-winjob](./crates/labby-winjob) | Windows Job Object process-tree support, isolated so the main workspace can keep `unsafe_code = "forbid"`. |
 | [crates/labby-js-heap](./crates/labby-js-heap) | Memory limit of the Code Mode engine, isolated for the same reason. |
 | [crates/xtask](./crates/xtask) | Repo automation tasks; not published. |
@@ -741,10 +738,8 @@ Frontend changes should also run the relevant `pnpm` scripts under
 
 ### Host Gateway Runtime
 
-The recommended self-hosted gateway runtime is the Incus system container
-provisioned by `labby host incus setup --version vX.Y.Z` and converged
-in-box with `labby setup --provision`. Bare metal uses the same provisioner and
-system unit when the host or VM is dedicated to Labby. The default service is
+The self-hosted gateway runtime is a dedicated host or VM converged with
+`labby setup --provision`. The default service is
 `/etc/systemd/system/labby.service`, running as `User=labby`, `Group=labby`, with
 `ExecStart=/usr/local/bin/labby serve`. From a source checkout, `just host-sync`
 remains the rebuild-and-restart developer shortcut.
@@ -757,8 +752,6 @@ tag triggers the heavy GitHub-hosted candidate workflow. It builds Linux and
 macOS archives with checksums, publishes the npm launcher, and publishes Labby's
 `server.json` metadata to the official MCP Registry. Only after qualification
 and publication succeed does the workflow promote the draft GitHub release.
-Incus substrate images build and publish independently through
-`.github/workflows/incus-image.yml`; normal binary releases do not build an image.
 
 ### Plugin Setup
 

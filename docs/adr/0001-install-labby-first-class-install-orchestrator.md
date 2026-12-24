@@ -16,11 +16,11 @@ Labby already has strong binary-owned installation and setup primitives:
 
 - a verified release installer with GitHub attestation, SHA-256 verification,
   activation journaling, receipts, and offline rollback;
-- `labby setup` for server/client onboarding, native and Incus deployment,
+- `labby setup` for server/client onboarding, native deployment,
   provider credentials, persistence, and browser handoff;
 - schema-driven setup/settings actions;
 - gateway discovery/import, Code Mode, doctor, and logs;
-- an Incus gateway image with agent/toolchain runtimes;
+- host provisioning for agent/toolchain runtimes;
 - a Phoenix assistant backed by Codex App Server.
 
 What was missing was one operator experience that could discover the machine,
@@ -122,8 +122,8 @@ Secrets remain in `LABBY_HOME/.env`. Non-secret product preferences remain in
 
 ## Deployment and exposure contract
 
-Incus remains the recommended self-hosted gateway boundary where the supported
-host requirements are met. Native service deployment remains supported.
+Native service deployment on a dedicated host is the supported self-hosted
+gateway boundary.
 
 Tailscale Funnel configuration follows the current official Tailscale behavior.
 The skill must re-check upstream documentation before use rather than encode a
@@ -186,5 +186,5 @@ Configuration files alone are not proof of a successful deployment.
 - `plugins/labby/README.md`
 - `docs/services/SETUP.md`
 - `docs/runtime/OAUTH.md`
-- `docs/runtime/INCUS.md`
+- `docs/runtime/HOST_GATEWAY.md`
 - `docs/PLUGINS.md`

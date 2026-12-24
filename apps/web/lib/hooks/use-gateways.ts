@@ -5,12 +5,9 @@ import { gatewayApi, RELOAD_IN_FLIGHT_MESSAGE } from '@/lib/api/gateway-client'
 import {
   getMockGatewayFallback,
   getMockGatewaysFallback,
-  getMockServiceActionsFallback,
-  getMockServiceConfigFallback,
   getMockSupportedServicesFallback,
 } from '@/lib/api/mock-fallback'
 import { setMockGatewayOverride } from '@/lib/api/mock-gateway-overrides'
-import { upstreamMcpGateways } from '@/lib/api/gateway-list-model'
 import {
   mockGateways,
   mockReloadResult,
@@ -31,8 +28,6 @@ import type {
   GatewayLoadoutInput,
   GatewayLoadoutPatch,
   GatewayLoadoutStageResult,
-  ServiceConfig,
-  ServiceAction,
   SupportedService,
   CodeModeConfig,
   CodeModeConfigInput,
@@ -58,7 +53,7 @@ const DEFAULT_CODE_MODE_CONFIG: CodeModeConfig = {
   max_response_bytes: 24 * 1024,
   max_response_tokens: 6000,
   search: {
-    sources: ['personal_labby', 'team_depot', 'public_depot'],
+    sources: ['personal_labby'],
     kinds: ['tool', 'skill', 'command', 'prompt', 'subagent', 'snippet'],
   },
 }
@@ -349,22 +344,22 @@ function gatewaySingleFlight<T>(key: string, fetch: () => Promise<T>): Promise<T
 const fetchGateways = async (): Promise<Gateway[]> => {
   if (USE_MOCK_DATA) {
     await mockDelay()
-    return upstreamMcpGateways(getMockGatewaysFallback())
+    return getMockGatewaysFallback()
   }
 
-  return gatewaySingleFlight('configuration', () => withRequestTiming('gateway.list', async () =>
-    upstreamMcpGateways(await loadGatewayConfiguration(gatewayApi)),
+  return gatewaySingleFlight('configuration', () => withRequestTiming('gateway.list', () =>
+    loadGatewayConfiguration(gatewayApi),
   ))
 }
 
 const hydrateGatewayRuntime = async (gateways: Gateway[]): Promise<Gateway[]> =>
-  gatewaySingleFlight(gatewayRuntimeRevision(gateways), () => withRequestTiming('gateway.runtime', async () =>
-    upstreamMcpGateways(await loadGatewayRuntime(gatewayApi, gateways)),
+  gatewaySingleFlight(gatewayRuntimeRevision(gateways), () => withRequestTiming('gateway.runtime', () =>
+    loadGatewayRuntime(gatewayApi, gateways),
   ))
 
 const hydrateGatewayToolInventory = async (gateways: Gateway[]): Promise<Gateway[]> =>
-  withRequestTiming('gateway.tool-inventory', async () =>
-    upstreamMcpGateways(await loadGatewayToolInventory(gatewayApi, gateways)),
+  withRequestTiming('gateway.tool-inventory', () =>
+    loadGatewayToolInventory(gatewayApi, gateways),
   )
 
 export const fetchGateway = async (id: string, signal?: AbortSignal): Promise<Gateway> => {
@@ -398,22 +393,6 @@ const fetchSupportedServices = async (): Promise<SupportedService[]> => {
   return gatewayApi.supportedServices()
 }
 
-const fetchServiceConfig = async (service: string): Promise<ServiceConfig> => {
-  if (USE_MOCK_DATA) {
-    await mockDelay()
-    return getMockServiceConfigFallback(service)
-  }
-  return gatewayApi.getServiceConfig(service)
-}
-
-const fetchServiceActions = async (service: string): Promise<ServiceAction[]> => {
-  if (USE_MOCK_DATA) {
-    await mockDelay()
-    return getMockServiceActionsFallback(service)
-  }
-  return gatewayApi.serviceActions(service)
-}
-
 const fetchCodeModeConfig = async (): Promise<CodeModeConfig> => {
   if (USE_MOCK_DATA) {
     await mockDelay()
@@ -443,8 +422,6 @@ export const GATEWAYS_KEY = '/gateways'
 export const gatewayKey = (id: string) => `/gateways/${id}`
 export const exposurePolicyKey = (id: string) => `/gateways/${id}/exposure`
 export const SUPPORTED_SERVICES_KEY = '/gateway-supported-services'
-export const serviceConfigKey = (service: string) => `/gateway-service-config/${service}`
-export const serviceActionsKey = (service: string) => `/gateway-service-actions/${service}`
 export const CODE_MODE_CONFIG_KEY = '/gateway-code-mode-config'
 export const LOADOUTS_KEY = '/gateway-loadouts'
 export const PROTECTED_MCP_ROUTES_KEY = '/gateway-protected-mcp-routes'
@@ -708,30 +685,6 @@ export function useSupportedServices() {
   })
 }
 
-export function useServiceConfig(service: string | null) {
-  return useSWR<ServiceConfig>(
-    service ? serviceConfigKey(service) : null,
-    service ? () => fetchServiceConfig(service) : null,
-    {
-      revalidateOnFocus: false,
-      fallbackData: USE_MOCK_DATA && service ? getMockServiceConfigFallback(service) : undefined,
-      revalidateOnMount: !USE_MOCK_DATA,
-    }
-  )
-}
-
-export function useServiceActions(service: string | null) {
-  return useSWR<ServiceAction[]>(
-    service ? serviceActionsKey(service) : null,
-    service ? () => fetchServiceActions(service) : null,
-    {
-      revalidateOnFocus: false,
-      fallbackData: USE_MOCK_DATA && service ? getMockServiceActionsFallback(service) : undefined,
-      revalidateOnMount: !USE_MOCK_DATA,
-    }
-  )
-}
-
 export function useGatewayCodeModeConfig() {
   return useSWR<CodeModeConfig>(CODE_MODE_CONFIG_KEY, fetchCodeModeConfig, {
     revalidateOnFocus: false,
@@ -929,16 +882,6 @@ export function useGatewayMutations() {
     await refreshGatewayCache()
   }, [mutate, refreshGatewayCache])
 
-  const removeVirtualServer = useCallback(async (id: string): Promise<void> => {
-    if (USE_MOCK_DATA) {
-      await mockDelay()
-      await mutate(GATEWAYS_KEY, (current: Gateway[] = []) => current.filter(g => g.id !== id), false)
-      return
-    }
-    await gatewayApi.removeVirtualServer(id)
-    await refreshGatewayCache()
-  }, [mutate, refreshGatewayCache])
-
   const testGateway = useCallback(async (id: string, signal?: AbortSignal): Promise<TestGatewayResult> => {
     if (USE_MOCK_DATA) {
       await abortableMockDelay(1500, signal) // Longer delay for test
@@ -1027,24 +970,6 @@ export function useGatewayMutations() {
     }
     return gatewayApi.previewExposurePolicy(id, patterns, signal)
   }, [])
-
-  const saveServiceConfig = useCallback(async (service: string, values: Record<string, string>): Promise<ServiceConfig> => {
-    if (USE_MOCK_DATA) {
-      await mockDelay()
-      const fields = Object.entries(values).map(([name, value]) => ({
-        name,
-        present: value.length > 0,
-        secret: name.includes('TOKEN') || name.includes('KEY') || name.includes('PASSWORD'),
-        value_preview: name.includes('TOKEN') || name.includes('KEY') || name.includes('PASSWORD') ? null : value,
-      }))
-      const result = { service, configured: fields.length > 0, fields }
-      await mutate(serviceConfigKey(service), result, false)
-      return result
-    }
-    const result = await gatewayApi.setServiceConfig(service, values)
-    await refreshGatewayCache(undefined, [serviceConfigKey(service)])
-    return result
-  }, [mutate, refreshGatewayCache])
 
   const setCodeModeConfig = useCallback(async (input: CodeModeConfigInput): Promise<CodeModeConfig> => {
     if (USE_MOCK_DATA) {
@@ -1455,62 +1380,6 @@ export function useGatewayMutations() {
     [],
   )
 
-  const enableVirtualServer = useCallback(async (id: string): Promise<Gateway> => {
-    if (USE_MOCK_DATA) {
-      await mockDelay()
-      const gateway = mockGateways.find((item) => item.id === id)
-      if (!gateway) throw new Error('Gateway not found')
-      const result = { ...gateway, enabled: true }
-      await mutate(gatewayKey(id), result, false)
-      await mutate(GATEWAYS_KEY)
-      return result
-    }
-    const result = await gatewayApi.enableVirtualServer(id)
-    await refreshGatewayCache(id)
-    return result
-  }, [mutate, refreshGatewayCache])
-
-  const disableVirtualServer = useCallback(async (id: string): Promise<Gateway> => {
-    if (USE_MOCK_DATA) {
-      await mockDelay()
-      const gateway = mockGateways.find((item) => item.id === id)
-      if (!gateway) throw new Error('Gateway not found')
-      const result = { ...gateway, enabled: false }
-      await mutate(gatewayKey(id), result, false)
-      await mutate(GATEWAYS_KEY)
-      return result
-    }
-    const result = await gatewayApi.disableVirtualServer(id)
-    await refreshGatewayCache(id)
-    return result
-  }, [mutate, refreshGatewayCache])
-
-  const setVirtualServerSurface = useCallback(
-    async (id: string, surface: 'cli' | 'api' | 'mcp' | 'webui', enabled: boolean): Promise<Gateway> => {
-      if (USE_MOCK_DATA) {
-        await mockDelay()
-        const gateway = mockGateways.find((item) => item.id === id)
-        if (!gateway) throw new Error('Gateway not found')
-        const result = {
-          ...gateway,
-          surfaces: gateway.surfaces
-            ? {
-                ...gateway.surfaces,
-                [surface]: { ...gateway.surfaces[surface], enabled },
-              }
-            : gateway.surfaces,
-        }
-        await mutate(gatewayKey(id), result, false)
-        await mutate(GATEWAYS_KEY)
-        return result
-      }
-      const result = await gatewayApi.setVirtualServerSurface(id, surface, enabled)
-      await refreshGatewayCache(id)
-      return result
-    },
-    [mutate, refreshGatewayCache],
-  )
-
   const enableGateway = useCallback(async (id: string): Promise<Gateway> => {
     if (USE_MOCK_DATA) {
       await mockDelay()
@@ -1577,12 +1446,10 @@ export function useGatewayMutations() {
     updateGateway,
     invalidateGatewayDetail,
     removeGateway,
-    removeVirtualServer,
     testGateway,
     reloadGateway,
     setExposurePolicy,
     previewExposurePolicy,
-    saveServiceConfig,
     setCodeModeConfig,
     addLoadout,
     patchLoadout,
@@ -1596,11 +1463,8 @@ export function useGatewayMutations() {
     stageProtectedRouteUpdate,
     stageProtectedRouteRemove,
     testProtectedRoute,
-    enableVirtualServer,
-    disableVirtualServer,
     enableGateway,
     disableGateway,
     cleanupGateway,
-    setVirtualServerSurface,
   }
 }

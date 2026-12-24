@@ -212,14 +212,6 @@ fn gateway_actions_include_management_surface() {
     assert!(names.contains(&"gateway.protected_route.update"));
     assert!(names.contains(&"gateway.protected_route.remove"));
     assert!(names.contains(&"gateway.protected_route.test"));
-    assert!(names.contains(&"gateway.virtual_server.enable"));
-    assert!(names.contains(&"gateway.virtual_server.disable"));
-    assert!(names.contains(&"gateway.virtual_server.remove"));
-    assert!(names.contains(&"gateway.virtual_server.quarantine.list"));
-    assert!(names.contains(&"gateway.virtual_server.quarantine.restore"));
-    assert!(names.contains(&"gateway.virtual_server.set_surface"));
-    assert!(names.contains(&"gateway.virtual_server.get_mcp_policy"));
-    assert!(names.contains(&"gateway.virtual_server.set_mcp_policy"));
     assert!(names.contains(&"gateway.service_config.get"));
     assert!(names.contains(&"gateway.service_config.set"));
     assert!(names.contains(&"gateway.service_actions"));
@@ -1440,7 +1432,7 @@ fn gateway_actions_include_servers_and_schema() {
 /// Test stub registry that knows a single `deploy` service with a small action
 /// catalog. The host's real default-registry builder lives in `lab`, not
 /// `labby-gateway`; gateway dispatch tests that exercise service-aware behavior
-/// (`gateway.service_actions`, virtual-server enable/policy validation) inject
+/// (`gateway.service_actions`, service config) inject
 /// this so `service_meta`/`service_actions`/`contains_service` resolve `deploy`.
 struct DeployTestRegistry;
 
@@ -1712,17 +1704,14 @@ async fn gateway_code_mode_search_policy_updates_immediately_and_persists() {
         &manager,
         "gateway.code_mode.set",
         json!({
-            "search_sources": ["team_depot", "personal_labby"],
+            "search_sources": ["personal_labby"],
             "search_kinds": ["skill", "command", "subagent"]
         }),
     )
     .await
     .expect("search policy should update");
 
-    assert_eq!(
-        value["search"]["sources"],
-        json!(["personal_labby", "team_depot"])
-    );
+    assert_eq!(value["search"]["sources"], json!(["personal_labby"]));
     assert_eq!(
         value["search"]["kinds"],
         json!(["skill", "command", "subagent"])
@@ -3369,37 +3358,6 @@ async fn gateway_list_surfaces_cached_custom_gateway_summary_counts() {
     assert_eq!(row["exposed_prompt_count"], 3);
 }
 
-// Re-fixtured post-gateway-pivot: backed by the kept `deploy` service and a real
-// `deploy.plan` action (the policy validator checks `allowed_actions` against the
-// service's compiled action catalog, so the action must actually exist for
-// `deploy`). The original `server.info` belonged to a retired service fixture.
-#[tokio::test]
-async fn virtual_server_policy_validation_uses_service_name() {
-    let manager = test_manager();
-    manager
-        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
-            virtual_servers: vec![labby_runtime::gateway_config::VirtualServerConfig {
-                id: "deploy-primary".to_string(),
-                service: "deploy".to_string(),
-                enabled: true,
-                surfaces: labby_runtime::gateway_config::VirtualServerSurfacesConfig::default(),
-                mcp_policy: None,
-            }],
-            ..labby_runtime::gateway_config::GatewayConfig::default()
-        })
-        .await;
-
-    let value = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.set_mcp_policy",
-        json!({"id":"deploy-primary","allowed_actions":["deploy.plan"]}),
-    )
-    .await
-    .expect("set policy");
-
-    assert_eq!(value["allowed_actions"][0], "deploy.plan");
-}
-
 #[test]
 fn supported_services_lists_metadata_backed_lab_gateways() {
     let names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
@@ -3462,146 +3420,6 @@ async fn service_actions_rejects_disabled_upstream_service() {
     assert_eq!(err.kind(), "invalid_param");
 }
 
-// CANNOT be re-fixtured without a production change (out of test-only scope): same
-// root cause — `filter_built_in_upstream_apis(reg, false)` is a no-op post-pivot, so
-// `deploy` remains a registered service and enabling its virtual server succeeds
-// instead of returning `not_found`. Re-enabling needs a real `BuiltInUpstreamApi`
-// service.
-#[tokio::test]
-#[ignore = "filter_built_in_upstream_apis is a no-op post-pivot; deploy stays registered so virtual_server.enable succeeds — prod change required"]
-async fn virtual_server_enable_rejects_disabled_upstream_service() {
-    // See note above: builder + filter live in `lab`; permanently ignored here.
-    let registry = std::sync::Arc::new(crate::gateway::service_registry::EmptyServiceRegistry);
-    let manager = test_manager().with_builtin_service_registry(registry);
-    manager
-        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
-            virtual_servers: vec![labby_runtime::gateway_config::VirtualServerConfig {
-                id: "deploy".to_string(),
-                service: "deploy".to_string(),
-                enabled: false,
-                surfaces: labby_runtime::gateway_config::VirtualServerSurfacesConfig::default(),
-                mcp_policy: None,
-            }],
-            ..labby_runtime::gateway_config::GatewayConfig::default()
-        })
-        .await;
-
-    let err = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.enable",
-        json!({"id": "deploy"}),
-    )
-    .await
-    .expect_err("disabled upstream virtual server should be unavailable");
-
-    assert_eq!(err.kind(), "not_found");
-}
-
-// Re-fixtured post-gateway-pivot: backed by the kept/registered `deploy` service.
-#[tokio::test]
-async fn enabling_virtual_server_marks_existing_server_row_enabled() {
-    let manager = test_manager();
-    manager
-        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
-            virtual_servers: vec![labby_runtime::gateway_config::VirtualServerConfig {
-                id: "deploy".to_string(),
-                service: "deploy".to_string(),
-                enabled: false,
-                surfaces: labby_runtime::gateway_config::VirtualServerSurfacesConfig::default(),
-                mcp_policy: None,
-            }],
-            ..labby_runtime::gateway_config::GatewayConfig::default()
-        })
-        .await;
-
-    let value = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.enable",
-        json!({"id": "deploy"}),
-    )
-    .await
-    .expect("enable");
-
-    assert_eq!(value["id"], "deploy");
-    assert_eq!(value["enabled"], true);
-}
-
-// CANNOT be re-fixtured without a production change (out of test-only scope): it
-// drives `gateway.service_config.set` with `GATEWAY_ALPHA_*` values, which only succeeds for
-// a `service_meta`-resolvable service that declares those env fields. Post-pivot the
-// only resolvable service is `deploy`, which declares zero env fields, so the set is
-// rejected before a service row can be created. Needs a service_meta service with
-// env fields.
-#[tokio::test]
-async fn enabling_virtual_server_creates_missing_service_row() {
-    let manager = test_manager();
-
-    dispatch_with_manager(
-        &manager,
-        "gateway.service_config.set",
-        json!({
-            "service": "fixture-service",
-            "values": {
-                "FIXTURE_URL": "http://127.0.0.1:9999",
-                "FIXTURE_TOKEN": "token"
-            }
-        }),
-    )
-    .await
-    .expect("set service config");
-
-    let value = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.enable",
-        json!({"id": "fixture-service"}),
-    )
-    .await
-    .expect("enable missing virtual server");
-
-    assert_eq!(value["id"], "fixture-service");
-    assert_eq!(value["source"], "in_process");
-    assert_eq!(value["enabled"], true);
-    assert_eq!(value["surfaces"]["mcp"]["enabled"], true);
-}
-
-#[tokio::test]
-async fn disabling_virtual_server_keeps_server_row_visible_but_disabled() {
-    let manager = test_manager();
-    manager
-        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
-            virtual_servers: vec![labby_runtime::gateway_config::VirtualServerConfig {
-                id: "deploy".to_string(),
-                service: "deploy".to_string(),
-                enabled: true,
-                surfaces: labby_runtime::gateway_config::VirtualServerSurfacesConfig::default(),
-                mcp_policy: None,
-            }],
-            ..labby_runtime::gateway_config::GatewayConfig::default()
-        })
-        .await;
-
-    let value = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.disable",
-        json!({"id": "deploy"}),
-    )
-    .await
-    .expect("disable");
-
-    assert_eq!(value["id"], "deploy");
-    assert_eq!(value["enabled"], false);
-
-    let list = dispatch_with_manager(&manager, "gateway.list", json!({}))
-        .await
-        .expect("list after disable");
-    assert!(
-        list.as_array()
-            .expect("array")
-            .iter()
-            .any(|server| server["id"] == "deploy" && server["enabled"] == false)
-    );
-}
-
 // CANNOT be re-fixtured without a production change (out of test-only scope):
 // `gateway.service_config.set` with `GATEWAY_ALPHA_*` requires a service_meta-resolvable
 // service that declares those env fields. Only `deploy` resolves post-pivot and it
@@ -3649,21 +3467,8 @@ async fn setting_service_config_writes_canonical_env_backed_fields() {
 // declares none, so the write is rejected before the read-back can be exercised.
 // Needs a service_meta service with env fields.
 #[tokio::test]
-async fn configured_but_disabled_service_can_be_read_back_for_editing() {
+async fn configured_service_can_be_read_back_for_editing() {
     let manager = test_manager();
-    manager
-        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
-            virtual_servers: vec![labby_runtime::gateway_config::VirtualServerConfig {
-                id: "fixture-service".to_string(),
-                service: "fixture-service".to_string(),
-                enabled: false,
-                surfaces: labby_runtime::gateway_config::VirtualServerSurfacesConfig::default(),
-                mcp_policy: None,
-            }],
-            ..labby_runtime::gateway_config::GatewayConfig::default()
-        })
-        .await;
-
     dispatch_with_manager(
         &manager,
         "gateway.service_config.set",
@@ -3703,82 +3508,6 @@ async fn configured_but_disabled_service_can_be_read_back_for_editing() {
             .iter()
             .any(|field| field["name"] == "FIXTURE_TOKEN" && field["secret"] == true)
     );
-}
-
-#[tokio::test]
-async fn setting_virtual_server_surface_updates_visible_server_row() {
-    let manager = test_manager();
-    manager
-        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
-            virtual_servers: vec![labby_runtime::gateway_config::VirtualServerConfig {
-                id: "deploy".to_string(),
-                service: "deploy".to_string(),
-                enabled: true,
-                surfaces: labby_runtime::gateway_config::VirtualServerSurfacesConfig {
-                    mcp: true,
-                    ..labby_runtime::gateway_config::VirtualServerSurfacesConfig::default()
-                },
-                mcp_policy: None,
-            }],
-            ..labby_runtime::gateway_config::GatewayConfig::default()
-        })
-        .await;
-
-    let value = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.set_surface",
-        json!({"id": "deploy", "surface": "api", "enabled": true}),
-    )
-    .await
-    .expect("set surface");
-
-    assert_eq!(value["id"], "deploy");
-    assert_eq!(value["surfaces"]["api"]["enabled"], true);
-}
-
-// Re-fixtured post-gateway-pivot: backed by the kept `deploy` service and its real
-// `deploy.plan` action (the policy validator checks allowed_actions against the
-// service's compiled catalog, so the action must exist for `deploy`).
-#[tokio::test]
-async fn setting_virtual_server_mcp_policy_persists_allowed_actions() {
-    let manager = test_manager();
-    manager
-        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
-            virtual_servers: vec![labby_runtime::gateway_config::VirtualServerConfig {
-                id: "deploy".to_string(),
-                service: "deploy".to_string(),
-                enabled: true,
-                surfaces: labby_runtime::gateway_config::VirtualServerSurfacesConfig {
-                    cli: false,
-                    api: false,
-                    mcp: true,
-                    webui: false,
-                },
-                mcp_policy: None,
-            }],
-            ..labby_runtime::gateway_config::GatewayConfig::default()
-        })
-        .await;
-
-    let value = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.set_mcp_policy",
-        json!({"id": "deploy", "allowed_actions": ["deploy.plan"]}),
-    )
-    .await
-    .expect("set mcp policy");
-
-    assert_eq!(value["allowed_actions"], json!(["deploy.plan"]));
-
-    let reloaded = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.get_mcp_policy",
-        json!({"id": "deploy"}),
-    )
-    .await
-    .expect("get mcp policy");
-
-    assert_eq!(reloaded["allowed_actions"], json!(["deploy.plan"]));
 }
 
 // Re-fixtured post-gateway-pivot: assert against the kept `deploy` service's real
@@ -4004,98 +3733,6 @@ async fn gateway_update_stdio_needs_no_ack() {
     .expect("stdio update without ack");
 
     assert_eq!(updated["config"]["proxy_resources"], true);
-}
-
-#[tokio::test]
-async fn virtual_server_remove_deletes_configured_service_row() {
-    let manager = test_manager();
-    manager
-        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
-            virtual_servers: vec![labby_runtime::gateway_config::VirtualServerConfig {
-                id: "stale-service".to_string(),
-                service: "missing-service".to_string(),
-                enabled: true,
-                surfaces: labby_runtime::gateway_config::VirtualServerSurfacesConfig {
-                    mcp: true,
-                    ..labby_runtime::gateway_config::VirtualServerSurfacesConfig::default()
-                },
-                mcp_policy: None,
-            }],
-            ..labby_runtime::gateway_config::GatewayConfig::default()
-        })
-        .await;
-
-    let removed = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.remove",
-        json!({"id": "stale-service"}),
-    )
-    .await
-    .expect("remove virtual server");
-
-    assert_eq!(removed["id"], "stale-service");
-    assert_eq!(removed["warnings"][0]["code"], "unknown_service");
-
-    let remaining = dispatch_with_manager(&manager, "gateway.list", json!({}))
-        .await
-        .expect("list after remove");
-    assert_eq!(remaining.as_array().expect("array").len(), 0);
-}
-
-// Re-fixtured post-gateway-pivot: the quarantined virtual server is backed by the
-// kept/registered `deploy` service, so restore returns it to the active list.
-#[tokio::test]
-async fn virtual_server_quarantine_list_and_restore_round_trip() {
-    let manager = test_manager();
-    manager
-        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
-            quarantined_virtual_servers: vec![labby_runtime::gateway_config::VirtualServerConfig {
-                id: "deploy".to_string(),
-                service: "deploy".to_string(),
-                enabled: true,
-                surfaces: labby_runtime::gateway_config::VirtualServerSurfacesConfig {
-                    mcp: true,
-                    ..labby_runtime::gateway_config::VirtualServerSurfacesConfig::default()
-                },
-                mcp_policy: None,
-            }],
-            ..labby_runtime::gateway_config::GatewayConfig::default()
-        })
-        .await;
-
-    let quarantined = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.quarantine.list",
-        json!({}),
-    )
-    .await
-    .expect("list quarantine");
-    assert_eq!(quarantined.as_array().expect("array").len(), 1);
-    assert_eq!(quarantined[0]["id"], "deploy");
-
-    let restored = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.quarantine.restore",
-        json!({"id": "deploy"}),
-    )
-    .await
-    .expect("restore quarantine");
-    assert_eq!(restored["id"], "deploy");
-
-    let remaining = dispatch_with_manager(
-        &manager,
-        "gateway.virtual_server.quarantine.list",
-        json!({}),
-    )
-    .await
-    .expect("list after restore");
-    assert_eq!(remaining.as_array().expect("array").len(), 0);
-
-    let listed = dispatch_with_manager(&manager, "gateway.list", json!({}))
-        .await
-        .expect("list active");
-    assert_eq!(listed.as_array().expect("array").len(), 1);
-    assert_eq!(listed[0]["id"], "deploy");
 }
 
 #[tokio::test]

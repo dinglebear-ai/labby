@@ -211,7 +211,7 @@ impl LabMcpServer {
         let promote_after = config
             .as_ref()
             .filter(|config| {
-                config.task_promotion && crate::mcp::native_tasks::native_tasks_negotiated(&context)
+                config.task_promotion && crate::mcp::tool_tasks::tasks_negotiated(&context)
             })
             .map(|config| Duration::from_millis(config.task_after_ms));
         let wait = config

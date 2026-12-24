@@ -32,7 +32,7 @@ async function mount(withShell: boolean) {
     />
   )
   document.body.replaceChildren()
-  const view = await renderClient(<ShellRoute pathname="/tasks">{withShell ? <ConsoleShellProvider><Probe />{table}</ConsoleShellProvider> : table}</ShellRoute>)
+  const view = await renderClient(<ShellRoute pathname="/projects">{withShell ? <ConsoleShellProvider><Probe />{table}</ConsoleShellProvider> : table}</ShellRoute>)
   const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-orbit-row="${id}"]`)!
   return { view, row, opened, shell: () => shell }
 }

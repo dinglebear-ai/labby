@@ -50,7 +50,6 @@ mod legacy_input_tests;
 pub mod logging;
 pub mod meta;
 pub(crate) mod native_metadata;
-pub(crate) mod native_tasks;
 #[cfg(feature = "gateway")]
 mod notice_identity;
 pub(crate) mod origin_guard;

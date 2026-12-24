@@ -1,7 +1,7 @@
 ---
 title: Integration identity v1
 created: 2026-09-04
-updated: 2026-09-05
+updated: 2026-12-23
 ---
 
 # Integration identity v1
@@ -25,7 +25,7 @@ continuity, not proof of unique hardware or an authorization principal.
 
 `capabilities` contains sorted, unique registered service names with mounted HTTP
 routes. It does not list future loadouts or delegation, authorize any action,
-advertise upstream health, or promise a configured Depot connection.
+or advertise upstream health.
 
 `auth.modes` reports only mounted static-bearer/OAuth credential modes. OAuth
 `issuer` and `audience` come from the actual auth runtime's public URL and

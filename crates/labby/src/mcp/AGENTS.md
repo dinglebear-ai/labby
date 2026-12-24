@@ -65,7 +65,6 @@ Keep action routing, catalog metadata, parameter validation, and client resoluti
 
 `mcp/services/` is now an exception layer, not the default adapter surface. Keep a module there only when it owns MCP-specific behavior that cannot live in shared dispatch. Current examples:
 
-- `fs` filters `fs.preview` out of MCP discovery and execution.
 - Code Mode is registered directly in the MCP layer and bypasses both
   `dispatch/` and `mcp/services/`. The public surface is intentionally split:
   `codemode` has no static app descriptor but may return dynamic `_meta.ui`
@@ -276,32 +275,19 @@ Resources are read-only. Do not use them for mutations.
   helper so the advertised descriptor set and `tools/list_changed` hash cannot
   drift. See `resource_proxy.rs::read_upstream_ui_resource_impl`.
 
-## Transport auth for fs
-
-The optional `fs` service reads workspace files. HTTP includes `fs.list`
-and byte-streaming `fs.preview`; MCP deliberately omits `fs.preview` from
-both discovery and execution. `registry.rs` registers the MCP-filtered
-service whenever the `fs` feature is compiled, independently of the
-browser UI auth setting.
+## Transport auth
 
 Existing hard checks (enforced in code):
 
-- `api/router.rs` delegates `/v1/fs` mounting to
-  `WorkspaceRuntime::should_mount_http_routes`: refuse only when browser
-  UI auth is disabled and API authentication is not configured. A configured
-  bearer/OAuth path still protects `/v1` and `/mcp` when
+- A configured bearer/OAuth path still protects `/v1` and `/mcp` when
   `LABBY_WEB_UI_AUTH_DISABLED=true`; that flag does not bypass their auth
   middleware. See `api::router::tests::web_ui_auth_disabled_does_not_bypass_v1_auth`.
 - `cli/serve.rs` refuses a non-loopback HTTP bind without configured
   authentication. Unix-socket serving also requires a supported auth path.
   Browser UI settings and transport authentication are separate controls.
 
-Operator-side (not enforced in code) — must be ensured before exposing
-a server that has the `fs` feature enabled:
+Operator-side (not enforced in code):
 
-- `labby serve` (HTTP transport, the default): require
-  `LABBY_MCP_HTTP_TOKEN` or `LABBY_AUTH_MODE=oauth`. Do not relax this
-  while `fs` is feature-enabled.
 - `labby mcp`: stdio has no transport-level auth. Ensure
   the process is not reachable by untrusted callers — do not expose it
   through a network proxy without front-side auth.

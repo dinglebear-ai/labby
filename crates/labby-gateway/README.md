@@ -163,7 +163,7 @@ caller's access. See the [access contract](../../docs/services/ACCESS.md).
 ## Configuration, loadouts, and state ownership
 
 [`GatewayConfig`](../labby-runtime/src/gateway_config.rs) defines gateway-owned
-configuration, including upstreams, mounted loadouts, routes, virtual servers,
+configuration, including upstreams, mounted loadouts, routes,
 preferences, and Code Mode settings. Host loading owns environment and file
 precedence. Manager mutations serialize, validate, persist through the injected
 store, and coordinate live publication and rollback; import discovery preserves

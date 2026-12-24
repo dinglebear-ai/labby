@@ -1,14 +1,20 @@
 ---
 title: "ADR 0002: Labby Product Contracts over Private Depot"
 created: "2026-09-20"
-updated: "2026-09-20"
+updated: "2026-12-23"
 ---
 
 # ADR 0002: Labby Product Contracts over Private Depot
 
 Date: 2026-09-20
 
-Status: Accepted direction; implementation is partial
+Status: Superseded on 2026-12-23
+
+Labby has no built-in Depot client, so the shims, public contracts, and
+administration workflows described here do not apply. Depot connects like any
+other MCP upstream (see [Gateway](../services/GATEWAY.md)). The rest of this
+record is the original decision; the audit and the contracts it cites remain
+in Git history.
 
 ## Context
 
@@ -16,7 +22,7 @@ Labby already exposes Artifact, source, ingestion job, upload, and bundle
 capabilities through provider-neutral actions. Its Administration web UI also
 operates Depot through a server-side catalog adapter. These paths reach the
 same backend, but do not yet share all Labby policy and compatibility behavior.
-The [capability audit](../design/depot-capability-audit.md) records the current
+The capability audit (`docs/design/depot-capability-audit.md`) records the current
 64-operation denominator, existing shims, and remaining differences.
 
 Depot is a separate private repository and is not intended to be open source.
@@ -146,5 +152,5 @@ This supersedes the separate user-facing Public Depot interpretation of the
 [SaaS North Star](../design/labby-depot-saas-north-star.md), while retaining its
 backend authority and deployment separation. It complements the
 [dispatch contract](../dev/DISPATCH.md),
-[Depot integration contract](../contracts/depot-control-plane.md), and
+Depot integration contract (`docs/contracts/depot-control-plane.md`), and
 [Artifacts and Agent Skills](../services/SKILLS.md).

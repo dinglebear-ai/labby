@@ -14,11 +14,10 @@ mod server_card;
 #[path = "protected_mcp_route.rs"]
 mod protected_mcp_route;
 
-#[cfg(all(unix, feature = "gateway", any(feature = "tailcat", test)))]
-pub(crate) use protected_mcp_route::protected_mcp_route_entry;
-
 #[cfg(feature = "gateway")]
 use protected_mcp_route::protected_mcp_intercept;
+#[cfg(all(test, unix, feature = "gateway"))]
+pub(crate) use protected_mcp_route::protected_mcp_route_entry;
 #[cfg(all(test, feature = "gateway"))]
 use protected_mcp_route::{
     ProtectedRouteExposureDecision, auth_error_response_with_challenge,
@@ -368,12 +367,10 @@ async fn auth_browser_login(
 async fn auth_callback(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     query: Query<labby_auth::types::CallbackQuery>,
 ) -> Result<impl IntoResponse, LabAuthError> {
     Ok(labby_auth::authorize::callback(
         State(app_auth_state(&state)?),
-        headers,
         labby_auth::authorize::RemoteAddr(addr),
         query,
     )
@@ -429,49 +426,6 @@ async fn auth_native_poll(
     .await?)
 }
 
-async fn auth_desktop_start(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    body: Json<labby_auth::types::DesktopStartRequest>,
-) -> Result<impl IntoResponse, LabAuthError> {
-    Ok(labby_auth::authorize::desktop_start(
-        State(app_auth_state(&state)?),
-        labby_auth::authorize::RemoteAddr(addr),
-        headers,
-        body,
-    )
-    .await?)
-}
-async fn auth_desktop_authorize(
-    State(state): State<AppState>,
-    query: Query<labby_auth::types::DesktopAuthorizeQuery>,
-) -> Result<impl IntoResponse, LabAuthError> {
-    Ok(labby_auth::authorize::desktop_authorize(State(app_auth_state(&state)?), query).await?)
-}
-async fn auth_desktop_poll(
-    State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    body: Json<labby_auth::types::DesktopPollRequest>,
-) -> Result<impl IntoResponse, LabAuthError> {
-    Ok(labby_auth::authorize::desktop_poll(
-        State(app_auth_state(&state)?),
-        labby_auth::authorize::RemoteAddr(addr),
-        body,
-    )
-    .await?)
-}
-async fn auth_desktop_redeem(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Json<labby_auth::types::DesktopRedeemRequest>,
-) -> Result<impl IntoResponse, LabAuthError> {
-    Ok(
-        labby_auth::authorize::desktop_redeem(State(app_auth_state(&state)?), headers, body)
-            .await?,
-    )
-}
-
 async fn reject_ambiguous_request_target(
     request: Request<Body>,
     next: Next,
@@ -494,8 +448,6 @@ fn is_public_relay_reserved_path(path: &str) -> bool {
     crate::oauth::public_relay::is_reserved_public_relay_path(path)
 }
 
-/// Build the `/v1` sub-router with all feature-gated service routes.
-#[cfg_attr(not(feature = "fs"), allow(unused_variables))]
 /// Mounted `POST` dispatch path for a registry service. The router mounts
 /// three services under paths that differ from `/v1/{service}`; every
 /// consumer that needs the mounted path (OpenAPI, tests) reads it here.
@@ -504,7 +456,6 @@ fn is_public_relay_reserved_path(path: &str) -> bool {
 pub(crate) fn service_dispatch_path(service: &str) -> String {
     match service {
         "access" => "/v1/access/admin".to_owned(),
-        "dev_containers" => "/v1/dev-containers".to_owned(),
         other => format!("/v1/{other}"),
     }
 }
@@ -535,7 +486,6 @@ fn build_v1_router(
         get(service_actions),
     );
     v1 = v1.nest("/catalog", services::catalog::routes(state.clone()));
-    v1 = v1.nest("/depot", services::depot::routes(state.clone()));
     #[cfg(target_os = "linux")]
     if api_auth_configured
         && state.enabled_services.contains("stash")
@@ -563,14 +513,6 @@ fn build_v1_router(
                     services::skill_sources::routes(state.clone()),
                 );
             }
-            for service in ["bundles", "jobs", "sources", "uploads"] {
-                if state.enabled_services.contains(service) {
-                    v1 = v1.nest(
-                        &format!("/{service}"),
-                        services::remote_control::routes(service, state.clone()),
-                    );
-                }
-            }
         }
     } else {
         #[cfg(feature = "skills")]
@@ -596,7 +538,7 @@ fn build_v1_router(
         // SECURITY (T1): gateway admin actions spawn arbitrary local stdio commands
         // with labby's full process environment. Refuse to mount /v1/gateway when
         // auth is not configured — unauthenticated HTTP access to gateway admin
-        // actions is a critical vulnerability. Mirror the /v1/fs refusal pattern.
+        // actions is a critical vulnerability.
         if api_auth_configured {
             v1 = v1.nest("/gateway", services::gateway::routes(state.clone()));
             v1 = v1.nest("/snippets", services::snippets::routes(state.clone()));
@@ -714,14 +656,6 @@ fn build_v1_router(
     }
     if api_auth_configured {
         v1 = v1.nest("/access/admin", services::access::routes(state.clone()));
-        v1 = v1.nest("/agents", services::agents::routes(state.clone()));
-        v1 = v1.nest("/phoenix", services::phoenix::routes(state.clone()));
-        v1 = v1.nest("/tasks", services::tasks::routes(state.clone()));
-        v1 = v1.nest("/projects", services::projects::routes(state.clone()));
-        v1 = v1.nest(
-            "/dev-containers",
-            services::dev_containers::routes(state.clone()),
-        );
     }
     v1 = v1
         .nest(
@@ -734,36 +668,10 @@ fn build_v1_router(
             services::access_credentials::routes(state.clone()),
         );
 
-    #[cfg(feature = "fs")]
-    if state
-        .registry
-        .services()
-        .iter()
-        .any(|service| service.name == "fs")
-    {
-        // SECURITY: fs operations read workspace files, so the workspace
-        // runtime refuses to mount them on an unauthenticated API surface.
-        // Static web UI auth settings do not bypass `/v1` auth when
-        // bearer/OAuth auth is configured.
-        if crate::workspace::WorkspaceRuntime::should_mount_http_routes(
-            state.web_ui_auth_disabled,
-            api_auth_configured,
-        ) {
-            v1 = v1.nest("/fs", services::fs::routes(state.clone()));
-        } else {
-            tracing::warn!(
-                subsystem = "startup",
-                phase = "fs.mount.skipped",
-                reason = "web_ui_auth_disabled",
-                "fs service is configured but LABBY_WEB_UI_AUTH_DISABLED=true would expose workspace files unauthenticated; refusing to mount /v1/fs"
-            );
-        }
-    }
-
     // Anything under /v1 that no route above matches — a typo, or (the case
     // that motivated this) a service deliberately not mounted in this
-    // deployment shape, like /v1/fs without auth or /v1/gateway without
-    // api_auth_configured — would otherwise fall through this nest to the
+    // deployment shape, like /v1/gateway without api_auth_configured — would
+    // otherwise fall through this nest to the
     // outer SPA fallback, which answers non-GET requests with a bare
     // empty-body 404. The frontend has nothing to render from that but a
     // generic "An error occurred" (bead lab-gug4m), exactly the failure mode
@@ -1182,52 +1090,7 @@ pub(crate) fn build_router_with_external_auth(
                     RouteAuth::BrowserSession,
                 ),
                 post(crate::api::browser_session::auth_logout),
-            )
-            .route(
-                RouteDescriptor::new(
-                    "GET",
-                    "/auth/reauth/return",
-                    "reauth_return",
-                    "oauth",
-                    RouteAuth::Public,
-                ),
-                get(crate::api::browser_session::reauth_return),
             );
-        if credential_auth_configured {
-            let reauth_routes = crate::api::route_registry::RouteGroup::empty()
-                .route(
-                    RouteDescriptor::new(
-                        "POST",
-                        "/auth/reauth",
-                        "reauth_start",
-                        "oauth",
-                        RouteAuth::BrowserSession,
-                    ),
-                    post(crate::api::browser_session::reauth_start),
-                )
-                .route(
-                    RouteDescriptor::new(
-                        "GET",
-                        "/auth/reauth/{interaction}",
-                        "reauth_poll",
-                        "oauth",
-                        RouteAuth::BrowserSession,
-                    ),
-                    get(crate::api::browser_session::reauth_poll),
-                )
-                .route(
-                    RouteDescriptor::new(
-                        "DELETE",
-                        "/auth/reauth/{interaction}",
-                        "reauth_cancel",
-                        "oauth",
-                        RouteAuth::BrowserSession,
-                    ),
-                    axum::routing::delete(crate::api::browser_session::reauth_cancel),
-                )
-                .map_router(|router| router.route_layer(make_auth_layer(true)));
-            route_group = route_group.merge(reauth_routes);
-        }
         let local_session_routes = services::local_session::routes(state.clone())
             .map_router(|router| router.route_layer(make_auth_layer(true)));
         route_group = route_group.merge(local_session_routes);
@@ -1256,10 +1119,6 @@ pub(crate) fn build_router_with_external_auth(
                 AuthRouteId::Register => continue,
                 AuthRouteId::Authorize => get(auth_authorize),
                 AuthRouteId::BrowserLogin => get(auth_browser_login),
-                AuthRouteId::DesktopStart => post(auth_desktop_start),
-                AuthRouteId::DesktopAuthorize => get(auth_desktop_authorize),
-                AuthRouteId::DesktopPoll => post(auth_desktop_poll),
-                AuthRouteId::DesktopRedeem => post(auth_desktop_redeem),
                 AuthRouteId::ProviderCallback => get(auth_callback),
                 AuthRouteId::NativeCallback => get(auth_native_callback),
                 AuthRouteId::NativePoll => post(auth_native_poll),
@@ -1655,22 +1514,18 @@ mod tests {
     /// MCP-only service. Every other entry must resolve to a mounted route and be
     /// rejected by the shared authentication layer before its handler runs.
     fn registry_http_auth_probe(service: &str) -> Option<(Method, String)> {
-        if service == "lab_admin" || crate::dispatch::depot_publish::is_publish_service(service) {
+        if service == "lab_admin" {
             return None;
         }
         let path = match service {
-            "fs" => "/v1/fs/list".to_string(),
             "stash" => "/v1/stash/stats".to_string(),
-            name @ ("access" | "agents" | "dev_containers" | "projects" | "tasks" | "artifacts"
-            | "browser" | "bundles" | "doctor" | "gateway" | "jobs" | "server_logs"
-            | "setup" | "skill_sources" | "snippets" | "sources" | "uploads") => {
-                service_dispatch_path(name)
-            }
+            name @ ("access" | "artifacts" | "browser" | "doctor" | "gateway" | "server_logs"
+            | "setup" | "skill_sources" | "snippets") => service_dispatch_path(name),
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),
         };
-        let method = if matches!(service, "fs" | "stash") {
+        let method = if service == "stash" {
             Method::GET
         } else {
             Method::POST
@@ -1708,8 +1563,7 @@ mod tests {
         for service in registry.services() {
             let Some((method, path)) = registry_http_auth_probe(service.name) else {
                 assert!(
-                    service.name == "lab_admin"
-                        || crate::dispatch::depot_publish::is_publish_service(service.name),
+                    service.name == "lab_admin",
                     "only reviewed MCP-only services may omit an HTTP route"
                 );
                 continue;
@@ -6544,14 +6398,7 @@ mod tests {
     /// its admin check fails the colleague assertion.
     #[tokio::test]
     async fn allowlisted_non_admin_session_cannot_reach_any_requires_admin_action() {
-        const ADMIN_SURFACES: [&str; 6] = [
-            "setup",
-            "snippets",
-            "server_logs",
-            "doctor",
-            "browser",
-            "fs",
-        ];
+        const ADMIN_SURFACES: [&str; 5] = ["setup", "snippets", "server_logs", "doctor", "browser"];
         let (_home, _lab_dir, _guard) = isolated_lab_home();
         let (auth_state, admin, colleague) = colleague_and_admin_auth_state().await;
         let app = build_router(

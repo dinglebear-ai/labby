@@ -25,9 +25,8 @@ Every response also lists `oversized_files`: retained daily files at or over 100
 ## CLI Journal Tail
 
 `labby logs` performs a bounded query of local rolling process logs and exits.
-`labby logs journal` explicitly selects the deployment journal: it reads the
-`labby` systemd unit locally or, when a Labby Incus container is selected or
-uniquely detected, runs the query inside that container. Use `--follow` for a
+`labby logs journal` explicitly selects the service journal: it reads the local
+`labby` systemd unit. Use `--follow` for a
 streaming journal tail; journal output does not support `--json`.
 
 Use the generated [CLI help](../generated/cli-help.md) for current flags and arguments.
@@ -36,5 +35,5 @@ Use the generated [CLI help](../generated/cli-help.md) for current flags and arg
 
 - [Observability](../dev/OBSERVABILITY.md)
 - [Operations](../OPERATIONS.md)
-- [Incus runtime](../runtime/INCUS.md)
+- [Gateway host runtime](../runtime/HOST_GATEWAY.md)
 - [Service model](../dev/SERVICES.md)

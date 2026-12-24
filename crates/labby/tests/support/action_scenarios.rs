@@ -175,26 +175,16 @@ pub(crate) fn disposition(intent: &CaseIntent) -> Disposition {
 pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
     let values = [
         include_str!("../fixtures/e2e_actions/access.json"),
-        include_str!("../fixtures/e2e_actions/agents.json"),
         include_str!("../fixtures/e2e_actions/doctor.json"),
-        include_str!("../fixtures/e2e_actions/dev_containers.json"),
-        include_str!("../fixtures/e2e_actions/artifact_publish.json"),
         include_str!("../fixtures/e2e_actions/browser.json"),
-        include_str!("../fixtures/e2e_actions/fs.json"),
         include_str!("../fixtures/e2e_actions/gateway.json"),
         include_str!("../fixtures/e2e_actions/lab_admin.json"),
-        include_str!("../fixtures/e2e_actions/projects.json"),
         include_str!("../fixtures/e2e_actions/server_logs.json"),
         include_str!("../fixtures/e2e_actions/setup.json"),
         include_str!("../fixtures/e2e_actions/snippets.json"),
         include_str!("../fixtures/e2e_actions/stash.json"),
-        include_str!("../fixtures/e2e_actions/tasks.json"),
         include_str!("../fixtures/e2e_actions/artifacts.json"),
-        include_str!("../fixtures/e2e_actions/sources.json"),
         include_str!("../fixtures/e2e_actions/skill_sources.json"),
-        include_str!("../fixtures/e2e_actions/jobs.json"),
-        include_str!("../fixtures/e2e_actions/uploads.json"),
-        include_str!("../fixtures/e2e_actions/bundles.json"),
     ];
     let compiled_services = crate::action_matrix::compiled_intents()
         .map(|intent| intent.service.clone())
@@ -607,9 +597,6 @@ fn dedicated_contract(key: &str) -> Option<(&'static str, &'static str)> {
         "browser:browser.call" => {
             Some(("requires_live_consented_browser_document", "stale_document"))
         }
-        "bundles:bundles.delete" => {
-            Some(("requires_authorized_artifact_project_context", "forbidden"))
-        }
         "gateway:gateway.enrich.apply" => {
             Some(("requires_live_catalog_suggestion", "stale_suggestion"))
         }
@@ -655,9 +642,6 @@ fn dedicated_contract(key: &str) -> Option<(&'static str, &'static str)> {
         key if key.starts_with("gateway:gateway.service_config.") => {
             Some(("requires_configured_external_builtin_api", "invalid_param"))
         }
-        key if key.starts_with("gateway:gateway.virtual_server.") => {
-            Some(("requires_migration_created_virtual_server", "not_found"))
-        }
         "setup:settings.config.update" | "setup:settings.env.update" => {
             Some(("typed_compare_and_swap_contract_probed", "invalid_param"))
         }
@@ -684,7 +668,7 @@ pub(crate) fn dedicated_contract_accepts_for(
 ) -> bool {
     // The isolated MCP runner can fail at either side of the same missing
     // durable-principal boundary: the Linux peer can be denied before
-    // resolution, Depot can be unreachable, or Stash can map the unavailable
+    // resolution, or Stash can map the unavailable
     // authority. These are stable errors; the authenticated restart journey
     // supplies the success evidence.
     if key.starts_with("stash:") && surface == Surface::Mcp {
@@ -715,16 +699,8 @@ pub(crate) fn dedicated_contract_accepts_for(
     // Team's resource is refused by the multi-user boundary this PR enforces.
     // That refusal is the point, not a gap: the API journey drives the same
     // action to its durable state change under an owner it actually holds.
-    if surface == Surface::Mcp
-        && (key.starts_with("access:") || key.starts_with("agents:") || key.starts_with("tasks:"))
-    {
+    if surface == Surface::Mcp && key.starts_with("access:") {
         return error_kind == "forbidden";
-    }
-    // Dev Container authority is refused at either of two points on the same
-    // boundary: the operation is denied outright, or the template this caller
-    // may use is not enumerable and reads as an invalid `template_id`.
-    if surface == Surface::Mcp && key.starts_with("dev_containers:") {
-        return matches!(error_kind, "forbidden" | "invalid_param");
     }
     if key.starts_with("artifacts:") && surface == Surface::Mcp {
         return matches!(error_kind, "forbidden" | "internal_error");
@@ -744,12 +720,6 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
         return Some((
             "requires_running_daemon_covered_by_owned_workflow",
             "daemon_unavailable",
-        ));
-    }
-    if key.starts_with("artifact_publish:") && surface == Surface::Mcp {
-        return Some((
-            "requires_protected_team_route_bound_grant",
-            "route_scope_denied",
         ));
     }
     if key.starts_with("stash:") {
@@ -772,12 +742,7 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
             None
         };
     }
-    if surface == Surface::Mcp
-        && (key.starts_with("access:")
-            || key.starts_with("agents:")
-            || key.starts_with("tasks:")
-            || key.starts_with("dev_containers:"))
-    {
+    if surface == Surface::Mcp && key.starts_with("access:") {
         return Some((
             "requires_owner_scope_membership_covered_by_api_journey",
             "forbidden",
@@ -802,13 +767,9 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
                 | "artifacts:artifacts.archive"
                 | "artifacts:artifacts.rollback"
                 | "artifacts:artifacts.refresh"
-                | "artifacts:artifacts.delete_remote"
         )
     {
         return Some(("requires_project_bound_artifact_authority", "forbidden"));
-    }
-    if surface == Surface::Mcp && key == "bundles:bundles.delete" {
-        return Some(("requires_existing_project_bundle", "not_found"));
     }
     if surface == Surface::Mcp
         && matches!(
@@ -834,23 +795,6 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
                 | "artifacts:artifacts.create"
                 | "artifacts:artifacts.refresh"
                 | "artifacts:artifacts.import"
-                | "artifacts:artifacts.authority_status"
-                | "artifacts:artifacts.follow"
-                | "artifacts:artifacts.fork"
-                | "artifacts:artifacts.get_remote"
-                | "artifacts:artifacts.intake_candidate"
-                | "artifacts:artifacts.list_acp_registry"
-                | "artifacts:artifacts.list_candidates"
-                | "artifacts:artifacts.list_connections"
-                | "artifacts:artifacts.list_mcp_registry"
-                | "artifacts:artifacts.list_remote"
-                | "artifacts:artifacts.search_ard"
-                | "artifacts:artifacts.search_marketplace"
-                | "artifacts:artifacts.search_remote"
-                | "artifacts:artifacts.search_skills_sh"
-                | "artifacts:artifacts.set_license"
-                | "artifacts:artifacts.set_publication"
-                | "artifacts:artifacts.delete_remote"
         )
     {
         // Artifact authority failures now collapse to the non-enumerating

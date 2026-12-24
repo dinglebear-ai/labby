@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Print what a failed N-1 leg left behind: service logs, the systemd journal,
-# and Incus state. Never fails itself, and never prints .env files.
+# Print what a failed N-1 leg left behind: service logs and the systemd
+# journal. Never fails itself, and never prints .env files.
 set -uo pipefail
 
 deployment=${1:?deployment required}
@@ -20,13 +20,6 @@ case "$deployment" in
     sudo systemctl status labby.service --no-pager
     section "journalctl -u labby.service"
     sudo journalctl -u labby.service -n 200 --no-pager
-    ;;
-  incus)
-    name="${LABBY_N_MINUS_ONE_INCUS_NAME:-labby-n-minus-one}"
-    section "incus list"
-    sudo incus list
-    section "journalctl -u labby in $name"
-    sudo incus exec "$name" -- journalctl -u labby -n 200 --no-pager
     ;;
 esac
 exit 0

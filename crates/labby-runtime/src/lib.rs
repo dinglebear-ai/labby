@@ -14,7 +14,6 @@
 //! `labby-auth` and `labby-codemode`, which never touch them.
 
 pub mod agent_error;
-pub mod agent_runtime;
 /// Surface-neutral Artifact domain and local runtime implementation.
 pub mod artifacts;
 /// Typed, versioned authority epochs and short-lived execution leases.
@@ -28,12 +27,6 @@ pub mod client_registry;
 pub mod code_mode_app;
 /// Caller-requested Code Mode response budgets for programmatic MCP clients.
 pub mod code_mode_response_budget;
-/// Dev Container admission and lifecycle validation without host execution.
-pub mod dev_container;
-/// Pluggable, recoverable Dev Container image build effects.
-pub mod dev_container_image_runtime;
-/// Pluggable Dev Container execution and restart recovery.
-pub mod dev_container_runtime;
 /// Lossless edits of complete credential assignments using the dotenv parser.
 pub mod dotenv;
 pub mod error;
@@ -41,13 +34,10 @@ pub mod gateway_authority;
 pub mod gateway_config;
 pub mod helpers;
 pub mod path_safety;
-/// Versioned Phabby/Depot delivery wire contracts and fail-closed validation.
-pub mod phabby_delivery;
 pub mod redact;
 pub mod response_body;
 pub mod secure_atomic_file;
 pub mod skills;
-pub mod task_runtime;
 pub mod usage_actor;
 
 pub use helpers::{env_non_empty, home_dir, lab_home};

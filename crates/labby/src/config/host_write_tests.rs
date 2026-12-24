@@ -43,11 +43,11 @@ fn separate_process_writer_preserves_update_made_while_waiting() {
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert!(child.try_wait().unwrap().is_none());
-    lock.write("[depot]\npublic_enabled=false\n").unwrap();
+    lock.write("[web]\ndisable_auth=true\n").unwrap();
     drop(lock);
     assert!(child.wait().unwrap().success());
     let config = super::load_toml(&[path]).unwrap();
-    assert!(!config.depot.public_enabled);
+    assert_eq!(config.web.disable_auth, Some(true));
     assert_eq!(config.mcp.port, Some(8766));
 }
 
@@ -69,40 +69,6 @@ fn startup_rejects_oversized_configuration_before_deserialization() {
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "#".to_owned() + &" ".repeat(8 * 1024 * 1024)).unwrap();
     assert!(super::load_toml(&[path]).is_err());
-}
-
-#[test]
-fn provider_patch_preserves_unknown_nested_fields_and_quarantined_siblings() {
-    let mut document: toml_edit::DocumentMut = r#"
-[[depot.providers]]
-id = "broken"
-enabled = "invalid but retained"
-[[depot.providers]]
-id = "team"
-name = "Old"
-endpoint = "https://example.com"
-enabled = true
-auth_mode = "anonymous"
-[depot.providers.future]
-# preserve this comment
-value = 42
-"#
-    .parse()
-    .unwrap();
-    let provider = super::depot::ProviderConfig {
-        id: "team".into(),
-        name: "New".into(),
-        endpoint: "https://example.com".into(),
-        enabled: false,
-        auth_mode: super::depot::AuthMode::Anonymous,
-        bearer_token_env: None,
-    };
-    super::host_write::upsert_depot_provider(&mut document, &provider).unwrap();
-    let raw = document.to_string();
-    assert!(raw.contains("invalid but retained"));
-    assert!(raw.contains("# preserve this comment"));
-    assert!(raw.contains("value = 42"));
-    assert!(raw.contains("name = \"New\""));
 }
 
 #[test]

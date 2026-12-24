@@ -388,7 +388,6 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         | "conflict"
         | "stale_suggestion"
         | "merge_write_conflict"
-        | "workspace_not_configured"
         // The durable access store was never initialized: a deterministic
         // setup gate evaluated before any dispatch, not a transport outage.
         | "access_setup_required"
@@ -424,8 +423,7 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         | "oauth_scope_upgrade_required"
         | "oauth_shared_credential_protected"
         | "route_scope_denied"
-        // Membership, policy, or the execution lease moved under a running
-        // Agent session or Task attempt.
+        // Membership, policy, or credentials moved under a running call.
         | "authority_changed" => AgentErrorOrigin::Policy,
         // A capability the operator did not build in. Policy rather than
         // discovery: the action is genuinely unavailable here, and no amount of
@@ -471,10 +469,8 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         | "connection_refused"
         | "dns_error"
         | "relay_forwarder_init_failed"
-        // Agent execution: the OpenAI-compatible provider (or the pinned
-        // payload it depends on) is unreachable, or it answered with bytes
-        // that do not satisfy the expected contract. Neither is a completed
-        // provider result.
+        // A dependency is unreachable, or it answered with bytes that do not
+        // satisfy the expected contract. Neither is a completed result.
         | "unavailable"
         | "protocol_error" => AgentErrorOrigin::UpstreamTransport,
         "bridge_transport_error" => AgentErrorOrigin::Bridge,
@@ -643,12 +639,6 @@ pub fn recovery_for_kind(
             guidance: "The configuration changed since the merge was prepared. Re-read the current configuration and regenerate and review the merge before applying it. Preserve concurrent edits; do not force the stale draft over the current file.".to_string(),
             retry_after_ms: None,
         },
-        "workspace_not_configured" => AgentRecoveryAdvice {
-            action: AgentRecoveryAction::ReviseAndRetry,
-            same_arguments: AgentSameArgumentsRetry::Never,
-            guidance: "Have the operator set workspace.root to the intended existing directory on the Labby server and restart the serving process so it resolves the new root. Verify workspace access after startup before retrying; do not substitute an unrelated directory.".to_string(),
-            retry_after_ms: None,
-        },
         // Not `retry_later`: the store stays uninitialized until an operator
         // completes owner setup, so an unchanged retry can never succeed.
         "access_setup_required" => AgentRecoveryAdvice {
@@ -762,13 +752,13 @@ pub fn recovery_for_kind(
         "protocol_error" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::InspectAndEscalate,
             same_arguments: AgentSameArgumentsRetry::Discouraged,
-            guidance: "The Agent execution provider or the pinned payload store returned bytes that do not satisfy the expected contract. Inspect the provider configuration and server diagnostics; an unchanged retry is unlikely to succeed until the provider or stored content is repaired.".to_string(),
+            guidance: "A dependency of this call returned bytes that do not satisfy the expected contract. Inspect its configuration and server diagnostics; an unchanged retry is unlikely to succeed until the dependency is repaired.".to_string(),
             retry_after_ms: None,
         },
         "authority_changed" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::RetryLater,
             same_arguments: AgentSameArgumentsRetry::Conditional,
-            guidance: "Authority for the owner scope changed while the Agent session or Task attempt was executing. Confirm the caller is still authorized, check whether the run committed partial work at its provider, then start a fresh run; the fenced session cannot be resumed.".to_string(),
+            guidance: "Authority for this call changed while it was executing. Confirm the caller is still authorized, check whether partial work was committed, then start a fresh run; the fenced call cannot be resumed.".to_string(),
             retry_after_ms: None,
         },
         "feature_not_compiled" => AgentRecoveryAdvice {
@@ -887,7 +877,7 @@ mod tests {
         // Reachable unauthenticated, so the guidance must not name which
         // service is missing — only that the startup logs record it.
         assert!(metadata.recovery.guidance.contains("startup logs"));
-        for leaked in ["gateway", "snippets", "skills", "palette", "fs"] {
+        for leaked in ["gateway", "snippets", "skills", "palette"] {
             assert!(
                 !metadata.recovery.guidance.contains(leaked),
                 "guidance must not name a service; leaked {leaked}"
@@ -1039,11 +1029,6 @@ mod tests {
                 "merge_write_conflict",
                 AgentRecoveryAction::ReviseAndRetry,
                 "Preserve concurrent edits",
-            ),
-            (
-                "workspace_not_configured",
-                AgentRecoveryAction::ReviseAndRetry,
-                "workspace.root",
             ),
             (
                 "restart_required",

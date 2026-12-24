@@ -32,7 +32,7 @@ test('saved progress resumes and application deferral remains visibly unverified
     if (request.action === 'readiness.clients.defer') {
       assert.equal(new Headers(options?.headers).get('x-csrf-token'), 'csrf')
       deferrals++
-      checks[3] = { ...checks[3], status: 'deferred', verified_at: 101, resource_id: 'no-external-clients-selected' }
+      checks[1] = { ...checks[1], status: 'deferred', verified_at: 101, resource_id: 'no-external-clients-selected' }
     } else assert.equal(request.action, 'readiness.state')
     return Response.json({ ready: false, checks, evidence_max_age_seconds: 86400 })
   }
@@ -44,7 +44,7 @@ test('saved progress resumes and application deferral remains visibly unverified
     await act(async () => [...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Use Labby only'))!.click())
     await waitFor(() => assert.match(view.container.textContent ?? '', /external applications deferred/))
     assert.equal(deferrals, 1)
-    assert.equal(view.container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuetext'), '1 of 6 checks verified')
+    assert.equal(view.container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuetext'), '1 of 3 checks verified')
     assert.match(view.container.textContent ?? '', /Next step/)
     assert.match(view.container.textContent ?? '', /Deferred/)
     assert.doesNotMatch(view.container.textContent ?? '', /Your first-use checks passed/)

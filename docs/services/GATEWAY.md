@@ -1,7 +1,7 @@
 ---
 title: "Gateway Management"
 created: "2026-07-30"
-updated: "2026-11-26"
+updated: "2026-12-23"
 ---
 
 # Gateway Management
@@ -439,7 +439,7 @@ max_log_entries = 1000
 max_log_bytes = 65536
 
 [code_mode.search]
-sources = ["personal_labby", "team_depot", "public_depot"]
+sources = ["personal_labby"]
 kinds = ["tool", "skill", "command", "prompt", "subagent", "snippet"]
 ```
 
@@ -452,14 +452,10 @@ it publishes immediately and sends `notifications/tools/list_changed` without
 rebuilding upstream connections.
 
 Both search lists default to all values shown above. An empty list disables that part
-of search. Public Depot Skills use its indexed search API, so Code Mode does not
-list the entire public catalog to answer a query. Depot artifact queries also
-include Tools and Snippets when a provider advertises those kinds; providers
-that do not support a selected kind simply contribute no matches for it.
-Search still enforces the caller's project, route, and tool scope.
-Changes through the actions below apply to the next search without restarting
-Labby. Host Depot endpoints and credentials have a separate configuration
-lifecycle; see [runtime configuration](../runtime/CONFIG.md).
+of search. `personal_labby` is the only source: the Skills and stored Artifacts
+of this installation, plus Skills from its route-visible MCP upstreams. Search
+still enforces the caller's project, route, and tool scope. Changes through the
+actions below apply to the next search without restarting Labby.
 
 CLI:
 
@@ -471,7 +467,7 @@ labby code read disable   # hide codemode_read; codemode stays available
 labby code read enable
 labby code run --code 'async () => (await codemode.search("GitHub issues")).total'
 labby code catalog status
-labby code catalog set --source personal_labby --source team_depot --kind skill --kind command
+labby code catalog set --source personal_labby --kind skill --kind command
 ```
 
 HTTP/MCP gateway management actions:

@@ -39,15 +39,11 @@ use std::path::{Path, PathBuf};
 /// Dispatch services (top-level `dispatch/<service>.rs` entrypoints) whose
 /// cross-service imports are governed by the allowlist. Shared subsystems
 /// (`node`, `security`, `upstream`, `code_mode`) and shared leaf modules
-/// (`error`, `access_errors`, `helpers`, `schema`, `redact`, `path_safety`, `fs_atomic`,
-/// `clients`) are NOT
-/// action-dispatched services and are always importable — they are the common
-/// substrate, not peers. See `dispatch/CLAUDE.md` § "Shared subsystems".
+/// (`error`, `access_errors`, `helpers`, `schema`, `redact`, `path_safety`,
+/// `clients`) are NOT action-dispatched services and are always importable —
+/// they are the common substrate, not peers. See `dispatch/CLAUDE.md` § "Shared subsystems".
 const SHARED_NON_SERVICES: &[&str] = &[
     // Shared subsystems (not 4-file action-dispatched services):
-    // `depot` backs provider discovery projected through the `artifacts`
-    // service; it is not itself a registered product service.
-    "depot",
     // Durable notice authorization and delivery are shared API/MCP runtime
     // operations; this subsystem declares no action-dispatched service catalog.
     "codemode_notices",
@@ -72,24 +68,13 @@ const SHARED_NON_SERVICES: &[&str] = &[
     // Skill Library import path so both reach one verdict per source. It
     // declares no actions and dispatches nothing.
     "artifact_sources",
-    // `agent_payloads`, `agent_llm` and `phoenix_openai` are the Agent
-    // execution substrate: the content-addressed payload store, the LLM
-    // executor and the OpenAI-compatible provider client. `agents`, `tasks`
-    // and the Phoenix assistant all consume them; none declares actions or
-    // dispatches anything itself.
-    "agent_payloads",
-    "agent_llm",
-    "phoenix_openai",
     // Events owns notice webhook subscriptions and delivery, with no action handlers.
     "agent_events",
     // Durable session identity and messages share the notice store.
     "agent_messages",
-    // Tailcat owns transport pairing/session lifecycle, not an action service.
-    "tailcat",
     "helpers",
     "redact",
     "path_safety",
-    "fs_atomic",
     "clients",
 ];
 
@@ -100,13 +85,10 @@ const SHARED_NON_SERVICES: &[&str] = &[
 const KNOWN_SERVICES: &[&str] = &[
     // Agent host account actions; its `mcp_tokens` submodule mints agent tokens.
     "agent_host",
-    "agents",
     "browser",
-    "dev_containers",
     "doctor",
     // Caller-bound `stash` actions are owned by the File Stash dispatcher.
     "file_stash",
-    "fs",
     "gateway",
     "lab_admin",
     "server_logs",
@@ -116,7 +98,6 @@ const KNOWN_SERVICES: &[&str] = &[
     "skill_sources",
     "skills",
     "snippets",
-    "tasks",
 ];
 
 /// Allowed cross-service edges: `(consumer, permitted_sibling)`.
@@ -161,23 +142,11 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     // canonical Artifact action catalog for surface filtering; it does not
     // own or dispatch Artifact mutations.
     ("skills", "artifacts"),
-    // tasks → agents: a queued Agent Task resolves and executes its pinned
-    //   Agent revision through the canonical Agent runtime. Tasks owns durable
-    //   scheduling and settlement; Agents owns definition and executor semantics.
-    ("tasks", "agents"),
-    // skill_library → artifact_control: the local transactional library owns
-    // the process-scoped provider-neutral relay used by remote Artifact
-    // discovery and acquisition.
-    ("skill_library", "artifact_control"),
     // skill_library → artifact_distribution: the authenticated Skill Library
     // surface and its follow reconciler invoke the shared managed-mirror
     // coordinator, which owns the AccessStore + ArtifactStore saga for pin,
     // follow, fork, and revocation purge.
     ("skill_library", "artifact_distribution"),
-    // skill_library → remote_control: the authenticated Skill Library surface
-    // delegates provider-neutral remote Artifact actions to their canonical
-    // transport dispatcher after resolving authority through artifact_control.
-    ("skill_library", "remote_control"),
     // snippets → gateway: snippets reuses gateway::code_mode (the shared JS
     //   execution kernel) plus the GatewayManager handle. The Arch-M2
     //   relocation of code_mode to a top-level peer is DEFERRED, so this edge
