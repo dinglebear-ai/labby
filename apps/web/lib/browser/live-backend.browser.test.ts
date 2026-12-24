@@ -125,6 +125,9 @@ async function exerciseSnippetReplayThroughUi(page: Page, csrfToken: string, nam
   }
 }
 
+// The link covers the whole row and has only a label: "Open <name>, <status>".
+const serverRowLink = (page: Page, name: string) => page.getByRole('link', { name: `Open ${name}, ` })
+
 async function addGatewayThroughUi(page: Page, name: string) {
   const observedPosts: string[] = []
   const observePost = (request: import('playwright').Request) => {
@@ -147,7 +150,7 @@ async function addGatewayThroughUi(page: Page, name: string) {
   await dialog.waitFor({ state: 'hidden', timeout: 10_000 }).catch(async (error) => {
     throw new Error(`add-server dialog remained open: ${await dialog.innerText()}`, { cause: error })
   })
-  const serverLink = page.locator('a:visible').filter({ hasText: name }).first()
+  const serverLink = serverRowLink(page, name)
   await assert.doesNotReject(serverLink.waitFor({ state: 'visible', timeout: 10_000 }))
   const href = await serverLink.getAttribute('href')
   const id = new URL(href ?? '', 'http://loopback.invalid').searchParams.get('id')
@@ -158,16 +161,16 @@ async function addGatewayThroughUi(page: Page, name: string) {
 async function selectWorkspaceThroughUi(page: Page, teamId?: string) {
   await page.getByRole('button', { name: 'Switch workspace', exact: true }).click()
   const menu = page.locator('[data-scopemenu] [data-anim="menu"]')
-  await menu.getByRole('button').filter({ has: page.getByText(teamId ?? 'Personal', { exact: true }) }).click()
+  await menu.getByRole('menuitem').filter({ has: page.getByText(teamId ?? 'Personal', { exact: true }) }).click()
   await menu.waitFor({ state: 'hidden', timeout: 10_000 })
-  await page.waitForURL(url => url.pathname === '/', { timeout: 15_000 })
+  await page.getByRole('button', { name: 'Switch workspace', exact: true }).filter({ hasText: teamId ?? 'Personal' }).waitFor({ state: 'visible', timeout: 10_000 })
 }
 
 async function stageProtectedRouteThroughUi(page: Page, name: string, loadout: string) {
   // Keep the selected Team in the live app session through client navigation.
   await page.getByRole('button', { name: 'Account menu', exact: true }).click()
-  await page.getByRole('link', { name: 'Settings', exact: true }).click()
-  await page.getByRole('link', { name: /^Client access/ }).click()
+  await page.locator('a[data-menurow]').filter({ hasText: 'Settings' }).click()
+  await page.getByRole('link', { name: 'Surfaces', exact: true }).click()
   const panel = page.locator('[data-protected-routes-panel]')
   await panel.getByLabel('Name').fill(name)
   await panel.getByLabel('Public host').fill('browser.invalid')
@@ -194,8 +197,9 @@ async function removeProtectedRouteThroughUi(page: Page, name: string) {
 
 async function exerciseArtifactLibraryThroughUi(page: Page, csrfToken: string, name: string) {
   await page.goto('/skills/', { waitUntil: 'domcontentloaded', timeout: 15_000 })
-  // New skill opens the skill library sheet straight into the editor.
-  await page.getByRole('button', { name: 'New skill', exact: true }).click()
+  // New skill opens the skill library sheet straight into the editor. An empty
+  // library offers it a second time below the page head.
+  await page.getByRole('button', { name: 'New skill', exact: true }).first().click()
   await page.getByLabel('Skill name').fill(name)
   await page.getByLabel('Contents').fill(`---\nname: ${name}\ndescription: Live browser Artifact lifecycle\n---\n\n# First revision\n`)
   await page.getByRole('button', { name: 'Validate', exact: true }).click()
@@ -482,18 +486,16 @@ test('embedded Gateway Admin completes a real backend journey', {
       const persisted = await action(page, csrfToken, 'gateway', 'gateway.server.get', { id: ownedGatewayId })
       progress(`gateway-get:${persisted.status}`)
       assert.equal(persisted.status, 200)
-      await assert.doesNotReject(page.locator('a:visible').filter({ hasText: ownedName }).first().waitFor({ state: 'visible', timeout: 10_000 }))
+      await assert.doesNotReject(serverRowLink(page, ownedName).waitFor({ state: 'visible', timeout: 10_000 }))
 
       // Exercise the real catalog wire `name` through the lazy schema, action
-      // drill-down, parameter form, and adapter. The existing continuation
+      // list, parameter form, and adapter. The existing continuation
       // supplies CSRF; every response still comes from the owned Labby daemon.
       for (const width of [1360, 390]) {
         await page.setViewportSize({ width, height: 900 })
         await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
         const palette = page.getByRole('dialog', { name: 'Command Palette', exact: true })
-        await palette.getByRole('textbox', { name: 'Search command palette' }).fill('> gateway')
-        await palette.getByRole('option').filter({ has: page.getByText('gateway', { exact: true }) }).click({ timeout: 10_000 })
-        await palette.getByRole('textbox', { name: 'Search command palette' }).fill('gateway.server.get')
+        await palette.getByRole('textbox', { name: 'Search command palette' }).fill('> gateway.server.get')
         await palette.getByRole('option').filter({ has: page.getByText('gateway.server.get', { exact: true }) }).click({ timeout: 10_000 })
         const serverId = palette.locator('#param-id')
         assert.equal(await serverId.getAttribute('required'), '', 'catalog must project the required server id')
@@ -529,9 +531,7 @@ test('embedded Gateway Admin completes a real backend journey', {
       assert.equal(gatewayBefore.body.config.enabled, true, 'owned gateway starts enabled')
       await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
       const deniedPalette = page.getByRole('dialog', { name: 'Command Palette', exact: true })
-      await deniedPalette.getByRole('textbox', { name: 'Search command palette' }).fill('> gateway')
-      await deniedPalette.getByRole('option').filter({ has: page.getByText('gateway', { exact: true }) }).click({ timeout: 10_000 })
-      await deniedPalette.getByRole('textbox', { name: 'Search command palette' }).fill('gateway.mcp.disable')
+      await deniedPalette.getByRole('textbox', { name: 'Search command palette' }).fill('> gateway.mcp.disable')
       await deniedPalette.getByRole('option').filter({ has: page.getByText('gateway.mcp.disable', { exact: true }) }).click({ timeout: 10_000 })
       await deniedPalette.locator('#param-name').fill(ownedName)
       await deniedPalette.locator('#param-cleanup').fill('false')
