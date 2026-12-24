@@ -234,14 +234,7 @@ impl Checker {
         match self.ask(&request, timeout) {
             Ok(CodeModeRunnerOutput::Checked { problem }) => Ok(problem),
             Ok(_) => Err(failed("sent an unexpected reply")),
-            // The runner was ready, so the time went into this snippet.
-            Err(error) if error.kind() == "timeout" => Err(ToolError::InvalidParam {
-                message: format!(
-                    "snippet takes longer than {} seconds to check",
-                    timeout.as_secs()
-                ),
-                param: "body".to_string(),
-            }),
+            Err(error) if error.kind() == "timeout" => Err(took_too_long(timeout)),
             Err(error) => Err(error),
         }
     }
@@ -337,6 +330,19 @@ pub(crate) fn compile(code: &str) -> Option<SnippetProblem> {
     })
 }
 
+/// The runner was ready, so the time most likely went into this snippet, and the
+/// caller sees an `invalid_param` as for any other fault in it. But a busy or
+/// suspended host looks the same, so it is not a [`ToolError::InvalidParam`],
+/// which a listing would remember for good as the snippet's own fault.
+pub(crate) fn took_too_long(timeout: Duration) -> ToolError {
+    let message = format!(
+        "snippet takes longer than {} seconds to check; if the server is busy, try again",
+        timeout.as_secs()
+    );
+    let extra = serde_json::Map::from_iter([("param".to_string(), "body".into())]);
+    ToolError::contract("invalid_param", message, extra, None, None, None)
+}
+
 fn verdict(problem: Option<SnippetProblem>) -> Result<(), ToolError> {
     let Some(problem) = problem else {
         return Ok(());
@@ -385,6 +391,11 @@ mod tests {
             .check("async () => 1", Duration::from_secs(1))
             .expect_err("no answer");
         assert_eq!(error.kind(), "invalid_param");
+        assert_eq!(
+            error.to_string(),
+            took_too_long(Duration::from_secs(1)).to_string()
+        );
+        assert!(!matches!(error, ToolError::InvalidParam { .. }));
         assert!(
             error
                 .to_string()

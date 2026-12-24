@@ -91,7 +91,8 @@ pub(crate) async fn bootstrap_owner(
 ) -> Result<BootstrapOutcome, OwnerBootstrapError> {
     owner_bootstrap_admission(&caller, configured_admin_emails)?;
     let input = BootstrapOwnerInput::new(caller.identity.clone(), organization_name, project_name)
-        .map_err(|_| OwnerBootstrapError::InvalidInput)?;
+        .map_err(|_| OwnerBootstrapError::InvalidInput)?
+        .with_email(caller.email);
     runtime
         .bootstrap_owner(input)
         .await
@@ -239,6 +240,29 @@ mod tests {
         assert_eq!(
             run(&runtime, &identity, "owner").await,
             Ok(BootstrapOutcome::AlreadyApplied)
+        );
+    }
+
+    /// Otherwise the first owner, suspended before their second sign-in, could
+    /// come back with another account that has the same address.
+    #[tokio::test]
+    async fn an_owner_is_known_by_their_address_from_the_start() {
+        let directory = secure_tempdir();
+        let runtime = AccessRuntime::initialize(directory.path().join("access.db")).await;
+        run(&runtime, &browser_identity("owner"), "owner")
+            .await
+            .unwrap();
+        let store = runtime.store().await.unwrap();
+        store
+            .execute_test_statement("UPDATE principal_links SET status='revoked'")
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .sign_in_refusal(browser_identity("owner-2"), ADMIN.into())
+                .await
+                .unwrap(),
+            Some(crate::access::identity_move::MoveRefusal::Blocked)
         );
     }
 

@@ -1742,7 +1742,9 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
                             admin_email,
                         },
                         _ => {
-                            bail!("existing OAuth provider is unsupported; repair it before setup")
+                            bail!(
+                                "setup does not manage this OAuth provider; change its settings by hand"
+                            )
                         }
                     },
                 );
@@ -2206,6 +2208,21 @@ mod tests {
             read_env(&root.join(".env"), "LABBY_GOOGLE_CLIENT_SECRET").as_deref(),
             Some("existing-secret")
         );
+    }
+
+    #[test]
+    fn a_login_that_setup_does_not_manage_is_not_called_broken() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(
+            root.join(".env"),
+            "LABBY_AUTH_MODE=oauth\nLABBY_AUTH_PROVIDER=oidc\nLABBY_PUBLIC_URL=https://labby.example.com\nLABBY_AUTH_ADMIN_EMAIL=admin@example.com\n",
+        )
+        .unwrap();
+        let mut plan = server_plan(root.to_path_buf());
+        plan.preserve.auth = true;
+        let error = resolve_existing_native_defaults(&mut plan, root).unwrap_err();
+        assert!(error.to_string().contains("by hand"), "{error}");
     }
 
     #[test]

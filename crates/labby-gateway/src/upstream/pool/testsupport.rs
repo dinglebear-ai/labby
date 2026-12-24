@@ -31,7 +31,7 @@ use super::entries::healthy_in_process_entry;
 use super::helpers::IN_PROCESS_PEER_BUFFER_BYTES;
 use super::{UpstreamConnection, UpstreamPool};
 
-pub(super) fn test_upstream_config() -> UpstreamConfig {
+pub(in crate::upstream) fn test_upstream_config() -> UpstreamConfig {
     UpstreamConfig {
         secret_env: Default::default(),
         display_name: None,

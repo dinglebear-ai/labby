@@ -18,6 +18,7 @@ mod constrained_yaml;
 mod dispatch;
 mod draft;
 pub(crate) mod host_service;
+pub(crate) mod identity_move;
 pub(crate) mod incus;
 mod local_setup;
 #[cfg(feature = "gateway")]

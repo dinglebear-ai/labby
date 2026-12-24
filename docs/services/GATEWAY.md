@@ -186,9 +186,11 @@ connects is runtime state, not the action's result. A reconnect that fails,
 whether the caller was still waiting or not, is recorded as the upstream's
 runtime `last_error`, and the action still completes with the view reporting
 `connected: false` and that `last_error`, exactly as `gateway.test` reports a
-failed probe. The action fails only when the transaction cannot run: the
-upstream is unknown or disabled, the gateway runtime is not initialized, the
-configuration changed under the connect gate, an HTTP 429
+failed probe. The upstream's tools stay listed, and the next tool call connects
+again unless a hold or the circuit breaker's cooldown refuses it. The action
+fails only when the transaction cannot run: the upstream is unknown or
+disabled, the gateway runtime is not initialized, the configuration changed
+under the connect gate, an HTTP 429
 [holds new connects](./UPSTREAM.md#rate-limits-http-429) (kind `rate_limited`;
 nothing is stopped), or the process cleanup failed.
 

@@ -47,8 +47,8 @@ impl std::fmt::Display for RunnerShutdownError {
 
 impl std::error::Error for RunnerShutdownError {}
 
-/// Per-line safety cap mirrored from the original driver: 64 MiB heap + framing
-/// headroom. A longer line is a protocol violation.
+/// Per-line safety cap: 64 MiB of payload + framing headroom. A longer line is a
+/// protocol violation.
 ///
 /// Note this is a per-runner transient ceiling: the parent may buffer up to this
 /// much for a single oversized stdout line, multiplied by the number of live

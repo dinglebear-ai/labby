@@ -387,9 +387,10 @@ impl UpstreamPool {
     /// Extension and experimental declarations of the shared upstream
     /// connections, sorted by upstream name.
     ///
-    /// Reads the recorded handshake of connected upstreams only; an upstream
-    /// that has not been connected yet contributes once any discovery or call
-    /// connects it. In-process Labby services and connections authenticated as
+    /// Reads the most recent handshake; an upstream that has not been connected
+    /// yet contributes once any discovery or call connects it. One whose restart
+    /// failed still contributes, so a request for it can reconnect it, unless
+    /// it signs in with OAuth. In-process Labby services and connections authenticated as
     /// one OAuth subject are left out, so one caller's identity never shapes
     /// another caller's advertisement or routing.
     pub async fn upstream_extension_declarations(&self) -> Vec<UpstreamExtensionDeclaration> {
@@ -406,6 +407,20 @@ impl UpstreamPool {
                 declaration_from_capabilities(name, &info.capabilities)
             })
             .collect::<Vec<_>>();
+        declarations.extend(
+            self.catalog
+                .read()
+                .await
+                .iter()
+                .filter(|(name, _)| {
+                    !connections.contains_key(name.as_str())
+                        && self
+                            .configured_upstreams
+                            .get(name.as_str())
+                            .is_some_and(|config| config.enabled && config.oauth.is_none())
+                })
+                .filter_map(|(_, entry)| entry.extensions.clone()),
+        );
         declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
         declarations
     }

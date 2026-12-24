@@ -186,7 +186,7 @@ Two classifiers look at raw upstream transport failures, on purpose:
   breaker, backoff, and operator logs with `auth_failed` / `auth_required` /
   `timeout` / `response_too_large` / `dns_error` / `connection_refused` /
   `connection_error`. The response-limit kind is transport-neutral: HTTP/TCP
-  and rmcp Unix-socket clients must preserve the same stable classification.
+  and Unix-socket upstreams must preserve the same stable classification.
 - `upstream_failure_kind` (`crates/labby/src/mcp/call_tool_upstream.rs`) runs
   on the live MCP call path and emits the model-facing kind.
   `oauth_needs_reauth` is a **deliberate refinement of `auth_failed`** there:
@@ -320,7 +320,9 @@ The outbound HTTP adapter is a separate boundary from `ApiError`. For a failed
 and cannot trigger a legacy lifecycle downgrade, even if their JSON body looks
 like a method-not-found error. Other eligible JSON error responses may have
 their ID rebound to that discover request; ordinary RPC errors still require
-the matching request ID. Existing authentication and session-expiry handling
+the matching request ID. An HTTP 429 stays a transport failure for every method,
+whatever its body, so that it can
+[hold connects](../services/UPSTREAM.md#rate-limits-http-429). Existing authentication and session-expiry handling
 remains ahead of this fallback. Non-protocol error bodies are reduced to
 sanitized transport diagnostics rather than echoed. See
 `crates/labby-gateway/src/upstream/http_client.rs` and `pool/lifecycle_compat.rs`.

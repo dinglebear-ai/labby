@@ -359,3 +359,35 @@ fn received_notification_meta_is_restored_without_replacing_entries() {
     assert_eq!(meta["vendor/trace"], "t-1");
     assert_eq!(meta[UPSTREAM_META_KEY], "this-hop");
 }
+
+/// Without a connection, only a plain upstream's kept declaration speaks for
+/// everybody: an OAuth one came from one caller's sign-in.
+#[tokio::test]
+async fn a_kept_declaration_of_an_oauth_or_disabled_upstream_stays_hidden() {
+    let pool = UpstreamPool::new();
+    for name in ["plain", "oauth", "disabled"] {
+        let mut config = super::super::testsupport::test_upstream_config();
+        config.name = name.to_owned();
+        config.enabled = name != "disabled";
+        if name == "oauth" {
+            config.oauth = Some(
+                serde_json::from_value(json!({
+                    "mode": "authorization_code_pkce",
+                    "registration": {"strategy": "preregistered", "client_id": "made-up"}
+                }))
+                .unwrap(),
+            );
+        }
+        let mut entry = super::super::entries::lazy_upstream_entry(&config, name.into());
+        entry.extensions = Some(declaration(name, &[("com.example/foo", json!({}))]));
+        pool.configured_upstreams.insert(name.to_owned(), config);
+        pool.insert_entry_for_tests(name, entry).await;
+    }
+    let shown: Vec<_> = pool
+        .upstream_extension_declarations()
+        .await
+        .into_iter()
+        .map(|declaration| declaration.upstream)
+        .collect();
+    assert_eq!(shown, ["plain"]);
+}

@@ -18,7 +18,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::time::Instant;
 
-use super::capability_call::bounded_service_error_text;
+use super::capability_call::{bounded_service_error_text, service_error_is_rate_limit};
 use super::helpers::classify_upstream_error;
 use super::helpers::max_response_bytes;
 use super::logging::is_capability_unsupported;
@@ -61,6 +61,12 @@ impl CatalogPaginationError {
             Self::CursorLimit { .. } => "pagination_cursor_limit",
             Self::ByteLimit { .. } | Self::SharedByteLimit { .. } => "response_too_large",
         }
+    }
+
+    /// Whether the listing met an HTTP 429. The connection works then, and the
+    /// catalog listed before stays.
+    pub(super) fn is_rate_limit(&self) -> bool {
+        matches!(self, Self::Service(error) if service_error_is_rate_limit(error))
     }
 
     pub(super) fn bounded_text(&self) -> String {

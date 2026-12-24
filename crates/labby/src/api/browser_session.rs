@@ -757,9 +757,38 @@ async fn admit_allowlisted_identity(state: &AppState, caller: &SessionCaller) ->
     {
         return false;
     }
+    // The gate at sign-in lets people in when it cannot look them up, so an
+    // approved account may still wait for this one.
     match state
         .access_runtime
-        .provision_allowlisted(caller.identity.clone(), || {
+        .use_identity_move(caller.identity.clone(), email.clone())
+        .await
+    {
+        Ok(crate::access::identity_move::MoveOutcome::Refused(reason)) => {
+            tracing::debug!(
+                surface = "api",
+                service = "auth",
+                action = "session.get",
+                %reason,
+                "an approved identity move is not usable; session stays unprovisioned"
+            );
+            return false;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(
+                surface = "api",
+                service = "auth",
+                action = "session.get",
+                error = %error,
+                "identity move lookup failed; session stays unprovisioned"
+            );
+            return false;
+        }
+    }
+    match state
+        .access_runtime
+        .provision_allowlisted(caller.identity.clone(), email.clone(), || {
             allowlist_admission(auth_state, config, &email)
         })
         .await
@@ -2612,6 +2641,127 @@ mod tests {
         assert_eq!(body["authority_state"], "unprovisioned");
     }
 
+    /// The account Eli had at another login, approved to move here but not
+    /// picked up at sign-in, and too late to be.
+    async fn expired_move(fixture: &AllowlistFixture) -> (crate::access::AccessStore, String) {
+        let store = fixture.state.access_runtime.store().await.unwrap();
+        let old =
+            crate::access::test_support::signed_in_at("https://login.example.test", "eli-old");
+        store
+            .provision_allowlisted(
+                old.clone(),
+                "eli@example.com".into(),
+                crate::access::AllowedUserRole::Member,
+                crate::access::AllowlistAdmission::ConfiguredAdminEmail,
+            )
+            .await
+            .unwrap();
+        let principal = store.session_authority(old).await.unwrap().principal_id;
+        let request = crate::access::identity_move::MoveRequest {
+            to_issuer: "https://accounts.google.com".into(),
+            known: Vec::new(),
+            arrived: Vec::new(),
+            named: vec![(principal.clone(), "eli@example.com".into())],
+            skipped: Vec::new(),
+        };
+        let plan = store.approve_identity_moves(request, true).await.unwrap();
+        assert_eq!(plan.moves.len(), 1);
+        store
+            .execute_test_statement(
+                "UPDATE access_audit SET metadata_json=json_set(metadata_json,'$.expires_at',1)
+                 WHERE action='access.identity_move.prepare'",
+            )
+            .await
+            .unwrap();
+        (store, principal)
+    }
+
+    async fn approve_again(store: &crate::access::AccessStore) {
+        store
+            .execute_test_statement(
+                "UPDATE access_audit
+                 SET metadata_json=json_set(metadata_json,'$.expires_at',unixepoch()+60)
+                 WHERE action='access.identity_move.prepare'",
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The sign-in gate lets people in at this login when it cannot read the
+    /// store. A new account here would cost them their own.
+    #[tokio::test]
+    async fn a_session_that_missed_its_identity_move_gets_the_approved_account() {
+        let fixture = AllowlistFixture::new().await;
+        let (store, approved) = expired_move(&fixture).await;
+        let body = fixture.session("eli-sub", "eli@example.com").await;
+        assert_eq!(body["authority_state"], "unprovisioned");
+
+        approve_again(&store).await;
+        let body = fixture.session("eli-sub", "eli@example.com").await;
+        assert_eq!(body["authority_state"], "ready");
+        let eli = store.session_authority(AllowlistFixture::identity("eli-sub"));
+        assert_eq!(eli.await.unwrap().principal_id, approved);
+        assert_eq!(fixture.provision_audit_rows(), 1, "only the old account");
+    }
+
+    /// The same for an MCP client at a Project route, which admits by itself.
+    #[cfg(all(unix, feature = "gateway"))]
+    #[tokio::test]
+    async fn a_route_admission_that_missed_its_identity_move_gets_the_approved_account() {
+        let fixture = AllowlistFixture::new().await;
+        let (store, approved) = expired_move(&fixture).await;
+        let route: crate::config::ProtectedMcpRouteConfig =
+            serde_json::from_value(serde_json::json!({
+                "name": "team", "enabled": true, "public_host": "mcp.example.com",
+                "public_path": "/team", "scopes": ["lab:read"],
+                "target": {
+                    "kind": "gateway_subset", "project_id": "bootstrap-default",
+                    "upstreams": [crate::dispatch::depot_publish::REQUIRED_UPSTREAM],
+                },
+            }))
+            .unwrap();
+        let now = usize::try_from(labby_auth::util::now_unix()).unwrap();
+        let token = fixture
+            .auth_state
+            .signing_keys
+            .issue_access_token(&labby_auth::jwt::AccessClaims {
+                iss: "https://lab.example.com".into(),
+                sub: "eli-sub".into(),
+                aud: route.public_resource(),
+                exp: now + 3600,
+                nbf: None,
+                iat: now,
+                jti: "route-token".into(),
+                scope: "lab:read".into(),
+                azp: "client".into(),
+                identity_issuer: Some("https://accounts.google.com".into()),
+                identity_credential_id: None,
+            })
+            .unwrap();
+        let call = async || {
+            let request = axum::http::Request::post("/team")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            crate::api::router::protected_mcp_route_entry(
+                fixture.state.clone(),
+                request,
+                route.clone(),
+            )
+            .await
+            .status()
+        };
+        let eli = || AllowlistFixture::identity("eli-sub");
+        assert_eq!(call().await, StatusCode::UNAUTHORIZED);
+        store.session_authority(eli()).await.unwrap_err();
+
+        approve_again(&store).await;
+        // Admitted; this fixture mounts nothing behind the route.
+        assert_eq!(call().await, StatusCode::BAD_GATEWAY);
+        let authority = store.session_authority(eli()).await.unwrap();
+        assert_eq!(authority.principal_id, approved);
+    }
+
     /// Finding 3: the administrator list and the allowlist accept only a
     /// browser session whose email is in `LABBY_AUTH_ADMIN_EMAIL`. The body
     /// says so explicitly, because `is_admin` (`platform.manage`) is also true
@@ -2705,7 +2855,7 @@ mod tests {
         let outcome = fixture
             .state
             .access_runtime
-            .provision_allowlisted(eli.clone(), || async {
+            .provision_allowlisted(eli.clone(), "eli@example.com".into(), || async {
                 // The administrator deletes the entry after the handler's
                 // first lookup succeeded but before the writer was acquired.
                 fixture

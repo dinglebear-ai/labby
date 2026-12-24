@@ -23,7 +23,7 @@ Dependency direction is `product adapters -> shared dispatch/gateway composition
 | `upstream.rs` | Module entrypoint. |
 | `pool.rs` | Pool state, connection wrappers, `InProcessConnector`/`InProcessRegistration` types, builders, module declarations, and re-exports. Also owns shared admission permits, OAuth publication guards, recovery counters, and connection-generation helpers; capability-specific operations live in `pool/` child modules as additional `impl UpstreamPool` blocks. |
 | `types.rs` | `UpstreamEntry`, `UpstreamTool`, `UpstreamHealth` types and the `CIRCUIT_BREAKER_THRESHOLD` / `REPROBE_INTERVAL` constants. |
-| `auth.rs`, `http_client.rs`, `process_guard.rs`, `transport.rs` | Bearer/websocket auth, body-capped HTTP client, process-group guard, and transport modules. `transport/websocket.rs` owns WebSocket I/O; `transport/unix_socket.rs` wraps rmcp's native Unix Streamable HTTP client with Labby's established header/response-budget policy only. |
+| `auth.rs`, `http_client.rs`, `process_guard.rs`, `transport.rs` | Bearer/websocket auth, body-capped HTTP client, process-group guard, and transport modules. `transport/websocket.rs` owns WebSocket I/O; `transport/unix_socket.rs` builds the reqwest client that connects to a Unix socket. |
 
 ### `pool/` child modules
 
@@ -165,7 +165,7 @@ spans; baggage is never an authorization or routing input. See
   no further PATH resolution is performed at spawn time. See
   that module for the canonical comment.
 - Do not import API-specific types (router, state) from `api/`.
-- **Unix upstream socket I/O belongs to rmcp.** `transport/unix_socket.rs` must remain a thin policy adapter around rmcp's `UnixSocketHttpClient`; do not add a second `reqwest::ClientBuilder::unix_socket(...)`, duplicate abstract-socket/path conversion, or custom HTTP framing in Labby. Normal upstream RPCs and the relay-cancellation side channel must use the same adapter so Host/request-target handling, response caps, SSE limits, auth, and SEP-2243 header behavior cannot drift apart.
+- **A Unix upstream is an HTTP upstream with another connection.** `transport/unix_socket.rs` only builds a `reqwest::Client` for the socket and the URL to ask it for; `BodyCappedHttpClient` handles the messages. Do not add a second message client for sockets: the one Labby had read a 429 with a JSON-RPC body as the upstream's own error. Normal upstream RPCs and the relay-cancellation side channel must use this client so rate limits, Host/request-target handling, response caps, SSE limits, auth, and SEP-2243 header behavior cannot drift apart.
 - The pool is constructed in `cli/serve.rs` and injected into `AppState` and `LabMcpServer`.
 - Circuit breaker accounting is owned by the pool's capability/relay primitives.
   Adapters must not record a second failure or success for an already-accounted

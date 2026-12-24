@@ -298,11 +298,7 @@ impl AdapterProcess {
             initialize: Mutex::new(None),
             leases: Mutex::new(0),
         });
-        tokio::spawn(read_stderr(
-            stderr,
-            Arc::clone(&process.routing),
-            events.clone(),
-        ));
+        tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
         let (drained, stdout_done) = oneshot::channel();
         tokio::spawn(read_stdout(
             stdout,
@@ -475,6 +471,14 @@ impl AdapterProcess {
             .routes
             .insert(provider_session_id.to_owned(), Route { session_id, owner });
         true
+    }
+
+    /// Whether `provider_session_id` is routed to `session_id`.
+    pub(super) fn routes_to(&self, provider_session_id: &str, session_id: &SessionId) -> bool {
+        lock(&self.routing)
+            .routes
+            .get(provider_session_id)
+            .is_some_and(|route| &route.session_id == session_id)
     }
 
     /// Hold the process open while an operation is in flight; see
@@ -667,11 +671,19 @@ async fn watch_exit(
 }
 
 /// `value` as an absolute path when it names something relative to `base`.
-/// A `program` without a path separator is left for `PATH` to find.
+/// A `program` without a path separator is left for `PATH` to find, and an
+/// argument without one counts only when it names a file: `work` in `--profile
+/// work` must not become a path because Labby's folder holds a folder of that
+/// name.
 pub(super) fn anchored(value: &str, base: &std::path::Path, program: bool) -> String {
     let path = std::path::Path::new(value);
     let found = base.join(path);
-    if path.is_absolute() || (program && path.components().count() < 2) || !found.exists() {
+    let names_it = if path.components().count() > 1 {
+        found.exists()
+    } else {
+        !program && found.is_file()
+    };
+    if path.is_absolute() || !names_it {
         return value.to_owned();
     }
     found.to_string_lossy().into_owned()
@@ -699,9 +711,19 @@ fn spawn_writer(mut stdin: ChildStdin, kill: Arc<Notify>) -> mpsc::Sender<String
 }
 
 /// The host sessions a message without a known `sessionId` may go to: every
-/// session on the process when they all share one owner, else none.
-fn single_owner_targets(routing: &Routing) -> Vec<SessionId> {
-    let mut owners = routing.routes.values().map(|route| &route.owner);
+/// session on the process when they all share one owner, else none. A session
+/// the adapter is still opening counts too: the message may be about it.
+/// Callers take the pending lock before the routing lock, as the reader does.
+fn single_owner_targets(pending: &Pending, routing: &Routing) -> Vec<SessionId> {
+    let opening = pending
+        .values()
+        .filter_map(|request| request.register.as_ref())
+        .map(|(_, owner)| owner);
+    let mut owners = routing
+        .routes
+        .values()
+        .map(|route| &route.owner)
+        .chain(opening);
     let Some(first) = owners.next() else {
         return Vec::new();
     };
@@ -722,7 +744,7 @@ fn single_owner_targets(routing: &Routing) -> Vec<SessionId> {
 /// it names none, the process's sessions if they share one owner. A message
 /// naming a session that is not (or no longer) routed goes nowhere, so a
 /// closed session's late messages never reach another owner.
-fn targets_for(routing: &Routing, params: &Value) -> Vec<SessionId> {
+fn targets_for(pending: &Pending, routing: &Routing, params: &Value) -> Vec<SessionId> {
     match rpc::session_id_of(params) {
         Some(id) => routing
             .routes
@@ -730,7 +752,7 @@ fn targets_for(routing: &Routing, params: &Value) -> Vec<SessionId> {
             .map(|route| route.session_id.clone())
             .into_iter()
             .collect(),
-        None => single_owner_targets(routing),
+        None => single_owner_targets(pending, routing),
     }
 }
 
@@ -754,7 +776,7 @@ async fn read_stdout(
                     "adapter output line over {MAX_FRAME_BYTES} bytes; stopping the adapter"
                 );
                 broadcast(
-                    &process.routing,
+                    &process,
                     &events,
                     OUTPUT_METHOD,
                     json!({ "line": line, "truncated": true }),
@@ -780,33 +802,52 @@ async fn read_stdout(
         }
         match rpc::classify(&line) {
             Incoming::Response { id, outcome } => {
-                let Some(pending) = lock(&process.pending).remove(&id) else {
+                let created = outcome
+                    .as_ref()
+                    .ok()
+                    .and_then(|result| result.get("sessionId"))
+                    .and_then(Value::as_str);
+                // Under one lock, so the owner of a session being opened is
+                // always counted, as waiting or as routed. A repeated id keeps
+                // its first route; the start then refuses this one.
+                let (pending, abandoned) = {
+                    let mut waiting = lock(&process.pending);
+                    let pending = waiting.remove(&id);
+                    let mut abandoned = None;
+                    if let Some(PendingRequest {
+                        reply,
+                        register: Some((session_id, owner)),
+                    }) = &pending
+                        && let Some(created) = created
+                    {
+                        if reply.is_closed() {
+                            abandoned = Some(created);
+                        } else {
+                            process.register(created, session_id.clone(), owner.clone());
+                        }
+                    }
+                    (pending, abandoned)
+                };
+                let Some(pending) = pending else {
                     let outcome = match outcome {
                         Ok(result) => json!({ "result": result }),
                         Err(error) => json!({ "error": error }),
                     };
                     let mut notice = json!({ "id": id, "outcome": outcome });
                     redact_value(&mut notice);
-                    broadcast(&process.routing, &events, STRAY_RESPONSE_METHOD, notice).await;
+                    broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
                     continue;
                 };
-                let created = match (&pending.register, &outcome) {
-                    (Some(_), Ok(result)) => result.get("sessionId").and_then(Value::as_str),
-                    _ => None,
-                };
-                if let (Some((session_id, owner)), Some(provider_session_id)) =
-                    (&pending.register, created)
-                {
-                    if pending.reply.is_closed() {
-                        // The caller gave up (timeout or cancel): close the
-                        // session it will never own instead of routing it.
-                        let params = json!({ "sessionId": provider_session_id });
-                        if process.advertises("/sessionCapabilities/close") {
-                            process.send_unawaited("session/close", &params).await;
-                        }
-                        continue;
+                if let Some(created) = abandoned {
+                    // The caller gave up (timeout or cancel): close the
+                    // session it will never own instead of routing it. One a
+                    // session already has stays open for that one.
+                    let params = json!({ "sessionId": created });
+                    let routed = lock(&process.routing).routes.contains_key(created);
+                    if !routed && process.advertises("/sessionCapabilities/close") {
+                        process.send_unawaited("session/close", &params).await;
                     }
-                    process.register(provider_session_id, session_id.clone(), owner.clone());
+                    continue;
                 }
                 let (turnstile, opened) = Turnstile::new();
                 // An asker that is gone, now or before it looks at the answer,
@@ -817,7 +858,7 @@ async fn read_stdout(
             }
             Incoming::StrayResponse(mut notice) => {
                 redact_value(&mut notice);
-                broadcast(&process.routing, &events, STRAY_RESPONSE_METHOD, notice).await;
+                broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
             }
             Incoming::Request { id, method, params } => {
                 if let Some(error) = unadvertised(&method, &params) {
@@ -830,8 +871,9 @@ async fn read_stdout(
                     continue;
                 }
                 let target = {
+                    let pending = lock(&process.pending);
                     let mut routing = lock(&process.routing);
-                    let target = targets_for(&routing, &params).into_iter().next();
+                    let target = targets_for(&pending, &routing, &params).into_iter().next();
                     if let Some(session_id) = &target {
                         routing.inbound.insert(
                             rpc::request_key(&id),
@@ -874,7 +916,10 @@ async fn read_stdout(
                 }
             }
             Incoming::Notification { method, params } => {
-                let targets = targets_for(&lock(&process.routing), &params);
+                let targets = {
+                    let pending = lock(&process.pending);
+                    targets_for(&pending, &lock(&process.routing), &params)
+                };
                 if targets.is_empty() {
                     tracing::warn!(
                         provider,
@@ -897,7 +942,7 @@ async fn read_stdout(
             Incoming::Invalid(text) => {
                 let (line, truncated) = redact_line(&text);
                 broadcast(
-                    &process.routing,
+                    &process,
                     &events,
                     OUTPUT_METHOD,
                     json!({ "line": line, "truncated": truncated }),
@@ -932,7 +977,7 @@ fn unadvertised(method: &str, params: &Value) -> Option<Value> {
 
 async fn read_stderr(
     stderr: tokio::process::ChildStderr,
-    routing: Arc<Mutex<Routing>>,
+    process: Arc<AdapterProcess>,
     events: ProviderEventSink,
 ) {
     let mut stderr = BufReader::new(stderr);
@@ -945,7 +990,7 @@ async fn read_stderr(
         }
         let (line, truncated) = redact_line(&text);
         broadcast(
-            &routing,
+            &process,
             &events,
             STDERR_METHOD,
             json!({ "line": line, "truncated": truncated || cut }),
@@ -1012,12 +1057,15 @@ async fn read_line<R: AsyncBufRead + Unpin>(
 
 /// Send a process-level notice to the sessions that may see it, or log it.
 async fn broadcast(
-    routing: &Mutex<Routing>,
+    process: &AdapterProcess,
     events: &ProviderEventSink,
     method: &str,
     params: Value,
 ) {
-    let targets = single_owner_targets(&lock(routing));
+    let targets = {
+        let pending = lock(&process.pending);
+        single_owner_targets(&pending, &lock(&process.routing))
+    };
     if targets.is_empty() {
         tracing::info!(method, %params, "adapter notice with no session to receive it");
     }
@@ -1091,7 +1139,10 @@ mod tests {
     #[test]
     fn unknown_session_messages_go_only_to_a_single_owner() {
         let mut routing = Routing::default();
-        assert_eq!(single_owner_targets(&routing), Vec::<SessionId>::new());
+        assert_eq!(
+            single_owner_targets(&Pending::new(), &routing),
+            Vec::<SessionId>::new()
+        );
         routing.routes.insert(
             "a".into(),
             Route {
@@ -1107,12 +1158,12 @@ mod tests {
             },
         );
         assert_eq!(
-            targets_for(&routing, &json!({ "sessionId": "a" })),
+            targets_for(&Pending::new(), &routing, &json!({ "sessionId": "a" })),
             vec![SessionId::new("h1")]
         );
-        assert_eq!(targets_for(&routing, &json!({})).len(), 2);
+        assert_eq!(targets_for(&Pending::new(), &routing, &json!({})).len(), 2);
         assert_eq!(
-            targets_for(&routing, &json!({ "sessionId": "closed" })),
+            targets_for(&Pending::new(), &routing, &json!({ "sessionId": "closed" })),
             Vec::<SessionId>::new(),
             "a named but unrouted session goes nowhere, even with one owner"
         );
@@ -1124,11 +1175,11 @@ mod tests {
             },
         );
         assert_eq!(
-            targets_for(&routing, &json!({ "sessionId": "zzz" })),
+            targets_for(&Pending::new(), &routing, &json!({ "sessionId": "zzz" })),
             Vec::<SessionId>::new()
         );
         assert_eq!(
-            targets_for(&routing, &json!({ "sessionId": "c" })),
+            targets_for(&Pending::new(), &routing, &json!({ "sessionId": "c" })),
             vec![SessionId::new("h3")]
         );
     }

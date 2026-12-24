@@ -177,6 +177,9 @@ pub enum SetupCommand {
     /// Approve one specific existing-owner identity link while the gateway is stopped.
     #[command(skip)]
     OwnerLinkPrepare(OwnerLinkPrepareArgs),
+    /// Approve that people keep their accounts at another login.
+    #[command(skip)]
+    IdentityMove(IdentityMoveArgs),
     /// Manage the systemd Labby gateway service.
     #[command(skip)]
     HostService(HostServiceArgs),
@@ -196,6 +199,33 @@ pub enum SetupCommand {
     /// Copy the labby binary into ~/.local/bin so it is callable in your own terminal.
     #[command(skip)]
     Install,
+}
+
+#[derive(Debug, Args)]
+pub struct IdentityMoveArgs {
+    /// Approve the moves. A change of login signs everyone out; a later
+    /// correction, only the people it affects. While anything is undecided it
+    /// changes nothing and fails. Without it, only show who would move.
+    #[arg(long)]
+    pub confirm: bool,
+    /// The address a person has at the new login, when it is unknown or
+    /// differs. Repeat for each person.
+    #[arg(long = "person", value_name = "PRINCIPAL=EMAIL", value_parser = parse_person)]
+    pub people: Vec<(String, String)>,
+    /// Leave this principal behind; the person starts with a new account.
+    #[arg(long = "skip", value_name = "PRINCIPAL")]
+    pub skipped: Vec<String>,
+}
+
+fn parse_person(value: &str) -> Result<(String, String), String> {
+    value
+        .split_once('=')
+        .map(|(principal, email)| (principal.trim(), email.trim()))
+        .filter(|(principal, email)| {
+            !principal.is_empty() && labby_auth::config::is_plausible_email(email)
+        })
+        .map(|(principal, email)| (principal.to_owned(), email.to_owned()))
+        .ok_or_else(|| "expected PRINCIPAL=EMAIL".to_owned())
 }
 
 #[derive(Debug, Args)]
@@ -619,6 +649,20 @@ async fn run_command(command: SetupCommand, format: OutputFormat) -> Result<Exit
         SetupCommand::OwnerLinkPrepare(args) => {
             let outcome = crate::dispatch::setup::owner_link::prepare(args.approval_file).await?;
             print(&outcome, format)?;
+        }
+        SetupCommand::IdentityMove(args) => {
+            let report = crate::dispatch::setup::identity_move::run(
+                crate::dispatch::setup::identity_move::MoveOptions {
+                    confirm: args.confirm,
+                    named: args.people,
+                    skipped: args.skipped,
+                },
+            )
+            .await?;
+            print(&report, format)?;
+            if report.plan.is_blocked() {
+                return Ok(ExitCode::FAILURE);
+            }
         }
         SetupCommand::AccessBootstrap(args) => match args.command {
             AccessBootstrapCommand::Prepare {
@@ -1440,6 +1484,58 @@ mod tests {
                 ..
             }) if approval_file.as_path() == std::path::Path::new("/private/owner-approval.json")
         ));
+    }
+
+    #[test]
+    fn identity_move_takes_people_and_principals_to_skip() {
+        let parse = |arguments: &[&str]| {
+            crate::cli::Cli::try_parse_from(
+                ["labby", "auth", "identity", "move"]
+                    .into_iter()
+                    .chain(arguments.iter().copied()),
+            )
+        };
+        let cli = parse(&[
+            "--confirm",
+            "--person",
+            "member-1=ana@corp.example",
+            "--skip",
+            "member-2",
+        ])
+        .unwrap();
+        let crate::cli::Command::Setup(SetupArgs {
+            command: Some(SetupCommand::IdentityMove(args)),
+            ..
+        }) = cli.command.into_operation()
+        else {
+            panic!("expected the identity move command");
+        };
+        assert!(args.confirm);
+        assert_eq!(
+            args.people,
+            [("member-1".to_owned(), "ana@corp.example".to_owned())]
+        );
+        assert_eq!(args.skipped, ["member-2"]);
+        assert!(matches!(
+            parse(&[]).unwrap().command.into_operation(),
+            crate::cli::Command::Setup(SetupArgs {
+                command: Some(SetupCommand::IdentityMove(IdentityMoveArgs {
+                    confirm: false,
+                    ..
+                })),
+                ..
+            })
+        ));
+        for person in [
+            "ana@corp.example",
+            "member-1=",
+            "=a@b",
+            "member-1=ana",
+            "member-1=ana@@corp.example",
+            "member-1=ana b@corp.example",
+        ] {
+            assert!(parse(&["--person", person]).is_err(), "{person}");
+        }
     }
 
     #[test]

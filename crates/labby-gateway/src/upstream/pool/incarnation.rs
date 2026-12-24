@@ -65,6 +65,14 @@ impl ObservedConnectionCatalogEntry {
     }
 }
 
+fn declared_extensions(
+    upstream: &str,
+    connection: &UpstreamConnection,
+) -> Option<super::extensions::UpstreamExtensionDeclaration> {
+    let info = connection.peer.peer_info()?;
+    super::extensions::declaration_from_capabilities(upstream, &info.capabilities)
+}
+
 impl UpstreamPool {
     pub(super) async fn observe_tool_call(
         &self,
@@ -289,6 +297,7 @@ impl UpstreamPool {
             .get_mut(&upstream)
             .ok_or(ConnectionCatalogBindingError::MissingEntry)?;
         apply(entry);
+        entry.extensions = declared_extensions(&upstream, &connection);
         connection.attach_pooled_events(&upstream, self.notification_tx.clone());
         let previous = connections.insert(upstream.clone(), connection);
         self.announce_connection_events(&upstream, previous.as_ref(), connections.get(&upstream));
@@ -344,13 +353,14 @@ impl UpstreamPool {
         &self,
         upstream: String,
         mut connection: UpstreamConnection,
-        entry: UpstreamEntry,
+        mut entry: UpstreamEntry,
     ) -> Result<Option<UpstreamConnection>, ConnectionIncarnationExhausted> {
         let _binding = self.connection_catalog_binding.write().await;
         let incarnation = next_connection_incarnation()?;
         connection.incarnation = Some(incarnation);
         let mut connections = self.connections.write().await;
         let mut catalog = self.catalog_write().await;
+        entry.extensions = declared_extensions(&upstream, &connection);
         connection.attach_pooled_events(&upstream, self.notification_tx.clone());
         let previous = connections.insert(upstream.clone(), connection);
         self.announce_connection_events(&upstream, previous.as_ref(), connections.get(&upstream));

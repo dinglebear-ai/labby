@@ -1,7 +1,7 @@
 ---
 title: "Access Control Threat Model"
 created: "2026-08-22"
-updated: "2026-08-22"
+updated: "2026-12-23"
 status: "design"
 ---
 
@@ -88,7 +88,7 @@ Current mitigations:
 
 - only the browser session whose verified email equals `LABBY_AUTH_ADMIN_EMAIL`
   receives the configured static-token scopes; every other allowlisted or
-  Authelia domain-allowlisted session receives the same list with each
+  Authelia or `oidc` domain-allowlisted session receives the same list with each
   `<prefix>:admin` lowered to `<prefix>` (default `lab:read lab`); a session
   admitted only by the Viewer domain policy receives `lab:read`
   (`crates/labby-auth/src/middleware.rs`, `without_admin_scopes`);

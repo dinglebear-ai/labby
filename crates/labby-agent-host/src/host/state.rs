@@ -94,6 +94,9 @@ pub(super) struct SessionEntry {
     /// What the client added at `createSession`, and the settings a restarted
     /// agent goes back to.
     pub(super) extras: SessionExtras,
+    /// The stored extras could not be read back. `extras` is then only what
+    /// this run added, so it is never written over the stored copy.
+    pub(super) extras_unread: bool,
     /// Settings a restarted agent could not go back to. The next message is
     /// held back to show them.
     lost: BTreeMap<String, Lost>,
@@ -695,6 +698,7 @@ impl Core {
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
+                extras_unread: false,
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
@@ -1805,8 +1809,14 @@ impl Core {
 
     /// Why a message must not go out now, and whether it is the first held
     /// back for that: then a [`Job::EndHold`] must follow. `starts` says
-    /// whether the message would start a turn.
-    pub(super) fn hold_back(&mut self, uri: &str, starts: bool) -> Option<(String, bool)> {
+    /// whether the message would start a turn, and `confirmed` is what the agent
+    /// has: the session's own values can hold a change still on its way.
+    pub(super) fn hold_back(
+        &mut self,
+        uri: &str,
+        starts: bool,
+        confirmed: &Map<String, Value>,
+    ) -> Option<(String, bool)> {
         let entry = self.sessions.get_mut(uri)?;
         if let Some(why) = &entry.held {
             return Some((why.clone(), false));
@@ -1814,13 +1824,12 @@ impl Core {
         if !starts {
             return None;
         }
-        let values = entry.state.config.as_ref().map(|config| &config.values);
         let mut words = Vec::new();
         entry.lost.retain(|key, lost| {
             if lost.changing {
                 return true;
             }
-            let now = values.and_then(|values| values.get(key));
+            let now = confirmed.get(key);
             // A late answer can still have brought it back.
             if now != Some(&lost.wanted) {
                 let now = now.map_or_else(

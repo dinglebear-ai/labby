@@ -55,6 +55,7 @@ fn make_entry(name: &str, tools: Vec<UpstreamTool>, policy: ToolExposurePolicy) 
         proxy_skills: false,
         proxy_apps: false,
         supports_skills: None,
+        extensions: None,
         proxy_resources: true,
         prompt_count: 0,
         resource_count: 0,

@@ -122,6 +122,7 @@ impl UpstreamPool {
             .with_transport(upstream_transport(config));
         log_upstream_request_start(event);
         let downstream_for_request = downstream.clone();
+        let hold_epoch = self.rate_limit_holds.epoch(&config.name);
         let connection = tokio::select! {
             biased;
             () = downstream_cancel.cancelled() => {
@@ -244,6 +245,7 @@ impl UpstreamPool {
                     "relayed upstream `{method}` failed: {}",
                     bounded_service_error_text(&error)
                 );
+                self.hold_after_service_error(&config.name, None, &error, &message, hold_epoch);
                 Some(Err(failure(error, message)))
             }
         }
@@ -262,15 +264,16 @@ impl UpstreamPool {
         let started = Instant::now();
         let method = request.method.clone();
         let event = UpstreamRequestLog::extension(upstream_name, &method, false);
-        let Some(peer) = self
-            .acquire_peer(
+        let peer = match self
+            .acquire_request_peer(
                 upstream_name,
                 UpstreamCapability::Tools,
                 "extension.request",
             )
-            .await
-        else {
-            return self.held_pool_error(upstream_name).map(Err);
+            .await?
+        {
+            Ok(peer) => peer,
+            Err(error) => return Some(Err(error)),
         };
         log_upstream_request_start(event);
         let mut meta: RequestMetaObject = std::mem::take(request.get_meta_mut());

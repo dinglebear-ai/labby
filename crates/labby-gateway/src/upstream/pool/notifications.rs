@@ -127,7 +127,8 @@ impl UpstreamPool {
     /// `false` when it has no current pooled connection (OAuth-only or
     /// disconnected) or the listing failed; a failed listing removes the
     /// cached source, so cached listings withhold that upstream's rows until
-    /// the next successful re-list rather than serving stale ones.
+    /// the next successful re-list rather than serving stale ones. An HTTP 429
+    /// is no failure: the rows and their health stay as they were.
     pub async fn refresh_resources_after_list_changed(&self, upstream: &str) -> bool {
         let cleared = self.invalidate_subject_resource_catalogs(upstream).await;
         let allowed = BTreeSet::from([upstream.to_string()]);
@@ -178,19 +179,25 @@ impl UpstreamPool {
             Ok(tools) => tools,
             Err(error) => {
                 let kind = error.kind();
+                let rate_limited = error.is_rate_limit();
                 let error = format!(
                     "tool-list refresh after list-changed signal failed: {}",
                     error.bounded_text()
                 );
-                self.apply_to_observed_entry(&observed, |entry| {
-                    super::health::record_failure_on_entry(
-                        upstream,
-                        entry,
-                        UpstreamCapability::Tools,
-                        error.clone(),
-                    );
-                })
-                .await;
+                if rate_limited {
+                    self.hold_observed_after_call_rate_limit(&observed, &error)
+                        .await;
+                } else {
+                    self.apply_to_observed_entry(&observed, |entry| {
+                        super::health::record_failure_on_entry(
+                            upstream,
+                            entry,
+                            UpstreamCapability::Tools,
+                            error.clone(),
+                        );
+                    })
+                    .await;
+                }
                 tracing::warn!(upstream, kind, error = %error, "upstream tool-list refresh failed");
                 return false;
             }

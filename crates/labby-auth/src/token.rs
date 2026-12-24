@@ -3019,7 +3019,17 @@ mod tests {
         let second_body = axum::body::to_bytes(second.into_body(), usize::MAX)
             .await
             .unwrap();
-        assert_eq!(second_body, first_body);
+        let mut first: serde_json::Value = serde_json::from_slice(&first_body).unwrap();
+        let mut second: serde_json::Value = serde_json::from_slice(&second_body).unwrap();
+        // One of them is a replay, which counts the seconds since the rotation.
+        let first_life = first["expires_in"].take().as_u64().unwrap();
+        let second_life = second["expires_in"].take().as_u64().unwrap();
+        assert!(
+            first_life.abs_diff(second_life) <= 5,
+            "{first_life} and {second_life}"
+        );
+        assert!(first["access_token"].is_string() && first["refresh_token"].is_string());
+        assert_eq!(second, first);
     }
 
     #[tokio::test]
@@ -3854,7 +3864,15 @@ mod tests {
         let second_body = axum::body::to_bytes(second.into_body(), usize::MAX)
             .await
             .unwrap();
-        assert_eq!(second_body, first_body);
+        let mut first: serde_json::Value = serde_json::from_slice(&first_body).unwrap();
+        let mut second: serde_json::Value = serde_json::from_slice(&second_body).unwrap();
+        // One of them is a replay, which counts the seconds since the rotation.
+        let first_life = first["expires_in"].take().as_u64().unwrap();
+        let second_life = second["expires_in"].take().as_u64().unwrap();
+        let (issued, replayed) = (first_life.max(second_life), first_life.min(second_life));
+        assert_eq!(issued, 3600);
+        assert!(issued - replayed <= 5, "{replayed} of {issued}");
+        assert_eq!(second, first);
     }
 
     #[tokio::test]

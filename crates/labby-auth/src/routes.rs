@@ -47,11 +47,7 @@ pub struct AuthRouteSpec {
 /// product mounting, generated route metadata, and proxy projection.
 #[must_use]
 pub fn auth_route_specs(provider: crate::config::InboundProviderKind) -> Vec<AuthRouteSpec> {
-    let callback = match provider {
-        crate::config::InboundProviderKind::Google => "/auth/google/callback",
-        crate::config::InboundProviderKind::Authelia => "/auth/oidc/callback",
-        crate::config::InboundProviderKind::Linear => crate::config::LINEAR_CALLBACK_PATH,
-    };
+    let callback = provider.callback_path();
     vec![
         AuthRouteSpec {
             id: AuthRouteId::AuthorizationServerMetadata,
@@ -321,11 +317,7 @@ fn status_error_kind(status: StatusCode) -> Option<&'static str> {
 }
 
 fn auth_dispatch_action(path: &str) -> &'static str {
-    for provider in [
-        crate::config::InboundProviderKind::Google,
-        crate::config::InboundProviderKind::Authelia,
-        crate::config::InboundProviderKind::Linear,
-    ] {
+    for provider in crate::config::InboundProviderKind::ALL {
         for spec in auth_route_specs(provider) {
             let matched = path == spec.path
                 || (spec.id == AuthRouteId::AuthorizationServerMetadataPath

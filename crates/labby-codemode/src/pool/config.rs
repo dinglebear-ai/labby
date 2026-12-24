@@ -19,7 +19,7 @@ pub(crate) const MICROSANDBOX_MAX_RUNNERS_ENV: &str = "LABBY_CODE_MODE_MICROSAND
 /// still absorbing typical search+execute bursts without serializing.
 const DEFAULT_POOL_SIZE: usize = 2;
 /// Hard ceiling on configured pool size so a typo cannot fork hundreds of
-/// long-lived 64-MiB-capable processes.
+/// long-lived 80-MiB-capable processes.
 const MAX_POOL_SIZE: usize = 16;
 /// Default executions before a pooled runner is recycled (kill+respawn). Cheap
 /// insurance against native-side fragmentation/leaks in the long-lived process.

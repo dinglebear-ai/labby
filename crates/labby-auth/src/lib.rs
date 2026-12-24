@@ -37,6 +37,10 @@ pub mod middleware;
 pub mod oauth_provider;
 #[cfg(feature = "http-axum")]
 mod oidc;
+#[cfg(feature = "http-axum")]
+pub mod oidc_login;
+#[cfg(all(test, feature = "http-axum"))]
+mod oidc_login_tests;
 pub mod project_session;
 #[cfg(feature = "http-axum")]
 mod provider_http;

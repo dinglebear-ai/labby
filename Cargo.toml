@@ -99,7 +99,6 @@ rmcp = { version = "=3.16.0", git = "https://github.com/dinglebear-ai/rust-sdk.g
   "client",
   "auth",
   "transport-streamable-http-client-reqwest",
-  "transport-streamable-http-client-unix-socket",
   "elicitation",
   "request-state",
   "schemars",

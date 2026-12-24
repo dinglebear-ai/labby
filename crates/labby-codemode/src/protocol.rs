@@ -347,7 +347,7 @@ pub(crate) fn serialized_len_within(
 }
 
 /// QuickJS heap limit for a Code Mode execution.
-pub(crate) const CODE_MODE_HEAP_SIZE_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const CODE_MODE_HEAP_SIZE_LIMIT: usize = 80 * 1024 * 1024;
 
 // QuickJS interprets this as the native stack size in bytes. The runtime
 // `codemode.*` proxy preamble (one method per tool, ~140+ across the

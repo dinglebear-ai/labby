@@ -850,8 +850,9 @@ impl UpstreamOauthManager {
                 .await?;
         }
 
-        self.refresh_failures.clear(&self.upstream.name, subject);
+        // A token that is not due says nothing about the last failed refresh.
         if refresh_due {
+            self.refresh_failures.clear(&self.upstream.name, subject);
             tracing::info!(
                 upstream = %self.upstream.name,
                 provider = %self.oauth_provider_label(),
@@ -885,6 +886,28 @@ impl UpstreamOauthManager {
     /// short refresh buffer. Status checks need an explicit refresh so UI state
     /// cannot report a stale credential row as connected.
     pub async fn refresh_auth_client_if_due(&self, subject: &str) -> Result<bool, OauthError> {
+        self.refresh_auth_client(subject, None).await
+    }
+
+    /// Refresh stored credentials whose access token the upstream answered with
+    /// 401, although it has not expired. Does nothing when another caller has
+    /// replaced `rejected` meanwhile. An unattended grant ignores `rejected` and
+    /// renews only when it is due.
+    #[cfg(feature = "http-axum")]
+    pub(crate) async fn refresh_rejected_auth_client(
+        &self,
+        subject: &str,
+        rejected: &str,
+    ) -> Result<bool, OauthError> {
+        self.refresh_auth_client(subject, Some(rejected.to_string()))
+            .await
+    }
+
+    async fn refresh_auth_client(
+        &self,
+        subject: &str,
+        rejected: Option<String>,
+    ) -> Result<bool, OauthError> {
         // Unattended grants retain only their elected provider worker. Let a
         // cancelled status request drop its waiter instead of detaching it.
         if self.is_unattended() {
@@ -898,14 +921,22 @@ impl UpstreamOauthManager {
         // provider operation instead of cancelling between exchange and save.
         let manager = self.clone();
         let subject = subject.to_string();
-        tokio::spawn(async move { manager.refresh_auth_client_if_due_owned(&subject).await })
-            .await
-            .map_err(|error| {
-                OauthError::Internal(format!("OAuth status refresh task failed: {error}"))
-            })?
+        tokio::spawn(async move {
+            manager
+                .refresh_auth_client_owned(&subject, rejected.as_deref())
+                .await
+        })
+        .await
+        .map_err(|error| {
+            OauthError::Internal(format!("OAuth status refresh task failed: {error}"))
+        })?
     }
 
-    async fn refresh_auth_client_if_due_owned(&self, subject: &str) -> Result<bool, OauthError> {
+    async fn refresh_auth_client_owned(
+        &self,
+        subject: &str,
+        rejected: Option<&str>,
+    ) -> Result<bool, OauthError> {
         let started = std::time::Instant::now();
         self.preflight_shared_google_credential().await?;
 
@@ -920,7 +951,7 @@ impl UpstreamOauthManager {
             .credential_row(subject)
             .await?
             .is_some_and(|row| row.access_token_expires_at - now <= 300);
-        if !still_due {
+        if !still_due && rejected.is_none() {
             tracing::debug!(
                 upstream = %self.upstream.name,
                 provider = %self.oauth_provider_label(),
@@ -1002,7 +1033,13 @@ impl UpstreamOauthManager {
                     .await?
                     .is_some_and(|row| row.access_token_expires_at - now <= 300);
                 if !still_due {
-                    return Ok(());
+                    let Some(rejected) = rejected else {
+                        return Ok(());
+                    };
+                    let current = manager.get_access_token().await.map_err(map_auth_error)?;
+                    if current != rejected {
+                        return Ok(());
+                    }
                 }
                 did_refresh.store(true, std::sync::atomic::Ordering::Release);
                 match manager.refresh_token().await {
@@ -1030,6 +1067,8 @@ impl UpstreamOauthManager {
             subject_id = %crate::util::fingerprint(subject),
             scope = %self.oauth_scope_label(),
             elapsed_ms = started.elapsed().as_millis(),
+            rejected = rejected.is_some(),
+            renewed = did_refresh.load(std::sync::atomic::Ordering::Acquire),
             "upstream oauth: status refresh succeeded"
         );
         Ok(executed && did_refresh.load(std::sync::atomic::Ordering::Acquire))

@@ -321,6 +321,21 @@ async fn authelia_real_daemon_discovers_and_consumes_bound_pkce_state_once() {
         client.get(&callback_url).send().await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
+    // The person who signed in is let in afterwards as well.
+    let cookie = format!(
+        "{}={session_cookie}",
+        labby_auth::session::BROWSER_SESSION_COOKIE_NAME
+    );
+    for (cookie, expected) in [
+        (Some(&cookie), StatusCode::OK),
+        (None, StatusCode::UNAUTHORIZED),
+    ] {
+        let mut request = client.get(format!("{base}/v1/catalog"));
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        assert_eq!(request.send().await.unwrap().status(), expected);
+    }
 
     let requests = fixture.requests();
     assert_eq!(
@@ -360,6 +375,35 @@ async fn authelia_real_daemon_discovers_and_consumes_bound_pkce_state_once() {
     assert!(daemon.finish().await.is_clean());
 }
 
+/// `/login` is an ordinary page name, and the web app answers any path that
+/// nothing else takes.
+#[tokio::test]
+async fn oidc_real_daemon_answers_its_login_callback() {
+    let daemon = LiveLabbyBuilder::new()
+        .env("LABBY_AUTH_MODE", "oauth")
+        .env("LABBY_AUTH_PROVIDER", "oidc")
+        .env("LABBY_PUBLIC_URL", "http://127.0.0.1:7777")
+        .env("LABBY_AUTH_ADMIN_EMAIL", "q2-oidc-user@example.test")
+        .env("LABBY_OIDC_ISSUER_URL", "https://login.invalid")
+        .env("LABBY_OIDC_CLIENT_ID", "q2-oidc-client")
+        .env(
+            "LABBY_TOKEN_ENCRYPTION_KEY",
+            "3333333333333333333333333333333333333333333333333333333333333333",
+        )
+        .start()
+        .await
+        .expect("OpenID Connect daemon");
+    let base = &daemon.connection().base_url;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let unknown = client
+        .get(format!("{base}/login?state=unknown&code=x"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+    assert!(daemon.finish().await.is_clean());
+}
+
 #[test]
 fn actual_provider_rows_are_explicitly_unavailable_without_credentials() {
     let empty = BTreeMap::new();
@@ -377,7 +421,7 @@ fn github_inbound_and_upstream_support_are_decided_separately() {
     let rejection = github_inbound_rejection();
     assert_eq!(
         rejection,
-        "LAB_AUTH_PROVIDER must be google, authelia, or linear"
+        "LAB_AUTH_PROVIDER must be google, authelia, linear, or oidc"
     );
     let decisions = support_decisions();
     assert_eq!(decisions["google_deterministic"]["flow"], "browser_session");

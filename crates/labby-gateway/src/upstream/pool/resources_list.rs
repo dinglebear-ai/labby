@@ -599,7 +599,7 @@ impl UpstreamPool {
                 async move {
                     let _permit = match self.acquire_catalog_fanout_permit().await {
                         Ok(permit) => permit,
-                        Err(error) => return (observed, Err(error)),
+                        Err(error) => return (observed, Err((error, false))),
                     };
                     let event = UpstreamRequestLog::resources_list(&name, false);
                     let result = if !peer_declares_resources(&peer) {
@@ -649,7 +649,7 @@ impl UpstreamPool {
                                     None,
                                     None,
                                 );
-                                Err(error_text)
+                                Err((error_text, error.is_rate_limit()))
                             }
                         }
                     };
@@ -718,7 +718,17 @@ impl UpstreamPool {
                     }
                     log_exposure_filter(&name, "resources", hidden_count, exposed_count, false);
                 }
-                Err(error_text) => {
+                Err((error_text, true)) => {
+                    self.hold_observed_after_call_rate_limit(&observed, &error_text)
+                        .await;
+                    tracing::warn!(
+                        upstream = %name,
+                        kind = "rate_limited",
+                        error = %error_text,
+                        "upstream rate limited resources/list; keeping its catalog"
+                    );
+                }
+                Err((error_text, false)) => {
                     if !self
                         .apply_observed_resource_list_failure(&observed, &error_text)
                         .await
@@ -859,6 +869,17 @@ impl UpstreamPool {
                     | catalog_pagination::CatalogPaginationError::SharedByteLimit { .. }),
                 ) => {
                     tracing::warn!(upstream = %name, kind = error.kind(), "merged template catalog reached the shared budget");
+                }
+                Err(error) if error.is_rate_limit() => {
+                    let error_text = error.bounded_text();
+                    self.hold_observed_after_call_rate_limit(&observed, &error_text)
+                        .await;
+                    tracing::warn!(
+                        upstream = %name,
+                        kind = "rate_limited",
+                        error = %error_text,
+                        "upstream rate limited resources/templates/list; keeping its catalog"
+                    );
                 }
                 Err(error) => {
                     let error_text = error.bounded_text();

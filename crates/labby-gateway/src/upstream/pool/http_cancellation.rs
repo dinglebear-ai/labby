@@ -20,19 +20,14 @@ use crate::{MCP_RELAY_CANCELLATION_REQUEST_METHOD, MCP_RELAY_CANCELLATION_TOKEN_
 
 use super::super::auth::required_bearer_token;
 use super::super::http_client;
-#[cfg(unix)]
-use super::super::transport::unix_socket::LabbyUnixSocketHttpClient;
+use super::super::transport::unix_socket;
 use super::connect::configured_custom_headers;
 use super::helpers::{DEFAULT_REQUEST_TIMEOUT, max_response_bytes};
 
 #[derive(Clone)]
 enum HttpCancellationClient {
-    HttpPlain(http_client::BodyCappedHttpClient),
-    HttpOauth(AuthClient<http_client::BodyCappedHttpClient>),
-    #[cfg(unix)]
-    UnixPlain(LabbyUnixSocketHttpClient),
-    #[cfg(unix)]
-    UnixOauth(AuthClient<LabbyUnixSocketHttpClient>),
+    Plain(http_client::BodyCappedHttpClient),
+    Oauth(AuthClient<http_client::BodyCappedHttpClient>),
 }
 
 /// Sends explicit cancellation messages for HTTP and Unix-socket transports.
@@ -105,7 +100,7 @@ impl HttpCancellationSender {
     ) -> anyhow::Result<StreamableHttpPostResponse> {
         let custom_headers = cancellation_headers_for_message(&self.custom_headers, &message)?;
         let result = match &self.client {
-            HttpCancellationClient::HttpPlain(client) => client
+            HttpCancellationClient::Plain(client) => client
                 .post_message(
                     Arc::clone(&self.uri),
                     message,
@@ -115,23 +110,7 @@ impl HttpCancellationSender {
                 )
                 .await
                 .map_err(|error| anyhow::anyhow!(error.to_string())),
-            HttpCancellationClient::HttpOauth(client) => client
-                .post_message(Arc::clone(&self.uri), message, None, None, custom_headers)
-                .await
-                .map_err(|error| anyhow::anyhow!(error.to_string())),
-            #[cfg(unix)]
-            HttpCancellationClient::UnixPlain(client) => client
-                .post_message(
-                    Arc::clone(&self.uri),
-                    message,
-                    None,
-                    self.auth_token.clone(),
-                    custom_headers,
-                )
-                .await
-                .map_err(|error| anyhow::anyhow!(error.to_string())),
-            #[cfg(unix)]
-            HttpCancellationClient::UnixOauth(client) => client
+            HttpCancellationClient::Oauth(client) => client
                 .post_message(Arc::clone(&self.uri), message, None, None, custom_headers)
                 .await
                 .map_err(|error| anyhow::anyhow!(error.to_string())),
@@ -238,75 +217,36 @@ pub(super) async fn build_http_cancellation_sender(
         None
     };
 
-    let (client, request_uri) = match transport {
-        Some(UpstreamTransport::Http) => {
-            let base_client = match shared_client {
-                Some(client) => client.clone(),
-                None => {
-                    drop(rustls::crypto::ring::default_provider().install_default());
-                    reqwest::Client::builder()
-                        .timeout(DEFAULT_REQUEST_TIMEOUT)
-                        .redirect(http_client::same_origin_redirect_policy())
-                        .build()?
-                }
-            };
-            let capped = http_client::BodyCappedHttpClient::new(base_client, max_response_bytes());
-            let client = if let Some((subject, cache)) = oauth {
-                let capped = capped.with_scope_challenge_handler(
-                    cache
-                        .scope_challenge_handler(config, subject)
-                        .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?,
-                );
-                let auth_client = cache
-                    .get_or_build_capped(config, subject, capped)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?;
-                HttpCancellationClient::HttpOauth(auth_client)
-            } else {
-                HttpCancellationClient::HttpPlain(capped)
-            };
+    let (base_client, uri) = match (transport, shared_client) {
+        (Some(UpstreamTransport::UnixSocket), _) => unix_socket::client(config)?,
+        (_, Some(client)) => (client.clone(), url.to_string()),
+        (_, None) => {
+            drop(rustls::crypto::ring::default_provider().install_default());
+            let client = reqwest::Client::builder()
+                .timeout(DEFAULT_REQUEST_TIMEOUT)
+                .redirect(http_client::same_origin_redirect_policy())
+                .build()?;
             (client, url.to_string())
         }
-        Some(UpstreamTransport::UnixSocket) => {
-            #[cfg(unix)]
-            {
-                let socket_path = config.socket_path.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "upstream {} Unix socket cancellation sender has no socket_path",
-                        config.name
-                    )
-                })?;
-                let socket_client =
-                    LabbyUnixSocketHttpClient::new(socket_path, url, max_response_bytes());
-                let client = if let Some((subject, cache)) = oauth {
-                    let socket_client = socket_client.with_scope_challenge_handler(
-                        cache
-                            .scope_challenge_handler(config, subject)
-                            .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?,
-                    );
-                    let auth_client = cache
-                        .get_or_build_capped(config, subject, socket_client)
-                        .await
-                        .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?;
-                    HttpCancellationClient::UnixOauth(auth_client)
-                } else {
-                    HttpCancellationClient::UnixPlain(socket_client)
-                };
-                (
-                    client,
-                    super::super::transport::unix_socket::request_uri(url)?,
-                )
-            }
-            #[cfg(not(unix))]
-            {
-                return Ok(None);
-            }
-        }
-        _ => return Ok(None),
+    };
+    let capped = http_client::BodyCappedHttpClient::new(base_client, max_response_bytes());
+    let client = if let Some((subject, cache)) = oauth {
+        let capped = capped.with_scope_challenge_handler(
+            cache
+                .scope_challenge_handler(config, subject)
+                .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?,
+        );
+        let auth_client = cache
+            .get_or_build_capped(config, subject, capped)
+            .await
+            .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?;
+        HttpCancellationClient::Oauth(auth_client)
+    } else {
+        HttpCancellationClient::Plain(capped)
     };
 
     Ok(Some(HttpCancellationSender {
-        uri: Arc::from(request_uri),
+        uri: Arc::from(uri),
         client,
         auth_token,
         custom_headers,
@@ -379,11 +319,11 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn unix_socket_relay_cancellation_round_trips_over_rmcp_transport() {
+    async fn unix_socket_relay_cancellation_round_trips() {
         // Isolate fixture environment variables from concurrently running tests.
         if std::env::var_os("LABBY_TEST_CANCEL_HEADERS_CHILD").is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "upstream::pool::http_cancellation::tests::unix_socket_relay_cancellation_round_trips_over_rmcp_transport", "--nocapture"])
+                .args(["--exact", "upstream::pool::http_cancellation::tests::unix_socket_relay_cancellation_round_trips", "--nocapture"])
                 .env("LABBY_TEST_CANCEL_HEADERS_CHILD", "1")
                 .env("LABBY_TEST_CANCEL_CF_ID", "fixture-client-id")
                 .env("LABBY_TEST_CANCEL_CF_SECRET", "fixture-client-secret")

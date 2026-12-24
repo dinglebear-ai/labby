@@ -654,7 +654,7 @@ impl CodeModeHost for GatewayManager {
             && config.oauth.is_none()
         {
             let owner = runtime_owner(caller, surface);
-            self.ensure_upstream_tool_runtime_ready(upstream, Some(&owner), None)
+            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
                 .await?;
         }
         let Some(pool) = self.current_pool().await else {
@@ -834,7 +834,7 @@ impl CodeModeHost for GatewayManager {
                 .map_err(prompt_fetch_error)?
         } else {
             let owner = runtime_owner(caller, surface);
-            self.ensure_upstream_tool_runtime_ready(upstream, Some(&owner), None)
+            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
                 .await?;
             pool.get_prompt_typed(upstream, params)
                 .await
@@ -1795,6 +1795,35 @@ impl GatewayManager {
         self.ensure_upstream_tool_runtime_ready(upstream, Some(owner), oauth_subject)
             .await
             .map_err(CodeModeCallError::from)?;
+        // A failed restart keeps the tools but no connection: connect again. If
+        // that fails too, the call below says so (`not_connected` and this
+        // error, or `rate_limited` during a hold). An OAuth upstream's own
+        // connection is ready by now.
+        let reconnect_error = if self
+            .upstream_config(upstream)
+            .await
+            .is_some_and(|config| config.oauth.is_none())
+            && let Err(error) = self
+                .ensure_upstream_call_ready(upstream, Some(owner), None)
+                .await
+        {
+            let reason = labby_runtime::agent_error::sanitize_error_text(
+                error.user_message(),
+                MAX_UPSTREAM_MCP_MESSAGE_CHARS,
+            );
+            tracing::warn!(
+                surface = "dispatch",
+                service = "code_mode",
+                action = "upstream.reconnect",
+                upstream,
+                kind = error.kind(),
+                error = %reason,
+                "could not reconnect an upstream before a call"
+            );
+            Some(reason)
+        } else {
+            None
+        };
         let (enabled, upstream_config, pool) = self.published_code_mode_upstream(upstream).await;
         let Some(pool) = pool else {
             return Err(CodeModeCallError::new(
@@ -1902,7 +1931,14 @@ impl GatewayManager {
         let checked =
             instrument_outbound_future(checked_call, outbound_trace.as_ref(), correlation)
                 .await
-                .map_err(|error| map_checked_call_error(error, &id))?;
+                .map_err(|error| match (error, reconnect_error) {
+                    (CheckedToolCallError::Unavailable, Some(reason)) => {
+                        let mut error = upstream_not_connected_call_error(&id);
+                        error.message = format!("{} Reconnecting failed: {reason}", error.message);
+                        error
+                    }
+                    (error, _) => map_checked_call_error(error, &id),
+                })?;
         let outcome = self
             .finish_dispatched_tool(
                 Arc::clone(&pool),

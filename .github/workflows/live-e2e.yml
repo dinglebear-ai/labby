@@ -34,7 +34,7 @@ jobs:
     name: Live E2E core
     runs-on: ubuntu-24.04
     # Separate cold compilation, thirty-minute qualification, and evidence margin.
-    timeout-minutes: 60
+    timeout-minutes: 75
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -122,7 +122,8 @@ jobs:
       - name: Build Gateway Admin assets for this revision
         run: pnpm --dir apps/web build
       - name: Precompile product and live E2E test targets
-        timeout-minutes: 20
+        # A cold build takes 16 to 20 minutes or a little more.
+        timeout-minutes: 35
         env:
           CARGO_BUILD_JOBS: "2"
         run: |
