@@ -55,6 +55,7 @@
 //! named by the constants below, redacted, so no provider notice is lost.
 
 mod client_tools;
+mod detached;
 mod process;
 pub(crate) use process::inherited_env;
 mod redact;
@@ -253,7 +254,8 @@ pub struct ProviderConfig {
     /// How long an adapter may take to close a session, whose agent it may have
     /// to stop first.
     pub close_timeout: Duration,
-    /// How long a stopping adapter gets before its process group is killed.
+    /// How long a stopping adapter gets before its process group is killed, and
+    /// what it started outside that group after it.
     pub shutdown_grace: Duration,
     /// Offer the draft ACP v2 to agents that speak it. The others are
     /// started again with version 1.
@@ -442,6 +444,9 @@ pub struct AcpProviderRuntime {
     failing: Mutex<HashMap<ProcessKey, Failing>>,
     /// The tools clients lend each session.
     client_tools: Arc<ClientTools>,
+    /// Every process that was started, until it is over with all it started:
+    /// one that is stopping may be in neither map.
+    spawned: Mutex<Vec<Weak<AdapterProcess>>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -472,6 +477,7 @@ impl AcpProviderRuntime {
             v1_only: Mutex::default(),
             failing: Mutex::default(),
             client_tools: Arc::default(),
+            spawned: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -548,6 +554,15 @@ impl AcpProviderRuntime {
         for (_, entry) in lock(&self.sessions).drain() {
             if !running.iter().any(|one| Arc::ptr_eq(one, &entry.process)) {
                 running.push(entry.process);
+            }
+        }
+        // And one that is stopping or starting right now ends with Labby.
+        for process in lock(&self.spawned)
+            .drain(..)
+            .filter_map(|one| one.upgrade())
+        {
+            if !process.is_over() && !running.iter().any(|one| Arc::ptr_eq(one, &process)) {
+                running.push(process);
             }
         }
         // Each stop runs in its own task, so cancelling this call still stops
@@ -758,6 +773,11 @@ impl AcpProviderRuntime {
             events,
             Arc::clone(&self.client_tools),
         )?;
+        {
+            let mut spawned = lock(&self.spawned);
+            spawned.retain(|one| one.upgrade().is_some_and(|one| !one.is_over()));
+            spawned.push(Arc::downgrade(&process));
+        }
         // Stops the adapter if this future is dropped before initialize answers.
         let guard = SpawnGuard {
             process: Some(Arc::clone(&process)),

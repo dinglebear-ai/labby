@@ -36,9 +36,24 @@ this Labby does not run the agent host. The host starts once
 per process, so a change to `[agent_host]` needs a Labby restart.
 
 `claude-agent-acp` and `codex-acp` must be on the `PATH` of the user that runs
-Labby. Every adapter runs as that OS user. When Labby shuts down, it stops each
-adapter's process group, so the tools and shells an agent started stop with
-it.
+Labby. Every adapter runs as that OS user. The tools and shells an agent started
+stop with it: when Labby shuts down, when the agent's last session closes, on an
+idle stop, and when the agent exits by itself.
+
+- Labby stops the adapter's process group. On systems other than Linux that is
+  all it stops.
+- On Linux it also stops what left that group, such as a server started with
+  `setsid` or as a daemon. Labby gives each adapter a random name in the
+  environment variable `LABBY_AGENT_RUN`, which its programs inherit. Once the
+  adapter has stopped, every process with that name is asked to end (`SIGTERM`),
+  and killed after 3 seconds. A program that an agent started without that
+  environment, or that wrote over it, goes on.
+- A program that is to outlast its agent belongs under a service manager, such as
+  `systemd-run --user` without `--scope`, or in a container: those do not start it with the
+  agent's environment.
+- A Labby that is killed (`SIGKILL`, or out of memory) stops nothing itself, and
+  its next start does not look for what was left. The systemd service that Labby
+  installs, and a container, stop everything in them at the end.
 
 A Codex adapter starts in its account's `CODEX_HOME`, because Codex reads
 `.codex/config.toml` in its working folder as project config. A launch path

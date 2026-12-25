@@ -393,6 +393,10 @@ async fn a_missing_adapter_is_a_provider_error() {
 const FAKE_ADAPTER: &str = r#"
 echo "adapter starting with token=sk-ant-notreal-123456 in /home/alice/work" >&2
 if [ -n "${LABBY_FAKE_PIDFILE:-}" ]; then sleep 300 & echo $! > "$LABBY_FAKE_PIDFILE"; fi
+if [ -n "${LABBY_FAKE_SESSION:-}" ]; then
+  setsid sh -c "$LABBY_FAKE_SESSION" > /dev/null 2>&1 < /dev/null &
+  while [ ! -s "$LABBY_FAKE_SESSION_PID" ]; do sleep 0.02; done
+fi
 n=0
 archive=
 if [ -n "${LABBY_FAKE_ARCHIVE:-}" ]; then archive=',"archive":{},"status":{}'; fi
@@ -2321,4 +2325,126 @@ async fn a_second_load_does_not_end_with_the_first() {
     assert!(heard.ends_with(&again.map(str::to_owned)), "{heard:?}");
     let ends = heard.iter().filter(|said| *said == HISTORY_LOADED_METHOD);
     assert_eq!(ends.count(), 2, "{heard:?}");
+}
+
+/// Harness whose adapters each start `program`, a shell script, in a session of
+/// its own. The script writes its process id to `$LABBY_FAKE_SESSION_PID`.
+#[cfg(target_os = "linux")]
+fn harness_with_session(dir: &std::path::Path, program: &str) -> (Harness, PathBuf) {
+    let pid_file = dir.join("session.pid");
+    let env = BTreeMap::from([
+        ("LABBY_FAKE_SESSION".to_owned(), program.to_owned()),
+        (
+            "LABBY_FAKE_SESSION_PID".to_owned(),
+            pid_file.to_string_lossy().into_owned(),
+        ),
+    ]);
+    (harness_with_env(env), pid_file)
+}
+
+/// The process whose id `file` holds, once it does.
+#[cfg(target_os = "linux")]
+async fn pid_in(file: &std::path::Path) -> u32 {
+    loop {
+        if let Some(pid) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
+            return pid;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+const PLAIN: &str = "echo $$ > \"$LABBY_FAKE_SESSION_PID\"; exec sleep 300";
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn shutdown_stops_what_an_agent_started_in_a_session_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let stubborn = "trap '' TERM; echo $$ > \"$LABBY_FAKE_SESSION_PID\"; \
+                    while :; do sleep 1; done";
+    for program in [PLAIN, stubborn] {
+        let (h, pid_file) = harness_with_session(dir.path(), program);
+        h.runtime
+            .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+            .await
+            .unwrap();
+        let pid = pid_in(&pid_file).await;
+        assert!(pid_alive(pid).await, "it runs while its agent does");
+        h.runtime.shutdown().await;
+        // Labby exits next, so it is gone by now, not some time later.
+        assert!(!pid_alive(pid).await, "{pid} outlived the agent: {program}");
+        std::fs::remove_file(&pid_file).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_agent_that_exits_leaves_nothing_in_a_session_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, pid_file) = harness_with_session(dir.path(), PLAIN);
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let pid = pid_in(&pid_file).await;
+    let died = h
+        .runtime
+        .request(&SessionId::new("h1"), "test/die", json!({}))
+        .await;
+    assert!(
+        matches!(died, Err(AgentHostError::ProviderExited(_))),
+        "{died:?}"
+    );
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = pid_alive(pid).await;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive, "{pid} outlived its agent");
+    h.runtime.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn shutdown_waits_for_an_agent_that_is_stopping_already() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = "trap 'sleep 0.3; exit' TERM; echo $$ > \"$LABBY_FAKE_SESSION_PID\"; \
+                while :; do sleep 0.05; done";
+    let (h, pid_file) = harness_with_session(dir.path(), slow);
+    // Its only lease ends with the answer, so the agent stops by itself.
+    let listed = h
+        .runtime
+        .list_sessions(ProviderKind::Codex, &launch("x", &[]), json!({}))
+        .await;
+    assert!(listed.is_ok(), "{listed:?}");
+    let pid = pid_in(&pid_file).await;
+    lock(&h.runtime.processes).clear();
+    h.runtime.shutdown().await;
+    assert!(!pid_alive(pid).await, "{pid} outlived the shutdown");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stopping_one_agent_leaves_what_another_one_started() {
+    let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (first, first_pid) = harness_with_session(one.path(), PLAIN);
+    let (second, second_pid) = harness_with_session(other.path(), PLAIN);
+    for h in [&first, &second] {
+        h.runtime
+            .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+            .await
+            .unwrap();
+    }
+    let (first_pid, second_pid) = (pid_in(&first_pid).await, pid_in(&second_pid).await);
+    first.runtime.shutdown().await;
+    assert!(!pid_alive(first_pid).await);
+    assert!(pid_alive(second_pid).await, "it is the other agent's");
+    second.runtime.shutdown().await;
+    assert!(!pid_alive(second_pid).await);
 }

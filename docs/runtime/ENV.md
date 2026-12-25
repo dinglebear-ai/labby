@@ -353,6 +353,13 @@ for example, a persisted upstream may point at
 Use [../generated/env-reference.md](../generated/env-reference.md) for the current
 required/optional environment-variable matrix, secret flags, and examples.
 
+### Agent process name
+
+Labby sets `LABBY_AGENT_RUN` for each agent it starts, to find what the agent
+left running once it stops; see
+[Agent host](../services/AGENT_HOST.md#availability). It is not a setting: do not
+set it, and unset it for a program that is to outlast its agent.
+
 ### Access-store migration approval
 
 Opening an existing access schema older than the binary's schema (currently

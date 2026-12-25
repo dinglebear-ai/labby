@@ -19,9 +19,10 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, OnceCell, mpsc, oneshot, watch};
 
 use super::client_tools::{ClientTools, MESSAGE_METHOD, Taken};
+use super::detached;
 use super::redact::{hide, redact_line, redact_value};
 use super::rpc::{self, Incoming};
 use super::v2::{self, Asked, Translator};
@@ -214,6 +215,10 @@ pub(super) struct AdapterProcess {
     kill: Arc<Notify>,
     /// How long it gets to exit by itself when its last lease ends.
     grace: Duration,
+    /// Its name in [`detached::RUN_ENV`], and whether what it left running
+    /// outside its process group was stopped.
+    run: String,
+    detached: OnceCell<()>,
     next_id: AtomicU64,
     pending: Arc<Mutex<Pending>>,
     routing: Arc<Mutex<Routing>>,
@@ -311,6 +316,8 @@ impl AdapterProcess {
             Some(base) => anchored(value, base, program),
             None => value.to_owned(),
         };
+        let run = detached::new_run();
+        let outer = std::env::var(detached::RUN_ENV).ok();
         let mut command = Command::new(anchor(&spec.command, true));
         if let Some(home) = home {
             command.current_dir(home);
@@ -321,6 +328,7 @@ impl AdapterProcess {
             .envs(inherited_env(std::env::vars()))
             .envs(&spec.env)
             .envs(env.iter().map(|(key, value)| (key, value)))
+            .env(detached::RUN_ENV, detached::run_env(outer.as_deref(), &run))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -362,6 +370,8 @@ impl AdapterProcess {
             exit,
             kill: Arc::clone(&kill),
             grace,
+            run,
+            detached: OnceCell::new(),
             next_id: AtomicU64::new(1),
             pending: Arc::default(),
             routing: Arc::default(),
@@ -811,7 +821,8 @@ impl AdapterProcess {
     /// group (Unix) or the process itself.
     ///
     /// The group is signalled even when the adapter exits on its own, so tools
-    /// it started that outlive it are stopped too.
+    /// it started that outlive it are stopped too. What left the group is
+    /// stopped last, where the system tells which programs those are.
     pub(super) async fn shutdown(&self, grace: Duration) {
         // Closing the queue lets the writer flush what is queued, then EOF.
         drop(lock(&self.stdin).take());
@@ -823,6 +834,19 @@ impl AdapterProcess {
         self.signal_group("-KILL").await;
         self.kill.notify_one();
         let _exited = self.wait_exit(grace).await;
+        self.stop_detached().await;
+    }
+
+    /// Stop what the adapter started outside its process group. Once for each
+    /// adapter; a second caller waits for the first.
+    async fn stop_detached(&self) {
+        let stop = || detached::stop(&self.run, self.grace);
+        self.detached.get_or_init(stop).await;
+    }
+
+    /// Whether it has stopped, with all it started.
+    pub(super) fn is_over(&self) -> bool {
+        self.detached.initialized()
     }
 
     /// How it ended, and the last it said, when it never got to a session.
@@ -874,7 +898,8 @@ async fn signal_group(pid: Option<u32>, signal: &str) {
 
 /// Own the child and act when it exits, whether or not its stdout closed (a
 /// tool can keep it open): mark the process dead, fail what waits on it, kill
-/// what is left of its group, and tell its sessions.
+/// what is left of its group and what it started outside it, and tell its
+/// sessions.
 async fn watch_exit(
     mut child: Child,
     kill: Arc<Notify>,
@@ -916,16 +941,15 @@ async fn watch_exit(
             .collect()
     };
     exited.send_replace(Some(reason.clone()));
-    for session_id in sessions {
-        send(
-            &events,
-            ProviderEvent::Exited {
-                session_id,
-                reason: reason.clone(),
-            },
-        )
-        .await;
-    }
+    // Neither waits for the other: a program can take its time to end, and a
+    // full sink to take the news.
+    let tell = async {
+        for session_id in sessions {
+            let reason = reason.clone();
+            send(&events, ProviderEvent::Exited { session_id, reason }).await;
+        }
+    };
+    tokio::join!(tell, process.stop_detached());
 }
 
 /// `value` as an absolute path when it names something relative to `base`.
