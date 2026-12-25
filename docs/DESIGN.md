@@ -367,7 +367,7 @@ Labby is desktop-first, not desktop-only.
 - Search-driven lists should use one full-width search field with embedded filter/sort actions on narrow screens.
 - Move secondary controls into attached sheets, popovers, or inline panels rather than clipping rows or compressing the main input.
 - Prefer operational readability over preserving desktop density pixel-for-pixel.
-- Keep every control reachable down to 320px, which is also 1280px at 400% zoom. The sheet clips sideways, so page actions and the controls beside a search field wrap onto more lines, aligned right, and a status badge drops below a long title. The workspace menu and the notifications panel narrow to the screen when their full width does not fit.
+- Keep every control reachable down to 320px, which is also 1280px at 400% zoom. The sheet clips sideways, so page actions and the controls beside a search field wrap onto more lines, aligned right, and a status badge drops below a long title. The workspace menu and the notifications panel narrow to the screen when their full width does not fit, and scroll when the screen is too short for them.
 
 ## Elevation & Depth
 
