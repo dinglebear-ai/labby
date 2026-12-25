@@ -69,7 +69,7 @@ export type PhoenixQuestion = {
   defaultValue?: string | number | boolean
 }
 
-export type PhoenixAnswer = { state: 'skipped' } | {
+export type PhoenixAnswer = { state: 'skipped'; freeformValues?: string[] } | {
   state: 'draft' | 'submitted'
   value:
     | { kind: 'text'; value: string }

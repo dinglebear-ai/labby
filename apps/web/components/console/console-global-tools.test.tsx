@@ -243,21 +243,21 @@ test('Phoenix exposes a Stop control that interrupts an in-flight turn', async (
   }
 })
 
-test('a question keeps what was typed while the turn is read again, and when its answer cannot be sent', async () => {
+test('a question keeps what was typed until its answer is sent, in its own chat, and also after a dropped connection', async () => {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
   Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class { observe() {} unobserve() {} disconnect() {} } })
   const original = { ...phoenixTestHost }
   let inputs = [{ requestId: 'q1', message: '', questions: [{ id: 'c', message: 'Which color?', kind: 'single-select' as const, options: [{ id: 'r', label: 'Red' }], allowFreeformInput: true }] }]
-  let reads = 0, finish = () => {}, fail = true
+  let reads = 0, drop = () => {}, fail = true, scrolls = 0
   const sent: unknown[][] = []
-  const session = (running: boolean) => ({ session_id: 's1', status: 'ready', messages: [{ role: 'user', text: 'go' }], events: [], approvals: [], inputs, running }) as Awaited<ReturnType<typeof phoenixTestHost.read>>
+  const session = (running: boolean, id = 's1') => ({ session_id: id, status: 'ready', messages: [{ role: 'user', text: 'go' }], events: [], approvals: [], inputs, running }) as Awaited<ReturnType<typeof phoenixTestHost.read>>
   Object.assign(phoenixTestHost, {
     status: async () => ({ available: true }),
     models: async () => ({ models: [{ model: 'claude', displayName: 'Claude' }] }),
-    list: async () => ({ sessions: [] }),
+    list: async () => ({ sessions: [{ session_id: 's2', title: 'Other chat', preview: '', message_count: 1, turn_status: 'ready' }] }),
     start: async () => session(false),
-    send: () => new Promise((resolve) => { finish = () => resolve(session(false)) }),
-    read: async () => { reads += 1; return session(true) },
+    send: () => new Promise((_resolve, reject) => { drop = () => reject(new Error('The agent host connection closed')) }),
+    read: async (id: string) => { reads += 1; return session(true, id) },
     answerInput: async (...answer: unknown[]) => { sent.push(answer); if (fail) throw new Error('The connection dropped') },
   })
   const { PhoenixAvailability } = await import('./console-global-tools.tsx')
@@ -266,33 +266,52 @@ test('a question keeps what was typed while the turn is read again, and when its
   const settle = (ms = 0) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
   const form = () => document.querySelector('form[aria-label="Agent question"]')
   const typed = () => form()?.querySelector<HTMLInputElement>('[aria-label="Your own answer"]')
+  const type = () => act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(typed(), 'Purple')
+    typed()!.dispatchEvent(new Event('input', { bubbles: true }))
+    typed()!.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const press = (label: string) => act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click())
+  Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => { scrolls += 1 } })
   const submit = () => act(async () => { form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
   try {
     await act(async () => openPhoenix())
     await settle()
     await act(async () => { document.querySelector<HTMLButtonElement>('.phoenix-suggest button')!.click() })
     await settle(500)
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(typed(), 'Purple')
-      typed()!.dispatchEvent(new Event('input', { bubbles: true }))
-      typed()!.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await type()
+    await act(async () => { typed()!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event) })
     const before = reads
     await settle(900)
     assert.ok(reads > before, 'the turn was read again')
     assert.equal(typed()?.value, 'Purple')
+    assert.equal(scrolls, 1, 'the panel stays put while it is answered')
+    await press('Close Phoenix panel')
+    await act(async () => openPhoenix())
+    await settle()
+    assert.equal(scrolls, 2, 'the question is in view again')
+    await type()
+    await act(async () => drop())
+    await settle(500)
+    const dropped = reads
+    await settle(500)
+    assert.equal(reads, dropped, 'a dropped connection stops following the turn')
     await submit()
     assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /The connection dropped/)
     assert.equal(typed()?.value, 'Purple')
     fail = false
     await submit()
     assert.equal(document.querySelector('[role=alert]'), null)
-    assert.deepEqual(sent, Array(2).fill(['s1', 'q1', 'accept', { c: { state: 'submitted', value: { kind: 'selected', value: '', freeformValues: ['Purple'] } } }]))
+    assert.deepEqual(sent, Array(2).fill(['s1', 'q1', 'accept', { c: { state: 'skipped', freeformValues: ['Purple'] } }]))
+    await press('Switch Phoenix thread')
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Phoenix threads"] button')].find((button) => button.textContent?.includes('Other chat'))!.click())
+    assert.equal(typed()?.value, '', 'the same id in another chat is another question')
+    await act(async () => drop())
+    await submit()
     inputs = []
     await settle(500)
     assert.equal(form(), null)
   } finally {
-    await act(async () => finish())
     await view.unmount()
     Object.assign(phoenixTestHost, original)
     __setBrowserSessionStateForTests({ status: 'unauthenticated' })

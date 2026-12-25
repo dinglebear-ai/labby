@@ -367,6 +367,8 @@
 
 .phoenix-choice-list { display: flex; flex-direction: column; gap: 2px; max-height: 236px; margin: 0 -4px; padding: 0 4px; overflow-y: auto; }
 .phoenix-choice-row {
+  /* Holds the hidden input of a radio or checkbox, which would stretch the panel otherwise. */
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;

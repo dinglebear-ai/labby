@@ -63,7 +63,7 @@ test('a link that hides where it goes can only be declined', async () => {
 const colors = [{ id: 'r', label: 'Red', description: 'Warm' }, { id: 'g', label: 'Green', recommended: true }, { id: 'b', label: 'Blue' }]
 const single: PhoenixQuestion = { id: 'color', title: 'Color', message: 'Which color?', kind: 'single-select', options: colors, allowFreeformInput: true }
 
-test('a choice or a typed answer is sent, never both', async () => {
+test('typing an answer takes the choice away, and a choice after that keeps it as a note', async () => {
   const card = await show(undefined, { message: '', questions: [single] })
   assert.equal(card.container.querySelector('form')?.getAttribute('aria-label'), 'Agent question')
   assert.match(card.container.textContent ?? '', /Which color\?RedWarmGreen \(recommended\)Blue/)
@@ -74,13 +74,12 @@ test('a choice or a typed answer is sent, never both', async () => {
   assert.deepEqual(card.checked(), [])
   await card.submit()
   await card.pick('Blue')
-  assert.equal(card.field('Your own answer').value, '')
   await card.submit()
   assert.deepEqual(card.answers, ['accept', 'accept', 'accept'])
   assert.deepEqual(card.sent, [
     { color: { state: 'submitted', value: { kind: 'selected', value: 'r' } } },
-    { color: { state: 'submitted', value: { kind: 'selected', value: '', freeformValues: ['Purple'] } } },
-    { color: { state: 'submitted', value: { kind: 'selected', value: 'b' } } },
+    { color: { state: 'skipped', freeformValues: ['Purple'] } },
+    { color: { state: 'submitted', value: { kind: 'selected', value: 'b', freeformValues: ['Purple'] } } },
   ])
   await card.close()
 })
@@ -135,7 +134,7 @@ test('a question that is asked again keeps the answers', async () => {
   ]
   const answers: PhoenixAnswers = {
     color: { state: 'draft', value: { kind: 'selected', value: 'r' } },
-    other: { state: 'draft', value: { kind: 'selected', value: '', freeformValues: ['Purple'] } },
+    other: { state: 'skipped', freeformValues: ['Purple'] },
     many: { state: 'draft', value: { kind: 'selected-many', value: ['g', 'b'], freeformValues: ['Teal'] } },
     port: { state: 'draft', value: { kind: 'number', value: 0 } },
     gone: { state: 'skipped' },
@@ -163,5 +162,47 @@ test('a question can be declined', async () => {
   const card = await show(undefined, { questions: [single] })
   await card.press('Decline')
   assert.deepEqual([card.answers, card.sent], [['decline'], [undefined]])
+  await card.close()
+})
+
+test('a typed answer alone goes without a choice, unless a list of choices is required', async () => {
+  const many: PhoenixQuestion = { ...single, kind: 'multi-select', min: 1 }
+  const card = await show(undefined, { questions: [many, { ...many, id: 'must', required: true }] })
+  for (const field of card.container.querySelectorAll<HTMLInputElement>('[aria-label="Add your own answer"]')) await card.type(field, 'Mine')
+  await card.submit()
+  assert.deepEqual(card.sent, [{
+    color: { state: 'skipped', freeformValues: ['Mine'] },
+    must: { state: 'submitted', value: { kind: 'selected-many', value: [], freeformValues: ['Mine'] } },
+  }])
+  await card.close()
+})
+
+test('a choice can be taken back unless one is required, and an empty choice is one', async () => {
+  const options = [{ id: '', label: 'None' }, { id: 'a', label: 'A' }]
+  const card = await show(undefined, { questions: [{ ...single, options }] })
+  assert.deepEqual(card.checked(), [])
+  await card.pick('None')
+  assert.deepEqual(card.checked(), ['None'])
+  await card.submit()
+  await card.pick('None')
+  await card.submit()
+  assert.deepEqual(card.sent, [{ color: { state: 'submitted', value: { kind: 'selected', value: '' } } }, { color: { state: 'skipped' } }])
+  await card.close()
+  const required = await show(undefined, { questions: [{ ...single, required: true }] })
+  await required.pick('Red')
+  await required.pick('Red')
+  assert.deepEqual(required.checked(), ['Red'])
+  await required.close()
+})
+
+test('a number takes any step, and a default that is no date is left out', async () => {
+  const card = await show(undefined, { questions: [
+    { id: 'n', message: 'Count', kind: 'integer', min: 0.5 },
+    { id: 'd', message: 'Day', kind: 'text', format: 'date', defaultValue: 'tomorrow' },
+    { id: 'e', message: 'End', kind: 'text', format: 'date', defaultValue: '2026-12-31' },
+  ] })
+  assert.equal(card.field('Count').step, 'any')
+  await card.submit()
+  assert.deepEqual(card.sent, [{ n: { state: 'skipped' }, d: { state: 'skipped' }, e: { state: 'submitted', value: { kind: 'text', value: '2026-12-31' } } }])
   await card.close()
 })
