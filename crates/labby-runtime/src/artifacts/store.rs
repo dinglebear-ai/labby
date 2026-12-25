@@ -10,15 +10,15 @@ use std::sync::{Arc, Mutex};
 use atomic_write_file::AtomicWriteFile;
 
 use crate::path_safety::{
-    canonicalize_and_reject_write_path, reject_existing_symlink_ancestors,
-    reject_existing_symlinks_in_path, reject_symlink,
+    reject_existing_symlink_ancestors, reject_existing_symlinks_in_path, reject_symlink,
+    resolve_store_root,
 };
 
 use super::ArtifactError;
 use super::library::{LibrarySnapshot, MAX_LIBRARY_STATE_BYTES};
 use super::local_io::{
-    SnapshotFile, ensure_private_dir, materialize_tree, prepare_empty_internal_dir, read_json,
-    revision_dir, storage_key, sync_directory, write_json_atomic,
+    SnapshotFile, ensure_private_dir, prepare_empty_internal_dir, read_json, revision_dir,
+    storage_key, sync_directory, write_json_atomic, write_tree,
 };
 use super::model::{
     ARTIFACT_INTERCHANGE_SCHEMA, ArtifactInterchange, ArtifactLicenseState, ArtifactProvenance,
@@ -184,8 +184,8 @@ impl ArtifactStore {
         }
         let root = canonical_store_creation_target(root)?;
         ensure_private_dir(&root)?;
-        let root = canonicalize_and_reject_write_path(&root)
-            .map_err(|_| ArtifactError::UnsafePath("store_root"))?;
+        let root =
+            resolve_store_root(&root).map_err(|_| ArtifactError::UnsafePath("store_root"))?;
         ensure_private_dir(&root.join("artifacts"))?;
         ensure_private_dir(&root.join("locks"))?;
         ensure_private_dir(&root.join("library"))?;
@@ -410,7 +410,7 @@ impl ArtifactStore {
         ));
 
         prepare_empty_internal_dir(&staging)?;
-        if let Err(error) = materialize_tree(&staging, files, false)
+        if let Err(error) = write_tree(&staging, files, false)
             .and_then(|()| sync_directory(&staging).map_err(ArtifactError::from))
         {
             cleanup_recovery_dir(&staging, artifact_id, "staging");
@@ -509,7 +509,7 @@ impl ArtifactStore {
         let files_root = staging.join("files");
         ensure_private_dir(&files_root)?;
         fault(super::library::SkillTransactionBoundary::PromotionWrite)?;
-        materialize_tree(&files_root, files, false)?;
+        write_tree(&files_root, files, false)?;
         write_json_atomic(&staging.join("revision.json"), revision)?;
         fault(super::library::SkillTransactionBoundary::PromotionFileSync)?;
         sync_directory(&staging)?;
@@ -931,12 +931,7 @@ fn canonical_store_creation_target(root: &Path) -> Result<PathBuf, ArtifactError
     // macOS `/var` -> `/private/var`) are not part of the artifact root and
     // must not make an otherwise private temp/store directory unsafe.
     reject_symlink(probe).map_err(|_| ArtifactError::UnsafePath("store_symlink"))?;
-    let canonical_probe = canonicalize_and_reject_write_path(probe)
-        .map_err(|_| ArtifactError::UnsafePath("store_root"))?;
-    let suffix = root
-        .strip_prefix(probe)
-        .map_err(|_| ArtifactError::UnsafePath("store_root"))?;
-    Ok(canonical_probe.join(suffix))
+    resolve_store_root(root).map_err(|_| ArtifactError::UnsafePath("store_root"))
 }
 
 pub(crate) struct MutationLock {
@@ -988,6 +983,42 @@ impl MutationLock {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    /// The store follows `LABBY_HOME`, so it opens, writes, and reads back below
+    /// a shared root that exports refuse.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn store_works_below_a_shared_root_that_exports_refuse() {
+        let home = tempfile::tempdir_in("/var/tmp").unwrap();
+        let store = ArtifactStore::new(home.path().join("artifacts")).unwrap();
+        let source = tempdir().unwrap();
+        let file = source.path().join("prompt.md");
+        std::fs::write(&file, "text").unwrap();
+        let record = store
+            .import_local(ArtifactImportRequest::new("prompt", "test", "home"), &file)
+            .unwrap();
+        let id = &record.descriptor.id;
+        store
+            .snapshot_workspace(
+                id,
+                super::super::ArtifactWorkspaceSnapshotRequest::default(),
+            )
+            .unwrap();
+        assert!(matches!(
+            store.export_local(
+                id,
+                None,
+                &home.path().join("export"),
+                ArtifactExportOptions::default(),
+            ),
+            Err(ArtifactError::UnsafePath("destination_root"))
+        ));
+        assert!(matches!(
+            ArtifactStore::new("/etc/labby-test/artifacts"),
+            Err(ArtifactError::UnsafePath("store_root"))
+        ));
+        assert!(!Path::new("/etc/labby-test").exists());
+    }
 
     #[test]
     fn list_records_reads_generic_artifact_heads_in_stable_order() {
