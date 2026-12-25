@@ -10,6 +10,7 @@ import {
   parseSnippetBody,
   withSnippetDescription,
   withWorkflowDraft,
+  workflowIntroduction,
   sortSnippetsByName,
   tokenizeSnippetSource,
 } from './snippet-model'
@@ -253,8 +254,31 @@ test('a rebuilt workflow renames its saved source and replaces old declarations'
   const body = '---\r\nname: old\r\ndescription: Same\r\ncustom:\r\n  tools: kept\r\ntools:\r\n# note\r\n  - x::y\r\ntags: [mine]\r\ninputs:\r\n  q:\r\n    type: string\r\n---\r\n\r\nNotes.\r\n\r\n```javascript\r\nasync () => 1\r\n```\r\n'
   assert.equal(
     withWorkflowDraft({ name: 'old', description: 'Same', body }, draft),
-    '---\nname: next\ndescription: Same\ncustom:\n  tools: kept\ntags: [mine]\ntools:\n  - "a::b"\n---\r\n\r\nNotes.\r\n\r\n```javascript\r\nasync () => "$&"\r\n```\r\n',
+    '---\nname: next\ndescription: Same\ncustom:\n  tools: kept\ntags: [mine]\ntools:\n  - "a::b"\n# note\n---\r\n\r\nNotes.\r\n\r\n```javascript\r\nasync () => "$&"\r\n```\r\n',
   )
-  for (const bare of ['async () => 1', '```js\nasync () => 1\n```', '---\nname: old\n---\n\nNo code.', ''])
+  for (const bare of ['async () => 1', '---\nname: old\n---\n\nNo code.', ''])
     assert.equal(withWorkflowDraft({ name: 'old', body: bare }, draft), null)
+})
+
+test('a rebuilt workflow keeps frontmatter comments and replaces every accepted declaration spelling', () => {
+  const draft = { name: 'flow', description: 'Flow', declarations: ['tools:', '  - "a::b"'], code: 'async () => 2' }
+  const body = '---\nname: flow\ndescription: Flow\n\t\u0085tools:\n  - x::y\n  # why x\n\n# owned by ops\ntags: [mine]\n# last\n---\n\n```js\nasync () => 1\n```'
+  const rebuilt = '---\nname: flow\ndescription: Flow\ntags: [mine]\n# last\ntools:\n  - "a::b"\n  # why x\n# owned by ops\n---\n\n```js\nasync () => 2\n```'
+  assert.equal(withWorkflowDraft({ name: 'flow', description: 'Flow', body }, draft), rebuilt)
+})
+
+test('a rebuilt workflow keeps the notes of a source without frontmatter', () => {
+  const draft = { name: 'flow', description: 'Flow', declarations: ['tools:', '  - "a::b"'], code: 'async () => 2' }
+  assert.equal(
+    withWorkflowDraft({ name: 'flow', body: 'My notes.\n\n```js\nasync () => 1\n```\n\nAfter.' }, draft),
+    '---\nname: flow\ndescription: Flow\ntools:\n  - "a::b"\n---\n\nMy notes.\n\n```js\nasync () => 2\n```\n\nAfter.',
+  )
+})
+
+test('a rebuilt workflow updates its introduction in a source with CRLF line endings', () => {
+  const body = (description: string, eol: string) => `---${eol}name: flow${eol}description: ${description}${eol}---\r\n\r\n${workflowIntroduction({ name: 'flow', description }).replaceAll('\n', '\r\n')}\r\n\r\n\`\`\`js\r\nasync () => 1\r\n\`\`\``
+  assert.equal(
+    withWorkflowDraft({ name: 'flow', description: 'Old', body: body('Old', '\r\n') }, { name: 'flow', description: 'New', declarations: [], code: 'async () => 1' }),
+    body('New', '\n'),
+  )
 })
