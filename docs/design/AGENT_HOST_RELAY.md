@@ -126,7 +126,8 @@ After each good `sync` a machine sends the rows of its own record of
 200 at a time, with `usage.copy`. It notes how far it got in `usage.sqlite3` once
 an answer came, so a crash on either side sends some rows again and loses none. A
 row has the machine's installation id, its own id and a version, so one sent twice
-counts once. The main Labby files it under the person who let the machine in,
+counts once. A join for accounts only notes that apart, so a later full join also
+sends the turns it left out. The main Labby files it under the person who let the machine in,
 whatever the row says.
 
 When the main Labby cannot save the rows it says so in a good answer. That keeps

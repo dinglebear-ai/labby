@@ -207,6 +207,16 @@ impl Labby {
         (self.open_usage)().await.unwrap()
     }
 
+    /// Wait until all token use is sent. Its time can be of an earlier round,
+    /// and then the problem since then is still there.
+    async fn usage_sent(&self) {
+        self.until("copied", |status| {
+            let usage = &status["joined"]["usage"];
+            !usage["copied_at"].is_null() && usage["problem"].is_null()
+        })
+        .await;
+    }
+
     /// Record a turn of 10 tokens that ran on this Labby, as its host does.
     async fn used(&self, folder: &tempfile::TempDir, id: &str, account: (&str, Option<&str>)) {
         let usage = self.usage().await;
@@ -709,12 +719,7 @@ async fn use_of_a_borrowed_account_also_counts_on_its_own_labby_once() {
     laptop.used(&folder, "d", (work.as_str(), home)).await;
     laptop.relay.connect_joined().await.unwrap();
     main.counts(5, Dimension::Machine).await;
-    let status = laptop
-        .until("copied", |status| {
-            !status["joined"]["usage"]["copied_at"].is_null()
-        })
-        .await;
-    assert!(status["joined"]["usage"]["problem"].is_null(), "{status}");
+    laptop.usage_sent().await;
     drop(server);
 }
 
@@ -756,12 +761,7 @@ async fn a_turn_the_main_labby_refuses_does_not_hold_up_the_others() {
     laptop.used(&folder, "c", (work.as_str(), home)).await;
     laptop.ask("relay.retry", json!({})).await;
     main.counts(2, Dimension::Machine).await;
-    let status = laptop
-        .until("copied", |status| {
-            !status["joined"]["usage"]["copied_at"].is_null()
-        })
-        .await;
-    assert!(status["joined"]["usage"]["problem"].is_null(), "{status}");
+    laptop.usage_sent().await;
 }
 
 /// Signing out is not losing administrator rights.
@@ -971,12 +971,7 @@ async fn a_turn_from_a_wrong_clock_does_not_hold_up_the_others() {
     main.records.store(true, Ordering::Relaxed);
     laptop.ask("relay.retry", json!({})).await;
     main.counts(3, Dimension::Machine).await;
-    let status = laptop
-        .until("copied", |status| {
-            !status["joined"]["usage"]["copied_at"].is_null()
-        })
-        .await;
-    assert_eq!(status["joined"]["usage"]["problem"], Value::Null);
+    laptop.usage_sent().await;
 }
 
 /// A chat that began under the old login is refused after the new one was
@@ -1031,4 +1026,33 @@ async fn a_limit_of_an_old_chat_is_not_counted_against_the_login_borrowed_since(
         .after_limit(&laptop.owner, &one, began)
         .await;
     assert_eq!(limit.unwrap().unwrap().next.unwrap().0, one);
+}
+
+/// Joined for accounts only first, and then in full: the own use from before
+/// belongs to what the owner's chats used there.
+#[tokio::test]
+async fn a_full_join_after_an_accounts_only_one_sends_the_rest() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = Labby::start(&folder, "main");
+    let server = main.serve(None).await;
+    let work = main.share("work").await;
+    let laptop = Labby::start(&folder, "laptop");
+    let borrowed = (work.as_str(), Some("installation-main"));
+    laptop.used(&folder, "own", ("its-own", None)).await;
+    laptop.used(&folder, "a", borrowed).await;
+    // Joined for accounts only again, it sends what it borrowed meanwhile.
+    for (accounts_only, turn, turns) in
+        [(true, None, 1), (false, Some("b"), 3), (true, Some("c"), 4)]
+    {
+        if let Some(turn) = turn {
+            laptop.ask("relay.leave", json!({})).await;
+            laptop.used(&folder, turn, borrowed).await;
+        }
+        let invite = main.ask("relay.invite", json!({"machine": "laptop"})).await;
+        let params =
+            json!({"url": server.url(), "code": invite["code"], "accounts_only": accounts_only});
+        laptop.ask("relay.join", params).await;
+        laptop.usage_sent().await;
+        main.counts(turns, Dimension::Machine).await;
+    }
 }

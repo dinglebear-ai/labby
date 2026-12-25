@@ -1300,13 +1300,21 @@ impl Link {
     /// Send all it has not got. Returns how many turns, or why not all.
     async fn copy_usage(&self) -> Result<usize, String> {
         let (labby, owner) = (self.joined.labby.as_str(), &self.joined.owner);
+        // How far it got is noted for each kind of join, since one that only
+        // borrows leaves turns out that a later full one still has to send.
+        // What both send counts once there.
+        let noted = if self.joined.accounts_only {
+            labby.to_owned()
+        } else {
+            format!("{labby} (all)")
+        };
         let here = |why: &str| format!("this machine's token use could not be read: {why}");
         let usage = (self.open_usage)().await;
         let usage = usage.map_err(|error| here(error.user_message()))?;
         let mut sent = 0;
         loop {
             let batch = usage
-                .not_copied(labby, owner, USAGE_ROWS)
+                .not_copied(&noted, owner, USAGE_ROWS)
                 .await
                 .map_err(|error| here(&error.to_string()))?;
             if batch.rows.is_empty() {
@@ -1321,7 +1329,7 @@ impl Link {
                 sent += self.send_all(rows).await?;
             }
             usage
-                .copied(labby, owner, batch.cursor)
+                .copied(&noted, owner, batch.cursor)
                 .await
                 .map_err(|error| here(&error.to_string()))?;
         }
