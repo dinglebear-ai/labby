@@ -466,7 +466,7 @@ impl Core {
                 "serverSeq": self.seq,
             }),
         );
-        self.send_root(owner, &message);
+        self.send_root(owner, message);
     }
 
     /// Whether `uri` has changed after `floor` in a way the replay ring does

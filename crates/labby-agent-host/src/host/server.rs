@@ -753,6 +753,18 @@ struct Client {
     desk: super::resources::Files,
 }
 
+/// Wait until a client has taken most of its answers, so that those it does not
+/// read do not pile up. False when its connection is over.
+pub(super) async fn answers_taken(dispatcher: &Dispatcher, conn: ConnId) -> bool {
+    loop {
+        let takes = dispatcher.lock().takes_answers(conn);
+        match takes {
+            Some(false) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            takes => return takes.is_some(),
+        }
+    }
+}
+
 async fn run_connection<S, P, A, M>(
     inner: Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -791,6 +803,9 @@ async fn run_connection<S, P, A, M>(
         desk,
     };
     while let Some(text) = inbound.recv().await {
+        if !answers_taken(&inner.dispatcher, conn).await {
+            break;
+        }
         handle_message(&inner, &client, &text).await;
         if !inner.dispatcher.lock().is_open(conn) {
             break;

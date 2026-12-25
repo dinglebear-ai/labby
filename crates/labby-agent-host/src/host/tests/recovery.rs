@@ -82,3 +82,117 @@ async fn a_client_that_does_not_read_learns_why_it_was_dropped() {
     assert_eq!(why, "this client fell too far behind; connect again");
     log.line(&["WARN", "dropping an AHP client", "client=\"c1\""]);
 }
+
+fn titled(title: &str) -> Value {
+    json!({"type": "session/titleChanged", "title": title})
+}
+
+/// Two clients of the same session, one of which reads.
+#[tokio::test]
+async fn a_client_that_leaves_too_many_bytes_is_dropped_and_can_come_back() {
+    let limits = Limits {
+        outbound_bytes: 100 << 10,
+        ..Limits::default()
+    };
+    let (host, _store, _provider, mut alice) = ready(limits).await;
+    let mut silent = Client::new(&host, "alice");
+    silent.initialize("c2").await;
+    silent.call("subscribe", json!({"channel": SESSION})).await;
+    let long = "x".repeat(10 << 10);
+    for seq in 1..=30 {
+        let title = format!("{seq}{long}");
+        alice.dispatch(SESSION, seq, titled(&title)).await;
+        alice
+            .wait(|m| m["params"]["action"]["title"] == title.as_str())
+            .await;
+    }
+    let mut left = 0;
+    let end = async {
+        while let Some(text) = silent.conn.outbound.recv().await {
+            left += text.len();
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(5), end).await;
+    assert!(
+        ended.is_ok(),
+        "it is still connected, with {left} bytes read"
+    );
+    assert!(left <= 100 << 10, "{left} bytes waited");
+    let why = silent.conn.dropped.get().unwrap();
+    assert_eq!(why, "this client fell too far behind; connect again");
+    assert!(alice.conn.dropped.get().is_none());
+
+    let mut again = Client::new(&host, "alice");
+    let back = again
+        .call(
+            "reconnect",
+            json!({"channel": "ahp-root://", "clientId": "c2", "lastSeenServerSeq": 0, "subscriptions": [SESSION]}),
+        )
+        .await;
+    assert!(back["result"].to_string().contains(&format!("30{long}")));
+}
+
+#[tokio::test]
+async fn a_snapshot_above_the_limit_reaches_a_client_that_reads() {
+    let limits = Limits {
+        outbound_bytes: 25_000,
+        ..Limits::default()
+    };
+    let (host, _store, _provider, mut alice) = ready(limits).await;
+    // The sessions there would bring it the long title a second time.
+    let root = json!({"channel": "ahp-root://"});
+    alice
+        .send(json!({"jsonrpc": "2.0", "method": "unsubscribe", "params": root}))
+        .await;
+    let long = "x".repeat(60_000);
+    alice.dispatch(SESSION, 1, titled(&long)).await;
+    alice
+        .wait(|m| m["params"]["action"]["title"] == long.as_str())
+        .await;
+    let mut late = Client::new(&host, "alice");
+    late.initialize("c2").await;
+    let asked = json!({"channel": SESSION});
+    late.send(json!({"jsonrpc": "2.0", "id": 7, "method": "subscribe", "params": asked}))
+        .await;
+    soon(|| late.conn.outbound.len() > 0).await;
+    // More follows before the client took the snapshot.
+    alice.dispatch(SESSION, 2, titled("short")).await;
+    alice
+        .wait(|m| m["params"]["action"]["title"] == "short")
+        .await;
+    let snapshot = late.next().await;
+    assert_eq!(snapshot["id"], 7);
+    assert!(snapshot["result"].to_string().contains(&long));
+    late.wait(|m| m["params"]["action"]["title"] == "short")
+        .await;
+}
+
+#[tokio::test]
+async fn requests_wait_while_a_client_leaves_its_answers() {
+    let limits = Limits {
+        outbound_bytes: 25_000,
+        ..Limits::default()
+    };
+    let (host, _store, _provider, mut alice) = ready(limits).await;
+    let long = "x".repeat(10_000);
+    alice.dispatch(SESSION, 1, titled(&long)).await;
+    alice
+        .wait(|m| m["params"]["action"]["title"] == long.as_str())
+        .await;
+    let mut late = Client::new(&host, "alice");
+    late.initialize("c2").await;
+    for id in 101..=120 {
+        let asked = json!({"channel": SESSION});
+        late.send(json!({"jsonrpc": "2.0", "id": id, "method": "subscribe", "params": asked}))
+            .await;
+    }
+    soon(|| late.conn.outbound.len() >= 2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let waiting = late.conn.outbound.len();
+    assert!(waiting <= 3, "{waiting} answers wait");
+    // All of them come once it reads.
+    for id in 101..=120 {
+        late.wait(|m| m["id"] == id).await;
+    }
+    assert!(late.conn.dropped.get().is_none());
+}

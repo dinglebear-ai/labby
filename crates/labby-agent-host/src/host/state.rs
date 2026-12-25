@@ -39,6 +39,7 @@ pub(super) use automations::{Conversation, RunEnd, Signal};
 use changesets::ChangesetEntry;
 use terminals::TerminalEntry;
 
+use super::backlog::Backlog;
 use super::dispatchable::{
     self, Cuts, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of,
     type_of,
@@ -121,6 +122,8 @@ struct ConnEntry {
     dropped: Arc<OnceLock<String>>,
     /// What waits to go out on its windowed subscriptions.
     windows: Arc<Windows>,
+    /// The size of what is in its queue.
+    backlog: Backlog,
     /// What came in on each windowed subscription.
     incoming: HashMap<String, Incoming>,
     /// Its TCP channels, and the tasks that copy for them.
@@ -521,6 +524,7 @@ impl Core {
                 tx: Some(tx),
                 dropped,
                 windows,
+                backlog: Backlog::default(),
                 incoming: HashMap::new(),
                 tunnels: HashMap::new(),
                 asked: HashMap::new(),
@@ -624,11 +628,34 @@ impl Core {
         self.close(conn);
     }
 
-    /// Send a message to a connection. A connection whose queue is full has
+    /// Send an answer to a connection. A connection whose queue is full has
     /// fallen too far behind and is dropped, as go-ahp's outbound byte bound
     /// does.
-    pub(super) fn send(&mut self, conn: ConnId, message: String) {
-        self.queue(conn, Out::Text(message));
+    pub(super) fn send(&mut self, conn: ConnId, message: impl Into<Arc<String>>) {
+        if let Some(entry) = self.conns.get(&conn) {
+            let answer = entry.backlog.answer(message.into());
+            self.queue(conn, Out::Text(answer));
+        }
+    }
+
+    /// Send a connection what it did not ask for just now. One with too many
+    /// bytes in its queue has fallen too far behind as well.
+    fn tell(&mut self, conn: ConnId, message: Arc<String>) {
+        let Some(entry) = self.conns.get(&conn).filter(|entry| entry.tx.is_some()) else {
+            return;
+        };
+        match entry.backlog.admit(message, self.limits.outbound_bytes) {
+            Some(news) => self.queue(conn, Out::Text(news)),
+            None => self.fell_behind(conn),
+        }
+    }
+
+    /// Whether `conn` has taken enough of its answers to be given more; `None`
+    /// once it is closed.
+    pub(super) fn takes_answers(&self, conn: ConnId) -> Option<bool> {
+        let entry = self.conns.get(&conn)?;
+        let open = entry.tx.as_ref().is_some_and(|tx| !tx.is_closed());
+        open.then(|| entry.backlog.answers() <= self.limits.outbound_bytes)
     }
 
     fn queue(&mut self, conn: ConnId, out: Out) {
@@ -2945,7 +2972,7 @@ impl Core {
         }
         let envelope = self.stamp(channel, channel, raw, origin);
         let seq = self.seq;
-        let message = notification("action", envelope.clone());
+        let message = Arc::new(notification("action", envelope.clone()));
         // What is typed can be a password, so only its sender hears of it.
         let subscribers = match &action {
             StateAction::TerminalInput(_) => Vec::new(),
@@ -2983,7 +3010,7 @@ impl Core {
         for conn in &subscribers {
             match views.remove(conn) {
                 Some(message) => self.send_on(*conn, channel, message, None),
-                None => self.send_on(*conn, channel, message.clone(), Some(&envelope)),
+                None => self.send_on(*conn, channel, Arc::clone(&message), Some(&envelope)),
             }
         }
         if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
@@ -3605,11 +3632,12 @@ impl Core {
         else {
             return;
         };
-        self.send_root(&owner, &notification(method, params));
+        self.send_root(&owner, notification(method, params));
     }
 
     /// Send a message to an owner's clients that follow the root channel.
-    fn send_root(&mut self, owner: &OwnerId, message: &str) {
+    fn send_root(&mut self, owner: &OwnerId, message: String) {
+        let message = Arc::new(message);
         let watching: Vec<ConnId> = self
             .root_subs
             .iter()
@@ -3618,7 +3646,7 @@ impl Core {
             .collect();
         for conn in watching {
             let root = ahp_types::common::ROOT_RESOURCE_URI;
-            self.send_on(conn, root, message.to_owned(), None);
+            self.send_on(conn, root, Arc::clone(&message), None);
         }
     }
 
@@ -3654,7 +3682,7 @@ impl Core {
         self.seq += 1;
         self.sessions_changed.insert(owner.clone(), self.seq);
         let envelope = self.session_count_envelope(owner, self.seq);
-        self.send_root(owner, &notification("action", envelope));
+        self.send_root(owner, notification("action", envelope));
     }
 
     /// Remove a client from a session's active clients, failing the tool
