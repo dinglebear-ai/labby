@@ -255,3 +255,41 @@ test('recovery summary skips ports, credential names and package versions, and k
   }
   assert.match(summary('[::'.repeat(50_000) + 'a@'.repeat(50_000)), attention)
 })
+
+test('recovery summary skips the host and the options of a server, and keeps a timeout of a server named after it', async () => {
+  const { gatewayRecoverySummary } = await import('./gateway-operational-state')
+  type Server = { name?: string; config?: { url?: string; command?: string; args?: string[] } }
+  const summary = (last_error: string, server: Server = {}) =>
+    gatewayRecoverySummary(describeGatewayOperationalState({ status: { connected: false, healthy: false, last_error } }), server)
+  const attention = /^The server needs attention/
+
+  for (const server of [{ name: 'timeout' }, { name: 'files', config: { command: 'timeout', args: ['30', 'node'] } }]) {
+    for (const error of ['upstream timeout after 30s', 'upstream timeout exceeded']) assert.match(summary(error, server), /did not respond in time/, error)
+  }
+  for (const verb of ['is not connected', 'has neither url nor command', 'does not advertise the MCP prompts capability']) {
+    assert.match(summary(`upstream timeout ${verb}`, { name: 'timeout' }), attention, verb)
+  }
+
+  const remote = (url: string): Server => ({ name: 'files', config: { url } })
+  for (const error of ['invalid peer certificate: certificate not valid for name "srv-403.lan"', 'failed to look up srv-403.lan: Name or service not known', 'could not connect to srv-403.lan:8080']) {
+    assert.match(summary(error, remote('https://srv-403.lan:8080/mcp')), attention, error)
+  }
+  assert.match(summary('could not connect to nas:403', remote('http://nas:403/mcp')), attention)
+  assert.match(summary('srv-403.lan replied 401', remote('https://srv-403.lan/mcp')), /authentication failed/)
+  assert.match(summary('replied 403', remote('not a url')), /access was denied/)
+
+  const run = (...args: string[]): Server => ({ name: 'files', config: { command: 'run', args } })
+  assert.match(summary("error: unexpected argument '--timeout' found", run('--timeout=30')), attention)
+  assert.match(summary('unknown setting MCP_TIMEOUT', run('-e', 'MCP_TIMEOUT=30')), attention)
+  assert.match(summary('request timed out', run('--timeout=30')), /did not respond in time/)
+  assert.match(summary("client_secret_env 'TIMEOUT_SECRET' is configured but env var 'TIMEOUT_SECRET' is not set or is empty"), attention)
+})
+
+test('recovery summary reads an error next to an argument that holds a whole script', async () => {
+  const { gatewayRecoverySummary } = await import('./gateway-operational-state')
+  const script = 'setTimeout(run)\n'.repeat(20_000)
+  const summary = (last_error: string) =>
+    gatewayRecoverySummary(describeGatewayOperationalState({ status: { connected: false, healthy: false, last_error } }), { name: 'files', config: { command: 'node', args: ['-e', script] } })
+  assert.match(summary('HTTP 401'), /authentication failed/)
+  assert.match(summary(`syntax error in ${script.trim()}`), /^The server needs attention/)
+})

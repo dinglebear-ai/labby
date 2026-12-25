@@ -254,7 +254,7 @@ only. `/` moves to the filter field.
 A server's page turns its last error into advice: check the credentials, the
 account permissions, the server's availability or, for any other failure, the
 connection settings. Only the cause counts. Addresses, file paths, the name
-of a missing credential and the server's own name, command and arguments are left
+of a missing credential and the server's own name, host, command and arguments are left
 out, so a missing command named `srv-403` is not reported as denied access.
 **Technical diagnostics** shows the full message.
 

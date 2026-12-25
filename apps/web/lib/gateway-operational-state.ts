@@ -170,30 +170,48 @@ const ADDRESS = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s'"`<>]+|(?:\b\d{1,3}(?:\.\d{1,
 /** An absolute, home or relative file path, or a scoped package such as `@scope/name`. */
 const PATH = /(?<![\w@.~\\/-])(?:~|\.{1,2}|[a-z]:|@[\w.-]+)?[\\/][^\s'"`:<>]*/gi
 /** The name of a missing credential, as the gateway words it. */
-const CREDENTIAL = /\b(credential|env var) `[^`]*`/gi
-/** The version after a package name, as in `name@1.2` or `name==1.2`. */
-const VERSION = /(?<=\w)(?:@|[=<>~!]=)[^@/]*$/
+const CREDENTIAL = /\b(credential|env var|client_secret_env|environment secret) (?:`[^`]*`|'[^']*')/gi
+/** What follows a package name or an option in one argument, as in `name@1.2`, `name==1.2` or `--name=30`. */
+const VALUE = /(?<=\w)(?:@|[=<>~!]=)[^@/]*$|(?<=\w)=[\s\S]*$/
 
-/** What the operator called the server and the command it runs. */
-type GatewayLabels = { name?: string; config?: { command?: string; args?: ReadonlyArray<string> } }
+/** What the operator called the server, where it is and the command it runs. */
+type GatewayLabels = { name?: string; config?: { url?: string; command?: string; args?: ReadonlyArray<string> } }
+
+function hostOf(url: string | undefined): string[] {
+  try {
+    const { host, hostname } = new URL(url ?? '')
+    return [host, hostname]
+  } catch {
+    return []
+  }
+}
+
+/** What the gateway says of an upstream right after its unquoted name. */
+const UPSTREAM_NAMED = '(?:stdio|HTTP|WebSocket|Unix|extension|has|is|does|must|requires|uses|declares|replied)\\b'
+/** Longer ones are scripts given as an argument. They are left out as one text. */
+const MAX_NAME = 500
 
 /**
  * The part of an error that says what went wrong. Addresses, file paths, credential names and the server's own
- * name, command and arguments can hold any word or number, such as port 403 or a server named `srv-403`.
+ * name, host, command and arguments can hold any word or number, such as port 403 or a server named `srv-403`.
  */
 function causeOf(reason: string, server: GatewayLabels): string {
   let cause = reason.replace(ADDRESS, '').replace(CREDENTIAL, '$1')
-  const labels = [server.name, server.config?.command, ...(server.config?.args ?? [])]
+  const labels = [server.name, ...hostOf(server.config?.url), server.config?.command, ...(server.config?.args ?? [])]
     .map((label) => label?.trim() ?? '')
-    .flatMap((label) => [label, label.replace(VERSION, '')])
+    .flatMap((label) => [label, label.replace(VALUE, '')])
     .filter((label) => CAUSES.some((pattern) => pattern.test(label)))
     .sort((left, right) => right.length - left.length)
   for (const label of new Set(labels)) {
+    if (label.length > MAX_NAME) {
+      cause = cause.replaceAll(label, '')
+      continue
+    }
     const literal = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     // A server may be named exactly `timeout`: that word is its name only where the message names the server, not
-    // in "upstream timeout" or in a quoted value such as {"error":"timeout"}.
+    // in "upstream timeout after 30s" or in a quoted value such as {"error":"timeout"}.
     const named = CAUSE_WORD.test(label)
-      ? `(?<=\\b(?:executable|command for|unavailable for)\\s)${literal}(?![\\w-])|(?<=\\bupstream\\s)${literal}(?=\\s\\w)|(?<!":\\s?)([\`'"])${literal}\\1`
+      ? `(?<=\\b(?:executable|command for|unavailable for)\\s)${literal}(?![\\w-])|(?<=\\bupstream\\s)${literal}(?=\\s${UPSTREAM_NAMED})|(?<!":\\s?)([\`'"])${literal}\\1`
       : `(?<![\\w-])${literal}(?![\\w-])`
     cause = cause.replace(new RegExp(named, 'g'), '')
   }
