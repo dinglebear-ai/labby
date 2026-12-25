@@ -7004,7 +7004,7 @@ Options:
           Explicit Labby server URL; uses credentials bound to that destination
 
       --config-only
-          Prepare server authentication in LABBY_HOME without installing or starting a service
+          Prepare server authentication, and a token-only server's owner, in LABBY_HOME without installing or starting a service
 
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
