@@ -121,13 +121,16 @@ Everything lives under `<root>/agent-host/`:
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 
-The limits are fixed in code:
+The first three limits are the defaults of `max_running_sessions`,
+`max_new_sessions_per_minute` and `idle_stop_minutes` under `[agent_host]` (see
+[Configuration](../runtime/CONFIG.md#supported-sections)). The others are fixed in
+code:
 
 | Limit | Value | When it is reached |
 | --- | --- | --- |
-| Running agents | 20 | `N agents are running, the limit; close a session before starting another` |
-| New sessions | 10 a minute | `N sessions were created in the last 60s; wait before creating more` |
-| Idle stop | 30 minutes, checked every 5 | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
+| Running agents | 100 | `N agents are running, the limit; close a session before starting another` |
+| New sessions | 60 a minute | `N sessions were created in the last 60s; wait before creating more` |
+| Idle stop | 30 minutes, checked every 5, or as often as a shorter idle stop | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
@@ -137,7 +140,7 @@ The limits are fixed in code:
 | Terminal output kept | 256 to 512 KiB | the oldest lines go; a client that opens the terminal later does not see them |
 | Terminal input nobody reads | 1 MiB | `the program in the terminal is not reading its input` |
 | Slow terminal client | 16 messages, then 30 seconds | the terminal's output waits for the client; one still behind after that is disconnected |
-| Unwatched terminal | 30 minutes, checked every 5 | a terminal that a client holds and nobody is subscribed to is closed |
+| Unwatched terminal | 30 minutes, checked as often as the idle stop | a terminal that a client holds and nobody is subscribed to is closed |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |

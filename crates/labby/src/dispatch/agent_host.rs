@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use labby_agent_host::accounts::{Accounts, SecretSealer, SignInFor};
-use labby_agent_host::host::{Connector, Dispatcher, Host, Limits};
+use labby_agent_host::host::{Connector, Dispatcher, Host};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
@@ -424,7 +424,7 @@ pub async fn installation_host(
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
         let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
         let host = Host::with_agents(
-            Limits::default(),
+            preferences.limits(),
             agents,
             store,
             Arc::clone(&runtime),
