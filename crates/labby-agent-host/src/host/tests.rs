@@ -398,8 +398,9 @@ impl AccountResolver for Accounts {
     }
 }
 
-/// Records the actions it sees and completes every turn at once, but not one
-/// told to "keep going".
+/// Records the actions it sees and completes every turn at once, but the turn
+/// of a message `"hold"` or `"keep going"`, which goes on, and of `"fail"`,
+/// which fails.
 #[derive(Clone, Default)]
 struct Recorder(Arc<Mutex<Vec<String>>>);
 
@@ -412,12 +413,17 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
             context.dispatcher.prompted(&uri);
         }
         if let StateAction::ChatTurnStarted(start) = action
-            && start.message.text != "keep going"
+            && !["hold", "keep going"].contains(&start.message.text.as_str())
         {
-            let done = serde_json::from_value(json!({
+            let mut done = json!({
                 "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,
-            }))
-            .unwrap();
+            });
+            if start.message.text == "fail" {
+                done["type"] = json!("chat/error");
+                done["part"] = json!({"kind": "error", "resumable": true,
+                    "error": {"errorType": "providerError", "message": "out of credit"}});
+            }
+            let done = serde_json::from_value(done).unwrap();
             context.dispatcher.dispatch(channel, done).unwrap();
         }
     }
@@ -3139,6 +3145,7 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 mod annotations;
 mod archive;
 mod authenticate;
+mod automations;
 #[cfg(unix)]
 mod changesets;
 mod chats;

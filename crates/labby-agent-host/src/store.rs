@@ -16,6 +16,7 @@
 //! `installation::secure_file::create_private_dir`), since this crate does
 //! not depend on the product crate.
 
+mod automations;
 mod schema;
 
 use std::collections::HashSet;

@@ -19,6 +19,7 @@
 //! retired in July 2026.
 
 mod authenticate;
+pub(crate) mod automations;
 mod dispatchable;
 mod owners;
 mod replay;
@@ -37,6 +38,7 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
 use ahp_types::state::Turn;
 
+pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 pub use window::Outbound;

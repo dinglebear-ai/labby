@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+mod automations;
+
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
@@ -300,6 +302,7 @@ struct Inner<S, P, A, M> {
     readers: Arc<Semaphore>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
     workspaces: OnceLock<PathBuf>,
+    automations: OnceLock<automations::Automations>,
     private: OnceLock<PathBuf>,
     /// For each owner, held by a file request that looks at a file and then
     /// changes it. One owner's slow disk does not hold up the others.
@@ -414,6 +417,7 @@ where
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
                 mcp_tokens: OnceLock::new(),
                 workspaces: OnceLock::new(),
+                automations: OnceLock::new(),
                 private: OnceLock::new(),
                 #[cfg(unix)]
                 file_writes: Mutex::default(),
@@ -563,19 +567,9 @@ where
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let idle = {
-                    let mut core = inner.dispatcher.lock();
-                    core.close_unwatched_terminals();
-                    core.take_idle()
-                };
-                for uri in idle {
-                    tracing::info!(
-                        surface = "agent_host",
-                        action = "idle_reap",
-                        session = uri,
-                        "stopping idle agent"
-                    );
-                }
+                let mut core = inner.dispatcher.lock();
+                core.close_unwatched_terminals();
+                core.take_idle();
             }
         })
     }
@@ -692,7 +686,10 @@ where
     let id = message.get("id").cloned();
     let Some(id) = id.filter(|_| !matches!(method.as_str(), "dispatchAction" | "unsubscribe"))
     else {
-        inner.dispatcher.lock().notified(conn, &method, &raw, text);
+        let later = inner.dispatcher.lock().notified(conn, &method, &raw, text);
+        if let Some(later) = later {
+            automations::dispatch(inner, conn, &later).await;
+        }
         return;
     };
     if method == "createTcpConnection" {
@@ -854,6 +851,9 @@ where
                     .await
                     .map(|()| Value::Null);
             }
+            if let Some(outcome) = automations::command(inner, conn, method, raw).await {
+                return outcome;
+            }
             if method == "createChat" {
                 return create_chat(inner, conn, raw).await.map(|()| Value::Null);
             }
@@ -1011,6 +1011,34 @@ fn pick_agent<'a>(
         })
 }
 
+/// Refuse more folders than the agent works in.
+fn one_directory(agent: &AgentInfo, directories: &[String]) -> Result<(), RpcError> {
+    let multiple = agent
+        .capabilities
+        .as_ref()
+        .is_some_and(|caps| caps.multiple_working_directories.is_some());
+    if directories.len() > 1 && !multiple {
+        return Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            format!(
+                "provider {:?} accepts at most one working directory",
+                agent.provider
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The account a session's starting config names, which is not a setting of
+/// its agent.
+fn take_account(config: &mut serde_json::Map<String, Value>) -> Option<AccountId> {
+    config
+        .remove(crate::accounts::ACCOUNT_CONFIG_KEY)
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(AccountId::new)
+}
+
 fn create_session<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -1046,19 +1074,7 @@ where
     crate::provider::check_agent_options(provider, &extras.agent_options)
         .map_err(|error| rpc_error(rpc_codes::INVALID_PARAMS, error.to_string()))?;
     let mut directories = p.working_directories.unwrap_or_default();
-    let multiple = agent
-        .capabilities
-        .as_ref()
-        .is_some_and(|caps| caps.multiple_working_directories.is_some());
-    if directories.len() > 1 && !multiple {
-        return Err(rpc_error(
-            rpc_codes::INVALID_PARAMS,
-            format!(
-                "provider {:?} accepts at most one working directory",
-                agent.provider
-            ),
-        ));
-    }
+    one_directory(agent, &directories)?;
     let active_client = match p.active_client {
         None => None,
         Some(client) => {
@@ -1076,11 +1092,7 @@ where
         }
     };
     let mut config = p.config.clone().unwrap_or_default();
-    let mut account = config
-        .remove(crate::accounts::ACCOUNT_CONFIG_KEY)
-        .as_ref()
-        .and_then(Value::as_str)
-        .map(AccountId::new);
+    let mut account = take_account(&mut config);
     let fork = if let Some(source) = source {
         // A copy lives with the original: same agent, login and folders.
         if source.provider != provider
@@ -1916,6 +1928,11 @@ async fn run_session<S, P, A, M>(
                             "its agent did not take the source chat's settings: {refused}"
                         )
                         .into());
+                    } else if !refused.is_empty() && inner.dispatcher.lock().is_for_run(&uri) {
+                        // Nobody is there to see that a run goes on without them.
+                        let refused = Value::Object(refused);
+                        outcome =
+                            Err(format!("the agent did not take session.config: {refused}; correct it in the automation, then run it again").into());
                     }
                 }
                 if chat.is_some() && copied {

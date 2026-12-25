@@ -14,6 +14,7 @@
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Path, State};
 use axum::{
@@ -191,8 +192,13 @@ async fn upgrade(
     }
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let gate = accounts::automations::AdministratorGate::new(
+        Arc::clone(&state.access_runtime),
+        state.oauth_state.clone(),
+        state.bearer_token.is_some(),
+    );
     let (connector, tokens) =
-        accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref())
+        accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref(), gate)
             .await
             .map_err(ApiError::new)?;
     if let Some(tokens) = tokens {
@@ -303,7 +309,7 @@ mod tests {
     /// A host that cannot look anybody up, and an administrator who signs in.
     fn unreadable() -> (AppState, AuthContext) {
         let access = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
-        let state = AppState::new().with_access_runtime(std::sync::Arc::new(access));
+        let state = AppState::new().with_access_runtime(Arc::new(access));
         let auth = AuthContext {
             sub: "owner-subject".into(),
             actor_key: None,

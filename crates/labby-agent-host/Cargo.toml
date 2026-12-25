@@ -46,6 +46,7 @@ notify = { version = "9.0", default-features = false, features = ["macos_fsevent
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# For the tests that read the log.
 tracing-subscriber.workspace = true
 
 [lints]

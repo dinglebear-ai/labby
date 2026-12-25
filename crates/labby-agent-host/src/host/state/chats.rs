@@ -1022,6 +1022,7 @@ impl Core {
                     self.stopping += 1;
                 }
                 self.disposals += 1;
+                self.run_ended(uri, RunEnd::Cancelled);
                 self.enqueue(uri, Job::Dispose { attached, closed });
                 self.disposing.insert(uri.clone());
                 self.remove_session(uri);

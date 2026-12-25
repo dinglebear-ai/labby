@@ -222,6 +222,10 @@ fn extras() -> SessionExtras {
         archived: true,
         agent_archived: true,
         replaced_title: Some("Its own".into()),
+        automation: Some(ahp_types::state::AutomationSessionOrigin {
+            automation: "ahp-automation:/a".into(),
+            run: "ahp-automation-run:/r".into(),
+        }),
         unprompted: true,
         annotations: vec![
             serde_json::from_value(serde_json::json!({
@@ -341,7 +345,7 @@ fn a_version_1_index_is_brought_forward() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let tables: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name = 'agent_session_extras'",
@@ -456,4 +460,32 @@ async fn extras_of_another_shape_are_not_quoted() {
     let error = store.get_extras(&id).await.unwrap_err().to_string();
     assert!(error.contains("cannot be read"), "{error}");
     assert!(!error.contains("made-up-secret"), "{error}");
+}
+
+#[tokio::test]
+async fn a_damaged_automation_does_not_take_the_others_with_it() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let definition = serde_json::from_value(serde_json::json!({
+        "title": "T", "message": {"text": "go", "origin": {"kind": "automation"}},
+        "session": {}, "enabled": true, "triggers": [],
+    }))
+    .unwrap();
+    let record = crate::host::automations::AutomationRecord::create(
+        OwnerId::new("owner-a"),
+        "ahp-automation:/a".into(),
+        definition,
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+    store.put_automation(&record).await.unwrap();
+    let damage = "INSERT INTO agent_automations (owner, resource, record) VALUES ('o', 'r', '{');
+        INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
+        VALUES ('x', 'o', 'r', 0, '{')";
+    store
+        .run(move |db| Ok(db.execute_batch(damage)?))
+        .await
+        .unwrap();
+    let (records, runs) = store.load_automations().await.unwrap();
+    assert_eq!(records, [record]);
+    assert_eq!(runs, []);
 }
