@@ -24,7 +24,7 @@ pub const REPORT: &str = "agent_host.usage.report";
 const DEFAULT_DAYS: i64 = 7;
 const DEFAULT_GROUPS: u64 = 50;
 /// Longest value a report can be narrowed to.
-const MAX_VALUE: usize = 512;
+pub(super) const MAX_VALUE: usize = 512;
 
 /// Who asks, beyond the owner their own chats are filed under.
 #[derive(Clone, Debug, Default)]
@@ -77,7 +77,7 @@ pub fn is_for_everyone(params: &Value) -> bool {
     params["everyone"].as_bool() == Some(true)
 }
 
-fn invalid(param: &str, message: impl Into<String>) -> ToolError {
+pub(super) fn invalid(param: &str, message: impl Into<String>) -> ToolError {
     ToolError::InvalidParam {
         message: message.into(),
         param: param.into(),
@@ -89,24 +89,7 @@ fn query(
     params: &Value,
     everyone: bool,
 ) -> Result<Query, ToolError> {
-    let time_zone = match optional_str(params, "time_zone")? {
-        None => TimeZone::UTC,
-        Some(name) => TimeZone::get(name).map_err(|_| {
-            invalid(
-                "time_zone",
-                format!("`{name}` is no time zone; give one such as `America/New_York`"),
-            )
-        })?,
-    };
-    let until = time(params, "until", &time_zone)?.unwrap_or_else(Timestamp::now);
-    let since = match time(params, "since", &time_zone)? {
-        Some(since) => since,
-        None => until
-            .to_zoned(time_zone.clone())
-            .checked_sub(DEFAULT_DAYS.days())
-            .map_err(|_| invalid("until", "`until` is too early"))?
-            .timestamp(),
-    };
+    let (since, until, time_zone) = span(params)?;
     let by = match optional_str(params, "by")? {
         None => Dimension::Model,
         Some(name) => dimension("by", name)?,
@@ -127,6 +110,29 @@ fn query(
         time_zone,
         limit: usize::try_from(limit).unwrap_or(MAX_GROUPS),
     })
+}
+
+/// The time a report covers, and where its days begin.
+pub(super) fn span(params: &Value) -> Result<(Timestamp, Timestamp, TimeZone), ToolError> {
+    let time_zone = match optional_str(params, "time_zone")? {
+        None => TimeZone::UTC,
+        Some(name) => TimeZone::get(name).map_err(|_| {
+            invalid(
+                "time_zone",
+                format!("`{name}` is no time zone; give one such as `America/New_York`"),
+            )
+        })?,
+    };
+    let until = time(params, "until", &time_zone)?.unwrap_or_else(Timestamp::now);
+    let since = match time(params, "since", &time_zone)? {
+        Some(since) => since,
+        None => until
+            .to_zoned(time_zone.clone())
+            .checked_sub(DEFAULT_DAYS.days())
+            .map_err(|_| invalid("until", "`until` is too early"))?
+            .timestamp(),
+    };
+    Ok((since, until, time_zone))
 }
 
 /// A time in full, or a day, which begins at midnight in `time_zone`.
@@ -187,7 +193,7 @@ fn only(params: &Value) -> Result<Vec<(Dimension, Option<String>)>, ToolError> {
 }
 
 /// What to call each group.
-struct Names<'a> {
+pub(super) struct Names<'a> {
     context: &'a AgentHostDispatchContext,
     machine: &'a str,
     /// The caller's own accounts, pools or chats.
@@ -195,7 +201,11 @@ struct Names<'a> {
 }
 
 impl<'a> Names<'a> {
-    async fn load(context: &'a AgentHostDispatchContext, by: Dimension, machine: &'a str) -> Self {
+    pub(super) async fn load(
+        context: &'a AgentHostDispatchContext,
+        by: Dimension,
+        machine: &'a str,
+    ) -> Self {
         let owner = &context.owner;
         let own = match by {
             Dimension::Account => context.accounts.list(owner, None).await.map(|accounts| {
@@ -231,7 +241,7 @@ impl<'a> Names<'a> {
     }
 
     /// A group's name, and whether it is the caller's own.
-    fn of(&self, by: Dimension, group: &Value) -> (String, bool) {
+    pub(super) fn of(&self, by: Dimension, group: &Value) -> (String, bool) {
         let owner = group["owner"].as_str();
         let yours = owner == Some(self.context.owner.as_str());
         let Some(key) = group["key"].as_str() else {
@@ -414,7 +424,7 @@ fn notes(report: &Value) -> Vec<String> {
     notes
 }
 
-fn grouped(count: u64) -> String {
+pub(super) fn grouped(count: u64) -> String {
     let digits = count.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, digit) in digits.chars().enumerate() {

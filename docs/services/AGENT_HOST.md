@@ -191,7 +191,11 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
 | `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
-| `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). The one action here that needs no `lab:admin`, except for `everyone` |
+| `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). It and the `agent_host.activity` actions need no `lab:admin`, except for `everyone`, `linked` and `labby` |
+| `agent_host.activity.report` | any of `since`, `until`, `by`, `only`, `tool`, `everyone`, `linked`, `labby` and `time_zone` | returns how turns went; see [Session activity](#session-activity) |
+| `agent_host.activity.sessions` | the same but `by`, and `search`, `sort`, `limit` and `offset` | returns every session with what it did |
+| `agent_host.activity.session` | `session`, and `everyone` or `labby` | returns the newest turns of one session and what happened to its agent |
+| `agent_host.activity.now` | `everyone`, `linked` or `labby` | returns the sessions that run now, and agents that are not started for a while |
 
 `help` and `schema` describe these actions. A token is never returned.
 
@@ -329,6 +333,50 @@ another person named an account, a pool or a chat.
   line when saving works again. After 10,000 waiting rows the oldest are
   given up and counted as lost.
 
+### Session activity
+
+Workspace, Agent usage, has three views. **Overview** shows what runs now and
+how turns went over a time: how many finished, failed or were stopped, why they
+failed, how long they took and waited for a person, which tools they called, and
+what happened to agents. **Sessions** lists every session, and **Tokens and cost**
+is the [token use](#token-use). A number leads to the sessions behind it, and a
+session to its turns. `labby auth account activity` shows the same in a terminal,
+and what runs now with `--now`.
+
+A person sees their own sessions. `--everyone` adds the others', and `--linked`
+those on every [linked Labby](#linked-labbys) and [device](#devices) the person is
+signed in to; both need `lab:admin`. An administrator then sees how other
+people's sessions went, but not their titles or how they named an account.
+
+- **What runs now.** A session waits for a person, works, or is idle. One that
+  works and whose agent said nothing for 10 minutes is shown as one that may be
+  stuck. That can also be a long tool call, which is named with its time.
+- **Turns.** A turn finished, was stopped by a person, failed, or was cut short
+  because Labby itself stopped; that one counts as failed. A turn that goes on
+  after an error is one turn, retried. After a restart of Labby it counts as a new
+  one. A subagent's turns are counted apart, and its tool calls with those of
+  the turn it works for.
+- **Why.** An agent's own error message can hold anything, so only one of a few
+  fixed reasons is kept, such as `limit`, `sign_in`, `provider_down` or
+  `agent_exited`. `other` is what fits none; the log has the message.
+- **Times.** The middle and the 95th percentile are right to about 5%. Tools
+  can run side by side, so their times can add up to more than the turn. The
+  time that a chat waited for a person counts for none of them.
+- **Tools.** Only names are kept. One with a space or a slash is counted as
+  `(unnamed)`, and what comes after 64 different tools in a turn as `(other)`.
+- **Sessions without numbers** were brought over from another place, or ran
+  before Labby recorded this. They are listed, and their numbers are `unknown`, not
+  zero.
+- **Linked Labbys** each answer for themselves within 10 seconds. One that is
+  off, too old or refuses is named, and the others' numbers stand without it.
+- **What is stored.** Counts, times, fixed words, ids, and the names of tools and
+  models. No title, prompt, reply, command or path.
+- **How long.** Turns, tools and events are kept for 400 days. The token use of
+  a turn is kept.
+- **When saving fails,** chats go on and the rows wait, as for token use. Reports
+  leave them out until they are saved, and say that saving fails and why. After 10,000 waiting rows the oldest are
+  given up, and the report says how many.
+
 ## Files and limits
 
 Everything lives under `<root>/agent-host/`:
@@ -337,7 +385,7 @@ Everything lives under `<root>/agent-host/`:
 | --- | --- |
 | `sessions.sqlite3` | the session index, and the [automations](#automations) and their runs |
 | `accounts.sqlite3` | accounts, pools and the sealed Claude tokens |
-| `usage.sqlite3` | what each turn used, see [Token use](#token-use) |
+| `usage.sqlite3` | what each turn used and how it went, see [Token use](#token-use) and [Session activity](#session-activity) |
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |

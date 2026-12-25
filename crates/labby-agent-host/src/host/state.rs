@@ -45,9 +45,10 @@ use super::dispatchable::{
 use super::replay::{DedupeWindow, ReplayRing};
 use super::window::{Incoming, Out, Windows};
 use super::{GoBack, Job, Limits, Reopen, Rewind, Unset};
-use crate::usage::{Ending, Place, Usage, UsageRow};
+use crate::usage::{Ending, Event, EventKind, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
+mod activity;
 mod annotations;
 mod past_use;
 mod replies;
@@ -55,6 +56,7 @@ mod tcp;
 mod telemetry;
 mod windows;
 
+pub use activity::{AloneAgent, Live, LiveSession, SessionPhase};
 #[cfg(test)]
 pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
@@ -2808,6 +2810,7 @@ impl Core {
     fn after_commit(&mut self, channel: &str, kind: Kind, action: &StateAction, source: Source) {
         if kind == Kind::Chat {
             self.record_turn(channel, action);
+            self.record_step(channel, action);
         }
         let notify_mapper = source == Source::Client
             || (source == Source::Host
@@ -3967,6 +3970,12 @@ impl Core {
         };
         entry.attached = false;
         entry.exits += 1;
+        if !self.ending {
+            self.record_event(uri, None, Event::new(EventKind::Exited));
+        }
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
         if self.ending {
             self.end_work(uri, None, HOST_STOPPED.0, HOST_STOPPED.1);
         } else if entry.kept_settings.is_some() {

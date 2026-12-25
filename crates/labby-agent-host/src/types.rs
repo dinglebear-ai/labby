@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ahp_types::state::SessionConfigPropertySchema;
 use serde::{Deserialize, Serialize};
@@ -571,6 +571,12 @@ pub trait ProviderRuntime: Send + Sync {
     /// that reads its login only once takes no more starts, so that the next one
     /// reads the login of then. Its open sessions stay in it until they close.
     fn retire_login(&self, _session_id: &SessionId) {}
+
+    /// How long the agent is still left alone because it kept failing to
+    /// start, if it is.
+    fn left_alone(&self, _provider: ProviderKind, _account: &AccountId) -> Option<Duration> {
+        None
+    }
 
     /// Stop a session; the adapter exits when it has no sessions left. An
     /// error says that the session may still run in it.

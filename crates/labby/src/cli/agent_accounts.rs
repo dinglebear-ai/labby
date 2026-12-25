@@ -22,6 +22,7 @@ use crate::dispatch::error::ToolError;
 use crate::live_gateway::{self, LiveGateway};
 use crate::output::OutputFormat;
 
+mod activity;
 mod pools;
 mod tokens;
 
@@ -78,6 +79,8 @@ pub enum AccountCommand {
     /// Counts are what the agents report. A turn whose agent did not say is
     /// listed as unknown and not as zero.
     Tokens(tokens::TokensArgs),
+    /// Show how agent chats went: turns, failures, times, tool calls and agent problems, or what runs now.
+    Activity(activity::ActivityArgs),
     /// Group accounts of one provider, and pick the one new sessions run under.
     Pool(pools::PoolArgs),
 }
@@ -145,6 +148,9 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
     if let AccountCommand::Tokens(args) = args.command {
         return tokens::run(args, live, format).await;
     }
+    if let AccountCommand::Activity(args) = args.command {
+        return activity::run(args, live, format).await;
+    }
     // Asked before any prompt, so nobody types a token for a server that
     // would refuse it.
     let accounts = list_accounts(&live).await?;
@@ -154,7 +160,7 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
             let action = "agent_host.accounts.list".to_owned();
             return run_action_command(SERVICE, action, json!({}), format, listed).await;
         }
-        AccountCommand::Tokens(_) => unreachable!("handled above"),
+        AccountCommand::Tokens(_) | AccountCommand::Activity(_) => unreachable!("handled above"),
         AccountCommand::Pool(args) => {
             return pools::run(args.command, live, &accounts, format).await;
         }

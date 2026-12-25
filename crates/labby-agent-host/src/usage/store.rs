@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, Row, Transaction, TransactionBehavior, params};
 
+use super::activity;
 use super::counts::{Counts, ModelUse};
 use super::recorder::{Batch, CostReading};
 use super::row::{Problem, TurnState, UsageRow};
@@ -112,6 +113,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
              {SCHEMA_VERSION})"
         )));
     }
+    activity::store::create(&tx)?;
     // Not part of the format: a Labby that does not know it leaves it alone,
     // and its newer readings then have another time.
     tx.execute_batch(
@@ -136,6 +138,7 @@ pub(super) fn begin(
 ) -> Result<BTreeMap<String, CostReading>> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     save_in(&tx, left_behind)?;
+    activity::store::begin(&tx)?;
     let open: Vec<String> = {
         let mut query =
             tx.prepare("SELECT id FROM usage_turns WHERE machine = ?1 AND state = 'open'")?;
@@ -219,7 +222,7 @@ fn save_in(tx: &Transaction<'_>, batch: &Batch) -> Result<()> {
         )?
         .execute(params![lost.id, lost.owner, lost.at_ms, lost.turns])?;
     }
-    Ok(())
+    activity::store::save_in(tx, &batch.activity)
 }
 
 fn last_seq(tx: &Transaction<'_>) -> Result<i64> {

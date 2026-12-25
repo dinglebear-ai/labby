@@ -35,6 +35,7 @@ use crate::dispatch::helpers::{
     action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
 };
 
+pub mod activity;
 pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
@@ -84,6 +85,62 @@ const DEVICE_NAME: ParamSpec = ParamSpec {
     ty: "string",
     required: true,
     description: "Your name for the device: lower case letters, digits, - and _",
+};
+
+const SINCE: ParamSpec = ParamSpec {
+    name: "since",
+    ty: "string",
+    required: false,
+    description: "Turns that started at or after this time or day; 7 days before `until` when left out",
+};
+
+const UNTIL: ParamSpec = ParamSpec {
+    name: "until",
+    ty: "string",
+    required: false,
+    description: "Turns that started before this time or day; now when left out",
+};
+
+const TIME_ZONE: ParamSpec = ParamSpec {
+    name: "time_zone",
+    ty: "string",
+    required: false,
+    description: "Where days begin, such as `America/New_York`; UTC when left out",
+};
+
+const EVERYONE: ParamSpec = ParamSpec {
+    name: "everyone",
+    ty: "boolean",
+    required: false,
+    description: "Everyone's sessions and not only yours; needs an administrator",
+};
+
+const LINKED: ParamSpec = ParamSpec {
+    name: "linked",
+    ty: "boolean",
+    required: false,
+    description: "Also your sessions on the linked Labbys and devices you are signed in to, with those that did not answer in `labbys`; needs an administrator",
+};
+
+const LABBY: ParamSpec = ParamSpec {
+    name: "labby",
+    ty: "string",
+    required: false,
+    description: "Only the linked Labby or device of this name; needs an administrator",
+};
+
+const TOOL: ParamSpec = ParamSpec {
+    name: "tool",
+    ty: "string",
+    required: false,
+    description: "Only turns that called this tool",
+};
+
+const ACTIVITY_ONLY: ParamSpec = ParamSpec {
+    name: "only",
+    ty: "object",
+    required: false,
+    description: "Only turns with these values, such as {\"outcome\": \"failed\", \"agent\": \"codex\"}; the keys are `agent`, `account`, `model`, `person`, `session`, `outcome` and `reason`",
 };
 
 /// Action catalog for the agent host's accounts, linked Labbys and devices.
@@ -440,6 +497,110 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: activity::NOW,
+        description: "Show the sessions that run now, those that wait for a person or have gone quiet first, and the agents Labby does not start for a while because they kept failing",
+        destructive: false,
+        requires_admin: false,
+        params: &[EVERYONE, LINKED, LABBY],
+        returns: "{ sessions, agents_running, agents_limit, left_alone, recording }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: activity::REPORT,
+        description: "Show how agent chats went: turns, how long they took and why they failed, retries, tool calls, and what happened to agents, in total, over time and split by agent, account, model or person",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            SINCE,
+            UNTIL,
+            ParamSpec {
+                name: "by",
+                ty: "string",
+                required: false,
+                description: "What to split it by: `agent` (when left out), `account`, `model` or `person`",
+            },
+            ACTIVITY_ONLY,
+            TOOL,
+            TIME_ZONE,
+            EVERYONE,
+            LINKED,
+            LABBY,
+        ],
+        returns: "ActivityReport",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: activity::SESSIONS,
+        description: "List every session, imported ones included, with its turns, failures, times and tool calls. `recorded` is false for one with no turn on record, whose numbers are not known",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "search",
+                ty: "string",
+                required: false,
+                description: "Only sessions with this in their title, or whose id begins with it",
+            },
+            ParamSpec {
+                name: "sort",
+                ty: "string",
+                required: false,
+                description: "The most of this first: `recent` (when left out), `turns`, `failures`, `time`, `waited` or `tools`",
+            },
+            ParamSpec {
+                name: "since",
+                ty: "string",
+                required: false,
+                description: "Only what happened at or after this time or day; everything when left out",
+            },
+            UNTIL,
+            ACTIVITY_ONLY,
+            TOOL,
+            TIME_ZONE,
+            ParamSpec {
+                name: "recorded",
+                ty: "boolean",
+                required: false,
+                description: "Only sessions with turns on record in that time, not those that only changed in it",
+            },
+            ParamSpec {
+                name: "limit",
+                ty: "integer",
+                required: false,
+                description: "How many to list; 50 when left out, at most 2000",
+            },
+            ParamSpec {
+                name: "offset",
+                ty: "integer",
+                required: false,
+                description: "How many to skip",
+            },
+            EVERYONE,
+            LINKED,
+            LABBY,
+        ],
+        returns: "{ items, total, recorded, offset, recording }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: activity::SESSION,
+        description: "Show the newest turns of one session, each with its tools, tokens and why it failed, and what happened to its agent",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "session",
+                ty: "string",
+                required: true,
+                description: "Session id from agent_host.activity.sessions",
+            },
+            EVERYONE,
+            LABBY,
+        ],
+        returns: "SessionReport",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.devices.remove",
         description: "Close your connections to a device and remove the Labby installed there. Chats and accounts on it stay",
         destructive: true,
@@ -626,6 +787,7 @@ pub async fn dispatch(
             context.links.clone()?.sign_out(name).await
         }
         usage::REPORT => usage::report(context, &params).await,
+        known if activity::is_open(known) => activity::dispatch(context, known, &params).await,
         device if device.starts_with("agent_host.devices.") => {
             let taken = async |name: &str| match &context.links {
                 Ok(links) => links.has(name).await,
@@ -1402,7 +1564,8 @@ mod tests {
         for spec in ACTIONS {
             assert_eq!(
                 spec.requires_admin,
-                !matches!(spec.name, "help" | "schema" | usage::REPORT),
+                !matches!(spec.name, "help" | "schema" | usage::REPORT)
+                    && !activity::is_open(spec.name),
                 "{}",
                 spec.name
             );

@@ -1,4 +1,4 @@
-import type { TokenUse, UsageBucket, UsageReport } from '@/lib/api/agent-usage-client'
+import type { TokenUse, UsageReport } from '@/lib/api/agent-usage-client'
 
 /** The kinds of token the page tells apart, in the order they are stacked. */
 export const TOKEN_KINDS = [
@@ -50,7 +50,7 @@ export function gaps(report: UsageReport): string[] {
 }
 
 /** When a bucket began, as the axis and the readout say it. */
-export function bucketLabel(bucket: UsageBucket, size: UsageReport['bucket'], long = false): string {
+export function bucketLabel(bucket: { start: string }, size: UsageReport['bucket'], long = false): string {
   const start = new Date(bucket.start)
   if (size === 'day') return start.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(long ? { weekday: 'short' } : {}) })
   return start.toLocaleTimeString(undefined, { hour: 'numeric', ...(long ? { minute: '2-digit', month: 'short', day: 'numeric' } : {}) })

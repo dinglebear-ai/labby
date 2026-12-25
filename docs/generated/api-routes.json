@@ -1243,7 +1243,7 @@
     "master_only": true,
     "cache_posture": "private, no-store",
     "failure_disclosure": "standard",
-    "side_effects": "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; installs or removes Labby on the caller's devices over SSH",
+    "side_effects": "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use, the tokens chats used or how sessions went, also from linked Labbys; installs or removes Labby on the caller's devices over SSH",
     "notes": "agent host call"
   },
   {
@@ -1285,7 +1285,7 @@
     "master_only": true,
     "cache_posture": "private, no-store",
     "failure_disclosure": "standard",
-    "side_effects": "adds, signs in, removes or checks Claude and Codex accounts on the caller's device",
+    "side_effects": "adds, signs in, removes or checks Claude and Codex accounts on the caller's device, or reads how its sessions went",
     "notes": "agent host device call"
   },
   {
