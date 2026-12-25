@@ -2,13 +2,13 @@
 
 import * as React from 'react'
 import dynamic from 'next/dynamic'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 
 import { ConsoleShellProvider, useConsoleShell } from '@/components/console/console-shell-context'
 import { ConsoleTopbar } from '@/components/console/console-topbar'
 import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
 import { OrbitSheet, SHEET_MAIN_ID } from '@/components/console/orbit-sheet'
-import { consoleSpaces, isNavItemActive, mapHrefForSpace, spaceForPath, spacelessTitle, visibleSpaces } from '@/components/console/nav-model'
+import { consoleNavItems, consoleSpaces, isNavItemActive, mapHrefForSpace, spaceForPath, spacelessTitle, visibleSpaces } from '@/components/console/nav-model'
 import Link from 'next/link'
 import { useStashSupported } from '@/components/console/use-stash-supported'
 import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components/console/orbit-shortcuts'
@@ -52,6 +52,21 @@ export function ConsoleShell({
   )
 }
 
+/**
+ * Reports the address that reopens the current page. A page without a pill,
+ * such as one server's, is nothing without its query, so the query is part of
+ * its address. It sits in its own Suspense boundary because the static export
+ * has no query to render.
+ */
+function OpenPageHref({ onChange }: { onChange: (href: string) => void }) {
+  const pathname = usePathname() ?? '/'
+  const query = useSearchParams()?.toString()
+  const listed = consoleNavItems.some((item) => isNavItemActive(item.href, pathname))
+  const href = query && !listed ? `${pathname}?${query}` : pathname
+  React.useEffect(() => onChange(href), [href, onChange])
+  return null
+}
+
 function ConsoleShellFrame({
   children,
 }: {
@@ -73,9 +88,9 @@ function ConsoleShellFrame({
   const activeSpace = consoleSpaces.find((space) => space.id === activeSpaceId) ?? null
   // The dock and ⌘1–5 return to the last page used in each space, as the prototype does.
   const [lastHrefs, setLastHrefs] = React.useState<Partial<Record<string, string>>>({})
-  React.useEffect(() => {
-    if (activeSpaceId) setLastHrefs((current) => (current[activeSpaceId] === pathname ? current : { ...current, [activeSpaceId]: pathname }))
-  }, [activeSpaceId, pathname])
+  const rememberHref = React.useCallback((href: string) => {
+    if (activeSpaceId) setLastHrefs((current) => (current[activeSpaceId] === href ? current : { ...current, [activeSpaceId]: href }))
+  }, [activeSpaceId])
   const settingsPages = settingsPagesFor(session)
   const settingsSpace: ConsoleSpace | null = pathname === '/settings' || pathname.startsWith('/settings/')
     ? {
@@ -159,6 +174,7 @@ function ConsoleShellFrame({
       data-screen-label="Gateway Console"
       data-phoenix-docked={phoenixDocked ? 'left' : undefined}
     >
+      <React.Suspense fallback={null}><OpenPageHref onChange={rememberHref} /></React.Suspense>
       {/* First tab stop: past the chrome and the sheet header to the page. A closed sheet has no page to skip to. */}
       {sheetOpen ? (
         <a
