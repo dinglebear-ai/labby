@@ -204,21 +204,25 @@ export function PhoenixAvailability() {
     return () => { void agentHost.release(watched) }
   }, [agentHost, open, sessionId])
 
-  // A question, or what is wrong with its answer, comes into view once, and so does an approval when no question waits; then the panel stays put while it is answered.
-  const asked = inputs[0] && askId(sessionId, inputs[0])
-  const waiting = asked ?? (approvals[0] && askId(sessionId, approvals[0]))
-  useEffect(() => {
-    if (waiting) scrollRef.current?.querySelector(asked ? '[data-phoenix-question]' : '[data-phoenix-approval]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
-  }, [asked, waiting, open])
-  useEffect(() => {
-    if (!waiting) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-  }, [waiting, messages, sending])
-  // What else waits while one is answered, in the order the cards show.
-  const [visited, setVisited] = useState<string[]>([])
+  // What waits, in the order the cards show.
   const cards = [
     ...approvals.map((approval) => ({ id: askId(sessionId, approval), label: 'New approval request' })),
     ...inputs.map((request) => ({ id: askId(sessionId, request), label: 'New question' })),
   ]
+  // One of them comes into view once, a question before an approval. The panel then stays with it until it is answered, whatever else arrives.
+  const [read, setRead] = useState<string>()
+  const waiting = cards.some((card) => card.id === read) ? read : cards[inputs.length ? approvals.length : 0]?.id
+  const place = useRef(-1)
+  useEffect(() => { setRead(waiting) }, [waiting])
+  useEffect(() => { place.current = cards.findIndex((card) => card.id === waiting) })
+  useEffect(() => {
+    if (waiting) scrollRef.current?.querySelectorAll('[data-phoenix-approval]')[place.current]?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }, [waiting, open])
+  useEffect(() => {
+    if (!waiting) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
+  }, [waiting, messages, sending])
+  // What else waits meanwhile.
+  const [visited, setVisited] = useState<string[]>([])
   const missed = cards.findIndex((card) => card.id !== waiting && !visited.includes(card.id))
   const showMissed = () => {
     const card = scrollRef.current?.querySelectorAll<HTMLElement>('[data-phoenix-approval]')[missed]
@@ -261,8 +265,9 @@ export function PhoenixAvailability() {
       reading = true
       try {
         const current = await agentHost.read(sessionId)
-        if (controller.signal.aborted) {
-          if (!openRef.current || sessionId !== sessionIdRef.current) void agentHost.release(sessionId)
+        const left = sessionId !== sessionIdRef.current
+        if (controller.signal.aborted || left) {
+          if (!openRef.current || left) void agentHost.release(sessionId)
         } else {
           follow(sessionId, current)
         }
@@ -302,6 +307,11 @@ export function PhoenixAvailability() {
         }
         activeSessionId = started.session_id
         setSessionId(activeSessionId)
+        // The chat before is left, also for a read of it that is still on its way.
+        sessionIdRef.current = activeSessionId
+        // What a subagent of the chat before asks stays with that chat.
+        setListed([])
+        setInputs([])
         if (sessionId) setTitle('Phoenix')
         // Another agent can be picked while this one starts.
         setNewThreadOnSend(modelRef.current !== model)

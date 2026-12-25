@@ -27,26 +27,29 @@ all. Everything on it is the agent's text and is never read as markup. Character
 that draw nothing or change the direction of text show by their code, such as
 `[U+202E]`. The row of the call in the timeline stays a one-line summary.
 
-An approval or a question comes into view once, and the conversation then stays
-where the operator scrolls it until the answer is given. A button points to another
-one that arrives meanwhile. An approval goes from the panel while its answer is on
-the way. When the answer could not be sent, or the host refuses it, the approval
-comes back and the reason is reported in the chat it belongs to.
+An approval or a question comes into view once, a question first when both wait, and
+the conversation then stays where the operator scrolls it until the answer is given.
+A button points to another one that arrives meanwhile, of either kind. An approval
+goes from the panel while its answer is on the way. When the answer could not be
+sent, or the host refuses it, the approval comes back and the reason is reported in
+the chat it belongs to.
 
 The panel also shows the approvals and questions of the session's other chats, which
 are those of its subagents and any chat that another client added. Each says who asks:
 the subagent by its name, or the chat by its title. The answer goes to the chat that
 asked. They stand with the open chat's own, approvals before questions and each in the
-order they came. They also show while the open chat is idle, since a subagent can go on after the turn that started it.
+order they came. They also show while the open chat is idle, since a subagent can go
+on after the turn that started it, and they stay with that chat when a new one starts.
 Phoenix reads them from the session's `inputNeeded` list, so it does not subscribe to
 the other chats, and it does not show what is said in them.
 
 The open chat is live: a turn that another client of the host starts there shows
 as it runs, with its approvals and questions, and can be steered, stopped and
 answered in Phoenix. What another client answers goes from the panel. A chat that
-another client closes stops waiting for its turn and keeps its transcript. While the
-connection is down the panel shows what it last had. A running turn opens the
-connection again; an idle chat catches up at the next thing Phoenix asks of the host.
+another client closes stops waiting for its turn, keeps its transcript and takes no
+more messages, also when other chats of its session go on. While the connection is
+down the panel shows what it last had. A running turn opens the connection again; an
+idle chat catches up at the next thing Phoenix asks of the host.
 A closed panel watches the chat only while a turn it sent itself runs.
 
 The operator answers an agent's question there: picks from its choices, or types an

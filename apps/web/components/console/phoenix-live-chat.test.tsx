@@ -575,6 +575,45 @@ test('an approval stays away while its answer is on the way, whatever else chang
   assert.deepEqual(chat.approvals(), ['ls', 'rm -rf new'])
 })
 
+test('a new chat starts without what a subagent of the chat before asks', async (t) => {
+  const chat = await openChat(t)
+  chat.tellSession(added(), needsApproval('rm -rf old'), needsAnswer())
+  await chat.settle()
+  await chat.press('Edit message')
+  await chat.write('Something else')
+  await chat.submit()
+  await chat.settle(100)
+  assert.deepEqual(chat.approvals(), ['rm -rf old'], 'the chat before is still open')
+  chat.finishCreate()
+  await chat.settle(600)
+  assert.ok(![CHAT, WORKER].includes(chat.dispatched.at(-1)!.channel))
+  assert.equal(document.querySelectorAll('[data-phoenix-approval]').length, 0)
+  assert.equal(chat.messages().at(-1), 'Something else')
+})
+
+test('a question that comes while an approval is read leaves the approval in view, and is next', async (t) => {
+  const proto = window.HTMLElement.prototype
+  const before = Object.getOwnPropertyDescriptor(proto, 'scrollIntoView')
+  const seen: Array<string | null> = []
+  Object.defineProperty(proto, 'scrollIntoView', { configurable: true, value: function (this: HTMLElement) { seen.push(this.getAttribute('aria-label')) } })
+  t.after(() => { if (before) Object.defineProperty(proto, 'scrollIntoView', before); else Reflect.deleteProperty(proto, 'scrollIntoView') })
+  const chat = await openChat(t)
+  chat.tellSession(added(), needsApproval('rm -rf old'))
+  await chat.settle()
+  chat.tellSession(needsAnswer())
+  await chat.settle()
+  assert.deepEqual(seen, ['Approval request'])
+  assert.ok([...document.querySelectorAll('button')].some((button) => button.textContent === 'New question'))
+  await chat.press('Allow')
+  await chat.settle(20)
+  assert.deepEqual(seen, ['Approval request', 'Agent question'])
+  chat.refuse('not now')
+  await chat.settle()
+  assert.deepEqual(seen, ['Approval request', 'Agent question'], 'the question is read now')
+  await chat.press('New approval request')
+  assert.deepEqual(seen, ['Approval request', 'Agent question', 'Approval request'])
+})
+
 test('a chat that another client closes while its session goes on ends its turn, and takes no message', async (t) => {
   const chat = await openChat(t)
   chat.tell(chat.begin('t1', 'Clean up'), ...command('t1', 'ls'))
