@@ -162,7 +162,10 @@ still gets its own run when it is sent to `codemode`.
 
 Identical `codemode_read` calls that overlap in time share one execution. The
 first one runs; the others wait and receive its result with the same
-`execution_id`. Sharing spares runners and upstreams a retry storm, and it is
+`execution_id`. Cancelling one request never ends another: when the request
+whose run is shared is cancelled or its client goes away, one of the waiting
+calls runs the code next, under its own `execution_id` and with its own full
+time limit, and the rest wait for that one. Sharing spares runners and upstreams a retry storm, and it is
 safe because the run can only reach verified read-only tools. Two calls are
 identical only when the code, `upstreams`/`tools` filters, route, caller,
 response budget, and ability to answer input requests all match, and only when

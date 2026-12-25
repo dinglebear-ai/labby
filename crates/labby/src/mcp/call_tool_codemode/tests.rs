@@ -3,9 +3,9 @@
 
 use super::{
     CODE_MODE_DESCRIPTION_MAX_BYTES, CodeModeDescriptionVariant, CodeModeExampleCall,
-    CodeModeUpstreamDescription, InflightCodeModeRole, await_code_mode_execution,
-    begin_code_mode_execution, bound_upstream_content, code_arg, code_mode_dedup_key,
-    code_mode_execute_trace, code_mode_execution_role, code_mode_result,
+    CodeModeUpstreamDescription, InflightCodeModeOutcome, InflightCodeModeRole,
+    await_code_mode_execution, begin_code_mode_execution, bound_upstream_content, code_arg,
+    code_mode_dedup_key, code_mode_execute_trace, code_mode_execution_role, code_mode_result,
     code_mode_tool_description, route_scoped_capability_filter, string_array_arg,
 };
 use crate::config::CodeModeResultShapePolicy;
@@ -779,7 +779,7 @@ async fn identical_inflight_code_mode_runs_share_one_leader_result() {
     };
     assert_eq!(follower.leader_execution_id, "exec_leader");
 
-    let waiter = tokio::spawn(await_code_mode_execution(follower));
+    let waiter = tokio::spawn(async move { await_code_mode_execution(&follower).await });
     let response = CodeModeExecutionResponse {
         execution_id: None,
         result: Some(json!({ "ok": true })),
@@ -791,7 +791,10 @@ async fn identical_inflight_code_mode_runs_share_one_leader_result() {
     };
     leader.complete(&Ok(response.clone()));
 
-    assert_eq!(waiter.await.unwrap().unwrap(), response);
+    match waiter.await.unwrap() {
+        InflightCodeModeOutcome::Finished(result) => assert_eq!(result.unwrap(), response),
+        InflightCodeModeOutcome::Abandoned => panic!("a completed run must reach its followers"),
+    }
     match begin_code_mode_execution(key, "exec_next".to_string()) {
         InflightCodeModeRole::Leader(_) => {}
         _ => panic!("completed entry must be removed"),
@@ -822,22 +825,29 @@ fn only_runs_confined_to_read_only_tools_may_share_an_execution() {
 }
 
 #[tokio::test]
-async fn cancelled_code_mode_leader_releases_duplicate_waiters() {
+async fn an_abandoned_code_mode_run_passes_its_turn_to_a_follower() {
     let key = format!("dedup-cancel-test-{}", ulid::Ulid::new());
     let leader = match begin_code_mode_execution(key.clone(), "exec_leader".to_string()) {
         InflightCodeModeRole::Leader(leader) => leader,
         _ => panic!("first caller must lead"),
     };
-    let follower = match begin_code_mode_execution(key, "exec_follower".to_string()) {
+    let follower = match begin_code_mode_execution(key.clone(), "exec_follower".to_string()) {
         InflightCodeModeRole::Follower(entry) => entry,
         _ => panic!("identical concurrent caller must join"),
     };
 
     drop(leader);
-    let error = await_code_mode_execution(follower)
-        .await
-        .expect_err("cancelled leader must release follower with an error");
-    assert_eq!(error.kind(), "service_unavailable");
+    assert!(matches!(
+        await_code_mode_execution(&follower).await,
+        InflightCodeModeOutcome::Abandoned
+    ));
+    assert!(
+        matches!(
+            begin_code_mode_execution(key, "exec_follower".to_string()),
+            InflightCodeModeRole::Leader(_)
+        ),
+        "the follower must find the turn free"
+    );
 }
 
 fn provider_caller(request_id: &str, skills: Option<&str>) -> labby_codemode::CodeModeCaller {

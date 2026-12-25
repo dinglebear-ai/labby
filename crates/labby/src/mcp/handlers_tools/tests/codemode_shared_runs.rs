@@ -89,10 +89,21 @@ fn subset_route(loadout_name: &str, expose_skills: bool) -> McpRouteScope {
         .unwrap()
 }
 
+/// What happens to the requests while their runs are in flight.
+#[derive(Clone, Copy, PartialEq)]
+enum Requests {
+    AllWait,
+    /// The first request reaches the upstream, the others follow it, and then
+    /// the first one is cancelled.
+    FirstIsCancelled,
+}
+
 struct Outcome {
     upstream_calls: usize,
     upstream_peak: usize,
     execution_ids: BTreeSet<String>,
+    /// Requests that were answered with the `cancelled` error.
+    cancelled: usize,
 }
 
 /// Start `RUNS` identical runs together and wait for all of them.
@@ -106,6 +117,7 @@ async fn identical_runs(
     route: McpRouteScope,
     scope: Option<&str>,
     pool: UpstreamPool,
+    requests: Requests,
 ) -> Outcome {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -151,41 +163,68 @@ async fn identical_runs(
         );
         servers.push((running, client));
     }
-    let runs = servers.iter().map(|(running, _client)| {
-        let peer = running.peer().clone();
-        let context = match scope {
-            Some(scope) => durable_scoped_context(peer, &[scope]),
-            None => request_context_with_peer(peer),
-        };
-        Box::pin(
-            running.service().call_tool_impl(
-                CallToolRequestParams::new(tool.to_string()).with_arguments(
-                    serde_json::json!({ "code": CODE })
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                ),
-                context,
-            ),
-        )
-    });
-    let results = futures::future::join_all(runs).await;
+    let first_cancel = tokio_util::sync::CancellationToken::new();
+    let runs = servers
+        .iter()
+        .enumerate()
+        .map(|(index, (running, _client))| {
+            let peer = running.peer().clone();
+            let mut context = match scope {
+                Some(scope) => durable_scoped_context(peer, &[scope]),
+                None => request_context_with_peer(peer),
+            };
+            let follows = requests == Requests::FirstIsCancelled && index > 0;
+            if index == 0 {
+                context.ct = first_cancel.clone();
+            }
+            let calls = Arc::clone(&counter.calls);
+            Box::pin(async move {
+                while follows && calls.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                running
+                    .service()
+                    .call_tool_impl(
+                        CallToolRequestParams::new(tool.to_string()).with_arguments(
+                            serde_json::json!({ "code": CODE })
+                                .as_object()
+                                .unwrap()
+                                .clone(),
+                        ),
+                        context,
+                    )
+                    .await
+            })
+        });
+    let cancel_first = async {
+        if requests == Requests::FirstIsCancelled {
+            while counter.calls.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Leaves the others time to join, well within the upstream's call.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            first_cancel.cancel();
+        }
+    };
+    let (results, ()) = tokio::join!(futures::future::join_all(runs), cancel_first);
     upstream_task.abort();
-    let execution_ids = results
-        .into_iter()
-        .map(|result| {
-            let result = result.unwrap();
-            assert_ne!(result.is_error, Some(true), "{result:?}");
-            result.structured_content.unwrap()["execution_id"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        })
-        .collect();
+    let mut execution_ids = BTreeSet::new();
+    let mut cancelled = 0;
+    for result in results {
+        let result = result.unwrap();
+        let structured = result.structured_content.clone().unwrap();
+        if structured["error_kind"] == "cancelled" {
+            cancelled += 1;
+            continue;
+        }
+        assert_ne!(result.is_error, Some(true), "{result:?}");
+        execution_ids.insert(structured["execution_id"].as_str().unwrap().to_string());
+    }
     Outcome {
         upstream_calls: counter.calls.load(Ordering::SeqCst),
         upstream_peak: counter.peak.load(Ordering::SeqCst),
         execution_ids,
+        cancelled,
     }
 }
 
@@ -198,6 +237,7 @@ async fn identical_write_capable_runs_each_execute() {
             McpRouteScope::Root,
             None,
             UpstreamPool::new(),
+            Requests::AllWait,
         )
         .await;
         assert_eq!(outcome.upstream_calls, RUNS, "{tool} upstream calls");
@@ -213,10 +253,27 @@ async fn identical_read_only_runs_share_one_execution() {
         McpRouteScope::Root,
         None,
         UpstreamPool::new(),
+        Requests::AllWait,
     )
     .await;
     assert_eq!(outcome.upstream_calls, 1);
     assert_eq!(outcome.execution_ids.len(), 1);
+}
+
+#[tokio::test]
+async fn cancelling_the_first_shared_run_leaves_the_others_a_result() {
+    let outcome = identical_runs(
+        CODE_MODE_READ_TOOL_NAME,
+        "stdio",
+        McpRouteScope::Root,
+        None,
+        UpstreamPool::new(),
+        Requests::FirstIsCancelled,
+    )
+    .await;
+    assert_eq!(outcome.cancelled, 1, "only the cancelled request");
+    assert_eq!(outcome.execution_ids.len(), 1, "the others share again");
+    assert_eq!(outcome.upstream_calls, 2, "the cancelled call and one more");
 }
 
 #[tokio::test]
@@ -267,7 +324,15 @@ async fn http_runs_share_only_when_read_only_and_free_of_request_grants() {
             RUNS,
         ),
     ] {
-        let outcome = identical_runs(tool, "http", route, scope, UpstreamPool::new()).await;
+        let outcome = identical_runs(
+            tool,
+            "http",
+            route,
+            scope,
+            UpstreamPool::new(),
+            Requests::AllWait,
+        )
+        .await;
         observed.push((case, tool, expected, outcome.upstream_calls));
     }
     assert!(
@@ -286,6 +351,7 @@ async fn separate_write_capable_runs_stay_within_the_upstream_call_limit() {
         McpRouteScope::Root,
         None,
         UpstreamPool::new().with_upstream_call_concurrency(2),
+        Requests::AllWait,
     )
     .await;
     assert_eq!(outcome.upstream_calls, RUNS);
