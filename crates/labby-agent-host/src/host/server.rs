@@ -443,7 +443,7 @@ async fn run_connection<S, P, A, M>(
     }
 }
 
-fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
+pub(super) fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
     match outcome {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err(error) => json!({
@@ -455,7 +455,7 @@ fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
     .to_string()
 }
 
-fn params<T: serde::de::DeserializeOwned>(raw: &Value) -> Result<T, RpcError> {
+pub(super) fn params<T: serde::de::DeserializeOwned>(raw: &Value) -> Result<T, RpcError> {
     serde_json::from_value(raw.clone()).map_err(|error| {
         rpc_error(
             rpc_codes::INVALID_PARAMS,
@@ -487,6 +487,11 @@ where
         inner.dispatcher.lock().notified(conn, &method, &raw, text);
         return;
     };
+    if method == "createTcpConnection" {
+        let dispatcher = &inner.dispatcher;
+        dispatcher.lock().create_tcp(dispatcher, conn, &id, &raw);
+        return;
+    }
     if method == "disposeSession" && (wants(&raw, "delete") || wants(&raw, "wait")) {
         // The agent may take a while, or have to start for it. The client's
         // other messages do not wait behind that.

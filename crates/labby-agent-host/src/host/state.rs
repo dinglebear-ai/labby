@@ -23,7 +23,8 @@ use ahp_types::state::{
     SessionState, SessionSummary, ToolCallState,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::task::JoinSet;
 
 use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
@@ -33,8 +34,12 @@ use super::window::{Incoming, Out, Windows};
 use super::{Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
+mod tcp;
 mod windows;
 
+#[cfg(test)]
+pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
+pub(super) use tcp::Waits;
 use windows::resume_offers;
 
 /// Bits of `status` that carry activity rather than flags.
@@ -78,6 +83,9 @@ struct ConnEntry {
     windows: Arc<Windows>,
     /// What came in on each windowed subscription.
     incoming: HashMap<String, Incoming>,
+    /// Its TCP channels, and the tasks that copy for them.
+    tunnels: HashMap<String, tcp::Tunnel>,
+    tcp_tasks: JoinSet<()>,
 }
 
 impl ConnEntry {
@@ -232,6 +240,9 @@ pub(super) struct Core {
     stopping: usize,
     /// Bumped on every disposal, so a restore can tell its listing is stale.
     pub(super) disposals: u64,
+    pub(super) tcp_waits: Waits,
+    /// What is left of each owner's share of forwarded connections.
+    tcp_open: HashMap<OwnerId, Arc<Semaphore>>,
 }
 
 /// Most settings kept for a session's next start.
@@ -279,6 +290,8 @@ impl Core {
             resumed: HashMap::new(),
             stopping: 0,
             disposals: 0,
+            tcp_waits: Waits::default(),
+            tcp_open: HashMap::new(),
         }
     }
 
@@ -301,6 +314,8 @@ impl Core {
                 tx: Some(tx),
                 windows,
                 incoming: HashMap::new(),
+                tunnels: HashMap::new(),
+                tcp_tasks: JoinSet::new(),
             },
         );
         id
@@ -319,6 +334,8 @@ impl Core {
         entry.tx = None;
         entry.windows.clear();
         entry.incoming.clear();
+        entry.tunnels.clear();
+        entry.tcp_tasks.abort_all();
         let subs = std::mem::take(&mut entry.subs);
         self.drop_subscriptions(conn, &subs);
     }
@@ -534,6 +551,7 @@ impl Core {
             "serverInfo": {"name": "labby-agent-host", "version": env!("CARGO_PKG_VERSION")},
             "snapshots": snapshots,
             "completionTriggerCharacters": ["/"],
+            "tcpConnections": {},
         }))
     }
 
@@ -691,6 +709,9 @@ impl Core {
     }
 
     pub(super) fn unsubscribe(&mut self, conn: ConnId, uri: &str) {
+        if self.unsubscribe_tcp(conn, uri) {
+            return;
+        }
         let Some(entry) = self.conns.get_mut(&conn) else {
             return;
         };

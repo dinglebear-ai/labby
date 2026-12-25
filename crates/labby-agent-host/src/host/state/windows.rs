@@ -46,11 +46,11 @@ pub(super) fn resume_offers(
     Ok(offers)
 }
 
-fn flow_control(window: Window) -> Value {
+pub(super) fn flow_control(window: Window) -> Value {
     json!({"clientReceive": window.to_json(), "hostReceive": HOST_RECEIVE.to_json()})
 }
 
-fn snapshot_message(channel: &str, snapshot: &Value) -> String {
+pub(super) fn snapshot_message(channel: &str, snapshot: &Value) -> String {
     let params = json!({"channel": channel, "snapshot": snapshot});
     notification("channel/snapshot", params)
 }
@@ -62,6 +62,9 @@ impl Core {
         conn: ConnId,
         params: &SubscribeParams,
     ) -> Result<Value, RpcError> {
+        if let Some(answer) = self.subscribe_tcp(conn, params) {
+            return answer;
+        }
         let channel = params.channel.as_str();
         if self.visible_inc(conn, channel).is_none() {
             let why = format!("channel not found: {channel}");
@@ -194,17 +197,31 @@ impl Core {
         match method {
             "unsubscribe" => return self.unsubscribe(conn, channel),
             "channel/credit" => return self.credited(conn, channel, params),
+            "tcp/reset" => return self.end_tcp(conn, channel),
             _ => {}
         }
         let Some(entry) = self.conns.get_mut(&conn) else {
             return;
         };
         let held: usize = entry.incoming.values().map(Incoming::held).sum();
-        let Some(incoming) = entry.incoming.get_mut(channel) else {
-            return self.data(conn, method, params);
-        };
         let bytes = size(text);
+        let tcp = entry.tunnels.contains_key(channel);
+        let Some(incoming) = entry.incoming.get_mut(channel) else {
+            return if tcp {
+                self.tcp_sent(conn, channel, bytes, Some((method, params)));
+            } else {
+                self.data(conn, method, params);
+            };
+        };
         match incoming.receive(method, params, bytes, MOST_JOINED.saturating_sub(held)) {
+            Ok(Received::Whole) if tcp => {
+                return self.tcp_sent(conn, channel, bytes, Some((method, params)));
+            }
+            Ok(Received::Part) if tcp => return self.tcp_sent(conn, channel, bytes, None),
+            Ok(Received::Joined(message)) if tcp => {
+                let method = message["method"].as_str().unwrap_or_default();
+                return self.tcp_sent(conn, channel, bytes, Some((method, &message["params"])));
+            }
             Ok(Received::Whole) => self.data(conn, method, params),
             Ok(Received::Part) => {}
             Ok(Received::Joined(message)) => {
@@ -221,6 +238,11 @@ impl Core {
                 return self.close(conn);
             }
         }
+        self.release(conn, channel, bytes);
+    }
+
+    /// The host is done with this much of what a client sent on a channel.
+    pub(super) fn release(&mut self, conn: ConnId, channel: &str, bytes: u64) {
         let total = self
             .conns
             .get_mut(&conn)
@@ -248,7 +270,7 @@ impl Core {
     }
 
     /// A data message from a client, whole.
-    fn data(&mut self, conn: ConnId, method: &str, params: &Value) {
+    pub(super) fn data(&mut self, conn: ConnId, method: &str, params: &Value) {
         if method == "dispatchAction" {
             let channel = params["channel"].as_str().unwrap_or_default();
             let client_seq = params["clientSeq"].as_i64().unwrap_or_default();

@@ -243,6 +243,8 @@ struct State {
 pub(super) struct Windows {
     state: Mutex<State>,
     changed: Notify,
+    /// A subscription has nothing left to send.
+    drained: Notify,
 }
 
 /// What became of a message for a channel.
@@ -391,6 +393,40 @@ impl Windows {
         possible
     }
 
+    /// Wait until a subscription has nothing left to send. Returns the most
+    /// its next message can be without being cut into frames.
+    pub(super) async fn drained(&self, channel: &str) -> u64 {
+        loop {
+            // Made before the check, so a change between the two wakes it.
+            let drained = self.drained.notified();
+            {
+                let state = self.lock();
+                match state.subs.get(channel) {
+                    Some(sub) if !sub.is_drained() => {}
+                    Some(sub) => return sub.window.frame,
+                    None => return MIN_FRAME,
+                }
+            }
+            drained.await;
+        }
+    }
+
+    pub(super) fn is_drained(&self, channel: &str) -> bool {
+        let state = self.lock();
+        state.subs.get(channel).is_none_or(Outgoing::is_drained)
+    }
+
+    /// Drop what still waits on a subscription, and keep the subscription.
+    pub(super) fn discard(&self, channel: &str) {
+        let mut state = self.lock();
+        let State { subs, waiting, .. } = &mut *state;
+        if let Some(sub) = subs.get_mut(channel) {
+            *waiting = waiting.saturating_sub(sub.waiting());
+            sub.queue
+                .retain(|item| !matches!(item, Item::Message(message) if !message.snapshot));
+        }
+    }
+
     /// End a windowed subscription.
     pub(super) fn close(&self, channel: &str) {
         self.lock().close(channel);
@@ -438,6 +474,9 @@ impl Windows {
                 if !snapshots {
                     *waiting = waiting.saturating_sub(taken);
                 }
+                if sub.is_drained() {
+                    self.drained.notify_waiters();
+                }
                 return Some(text);
             }
         }
@@ -446,6 +485,13 @@ impl Windows {
 }
 
 impl Outgoing {
+    fn is_drained(&self) -> bool {
+        !self
+            .queue
+            .iter()
+            .any(|item| matches!(item, Item::Message(_)))
+    }
+
     /// Whether the next message is a snapshot.
     fn snapshots_first(&self) -> bool {
         let next = self.queue.iter().find_map(|item| match item {

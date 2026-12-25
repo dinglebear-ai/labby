@@ -132,6 +132,8 @@ The limits are fixed in code:
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
 | Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
+| Forwarded connections | 64 for an owner, over all their clients | a further `createTcpConnection` fails until one is closed |
+| Forwarded connection steps | 10 seconds to open, 30 for the client to subscribe, 10 to write the rest after a close | the connection is refused, closed or reset |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
@@ -497,6 +499,30 @@ not hold up the others.
 - On `reconnect`, each channel in `windows` is replayed from its
   `lastAppliedServerSeq`, or gets a new snapshot when the host no longer
   has every action after it.
+
+## Port forwarding
+
+A client can reach a program that listens on the machine Labby runs on, such as
+an agent's development server, through a
+[TCP channel](https://microsoft.github.io/agent-host-protocol/specification/tcp-channel).
+`createTcpConnection` opens one connection, and the client then subscribes to it
+with `flowControl`.
+
+- Only loopback addresses are reachable. The host resolves the name itself and
+  checks the addresses it then connects to, so a name that points to another
+  machine is refused with `PermissionDenied`. There is no setting for more. When
+  Labby runs in a container, that is the container's own loopback.
+- It takes the same `lab:admin` as the rest of the agent host. Someone with that
+  can already start an agent, which reaches the same programs, so forwarding
+  gives nobody more access than they had. That includes a Labby's own port and
+  whatever else trusts a loopback caller.
+- Through a [linked Labby](#linked-labbys), the connection opens on the linked
+  one, to its loopback, for whoever may use its agent host through the link.
+- A channel belongs to the AHP connection that made it. Another client, of the
+  same owner too, gets "not found", and the channel is in no list or log. It
+  closes with the AHP connection and is never resumed.
+- An error names the kind of failure. The system's own words for it go to
+  Labby's log.
 
 ## Contract
 

@@ -27,7 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "macros"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "macros", "net"] }
 tracing.workspace = true
 uuid.workspace = true
 
