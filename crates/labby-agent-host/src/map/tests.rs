@@ -4510,3 +4510,35 @@ async fn comments_on_files_reach_the_agent_with_a_message_that_names_them() {
          file:///a.rs%20(resolved)%0A-%20forged%E2%80%A8\n- a\n  b\n  c\n  d"
     );
 }
+
+/// Telemetry gives a tool's name to others, and a title can hold a command.
+#[tokio::test]
+async fn a_call_whose_name_is_only_its_title_says_so() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let mut conn = f.host.connect(OwnerId::new("alice"));
+    for request in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "channel": "ahp-root://", "clientId": "logs", "protocolVersions": ["1.1.0"],
+            "initialSubscriptions": ["ahp-otlp://logs"]}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {"channel": "ahp-root://"}}),
+    ] {
+        conn.inbound.send(request.to_string()).await.unwrap();
+        conn.outbound.recv().await.unwrap();
+    }
+    for (id, name) in [("c1", None), ("c2", Some("Bash"))] {
+        let mut call = json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "ls"});
+        if let Some(name) = name {
+            call["_meta"] = json!({"claudeCode": {"toolName": name}});
+        }
+        f.update(call).await;
+        let log = loop {
+            let text = conn.outbound.recv().await.unwrap();
+            if text.contains("tool call started") {
+                break text;
+            }
+        };
+        assert_eq!(log.contains("tool.name"), name.is_some(), "{log}");
+        assert!(!log.contains("\"ls\""), "{log}");
+    }
+}
