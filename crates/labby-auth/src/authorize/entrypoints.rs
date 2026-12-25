@@ -64,6 +64,9 @@ pub async fn browser_login(
         .into_response())
 }
 
+/// How much one registration may store: all its redirect URIs together.
+const MAX_REDIRECT_URI_BYTES: usize = 8 * 1024;
+
 async fn register_client_inner(
     state: AuthState,
     addr: SocketAddr,
@@ -86,6 +89,15 @@ async fn register_client_inner(
         return Err(RegistrationError::InvalidMetadata(
             "at least one redirect URI is required".to_string(),
         ));
+    }
+    if request.redirect_uris.iter().map(String::len).sum::<usize>() > MAX_REDIRECT_URI_BYTES {
+        warn!(
+            redirect_uri_count = request.redirect_uris.len(),
+            "oauth register rejected: redirect URIs are too long"
+        );
+        return Err(RegistrationError::InvalidMetadata(format!(
+            "redirect URIs may take {MAX_REDIRECT_URI_BYTES} bytes together"
+        )));
     }
     let native_callback_endpoint = crate::metadata::native_callback_endpoint(&state);
     let mut rejected = false;

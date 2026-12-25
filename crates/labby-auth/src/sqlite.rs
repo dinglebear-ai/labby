@@ -34,6 +34,9 @@ use crate::types::{
 
 const UPSTREAM_OAUTH_STATE_MAX_TTL_SECS: i64 = 600;
 const VERIFIED_IDENTITY_ORPHAN_GRACE_SECS: i64 = 600;
+/// How many registrations are kept that nobody has signed in with. Anybody can
+/// register a client, so without this the table would grow for ever.
+const MAX_UNUSED_CLIENTS: i64 = 4_096;
 /// Schema version for the `PRAGMA user_version` migration guard.
 /// Increment this whenever a migration step is added to `run_migrations`.
 use crate::util::{ensure_restrictive_permissions, now_unix, set_restrictive_permissions};
@@ -145,20 +148,52 @@ impl SqliteStore {
         .await
     }
 
+    /// Store a client. Beyond [`MAX_UNUSED_CLIENTS`] the oldest ones that nobody
+    /// signed in with make room, except those with a sign-in under way.
     pub async fn register_client(&self, client: RegisteredClient) -> Result<(), AuthError> {
         self.with_conn(move |conn| {
             let redirect_uris = serde_json::to_string(&client.redirect_uris)
                 .map_err(|error| AuthError::Storage(format!("serialize redirect_uris: {error}")))?;
-            conn.execute(
-                "INSERT INTO registered_clients (client_id, redirect_uris, created_at)
+            let transaction = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(sqlite_error)?;
+            transaction
+                .execute(
+                    "INSERT INTO registered_clients (client_id, redirect_uris, created_at)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(client_id) DO UPDATE SET
                     redirect_uris = excluded.redirect_uris,
                     created_at = excluded.created_at",
-                params![client.client_id, redirect_uris, client.created_at],
-            )
-            .map_err(sqlite_error)?;
-            Ok(())
+                    params![client.client_id, redirect_uris, client.created_at],
+                )
+                .map_err(sqlite_error)?;
+            let unused: i64 = transaction
+                .query_row(
+                    "SELECT COUNT(*) FROM registered_clients WHERE used_at IS NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sqlite_error)?;
+            if unused > MAX_UNUSED_CLIENTS {
+                let removed = transaction
+                    .execute(
+                        "DELETE FROM registered_clients WHERE client_id IN (
+                            SELECT client_id FROM registered_clients
+                             WHERE used_at IS NULL AND client_id <> ?1
+                               AND client_id NOT IN (SELECT client_id FROM authorization_requests)
+                               AND client_id NOT IN (SELECT client_id FROM authorization_codes)
+                               AND client_id NOT IN (SELECT client_id FROM refresh_tokens)
+                             ORDER BY created_at LIMIT ?2)",
+                        params![client.client_id, unused - MAX_UNUSED_CLIENTS],
+                    )
+                    .map_err(sqlite_error)?;
+                tracing::info!(
+                    removed,
+                    limit = MAX_UNUSED_CLIENTS,
+                    "removed the oldest oauth client registrations that nobody signed in with"
+                );
+            }
+            transaction.commit().map_err(sqlite_error)
         })
         .await
     }
@@ -322,6 +357,12 @@ impl SqliteStore {
         binding: crate::types::ProviderBinding,
     ) -> Result<(), AuthError> {
         self.with_conn(move |conn| {
+            // Somebody signed in with this client, so it stays registered.
+            conn.execute(
+                "UPDATE registered_clients SET used_at = ?2 WHERE client_id = ?1",
+                params![code.client_id, code.created_at],
+            )
+            .map_err(sqlite_error)?;
             let count = conn
                 .execute(
                     "INSERT INTO authorization_codes (
@@ -3378,7 +3419,6 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, migrations::SCHEMA_VERSION);
-        assert_eq!(version, 20);
     }
 
     #[tokio::test]
