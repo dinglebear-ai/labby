@@ -51,6 +51,8 @@ import {
   inputPlaceholder,
   parseSnippetBody,
   withSnippetDescription,
+  withWorkflowDraft,
+  workflowIntroduction,
   snippetKey,
   sortSnippetsByName,
   tokenizeSnippetSource,
@@ -252,7 +254,7 @@ export function SnippetsPageContent() {
   const [builderInputSpecsState, setBuilderInputSpecsState] = React.useState<Record<string,SnippetInputSpec>>({})
   const [builderMappingError, setBuilderMappingError] = React.useState('')
   const [builderUncommittedText, setBuilderUncommittedText] = React.useState(false)
-  const [builderEditDigest, setBuilderEditDigest] = React.useState<string>()
+  const [builderEdit, setBuilderEdit] = React.useState<ResolvedSnippet>()
   const [workflowPlan, setWorkflowPlan] = React.useState<WorkflowPlan>({version:1,steps:[]})
   const [editDigest, setEditDigest] = React.useState<string | undefined>()
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null)
@@ -293,7 +295,7 @@ export function SnippetsPageContent() {
 
   React.useEffect(() => {
     setToolSchemas({});setInputValues({});setFixtureJson({});setExecutionPreview(undefined)
-    setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEditDigest(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('');setDiscardDraft(null)
+    setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEdit(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('');setDiscardDraft(null)
   }, [authorityEpoch])
 
   const reload = React.useCallback(async () => {
@@ -434,7 +436,7 @@ export function SnippetsPageContent() {
 
   const resetCreate = () => {
     setBuilderInputSpecsState({})
-    setBuilderEditDigest(undefined)
+    setBuilderEdit(undefined)
     setBuilderMappingError('')
     setCreateStep(0)
     setCreateIntent('inspect')
@@ -506,18 +508,20 @@ export function SnippetsPageContent() {
     } catch (err) { setCreateError(errorMessage(err)); return }
     let inputLines:string[]
     try { inputLines=inputSpecsFrontmatter(builderInputSpecs(builderInputSpecsState,exampleInput,inheritedInputSchema(workflowPlan,toolSchemas))) } catch(error){setCreateError(errorMessage(error));return}
-    const body = [
+    const declarations = [
+      ...(inputLines.length ? ['inputs:',...inputLines] : []),
+      ...(tools.length ? ['tools:', ...tools.map((tool) => `  - ${JSON.stringify(tool)}`)] : []),
+    ]
+    const edited = builderEdit ? withWorkflowDraft(builderEdit, { name: safeName, description, declarations, code: execution }) : null
+    const body = edited ?? [
       '---',
       `name: ${safeName}`,
       `description: ${description}`,
       `tags: [builder, ${createIntent}]`,
-      ...(inputLines.length ? ['inputs:',...inputLines] : []),
-      ...(tools.length ? ['tools:', ...tools.map((tool) => `  - ${JSON.stringify(tool)}`)] : []),
+      ...declarations,
       '---',
       '',
-      `# ${safeName}`,
-      '',
-      `${description}. Review each selected tool's schema before running.`,
+      workflowIntroduction({ name: safeName, description }),
       '',
       '```js',
       execution,
@@ -546,7 +550,7 @@ export function SnippetsPageContent() {
       const created = await snippetsApi.create({
         name,
         body: createBody,
-        ...(builderEditDigest ? {force:true,expected_digest:builderEditDigest} : {}),
+        ...(builderEdit?.content_digest ? {force:true,expected_digest:builderEdit.content_digest} : {}),
         ...(createDescription.trim() ? { description: createDescription.trim() } : {}),
       })
       await reload()
@@ -889,7 +893,7 @@ export function SnippetsPageContent() {
                           />
                           {snippet.source !== 'builtin' ? (
                             <>
-                              {selectedDetailLoaded && selectedDetail && readWorkflowPlan(selectedDetail.body) ? <DetailButton label="Edit workflow" icon={<Pencil size={11}/>} disabled={running !== null || !selectedDetailLoaded || !selectedDetail.content_digest} onClick={()=>{const plan=readWorkflowPlan(selectedDetail.body);if(!plan)return;resetCreate();setWorkflowPlan(plan);setCreateName(selectedDetail.name);setCreateDescription(selectedDetail.description??'');setCreateInputJson(JSON.stringify(Object.fromEntries(Object.entries(selectedDetail.inputs??{}).filter(([,spec])=>spec.default!==undefined).map(([name,spec])=>[name,spec.default])),null,2));setBuilderInputSpecsState(selectedDetail.inputs??{});setBuilderEditDigest(selectedDetail.content_digest??undefined);setCreateStep(1);setCreateOpen(true)}}/> : null}
+                              {selectedDetailLoaded && selectedDetail && readWorkflowPlan(selectedDetail.body) ? <DetailButton label="Edit workflow" icon={<Pencil size={11}/>} disabled={running !== null || !selectedDetailLoaded || !selectedDetail.content_digest} onClick={()=>{const plan=readWorkflowPlan(selectedDetail.body);if(!plan)return;resetCreate();setWorkflowPlan(plan);setCreateName(selectedDetail.name);setCreateDescription(selectedDetail.description??'');setCreateInputJson(JSON.stringify(Object.fromEntries(Object.entries(selectedDetail.inputs??{}).filter(([,spec])=>spec.default!==undefined).map(([name,spec])=>[name,spec.default])),null,2));setBuilderInputSpecsState(selectedDetail.inputs??{});setBuilderEdit(selectedDetail);setCreateBody(selectedDetail.body);setCreateStep(1);setCreateOpen(true)}}/> : null}
                               <DetailButton
                                 label="Edit"
                                 icon={<Pencil size={11} />}

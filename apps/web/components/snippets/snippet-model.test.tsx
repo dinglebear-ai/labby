@@ -9,6 +9,7 @@ import {
   inputPlaceholder,
   parseSnippetBody,
   withSnippetDescription,
+  withWorkflowDraft,
   sortSnippetsByName,
   tokenizeSnippetSource,
 } from './snippet-model'
@@ -245,4 +246,15 @@ test('explicit __proto__ inputs remain own JSON keys without changing the return
     assert.deepEqual(result.params['__proto__'], expected)
     assert.equal(JSON.stringify(result.params), JSON.stringify({ ['__proto__']: expected }))
   }
+})
+
+test('a rebuilt workflow renames its saved source and replaces old declarations', () => {
+  const draft = { name: 'next', description: 'Same', declarations: ['tools:', '  - "a::b"'], code: 'async () => "$&"' }
+  const body = '---\r\nname: old\r\ndescription: Same\r\ncustom:\r\n  tools: kept\r\ntools:\r\n# note\r\n  - x::y\r\ntags: [mine]\r\ninputs:\r\n  q:\r\n    type: string\r\n---\r\n\r\nNotes.\r\n\r\n```javascript\r\nasync () => 1\r\n```\r\n'
+  assert.equal(
+    withWorkflowDraft({ name: 'old', description: 'Same', body }, draft),
+    '---\nname: next\ndescription: Same\ncustom:\n  tools: kept\ntags: [mine]\ntools:\n  - "a::b"\n---\r\n\r\nNotes.\r\n\r\n```javascript\r\nasync () => "$&"\r\n```\r\n',
+  )
+  for (const bare of ['async () => 1', '```js\nasync () => 1\n```', '---\nname: old\n---\n\nNo code.', ''])
+    assert.equal(withWorkflowDraft({ name: 'old', body: bare }, draft), null)
 })
