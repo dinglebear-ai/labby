@@ -366,6 +366,16 @@ pub(crate) async fn install() -> Result<HostServiceOutcome, ToolError> {
     }
 }
 
+/// Install the service on a host being provisioned. The unit runs
+/// `/usr/local/bin/labby`, which the binary installer does not create by
+/// default, so place the running binary there when nothing is.
+pub(crate) async fn provision() -> Result<HostServiceOutcome, ToolError> {
+    if Path::new(SYSTEM_BINARY).exists() {
+        return install().await;
+    }
+    install_self_transaction(&std::env::current_exe().map_err(io_error)?).await
+}
+
 fn persist_previous_host_release_at(
     root: &Path,
     binary: Option<&[u8]>,

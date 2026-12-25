@@ -39,8 +39,8 @@ after the join. Leave `TS_AUTHKEY` unset to skip Tailscale.
 The plan is explicit about privilege. Root actions are limited to the apt
 package floor (`git`, `openssh-client`, `gh`, `ca-certificates`, `curl`,
 `xz-utils`, `zsh`, `jq`, `ripgrep`, `lsof`, `rsync`, `python3`, and `ffmpeg`), `labby`
-user creation, writing
-`/etc/systemd/system/labby.service`, enabling/restarting the service,
+user creation, installing the running binary as `/usr/local/bin/labby` when that
+file is absent, writing `/etc/systemd/system/labby.service`, enabling/restarting the service,
 Tailscale installation/join, cache cleanup, and the optional Android package
 step. User-space actions run as `labby` and install Node v24.x, `uv` plus
 Python, Rust/Go, `claude`, `codex`, `gemini`, mise, chezmoi, and crgx.
