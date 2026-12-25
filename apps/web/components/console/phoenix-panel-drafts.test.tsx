@@ -93,6 +93,18 @@ test('a new chat does not carry the name of the chat before it', async () => {
   } finally { await panel.close() }
 })
 
+test('a new chat does not show what went wrong in the chat before it', async () => {
+  const panel = await openPanel(true)
+  try {
+    await panel.openOldChat()
+    await panel.send('second question')
+    assert.equal(document.querySelector('.phoenix-composer [role=alert]')?.textContent, 'refused')
+    await panel.openThreads()
+    await panel.click(panel.button('[aria-label="Phoenix threads"]', 'New'))
+    assert.equal(document.querySelector('.phoenix-composer [role=alert]')?.textContent, undefined)
+  } finally { await panel.close() }
+})
+
 test('Escape in the chat’s name brings the old name back', async () => {
   const panel = await openPanel()
   try {

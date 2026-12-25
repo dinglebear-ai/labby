@@ -573,6 +573,7 @@ export function PhoenixAvailability() {
     setInterrupting(false)
     setSteering(false)
     setWorkflowNotice(undefined)
+    setError(undefined)
     setSessionId(undefined)
     sessionIdRef.current = undefined
     setTitle('Phoenix')
