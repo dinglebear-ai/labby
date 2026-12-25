@@ -1428,7 +1428,7 @@ test('a builder draft does not carry over to another signed-in user', async () =
 })
 
 /** Two saved snippets; `beta` takes a whole number. Every validation waits until the test finishes it. */
-async function resultPage() {
+async function resultPage({ refuse }: { refuse?: string } = {}) {
   const make = (name: string, inputs = {}) => ({ name, source: 'user', path: `/${name}.md`, shadowed: false, tags: [], description: name, content_digest: name, inputs, body: 'async () => 1' })
   let snippets = [make('alpha'), make('beta', { count: { ty: 'integer', required: false } })]
   let user = 'first'
@@ -1441,6 +1441,7 @@ async function resultPage() {
     if (action === 'snippets.get') return jsonResponse(snippets.find(({ name }) => name === params.name))
     if (action === 'snippets.validate') {
       await new Promise<void>((resolve) => { finish[params.name] = resolve })
+      if (refuse) return new Response(JSON.stringify({ kind: 'conflict', message: refuse }), { status: 409, headers: { 'content-type': 'application/json' } })
       return jsonResponse({ valid: true, name: params.name, ...(params.name === 'beta' ? { notes: 'n'.repeat(3000) } : {}) })
     }
     if (action === 'snippets.remove') { snippets = snippets.filter(({ name }) => name !== params.name); return jsonResponse({ removed: true }) }
@@ -1528,7 +1529,8 @@ test('a snippet result is dropped when the signed-in user changes, also when it 
     assert.doesNotMatch(pageText(), /Validate (completed|running)/)
     assert.equal(buttonNamed('Validate').disabled, false)
     await done('alpha')
-    assert.doesNotMatch(pageText(), /Validate completed/)
+    // A late answer may be refused for the new user; that failure is not theirs to see either.
+    assert.doesNotMatch(pageText(), /Validate (completed|failed|running)/)
   } finally { await view.unmount() }
 })
 
@@ -1595,5 +1597,18 @@ test('a long snippet result says how much of it is not shown', async () => {
     await done('beta')
     const length = JSON.stringify({ valid: true, name: 'beta', notes: 'n'.repeat(3000) }, null, 2).length
     assert.ok(pageText().includes(`… ${length - 2000} more characters not shown`))
+  } finally { await view.unmount() }
+})
+
+test('an action the server refuses reports its error under its own snippet', async () => {
+  const { view, select, done } = await resultPage({ refuse: 'gateway is busy' })
+  try {
+    await press('Validate')
+    await select('beta')
+    await done('alpha')
+    assert.doesNotMatch(pageText(), /Validate failed/)
+    await select('alpha')
+    assert.match(pageText(), /Validate failed[^]*gateway is busy/)
+    assert.equal(buttonNamed('Validate').disabled, false)
   } finally { await view.unmount() }
 })
