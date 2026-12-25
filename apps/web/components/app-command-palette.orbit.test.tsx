@@ -390,11 +390,28 @@ test('holding the palette shortcut toggles the palette once', async () => {
     assert.equal(await key(input(), 'k', { ...command, repeat: true }), false, 'the browser does not get the repeats')
     assert.ok(input(), 'repeats of the press that opened the palette leave it open')
     await key(input(), 'k', command)
-    await waitFor(() => assert.equal(input(), null))
+    await waitFor(() => assert.equal(input() === null, true))
     assert.equal(await key(document.body, 'k', { ...command, repeat: true }), false)
-    assert.equal(input(), null, 'repeats of the press that closed the palette leave it closed')
+    assert.equal(input() === null, true, 'repeats of the press that closed the palette leave it closed')
     await key(document.body, 'k', command)
     await waitFor(() => assert.ok(input()))
+  } finally { await view.unmount() }
+})
+
+test('a held Escape closes the confirmation and keeps the action form', async () => {
+  const { view } = await renderPalette()
+  const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+  try {
+    await openAction('action:gateway:gateway.remove')
+    await type(document.querySelector('#param-name'), 'github-server')
+    await submit()
+    await waitFor(() => assert.ok(dialog()))
+    await key(dialog()!.querySelector('input'), 'Escape')
+    await waitFor(() => assert.equal(dialog() === null, true))
+    for (let i = 0; i < 3; i++) await key(document.activeElement, 'Escape', { repeat: true })
+    assert.equal(document.querySelector<HTMLInputElement>('#param-name')?.value, 'github-server')
+    await key(document.activeElement, 'Escape')
+    await waitFor(() => assert.equal(palette() === null, true))
   } finally { await view.unmount() }
 })
 
