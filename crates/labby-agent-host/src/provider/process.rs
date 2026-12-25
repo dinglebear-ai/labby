@@ -885,6 +885,12 @@ impl AdapterProcess {
             .is_ok_and(|seen| seen.is_ok())
     }
 
+    /// Done once it has exited and what it started in its group is killed.
+    pub(super) fn exited(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut exit = self.exit.clone();
+        async move { drop(exit.wait_for(Option::is_some).await) }
+    }
+
     /// Signal the whole process group, so tools the agent started go too.
     /// Uses the system `kill` because this crate keeps no libc binding.
     #[cfg(unix)]

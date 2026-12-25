@@ -20,6 +20,7 @@
 
 mod borrowed;
 mod codex;
+mod homes;
 mod lending;
 mod login;
 mod machine;
@@ -183,6 +184,7 @@ pub struct Accounts {
     lender: borrowed::LenderSlot,
     /// Told when something that can be shared changed.
     changed: tokio::sync::watch::Sender<()>,
+    in_use: homes::InUse,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -214,8 +216,13 @@ impl Accounts {
         codex_root: PathBuf,
         sealer: Arc<dyn SecretSealer>,
     ) -> Result<Self> {
-        store::migrate(&mut connection)?;
+        let new = store::migrate(&mut connection)?;
         codex::remove_left_behind(&codex_root);
+        // A new file beside homes of accounts is one that lost them, perhaps
+        // until its owner puts the old one back.
+        if !new {
+            homes::clear_at_start(&mut connection, &codex_root);
+        }
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             codex_root,
@@ -228,6 +235,7 @@ impl Accounts {
             refused: Arc::default(),
             lender: Arc::new(OnceLock::new()),
             changed: tokio::sync::watch::Sender::new(()),
+            in_use: homes::InUse::default(),
         })
     }
 
@@ -366,7 +374,8 @@ impl Accounts {
     /// Remove an account, its sealed token and, for Codex, its home. The
     /// machine's own login only stops being an account: its folder stays.
     /// The Codex home goes first, so a failed cleanup leaves the row in place
-    /// and the removal can be retried.
+    /// and the removal can be retried. Agents that run on it go on until they
+    /// stop, and [`homes`] clears what they leave.
     pub async fn remove(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
         let record = self.owned(owner, account).await?;
         // Before its login is deleted.
@@ -388,9 +397,9 @@ impl Accounts {
         }
         self.changed.send_replace(());
         if has_home {
-            // A sign-in that was just being stored can have made it again.
-            let home = codex::home(&self.codex_root, account)?;
-            crate::remove_tree(&home).await.ok();
+            // An agent, or a sign-in that was just being stored, can have made
+            // it again.
+            self.clear_removed(account).await;
         }
         log(&removed, "removed an agent account");
         Ok(removed)
@@ -498,7 +507,7 @@ impl Accounts {
                         accounts.owned(&owner, &account).await
                     {
                         // Removed meanwhile, so what Codex wrote must not stay.
-                        tokio::fs::remove_dir_all(&home).await.ok();
+                        accounts.clear_removed(&account).await;
                         return Err(gone);
                     }
                     Ok(reading)
@@ -689,6 +698,7 @@ impl AccountResolver for Accounts {
             return Ok(());
         };
         let from = PathBuf::from(home.expose());
+        let account = to;
         let to = codex::home(&self.codex_root, to)?;
         if !to.is_dir() {
             return Err(AgentHostError::NotFound(
@@ -696,9 +706,13 @@ impl AccountResolver for Accounts {
             ));
         }
         let session = session.to_owned();
-        tokio::task::spawn_blocking(move || codex::copy_session(&from, &to, &session))
+        let copy = move || codex::copy_session(&from, &to, &session);
+        let copied = tokio::task::spawn_blocking(copy)
             .await
-            .map_err(join_error)?
+            .map_err(join_error)?;
+        // The next account can have been removed meanwhile.
+        self.clear_removed(account).await;
+        copied
     }
 
     async fn login_refused(
