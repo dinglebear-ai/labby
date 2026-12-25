@@ -199,6 +199,9 @@ identifiers were removed. Commit links remain the authoritative historical recor
 - **access:** repeating a Team suspend or activate, or a member role, suspend, or
   remove that is already in place, now succeeds for an authorized caller instead
   of answering `forbidden`. The repeat records no epoch, revision, or audit change.
+- **mcp:** under Code Mode, a direct `tools/call` for a name that does not exist
+  now says the tool was not found, instead of saying it is hidden. A tool that
+  exists for the caller but is folded into Code Mode keeps the "hidden" message.
 
 ### Licensing
 
