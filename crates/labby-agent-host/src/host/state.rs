@@ -10,7 +10,7 @@
 
 mod chats;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use ahp::reducers::{
@@ -41,6 +41,7 @@ use super::replay::{DedupeWindow, ReplayRing};
 use super::{GoBack, Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
+mod replies;
 mod watches;
 #[cfg(unix)]
 pub(super) use changesets::{REVERT, Source as ChangesetSource};
@@ -130,6 +131,8 @@ pub(super) struct SessionEntry {
     /// The stored extras could not be read back. `extras` is then only what
     /// this run added, so it is never written over the stored copy.
     pub(super) extras_unread: bool,
+    /// This run of the agent has Labby's own MCP server.
+    pub(super) labby_given: bool,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,
     /// The agent is being told one.
@@ -1044,6 +1047,7 @@ impl Core {
                 record,
                 extras: SessionExtras::default(),
                 extras_unread: false,
+                labby_given: false,
                 renamed: None,
                 renaming: false,
                 agent_title: None,
@@ -1875,6 +1879,7 @@ impl Core {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.rewinding = false;
         }
+        self.forget_replies(uri);
     }
 
     fn reject(&mut self, conn: ConnId, channel: &str, action: Value, origin: &Value, reason: &str) {
@@ -2176,6 +2181,7 @@ impl Core {
                 if consume {
                     self.consume_queued(channel);
                 }
+                self.keep_reply(channel, action);
                 self.sync_chat(channel);
             }
         }
@@ -3015,13 +3021,37 @@ impl Core {
         self.settle_archive(uri);
     }
 
-    /// Labby is stopping: end what every session does, saying so.
-    pub(super) fn end_all(&mut self) {
+    /// Labby is stopping: end what every session does, saying so. The receivers
+    /// hear when the replies cut off with it are written down.
+    pub(super) fn end_all(&mut self) -> Vec<oneshot::Receiver<bool>> {
         self.ending = true;
-        let sessions: Vec<String> = self.sessions.keys().cloned().collect();
-        for uri in sessions {
-            self.end_work(&uri, None, HOST_STOPPED.0, HOST_STOPPED.1);
+        let running = self.chats.values();
+        let running = running.filter(|chat| chat.state.active_turn.is_some());
+        let running: Vec<String> = running.map(|chat| self.shown_in(&chat.session)).collect();
+        if !running.is_empty() {
+            let sessions: BTreeSet<&String> = running.iter().collect();
+            tracing::info!(
+                surface = "agent_host",
+                replies = running.len(),
+                sessions = ?sessions,
+                "ending running replies because Labby is stopping"
+            );
         }
+        let sessions: Vec<String> = self.sessions.keys().cloned().collect();
+        for uri in &sessions {
+            self.end_work(uri, None, HOST_STOPPED.0, HOST_STOPPED.1);
+        }
+        // Also the end of one that finished just before.
+        let kept = |uri: &String| {
+            let entry = &self.sessions[uri];
+            entry.attached || !entry.extras.replies.is_empty()
+        };
+        let write = |uri: &String| {
+            let (written, heard) = oneshot::channel();
+            self.enqueue(uri, Job::PersistExtras(Some(written)));
+            heard
+        };
+        sessions.iter().filter(|uri| kept(uri)).map(write).collect()
     }
 
     /// The agent was stopped: end what it was doing by itself, which it can say

@@ -674,11 +674,7 @@ async fn a_limit_shown_later_ends_when_the_provider_says() {
     // Nothing is known of either yet, so the first wait to end is told.
     let mut first = accounts.refused.lock().unwrap()[&a];
     first.until = Timestamp::now() + Duration::from_mins(14);
-    accounts
-        .refused
-        .lock()
-        .unwrap()
-        .insert(a.clone(), first);
+    accounts.refused.lock().unwrap().insert(a.clone(), first);
     let limit = accounts.after_limit(&jake, &b, Instant::now()).await;
     let told = limit.unwrap().unwrap().first_free;
     assert_eq!(told, Some(("a".into(), first.until)));
