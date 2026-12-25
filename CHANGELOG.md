@@ -98,6 +98,9 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Changed
 
+- **code-mode:** every `codemode` and `codemode_ui` call now executes on its own,
+  so identical write-capable runs sent together each take effect. Identical
+  in-flight `codemode_read` runs still share one execution.
 - **auth/cli:** remote stdio MCP bridges share the CLI's encrypted session and
   refresh rotated grants during long-running connections. Client setup registers
   this shared bridge by default for saved OAuth and bearer connections; direct

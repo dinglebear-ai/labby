@@ -318,6 +318,7 @@ The host must separately provide working KVM access plus compatible `msb` and
 | --- | --- |
 | `LABBY_CODE_MODE_POOL_SIZE` | 2 reusable process runners. |
 | `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` | Up to 8 additional process runners during bursts. |
+| `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT` | Up to 8 calls at once to any one upstream, across all runs and direct calls (1 through 128). Further calls queue. |
 | `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` | Recycle a runner after 100 uses. |
 | `LABBY_CODE_MODE_RUNNER_EXE` | The current Labby executable starts the runner. Set an override to the absolute path of a runner from the same Labby build. The host and runner use a build-specific wire protocol and do not negotiate a version. |
 | `LABBY_CODE_MODE_GIT_EXE` | Workspace Git uses `/usr/bin/git` on Unix and `git.exe` on Windows. Use an absolute override for other installations. |
