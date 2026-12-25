@@ -197,9 +197,16 @@ followed by the path of the untouched copy,
 starts from an empty record and writes a new file. The copy is only kept for
 inspection and can be deleted.
 
-`failed to read gateway runtime state` is a different case: the file could not
-be read, for example because of its permissions. Nothing is moved; fix the
-cause and retry.
+The failed command changes nothing: an added or updated server is rolled back,
+so running it again does not create a duplicate.
+
+Two messages mean that nothing was moved and that every retry fails until you
+fix the cause:
+
+- `failed to read gateway runtime state`: the file could not be read, for
+  example because of its permissions.
+- `could not be quarantined`: the content is damaged and the file could not be
+  renamed, for example because the directory is read-only.
 
 ## Operator notifications
 

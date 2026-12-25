@@ -238,12 +238,20 @@ impl GatewayManager {
                     .unwrap_or_default()
                     .as_nanos();
                 let quarantine = path.with_extension(format!("corrupt-{quarantine_suffix}.json"));
-                tokio::fs::rename(&path, &quarantine).await.map_err(|rename_error| {
-                    ToolError::internal_message(format!(
-                        "gateway runtime state {} is corrupt ({error}) and could not be quarantined: {rename_error}",
-                        path.display()
-                    ))
-                })?;
+                match tokio::fs::rename(&path, &quarantine).await {
+                    Ok(()) => {}
+                    // A concurrent load moved the same content aside and reports
+                    // it. The file is now missing, which is an empty state.
+                    Err(rename_error) if rename_error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(PersistedGatewayRuntimeState::default());
+                    }
+                    Err(rename_error) => {
+                        return Err(ToolError::internal_message(format!(
+                            "gateway runtime state {} is corrupt ({error}) and could not be quarantined: {rename_error}",
+                            path.display()
+                        )));
+                    }
+                }
                 Err(ToolError::internal_message(format!(
                     "gateway runtime state {} is corrupt and was quarantined at {}: {error}",
                     path.display(),
@@ -1779,7 +1787,19 @@ mod tests {
         let not_text: &[u8] = &[0xff, 0xfe, 0x00, 0x9c, 0x80];
         // Damage inside an otherwise well-formed document.
         let damaged_string: &[u8] = b"{\"entries\":[{\"upstream\":\"\xff\xfe\",\"pid\":1}]}";
-        for content in [not_text, damaged_string] {
+        let utf16 = "\u{feff}{\"entries\":[]}"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        for content in [
+            not_text,
+            damaged_string,
+            &utf16,
+            b"",
+            &[0; 4096],
+            b"{\"entries\":[",
+            b"{\"entries\":{}}",
+        ] {
             let dir = tempfile::tempdir().expect("tempdir");
             let manager = GatewayManager::new(
                 dir.path().join("config.toml"),
@@ -1816,6 +1836,39 @@ mod tests {
                     .expect("next load starts from an empty state"),
                 PersistedGatewayRuntimeState::default()
             );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_loads_of_corrupt_runtime_state_quarantine_it_once() {
+        for _ in 0..50 {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let manager = GatewayManager::new(
+                dir.path().join("config.toml"),
+                GatewayRuntimeHandle::default(),
+            );
+            std::fs::write(manager.runtime_state_path(), b"\xff").expect("write corrupt state");
+
+            let start = Arc::new(tokio::sync::Barrier::new(8));
+            let loads = (0..8).map(|_| {
+                let (manager, start) = (manager.clone(), start.clone());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    manager.load_runtime_state().await
+                })
+            });
+            let mut reported = 0;
+            for load in futures::future::join_all(loads).await {
+                match load.expect("load task") {
+                    Ok(state) => assert_eq!(state, PersistedGatewayRuntimeState::default()),
+                    Err(error) => {
+                        let message = error.user_message();
+                        assert!(message.contains("was quarantined at"), "{message}");
+                        reported += 1;
+                    }
+                }
+            }
+            assert_eq!(reported, 1, "exactly one load moves and reports the file");
         }
     }
 
