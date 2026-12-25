@@ -361,9 +361,7 @@ impl GatewayManager {
             "gateway reconcile"
         );
         // Persistence (TOML render with foreign-key preservation + atomic write)
-        // is owned by the host through the `GatewayConfigStore` seam, reusing the
-        // existing `write_gateway_config`/`render_gateway_config` toml_edit logic
-        // verbatim.
+        // is owned by the host through the `GatewayConfigStore` seam.
         let store = Arc::clone(&self.store);
         let cfg_for_persist = cfg.clone();
         tokio::task::spawn_blocking(move || store.persist(&cfg_for_persist))
@@ -377,6 +375,20 @@ impl GatewayManager {
             "gateway reconcile"
         );
         Ok(())
+    }
+
+    /// Put the config file back after a failed commit.
+    pub(super) async fn roll_back_config_file(
+        &self,
+        previous: &GatewayConfig,
+    ) -> Result<(), ToolError> {
+        let store = Arc::clone(&self.store);
+        let previous = previous.clone();
+        tokio::task::spawn_blocking(move || store.roll_back(&previous))
+            .await
+            .map_err(|err| {
+                ToolError::internal_message(format!("gateway config rollback task failed: {err}"))
+            })?
     }
 
     pub(super) async fn persist_config(&self, cfg: GatewayConfig) -> Result<(), ToolError> {

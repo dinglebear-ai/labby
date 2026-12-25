@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use labby_gateway::gateway::config_store::{GatewayConfigStore, StoreFuture};
 use labby_runtime::gateway_config::{GatewayConfig, ResolvedPublicUrls};
@@ -40,6 +40,13 @@ pub struct LabConfigStore {
     config_path: PathBuf,
     /// Cached service clients to refresh after a credential write.
     service_clients: Option<SharedServiceClients>,
+    /// The file text the last persist replaced and wrote, for a rollback.
+    last_edit: Mutex<Option<ConfigEdit>>,
+}
+
+struct ConfigEdit {
+    before: String,
+    after: String,
 }
 
 impl LabConfigStore {
@@ -50,6 +57,7 @@ impl LabConfigStore {
             config,
             config_path,
             service_clients: None,
+            last_edit: Mutex::new(None),
         }
     }
 
@@ -153,12 +161,45 @@ impl GatewayConfigStore for LabConfigStore {
             .config
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut snapshot = host_config::load_locked(&host_lock)?;
+        let before = host_lock.read_raw().map_err(host_config::host_error)?;
+        let mut snapshot = host_config::parse(&before)?;
         snapshot.apply_gateway_config(cfg);
-        host_config::write_locked(&host_lock, &snapshot)?;
+        let after = host_config::write_locked(&host_lock, &snapshot)?;
 
         *guard = snapshot;
+        *self
+            .last_edit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(ConfigEdit { before, after });
         Ok(())
+    }
+
+    fn roll_back(&self, previous: &GatewayConfig) -> Result<(), ToolError> {
+        let last_edit = self
+            .last_edit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(edit) = last_edit {
+            let host_lock = crate::config::host_write::HostConfigLock::acquire(&self.config_path)
+                .map_err(host_config::host_error)?;
+            let mut guard = self.config.write().unwrap_or_else(PoisonError::into_inner);
+            let restored = host_config::parse(&edit.before)?;
+            // A save made since the edit, or before the transaction began,
+            // is not this rollback's to undo.
+            let unchanged = host_lock.read_raw().map_err(host_config::host_error)? == edit.after;
+            if unchanged
+                && toml::to_string(&restored.to_gateway_config()).ok()
+                    == toml::to_string(previous).ok()
+            {
+                host_lock
+                    .write(&edit.before)
+                    .map_err(host_config::host_error)?;
+                *guard = restored;
+                return Ok(());
+            }
+        }
+        self.persist(previous)
     }
 
     fn persist_gateway_bearer_token<'a>(
@@ -288,6 +329,10 @@ impl GatewayConfigStore for ProcessCodeModeInertStore {
         self.0.persist(cfg)
     }
 
+    fn roll_back(&self, previous: &GatewayConfig) -> Result<(), ToolError> {
+        self.0.roll_back(previous)
+    }
+
     fn persist_gateway_bearer_token<'a>(
         &'a self,
         env_name: &'a str,
@@ -380,9 +425,12 @@ mod host_config {
     }
 
     pub(super) fn load_locked(lock: &HostConfigLock) -> Result<LabConfig, ToolError> {
-        let raw = lock.read_raw().map_err(host_error)?;
+        parse(&lock.read_raw().map_err(host_error)?)
+    }
+
+    pub(super) fn parse(raw: &str) -> Result<LabConfig, ToolError> {
         let mut cfg: LabConfig =
-            toml::from_str(&raw).map_err(|_| host_error(HostWriteError::InvalidDocument))?;
+            toml::from_str(raw).map_err(|_| host_error(HostWriteError::InvalidDocument))?;
         cfg.normalize_protected_mcp_routes()
             .map_err(|_| host_error(HostWriteError::InvalidDocument))?;
         Ok(cfg)
@@ -391,12 +439,15 @@ mod host_config {
     #[cfg(test)]
     pub(crate) fn write_gateway_config(path: &Path, cfg: &LabConfig) -> Result<(), ToolError> {
         let lock = HostConfigLock::acquire(path).map_err(host_error)?;
-        write_locked(&lock, cfg)
+        write_locked(&lock, cfg).map(drop)
     }
 
     /// Edit `cfg`'s changed gateway settings into the existing document and
-    /// atomically replace the locked file.
-    pub(super) fn write_locked(lock: &HostConfigLock, cfg: &LabConfig) -> Result<(), ToolError> {
+    /// atomically replace the locked file. Returns the text written.
+    pub(super) fn write_locked(
+        lock: &HostConfigLock,
+        cfg: &LabConfig,
+    ) -> Result<String, ToolError> {
         cfg.validate().map_err(|_| ToolError::Sdk {
             sdk_kind: "invalid_configuration".into(),
             message: "invalid gateway configuration".into(),
@@ -407,14 +458,11 @@ mod host_config {
             cfg,
             GATEWAY_KEYS,
             &["config_version"],
-            |raw| {
-                let mut cfg: LabConfig = toml::from_str(raw)?;
-                cfg.normalize_protected_mcp_routes()?;
-                Ok(cfg)
-            },
+            |raw| parse(raw).map_err(|error| anyhow::anyhow!("{error}")),
         )
         .map_err(|_| host_error(HostWriteError::InvalidDocument))?;
-        lock.write(&rendered).map_err(host_error)
+        lock.write(&rendered).map_err(host_error)?;
+        Ok(rendered)
     }
 }
 
@@ -605,6 +653,36 @@ enabled = false # sized later
             .replace("enabled = false # until", "enabled = true # until")
             .replace("# Why alpha", "config_version = 1\n# Why alpha");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn rollback_returns_the_replaced_text_unless_the_file_changed_since() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let initial = "# Why alpha.\n[[upstream]]\nname = \"alpha\" # first\nurl = \"https://alpha.example.com/mcp\"\nfuture = 1\n\n[mcp]\nport = 8765\n";
+        std::fs::write(&path, initial).expect("write initial config");
+        let loaded = load_gateway_config(&path).expect("load config");
+        let live = Arc::new(RwLock::new(loaded.clone()));
+        let store = LabConfigStore::new(Arc::clone(&live), path.clone());
+        let previous = loaded.to_gateway_config();
+        let mut removed = previous.clone();
+        removed.upstream.clear();
+
+        store.persist(&removed).expect("persist");
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("alpha"));
+        store.roll_back(&previous).expect("roll back");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+        assert_eq!(live.read().unwrap().upstream.len(), 1);
+
+        store.persist(&removed).expect("persist again");
+        let concurrent = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("8765", "9876");
+        std::fs::write(&path, concurrent).unwrap();
+        store.roll_back(&previous).expect("roll back past a save");
+        let restored = std::fs::read_to_string(&path).unwrap();
+        assert!(restored.contains("port = 9876"), "{restored}");
+        assert!(restored.contains("name = \"alpha\""), "{restored}");
     }
 
     #[test]

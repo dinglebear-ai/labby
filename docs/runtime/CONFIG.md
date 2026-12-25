@@ -101,12 +101,18 @@ that must outlive ten edits under another name, outside `config.toml.bak.*`. A
 single `config.toml.bak` left by an earlier release is no longer written or
 pruned.
 
-An edit writes only the values it changes. The file header (the leading
+A gateway edit writes only the values it changes. The file header (the leading
 comments up to their last blank line), other comments, unset defaults and
-unknown keys stay as written. Comments directly above a removed entry go with
-it. If a changed section is spelled in a way Labby cannot edit in place, such
-as `upstream = [{ ... }]`, or its entries change order, that section alone is
-rewritten without its comments.
+unknown keys stay as written. A removed entry takes the comments that touch it,
+above or below, with it; comments between blank lines stay. If a changed
+section is spelled in a way Labby cannot edit in place, such as
+`upstream = [{ ... }]`, or its entries change order, that section alone is
+rewritten without its comments and unknown keys. If the running gateway cannot
+apply an edit, Labby puts the previous text back, or, when something else saved
+the file in the meantime, the previous gateway values only.
+
+A removed server's settings stay in the numbered copies until retention drops
+them. Delete those copies yourself if they hold a secret that must go at once.
 
 A successful settings mutation can return `maintenance_warning` when the new
 configuration was durably committed but backup pruning or directory synchronization failed;

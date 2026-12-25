@@ -48,7 +48,16 @@ pub fn create_config_backup(
     contents: &[u8],
     restrict: impl Fn(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
-    if let Some(existing) = reuse_newest_backup(target, contents, &restrict) {
+    let newest = newest_backup(target);
+    // Always later than the copies already there, even after the system clock
+    // was set back, so pruning keeps this one.
+    let stamp = newest.as_ref().map_or_else(SystemTime::now, |newest| {
+        let next = newest.modified.checked_add(Duration::from_micros(1));
+        next.unwrap_or(newest.modified).max(SystemTime::now())
+    });
+    if let Some(existing) =
+        newest.and_then(|newest| reuse_backup(newest, contents, stamp, &restrict))
+    {
         return Ok(existing);
     }
     let name = target
@@ -79,7 +88,7 @@ pub fn create_config_backup(
             .and_then(|()| file.write_all(contents))
             // Filesystem timestamps lag the clock that refreshes a reused copy;
             // stamp both the same way so quick edits keep their order.
-            .and_then(|()| file.set_modified(SystemTime::now()))
+            .and_then(|()| file.set_modified(stamp))
             .and_then(|()| file.sync_all());
         if let Err(error) = written {
             drop(file);
@@ -100,8 +109,13 @@ pub fn prune_config_backups(target: &Path, retention: ConfigBackupRetention) -> 
     let removals =
         select_config_backups_to_prune(list_config_backups(target)?, SystemTime::now(), retention);
     for backup in &removals {
-        std::fs::remove_file(backup)
-            .map_err(|error| at("remove old config backup", backup, &error))?;
+        match std::fs::remove_file(backup) {
+            // Another process may be pruning the same copies.
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(at("remove old config backup", backup, &error));
+            }
+            _ => {}
+        }
     }
     Ok(removals.len())
 }
@@ -163,11 +177,19 @@ fn list_config_backups(target: &Path) -> Result<Vec<ConfigBackupCandidate>> {
             continue;
         }
         let path = entry.path();
-        let inspected = entry
-            .metadata()
-            .and_then(|metadata| Ok((metadata.modified()?, metadata.len())));
-        let (modified, bytes) =
-            inspected.map_err(|error| at("inspect config backup", &path, &error))?;
+        let metadata = match entry.metadata() {
+            // Another process pruned it since the directory was listed.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other.map_err(|error| at("inspect config backup", &path, &error))?,
+        };
+        // A folder is never one of these copies and cannot be removed as one.
+        if metadata.is_dir() {
+            continue;
+        }
+        let modified = metadata
+            .modified()
+            .map_err(|error| at("inspect config backup", &path, &error))?;
+        let bytes = metadata.len();
         backups.push(ConfigBackupCandidate {
             path,
             modified,
@@ -177,15 +199,20 @@ fn list_config_backups(target: &Path) -> Result<Vec<ConfigBackupCandidate>> {
     Ok(backups)
 }
 
-/// Any failure here only means a new copy is written instead.
-fn reuse_newest_backup(
-    target: &Path,
-    contents: &[u8],
-    restrict: &impl Fn(&Path) -> Result<()>,
-) -> Option<PathBuf> {
+/// Any failure to look only means a new copy is written.
+fn newest_backup(target: &Path) -> Option<ConfigBackupCandidate> {
     let mut backups = list_config_backups(target).ok()?;
     sort_oldest_first(&mut backups);
-    let newest = backups.pop()?;
+    backups.pop()
+}
+
+/// Any failure here only means a new copy is written instead.
+fn reuse_backup(
+    newest: ConfigBackupCandidate,
+    contents: &[u8],
+    stamp: SystemTime,
+    restrict: &impl Fn(&Path) -> Result<()>,
+) -> Option<PathBuf> {
     let is_file = std::fs::symlink_metadata(&newest.path).ok()?.is_file();
     if !is_file
         || newest.bytes != contents.len() as u64
@@ -198,7 +225,7 @@ fn reuse_newest_backup(
     OpenOptions::new()
         .write(true)
         .open(&newest.path)
-        .and_then(|file| file.set_modified(SystemTime::now()))
+        .and_then(|file| file.set_modified(stamp))
         .ok()?;
     Some(newest.path)
 }
@@ -345,13 +372,97 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
+    #[test]
+    fn a_new_copy_outlives_copies_dated_in_the_future() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("config.toml");
+        for index in 0..10 {
+            let copy = save(&target, &format!("a = {index}\n"));
+            let future = SystemTime::now() + Duration::from_secs(3_600 + index);
+            let file = OpenOptions::new().write(true).open(copy).unwrap();
+            file.set_modified(future).unwrap();
+        }
+        let latest = save(&target, "a = 99\n");
+        assert_eq!(
+            prune_config_backups(&target, CONFIG_BACKUP_RETENTION).unwrap(),
+            1
+        );
+        assert!(latest.exists());
+        assert_eq!(save(&target, "a = 99\n"), latest);
+    }
+
+    #[test]
+    fn a_folder_with_a_matching_name_neither_counts_nor_stops_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("config.toml");
+        let folder = dir.path().join("config.toml.bak.mine");
+        std::fs::create_dir(&folder).unwrap();
+        for index in 0..12 {
+            save(&target, &format!("a = {index}\n"));
+        }
+        assert_eq!(
+            prune_config_backups(&target, CONFIG_BACKUP_RETENTION).unwrap(),
+            2
+        );
+        assert!(folder.exists());
+    }
+
+    #[test]
+    fn writers_may_save_and_prune_at_the_same_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("config.toml");
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let target = &target;
+                scope.spawn(move || {
+                    for step in 0..20 {
+                        save(target, &format!("a = \"{writer}.{step}\"\n"));
+                        prune_config_backups(target, CONFIG_BACKUP_RETENTION).unwrap();
+                    }
+                });
+            }
+        });
+        prune_config_backups(&target, CONFIG_BACKUP_RETENTION).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 10);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_never_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("config.toml");
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "a = 1\n").unwrap();
+        let link = dir.path().join("config.toml.bak.9");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let before = std::fs::metadata(&outside).unwrap().modified().unwrap();
+        let copy = save(&target, "a = 1\n");
+        assert_ne!(copy, link);
+        let after = std::fs::metadata(&outside).unwrap().modified().unwrap();
+        assert_eq!(before, after);
+        let only_newest = ConfigBackupRetention {
+            max_count: 1,
+            ..CONFIG_BACKUP_RETENTION
+        };
+        prune_config_backups(&target, only_newest).unwrap();
+        assert!(!link.exists() && copy.exists());
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "a = 1\n");
+    }
+
     #[cfg(unix)]
     #[test]
     fn copies_are_private_from_the_start() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
-        let copy = save(&dir.path().join("config.toml"), "a = 1\n");
-        let mode = std::fs::metadata(copy).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        // `restrict` runs before any content is written: the file is already
+        // private and still empty then.
+        let copy = create_config_backup(&dir.path().join("config.toml"), b"a = 1\n", |path| {
+            let created = std::fs::metadata(path)?;
+            assert_eq!(created.permissions().mode() & 0o777, 0o600);
+            assert_eq!(created.len(), 0);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(copy).unwrap(), b"a = 1\n");
     }
 }

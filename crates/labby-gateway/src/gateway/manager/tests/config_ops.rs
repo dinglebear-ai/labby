@@ -381,6 +381,36 @@ async fn gateway_edits_keep_the_operator_file_and_numbered_backups() {
 }
 
 #[tokio::test]
+async fn edits_that_need_no_reload_also_keep_a_backup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let original = "# operator notes\n\n[code_mode]\nenabled = false\n";
+    std::fs::write(&path, original).unwrap();
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager.reload_with_origin(None, None).await.unwrap();
+
+    let mut cfg = manager.current_config().await;
+    cfg.upstream_request_timeout_ms = Some(2_000);
+    let guard = manager.acquire_config_mutation().await.unwrap();
+    manager
+        .persist_config_owned(guard, cfg.clone())
+        .await
+        .unwrap();
+    let first = std::fs::read_to_string(&path).unwrap();
+    cfg.upstream_request_timeout_ms = Some(3_000);
+    let guard = manager.acquire_config_mutation().await.unwrap();
+    manager
+        .persist_desired_config_owned(guard, cfg)
+        .await
+        .unwrap();
+
+    let backups = numbered_backups(dir.path());
+    assert_eq!(backups.len(), 2);
+    assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(&backups[1]).unwrap(), first);
+}
+
+#[tokio::test]
 async fn failed_code_mode_reconcile_preserves_process_flag() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");

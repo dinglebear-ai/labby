@@ -207,6 +207,7 @@ impl GatewayManager {
         let manager = self.clone();
         tokio::spawn(async move {
             let _mutation_guard = mutation_guard;
+            manager.backup_config_before_persist().await?;
             manager.persist_config(cfg).await
         })
         .await
@@ -227,6 +228,7 @@ impl GatewayManager {
         let manager = self.clone();
         tokio::spawn(async move {
             let _mutation_guard = mutation_guard;
+            manager.backup_config_before_persist().await?;
             manager.write_config_file(&cfg).await
         })
         .await
@@ -552,7 +554,7 @@ impl GatewayManager {
                         )));
                     }
                 }
-                if let Err(rollback_error) = self.write_config_file(&previous).await {
+                if let Err(rollback_error) = self.roll_back_config_file(&previous).await {
                     tracing::error!(
                         surface = "dispatch",
                         service = "gateway",
@@ -619,6 +621,11 @@ impl GatewayManager {
                 Err(commit_error)
             }
         }
+    }
+
+    async fn backup_config_before_persist(&self) -> Result<(), ToolError> {
+        let revision = config_revision(&*self.config.read().await)?;
+        self.backup_config_before_commit(&revision).await
     }
 
     async fn backup_config_before_commit(&self, revision: &str) -> Result<(), ToolError> {

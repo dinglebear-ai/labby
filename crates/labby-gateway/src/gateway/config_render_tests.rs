@@ -5,6 +5,7 @@ const KEYS: &[&str] = &[
     "code_mode",
     "upstream_request_timeout_ms",
     "upstream",
+    "upstream_pending",
     "loadouts",
     "gateway",
 ];
@@ -61,6 +62,8 @@ fn upstream(name: &str) -> labby_runtime::gateway_config::UpstreamConfig {
 #[test]
 fn an_edit_that_changes_nothing_leaves_every_byte() {
     assert_eq!(edit(HAND_WRITTEN, |_| {}), HAND_WRITTEN);
+    let crlf = HAND_WRITTEN.replace('\n', "\r\n");
+    assert_eq!(edit(&crlf, |_| {}), crlf);
 }
 
 #[test]
@@ -177,4 +180,347 @@ fn an_explicit_key_goes_below_the_header() {
         "{rendered}"
     );
     assert!(rendered.ends_with("[other]\na = 1\n"), "{rendered}");
+}
+
+#[test]
+fn comments_leave_and_stay_with_the_entry_they_touch() {
+    let raw = "[[upstream]]
+name = \"alpha\"
+url = \"http://127.0.0.1:1/mcp\"
+# alpha: enabled = false
+
+# About beta.
+[[upstream]]
+name = \"beta\"
+url = \"http://127.0.0.1:2/mcp\"
+
+[upstream.headers]
+x-one = \"1\"
+# beta: x-two = \"2\"
+
+# ---- Runner ----
+
+# Sized later.
+[code_mode]
+enabled = false
+# code mode: kinds
+";
+    let without_beta = edit(raw, |cfg| {
+        cfg.upstream.pop();
+    });
+    assert_eq!(
+        without_beta,
+        "[[upstream]]
+name = \"alpha\"
+url = \"http://127.0.0.1:1/mcp\"
+# alpha: enabled = false
+
+# ---- Runner ----
+
+# Sized later.
+[code_mode]
+enabled = false
+# code mode: kinds
+"
+    );
+    let without_alpha = edit(raw, |cfg| {
+        cfg.upstream.remove(0);
+    });
+    assert!(
+        without_alpha.starts_with("\n# About beta.\n[[upstream]]"),
+        "{without_alpha}"
+    );
+    assert!(!without_alpha.contains("# alpha:"), "{without_alpha}");
+
+    let added = edit(raw, |cfg| cfg.upstream.push(upstream("gamma")));
+    assert!(
+        added.contains("# beta: x-two = \"2\"\n\n[[upstream]]\nname = \"gamma\""),
+        "{added}"
+    );
+    assert!(
+        added.contains("\n\n# ---- Runner ----\n\n# Sized later.\n[code_mode]"),
+        "{added}"
+    );
+    let restored = edit(&added, |cfg| {
+        cfg.upstream.pop();
+    });
+    assert_eq!(restored, raw);
+}
+
+#[test]
+fn another_entry_in_the_same_place_inherits_nothing() {
+    let raw = "# About alpha.\n[[upstream]]\nname = \"alpha\"\nurl = \"http://127.0.0.1:1/mcp\"\nfuture_secret = \"s3cret\"\n";
+    let rendered = edit(raw, |cfg| cfg.upstream = vec![upstream("beta")]);
+    assert!(!rendered.contains("s3cret"), "{rendered}");
+    assert!(!rendered.contains("alpha"), "{rendered}");
+}
+
+#[test]
+fn repeated_names_edit_their_own_entry() {
+    let raw = "[[upstream]]\nname = \"twin\"\nurl = \"http://127.0.0.1:1/mcp\"\nmark = 1\n\n[[upstream]]\nname = \"twin\"\nurl = \"http://127.0.0.1:2/mcp\"\nmark = 2\n";
+    let rendered = edit(raw, |cfg| {
+        cfg.upstream.remove(0);
+    });
+    assert!(rendered.contains("mark = 2"), "{rendered}");
+    assert!(!rendered.contains("mark = 1"), "{rendered}");
+}
+
+#[test]
+fn an_edit_that_cannot_read_back_as_intended_is_refused() {
+    #[derive(serde::Serialize)]
+    struct Fixed {
+        value: u32,
+    }
+    // An unrelated line of the file keeps overriding the value.
+    let parse = |raw: &str| {
+        let value = u32::from(!raw.contains("pinned"));
+        Ok(Fixed { value })
+    };
+    let error = render_owned_config(
+        "pinned = true\nvalue = 0\n",
+        &Fixed { value: 1 },
+        &["value"],
+        &[],
+        parse,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("as intended"), "{error}");
+}
+
+#[test]
+fn settings_that_do_not_load_are_replaced_beside_the_other_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let cfg = GatewayConfig {
+        upstream: vec![upstream("alpha")],
+        ..Default::default()
+    };
+    for (raw, kept) in [
+        (
+            "upstream = 7\n\n[vendor.example]\nanswer = 42 # ours\n",
+            true,
+        ),
+        ("not toml = [", false),
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        crate::gateway::config::write_gateway_config(&path, &cfg).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written.contains("answer = 42 # ours"), kept, "{written}");
+        assert_eq!(parse(&written).unwrap().upstream.len(), 1, "{written}");
+    }
+}
+
+/// Deterministic pseudo-random choices, so a failure repeats with its seed.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(self.0 >> 33).unwrap() % sides
+    }
+
+    fn flip(&mut self) -> bool {
+        self.roll(2) == 0
+    }
+}
+
+/// One hand-written entry. Every line of it carries its mark.
+fn written_entry(dice: &mut Dice, table: &str, mark: &str) -> String {
+    let mut text = format!("# about {mark}\n[[{table}]] # head {mark}\n");
+    let name = ["name", "\"name\"", "'name'", "name  "][dice.roll(4)];
+    text += &format!("{name} = \"ünï.[{mark}] #\"\n");
+    text += &format!("url = 'http://127.0.0.1:1/{mark}' # url {mark}\n");
+    if dice.flip() {
+        text += &format!("future_key = \"future {mark}\"\n");
+    }
+    if dice.flip() {
+        text += "enabled = false\n";
+    }
+    if dice.flip() {
+        text += &format!("priority = 2.5 # priority {mark}\n");
+    }
+    if dice.flip() {
+        text += &format!("expose_tools = [\n  \"a {mark}\", # first {mark}\n  \"b\",\n]\n");
+    }
+    match dice.roll(4) {
+        0 => text += &format!("headers = {{ x-a = \"secret {mark}\", \"x b\" = \"2\" }}\n"),
+        1 => text += &format!("headers.x-a = \"secret {mark}\"\nheaders.\"x b\" = \"2\"\n"),
+        2 => text += &format!("\n[{table}.headers]\nx-a = \"secret {mark}\"\n'x b' = \"2\"\n"),
+        _ => {}
+    }
+    if dice.flip() {
+        text += &format!("# tail {mark}\n");
+    }
+    text + "\n"
+}
+
+fn written_file(dice: &mut Dice, next: &mut usize) -> String {
+    let mut text = String::new();
+    if dice.flip() {
+        text += "# file header\n#\n\n";
+    }
+    if dice.flip() {
+        text += "upstream_request_timeout_ms = 1_000 # timeout note\n\n";
+    }
+    let dotted = dice.roll(4) == 0;
+    if dotted {
+        text += "code_mode.enabled = false # code note\n\n";
+    }
+    let mut sections = vec!["# vendor note\n[vendor.\"a b\"]\nupstream = \"kept\"\n\n".to_string()];
+    if !dotted && dice.flip() {
+        sections.push(
+            "# code header\n[code_mode]\nenabled = false # code note\nfuture = 1\n\n".to_string(),
+        );
+    }
+    for _ in 0..dice.roll(5) {
+        *next += 1;
+        sections.push(written_entry(dice, "upstream", &format!("x{next}x")));
+    }
+    for _ in 0..dice.roll(3) {
+        *next += 1;
+        sections.push(written_entry(
+            dice,
+            "upstream_pending",
+            &format!("x{next}x"),
+        ));
+    }
+    while !sections.is_empty() {
+        text += &sections.swap_remove(dice.roll(sections.len()));
+    }
+    if dice.flip() {
+        text += "# end note\n";
+    }
+    text
+}
+
+fn mark_of(entry: &labby_runtime::gateway_config::UpstreamConfig) -> String {
+    let url = entry.url.as_deref().unwrap();
+    url.rsplit('/').next().unwrap().to_string()
+}
+
+fn random_change(dice: &mut Dice, cfg: &mut GatewayConfig, next: &mut usize) {
+    *next += 1;
+    let mark = format!("x{next}x");
+    let count = cfg.upstream.len();
+    match dice.roll(12) {
+        0 | 1 => {
+            let mut entry = upstream(&format!("new {mark}"));
+            entry.url = Some(format!("http://127.0.0.1:1/{mark}"));
+            if dice.flip() {
+                entry
+                    .headers
+                    .insert("x-n".into(), format!("secret {mark}\n\"q\""));
+            }
+            cfg.upstream.push(entry);
+        }
+        2 if !cfg.upstream_pending.is_empty() => {
+            let index = dice.roll(cfg.upstream_pending.len());
+            let approved = cfg.upstream_pending.remove(index);
+            cfg.upstream.push(approved);
+        }
+        3 => {
+            cfg.upstream_request_timeout_ms = dice.flip().then_some(2_000);
+        }
+        4 => cfg.code_mode.enabled = !cfg.code_mode.enabled,
+        5 => {
+            cfg.code_mode = Default::default();
+        }
+        _ if count == 0 => {}
+        6 | 7 => {
+            cfg.upstream.remove(dice.roll(count));
+        }
+        choice => {
+            let entry = &mut cfg.upstream[dice.roll(count)];
+            match choice {
+                8 => entry.name = format!("renamed {next}"),
+                9 => {
+                    entry.headers.remove("x-a");
+                    entry.priority = 1.0;
+                }
+                10 => {
+                    entry.enabled = !entry.enabled;
+                    entry.expose_tools = dice.flip().then(|| vec!["c".into()]);
+                }
+                _ => {
+                    entry.headers.clear();
+                    entry.headers_env.insert("x y".into(), "NAME".into());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn random_edits_of_random_files_read_back_and_keep_comments_in_place() {
+    for seed in 0..500_u64 {
+        let mut dice = Dice(seed);
+        let mut next = 0;
+        let mut raw = written_file(&mut dice, &mut next);
+        let crlf = dice.roll(4) == 0;
+        if crlf {
+            raw = raw.replace('\n', "\r\n");
+        }
+        for step in 0..6 {
+            let before = raw.clone();
+            let mut after = parse(&raw).unwrap();
+            random_change(&mut dice, &mut after, &mut next);
+            // `edit` checks that the file reads back as exactly this change.
+            raw = edit(&raw, |cfg| *cfg = after.clone());
+            let context =
+                format!("seed {seed} step {step}\n--- before\n{before}\n--- after\n{raw}");
+
+            let entries = || after.upstream.iter().chain(&after.upstream_pending);
+            let kept: Vec<String> = entries().map(mark_of).collect();
+            let mut owner = String::new();
+            for line in raw.lines() {
+                for id in 1..=next {
+                    let mark = format!("x{id}x");
+                    assert!(
+                        !line.contains(&mark) || kept.contains(&mark),
+                        "{mark} was removed, {context}"
+                    );
+                }
+                // Comments describe the entry they stand on or below.
+                if let Some(mark) = line.strip_prefix("# about ") {
+                    owner = mark.to_string();
+                } else if line.starts_with("[[") {
+                    let mark = line.split("# head ").nth(1).unwrap_or_default();
+                    assert!(mark.is_empty() || mark == owner, "{line}, {context}");
+                    owner = mark.to_string();
+                } else if let Some(url) = line.split("127.0.0.1:1/").nth(1) {
+                    let mark = url.split(['\'', '"']).next().unwrap();
+                    assert!(owner.is_empty() || mark == owner, "{line}, {context}");
+                    owner = mark.to_string();
+                } else if let Some(mark) = line.strip_prefix("# tail ") {
+                    assert_eq!(mark, owner, "{line}, {context}");
+                }
+            }
+            for note in [
+                "# file header",
+                "# vendor note",
+                "upstream = \"kept\"",
+                "# end note",
+            ] {
+                assert_eq!(
+                    before.contains(note),
+                    raw.contains(note),
+                    "{note}, {context}"
+                );
+            }
+            for id in 1..=next {
+                let about = format!("# about x{id}x");
+                let stayed = entries().any(|entry| mark_of(entry) == format!("x{id}x"));
+                let moved = after
+                    .upstream
+                    .last()
+                    .is_some_and(|e| mark_of(e) == format!("x{id}x"));
+                if before.contains(&about) && stayed && !moved {
+                    assert!(raw.contains(&about), "{about}, {context}");
+                }
+            }
+        }
+    }
 }

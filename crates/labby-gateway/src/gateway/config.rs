@@ -162,12 +162,19 @@ fn render_gateway_config(path: &Path, cfg: &GatewayConfig) -> Result<String, Too
         cfg.normalize_protected_mcp_routes()?;
         Ok(cfg)
     };
-    let render = |raw| {
+    let render = |raw: &str| {
         super::config_render::render_owned_config(raw, cfg, KNOWN_LAB_CONFIG_KEYS, &[], parse)
     };
-    // A file that cannot be parsed has nothing to edit in place.
+    // Settings that cannot be loaded cannot be compared with `cfg`: replace
+    // them, and keep the other sections when the file is at least valid TOML.
     render(&raw)
-        .or_else(|_| render(""))
+        .or_else(|_| {
+            let mut others = raw.parse::<toml_edit::DocumentMut>().unwrap_or_default();
+            others
+                .as_table_mut()
+                .retain(|key, _| !KNOWN_LAB_CONFIG_KEYS.contains(&key));
+            render(&others.to_string())
+        })
         .map_err(|error| ToolError::Sdk {
             sdk_kind: "internal_error".to_string(),
             message: format!("failed to render gateway config: {error}"),
