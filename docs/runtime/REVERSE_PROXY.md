@@ -219,8 +219,8 @@ labby doctor proxy \
 The repository also ships `plugins/scripts/protected-mcp-smoke` as a thin
 compatibility wrapper around the same command. Use `LABBY_BIN=/path/to/labby`
 or `--labby-bin /path/to/labby` with that wrapper when testing a specific
-binary. There is no `just protected-mcp-smoke` target and no
-`scripts/protected-mcp-smoke` path in the current repository.
+binary. Run the wrapper by that path: it has no Justfile recipe and no copy
+under `scripts/`.
 
 The check verifies app health, route-specific protected-resource metadata, and
 the expected unauthenticated OAuth bearer challenge on the protected route.

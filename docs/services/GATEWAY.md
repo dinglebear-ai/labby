@@ -1089,7 +1089,7 @@ Route testing has two layers:
 
 - `labby route test ...` validates the route config and
   backend health path before saving or updating the Labby config.
-- `just protected-mcp-smoke -- --app-url https://lab.example.com --mcp-url
+- `labby doctor proxy --app-url https://lab.example.com --mcp-url
   https://mcp.example.com --route /syslog` verifies the deployed public flow:
   Labby app health, route-specific protected-resource metadata, and the
   unauthenticated OAuth bearer challenge through the reverse proxy.

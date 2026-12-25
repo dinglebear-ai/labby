@@ -411,8 +411,10 @@ def cli_argument_error(arguments: list[str], commands: dict[tuple[str, ...], str
     return None
 
 
-def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
-    """Collect `labby ...` arguments from shell fences and inline code, by line."""
+def documented_cli_invocations(
+    text: str, program: str = "labby"
+) -> list[tuple[int, list[str]]]:
+    """Collect a program's arguments from shell fences and inline code, by line."""
     found: list[tuple[int, list[str]]] = []
     prefix = r"(?:\w+=\S*|sudo)"  # `NAME=value labby ...` and `sudo labby ...`
 
@@ -431,14 +433,16 @@ def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
             if token and set(token) <= set("();<>|&"):
                 while re.fullmatch(prefix, tokens[start]):
                     start += 1
-                if tokens[start] == "labby":
+                if tokens[start] == program:
                     found.append((line, tokens[start + 1 : index]))
                 start = index + 1
 
     def blank(match: re.Match[str]) -> str:
         return "\n" * match.group().count("\n")
 
-    fence = re.compile(r"(?ms)^[ \t]*```(?P<language>[^\n]*)\n(?P<body>.*?)^[ \t]*```[ \t]*$")
+    fence = re.compile(
+        r"(?ms)^[ \t]*(?P<mark>```|~~~)(?P<language>[^\n]*)\n(?P<body>.*?)^[ \t]*(?P=mark)[ \t]*$"
+    )
     for match in fence.finditer(text):
         if match["language"].strip() not in {"bash", "sh", "shell", "console"}:
             continue
@@ -447,9 +451,9 @@ def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
             collect(line, command.replace("\\\n", " ").strip().removeprefix("$ "))
             line += command.count("\n")
     prose = fence.sub(blank, text)
-    for match in re.finditer(rf"`((?:{prefix}\s+)*labby\s[^`]+)`", prose):
+    for match in re.finditer(rf"`((?:{prefix}\s+)*{program}\s[^`]+)`", prose):
         source = re.sub(r"<[^<>]+>", "VALUE", match[1])
-        if re.match(r"labby\s+[A-Z]", source):  # `labby RESOURCE ACTION` describes the grammar.
+        if re.match(rf"{program}\s+[A-Z]", source):  # `labby RESOURCE ACTION` describes the grammar.
             continue
         choice = re.search(r"\S+(?:\|\S+)+", source)
         for word in choice[0].split("|") if choice else [""]:
@@ -475,6 +479,35 @@ def validate_documented_cli_commands(failures: list[str]) -> None:
         failures.append(f"{cli_reference}: resource groups list unknown command {group}")
     for group in sorted(public - groups):
         failures.append(f"{cli_reference}: resource groups omit labby {group}")
+
+
+def validate_documented_just_recipes(failures: list[str]) -> None:
+    """Require every `just NAME` in current documentation to be a Justfile recipe or alias.
+
+    Plans and the changelog are dated records that may name future or retired recipes.
+    """
+    recipes = {
+        recipe or alias
+        for recipe, alias in re.findall(
+            r"(?m)^(?:@?([A-Za-z_][\w-]*)[^:\n]*:(?!=)|alias\s+([\w-]+))",
+            (ROOT / "Justfile").read_text(encoding="utf-8"),
+        )
+    }
+    for path in repository_paths():
+        name = rel(path)
+        if path.is_symlink() or path.suffix.lower() not in {".md", ".mdx"}:
+            continue
+        if name.startswith("docs/plans/") or not (
+            is_canonical(path) or path.name == "README.md" or name.startswith("docs/")
+        ):
+            continue
+        for line, arguments in documented_cli_invocations(path.read_text(encoding="utf-8"), "just"):
+            # `just NAME=value recipe` sets a variable; `just --list` runs no named recipe.
+            recipe = next(
+                (word for word in arguments if not re.match(r"[A-Za-z_][\w-]*=", word)), "-"
+            )
+            if not recipe.startswith("-") and recipe not in recipes:
+                failures.append(f"{name}:{line}: just {recipe} is not a Justfile recipe")
 
 
 def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
@@ -546,6 +579,7 @@ def main() -> int:
     validate_install_config_deployment_contracts(failures)
     validate_shipped_skill_cli_examples(failures)
     validate_documented_cli_commands(failures)
+    validate_documented_just_recipes(failures)
 
     if failures:
         print(f"product docs check failed ({len(failures)} issue(s)):", file=sys.stderr)
