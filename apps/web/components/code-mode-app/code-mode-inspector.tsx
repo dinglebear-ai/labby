@@ -755,6 +755,7 @@ function ErrorRow({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={open}
         className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors first:border-t-0 hover:bg-aurora-hover-bg/40"
         style={{ borderColor: HAIRLINE }}
       >
@@ -851,6 +852,7 @@ function CallRows({
             <button
               type="button"
               onClick={() => onToggle(key)}
+              aria-expanded={open}
               className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_52px_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors first:border-t-0 hover:bg-aurora-hover-bg/40"
               style={{ borderColor: index === 0 ? 'transparent' : HAIRLINE }}
             >
@@ -1115,6 +1117,7 @@ function DiscoveryRows({
             <button
               type="button"
               onClick={() => onToggle(key)}
+              aria-expanded={open}
               className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors first:border-t-0 hover:bg-aurora-hover-bg/40"
               style={{ borderColor: index === 0 ? 'transparent' : HAIRLINE }}
             >
@@ -1166,6 +1169,7 @@ function InputRow({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={open}
         className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors hover:bg-aurora-hover-bg/40"
         style={{ borderColor: HAIRLINE }}
       >
@@ -1205,6 +1209,7 @@ function ResultRow({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={open}
         className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors hover:bg-aurora-hover-bg/40"
         style={{ borderColor: HAIRLINE }}
       >
@@ -1248,6 +1253,7 @@ function ArtifactsRow({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={open}
         className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors hover:bg-aurora-hover-bg/40"
         style={{ borderColor: HAIRLINE }}
       >

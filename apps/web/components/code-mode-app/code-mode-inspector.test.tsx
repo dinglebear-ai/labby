@@ -206,6 +206,38 @@ test('renders error badges from raw tokens with tool and retry-after detail', as
   await unmount()
 })
 
+test('every disclosure row says whether it is open', async () => {
+  installTestDom()
+  globalThis.window.openai = { toolInput: { code: 'async () => 1' } }
+  const { container, unmount } = await renderClient(
+    <CodeModeInspector
+      initialTrace={{
+        kind: 'code_mode_execute_trace',
+        call_count: 1,
+        calls: [{ id: 'demo::show', ok: true, elapsed_ms: 1 }],
+        error: {
+          kind: 'tool_error',
+          message: 'Failed.',
+          recovery: { action: 'inspect_and_escalate', same_arguments: 'never', guidance: 'Look.' },
+        },
+        result: { results: [{ id: 'demo::hit' }], total: 1 },
+        artifacts: [{ path: 'report.md' }],
+      }}
+    />,
+  )
+  const rows = () => [...container.querySelectorAll('button.grid')]
+  const states = () => rows().map((row) => row.getAttribute('aria-expanded'))
+  assert.deepEqual(states(), ['true', 'false', 'false', 'false', 'false', 'false'])
+  for (const index of rows().keys()) {
+    await act(async () => {
+      rows()[index].dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+  }
+  assert.deepEqual(states(), ['false', 'true', 'true', 'true', 'true', 'true'])
+  await unmount()
+  globalThis.window.openai = undefined
+})
+
 test('minimizes and restores the inspector', async () => {
   installTestDom()
   const { container, unmount } = await renderClient(
