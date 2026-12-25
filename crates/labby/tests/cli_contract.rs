@@ -703,6 +703,7 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "auth account remove"
         | "auth account default"
         | "auth account check"
+        | "auth account usage"
         | "auth provider google revoke" => LeafPlan::Exempt(
             "requires an authenticated identity, bootstrap secret, provider, or relay fixture",
         ),
