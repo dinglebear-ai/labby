@@ -999,6 +999,8 @@ where
             .await?;
             // The agent here has not been told of an archive.
             extras.agent_archived = false;
+            // That was for the tools of the other Labby.
+            extras.approve_mcp_servers = None;
             // Not in the note: what a client gave the session can hold
             // secrets, and the store seals them.
             self.inner

@@ -416,6 +416,21 @@ async fn a_session_opened_elsewhere_on_the_way_is_not_given_up() {
 }
 
 #[tokio::test]
+async fn calls_approved_there_are_asked_about_here() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let mut offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let mut extras: SessionExtras = serde_json::from_value(offer["extras"].clone()).unwrap();
+    extras.approve_mcp_servers = Some(vec!["labby".to_owned()]);
+    offer["extras"] = serde_json::to_value(&extras).unwrap();
+    receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
+    let kept = mac.store.1.lock().unwrap()[&SessionId::new("m1")].clone();
+    extras.approve_mcp_servers = None;
+    assert!(kept == extras, "{kept:?}");
+}
+
+#[tokio::test]
 async fn a_copy_that_was_not_checked_is_not_put_in_place() {
     let (den, mac) = (Machine::new(), Machine::new());
     let (mut here, _) = den.session().await;

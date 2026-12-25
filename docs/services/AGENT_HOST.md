@@ -572,7 +572,8 @@ agent had it, and the session's own folder as `agent-host/moved/<session id in h
 them when you no longer want them. Moving the session back removes them. Until then no new
 session on that Labby can have the same id. Should the copy on the other machine be lost before
 the move is finished, rename the history back and open it as a new session, by its agent session
-id; its settings and MCP servers are then to be set again. Not moved are the undo copies Claude Code keeps for `/rewind`, the
+id; its settings and MCP servers are then to be set again. Not moved are the approval of calls to Labby's own
+tools (`approveMcpServers`), which was for the first Labby's, the undo copies Claude Code keeps for `/rewind`, the
 separate threads of Codex subagents, sessions of custom agents, and secrets the MCP servers
 read from the first machine's environment.
 
