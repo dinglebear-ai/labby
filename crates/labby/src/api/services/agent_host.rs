@@ -70,7 +70,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes or checks the caller's Claude and Codex accounts",
+                "adds, signs in, removes or checks the caller's Claude and Codex accounts, or reads their plan use",
             ),
         RouteDescriptor::new(
             "GET",
@@ -148,7 +148,7 @@ async fn handle_action(
         |action, params| async move {
             let context = AgentHostDispatchContext {
                 owner,
-                accounts: accounts::installation_accounts().await?,
+                accounts: accounts::installation_accounts(&state.config.agent_host).await?,
                 links,
             };
             accounts::dispatch(&context, &action, params).await

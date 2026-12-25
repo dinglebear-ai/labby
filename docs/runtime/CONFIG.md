@@ -188,6 +188,10 @@ environment is an external override and stays authoritative until restart.
 - `[agent_host]` `acp_v2` (`false` by default): offer the agents above the
   draft ACP v2, and go on with version 1 for those that do not speak it (see
   [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time.
+- `[agent_host]` `machine_login_owners` (empty by default): the owner ids that
+  may run agents on the Claude and Codex logins of the user Labby runs as (see
+  [This machine's own login](../services/AGENT_HOST.md#this-machines-own-login)).
+  Read when accounts are first used, so a change needs a restart.
 
 Top-level gateway timeouts, import mode, tombstones, and pending imports are
 serialized alongside those sections.

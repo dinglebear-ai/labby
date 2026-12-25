@@ -1243,7 +1243,7 @@
     "master_only": true,
     "cache_posture": "private, no-store",
     "failure_disclosure": "standard",
-    "side_effects": "adds, signs in, removes or checks the caller's Claude and Codex accounts",
+    "side_effects": "adds, signs in, removes or checks the caller's Claude and Codex accounts, or reads their plan use",
     "notes": "agent host call"
   },
   {

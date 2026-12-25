@@ -154,7 +154,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.add",
-        description: "Add an account without the sign-in: Claude from a `claude setup-token` token, Codex with the command that signs it in on the host",
+        description: "Add an account without the sign-in: Claude from a `claude setup-token` token, Codex with the command that signs it in on the host, or either from the login the host already has",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -176,13 +176,19 @@ pub const ACTIONS: &[ActionSpec] = &[
                 required: false,
                 description: "Claude only: the token `claude setup-token` prints, or an op://vault/item/field reference read once with the 1Password CLI; sealed before it is stored and never returned",
             },
+            ParamSpec {
+                name: "machine_login",
+                ty: "boolean",
+                required: false,
+                description: "Instead of a login of its own, use the one the user Labby runs as already has. Only for owners in [agent_host] machine_login_owners; never made the default by itself",
+            },
         ],
         returns: "{ account, login? }",
         output_schema: None,
     },
     ActionSpec {
         name: "agent_host.accounts.remove",
-        description: "Remove an account, its sealed token and its Codex home",
+        description: "Remove an account, its sealed token and its Codex home. The machine's own login stays signed in",
         destructive: true,
         requires_admin: true,
         params: &[ACCOUNT_ID],
@@ -205,6 +211,15 @@ pub const ACTIONS: &[ActionSpec] = &[
         requires_admin: true,
         params: &[ACCOUNT_ID],
         returns: "AccountHealth",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.accounts.usage",
+        description: "Show how much of its plan an account has used and when each limit resets. Codex is asked now; Claude reports only while a chat runs, so its limits are the last ones reported",
+        destructive: false,
+        requires_admin: true,
+        params: &[ACCOUNT_ID],
+        returns: "AccountUsage",
         output_schema: None,
     },
     ActionSpec {
@@ -285,6 +300,20 @@ pub async fn dispatch(
         "agent_host.accounts.add" => {
             let label = require_str(&params, "label")?;
             let token = optional_str(&params, "token")?;
+            if machine_login(&params)? {
+                if token.is_some() {
+                    return Err(ToolError::InvalidParam {
+                        message: "this machine's own login takes no token".into(),
+                        param: "token".into(),
+                    });
+                }
+                let provider = provider(require_str(&params, "provider")?)?;
+                let account = accounts
+                    .add_machine_login(owner, provider, label)
+                    .await
+                    .map_err(tool_error)?;
+                return Ok(json!({ "account": account }));
+            }
             match provider(require_str(&params, "provider")?)? {
                 ProviderKind::Claude => {
                     let token = token.ok_or_else(|| ToolError::MissingParam {
@@ -331,6 +360,12 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.accounts.usage" => to_json(
+            accounts
+                .usage(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
         "agent_host.accounts.login" => to_json(
             accounts
                 .codex_login(owner, &account_id(&params)?)
@@ -346,6 +381,17 @@ pub async fn dispatch(
             context.links.clone()?.sign_out(name).await
         }
         unknown => Err(unknown_action(unknown)),
+    }
+}
+
+fn machine_login(params: &Value) -> Result<bool, ToolError> {
+    match params.get("machine_login") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(wanted)) => Ok(*wanted),
+        Some(_) => Err(ToolError::InvalidParam {
+            message: "machine_login must be true or false".into(),
+            param: "machine_login".into(),
+        }),
     }
 }
 
@@ -381,16 +427,20 @@ pub async fn dispatch_unbound(action: &str, params: Value) -> Result<Value, Tool
     }
 }
 
-/// The installation's accounts, opened once under `<root>/agent-host/`.
-pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
+/// The installation's accounts, opened once under `<root>/agent-host/`, so a
+/// change to who may use the machine's login needs a restart.
+pub async fn installation_accounts(
+    preferences: &AgentHostPreferences,
+) -> Result<Arc<Accounts>, ToolError> {
     static ACCOUNTS: OnceCell<Arc<Accounts>> = OnceCell::const_new();
     ACCOUNTS
         .get_or_try_init(|| async {
-            tokio::task::spawn_blocking(|| {
+            let owners = preferences.machine_login_owners.clone();
+            tokio::task::spawn_blocking(move || {
                 let paths =
                     crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
                 paths.prepare_root().map_err(open_failed)?;
-                open_accounts(&paths.root().join("agent-host"))
+                open_accounts(&paths.root().join("agent-host"), &owners)
             })
             .await
             .map_err(open_failed)?
@@ -420,7 +470,7 @@ pub async fn installation_host(
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
 ) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
-        let accounts = installation_accounts().await?;
+        let accounts = installation_accounts(preferences).await?;
         let sealer = installation_sealer().await?;
         let store = tokio::task::spawn_blocking(|| {
             let paths =
@@ -521,7 +571,10 @@ fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
         .map_err(open_failed)
 }
 
-fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
+fn open_accounts(
+    directory: &Path,
+    machine_login_owners: &[String],
+) -> Result<Arc<Accounts>, ToolError> {
     crate::installation::secure_file::create_private_dir(directory).map_err(open_failed)?;
     let key = open_key(directory)?;
     let database = directory.join("accounts.sqlite3");
@@ -532,7 +585,8 @@ fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
         directory.join("codex"),
         Arc::new(InstallationSealer(key)),
     )
-    .map_err(tool_error)?;
+    .map_err(tool_error)?
+    .with_machine_login_for(machine_login_owners.iter().map(OwnerId::new).collect());
     Ok(Arc::new(accounts))
 }
 
@@ -724,6 +778,14 @@ mod tests {
                 "agent_host.accounts.set_default",
                 json!({ "account_id": claude_id }),
             ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": claude_id }),
+            ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": codex_id }),
+            ),
         ] {
             outputs.push(dispatch(&context, action, params).await.unwrap());
         }
@@ -731,6 +793,10 @@ mod tests {
         assert_eq!(outputs[3].as_array().unwrap().len(), 1);
         assert_eq!(outputs[4]["ready"], true);
         assert_eq!(outputs[5]["ready"], false);
+        for usage in &outputs[8..10] {
+            assert_eq!(usage["windows"], json!([]));
+            assert!(usage["message"].is_string());
+        }
 
         let removed = dispatch(
             &context,
@@ -892,7 +958,7 @@ mod tests {
     async fn the_installation_file_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path().join("agent-host");
-        let accounts = open_accounts(&directory).unwrap();
+        let accounts = open_accounts(&directory, &[]).unwrap();
         accounts
             .add_claude(
                 &OwnerId::new("user-test"),
@@ -939,7 +1005,7 @@ mod tests {
         let _subscriber = tracing::subscriber::set_default(subscriber);
         crate::test_support::rebuild_tracing_interest_cache();
 
-        let opened = open_accounts(&file.join("agent-host"));
+        let opened = open_accounts(&file.join("agent-host"), &[]);
         assert!(
             matches!(&opened, Err(ToolError::Sdk { sdk_kind, .. }) if sdk_kind == "service_unavailable"),
             "{:?}",
@@ -951,5 +1017,42 @@ mod tests {
             "{output}"
         );
         assert!(output.contains("error="), "{output}");
+    }
+
+    #[tokio::test]
+    async fn an_owner_the_configuration_names_adds_the_machines_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = ["user-test".to_owned()];
+        let context = AgentHostDispatchContext {
+            owner: OwnerId::new("user-test"),
+            accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+        };
+        let params = json!({ "provider": "claude", "label": "here", "machine_login": true });
+        let added = dispatch(&context, "agent_host.accounts.add", params).await;
+        assert_eq!(added.unwrap()["account"]["machine_login"], true);
+    }
+
+    #[tokio::test]
+    async fn the_machines_login_is_refused_to_an_admin_who_is_not_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let add = |extra: Value| {
+            let mut params = json!({ "provider": "claude", "label": "here" });
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            dispatch(&context, "agent_host.accounts.add", params)
+        };
+        let refused = add(json!({ "machine_login": true })).await.unwrap_err();
+        assert!(refused.to_string().contains("user-test"), "{refused}");
+        let with_token = json!({ "machine_login": true, "token": NOT_A_REAL_TOKEN });
+        let refused = add(with_token).await.unwrap_err();
+        assert_eq!(refused.kind(), "invalid_param");
+        assert!(!refused.to_string().contains(NOT_A_REAL_TOKEN));
+        let refused = add(json!({ "machine_login": "yes" })).await.unwrap_err();
+        assert_eq!(refused.kind(), "invalid_param");
+        let listed = context.accounts.list(&context.owner, None).await;
+        assert_eq!(listed.unwrap(), Vec::new());
     }
 }

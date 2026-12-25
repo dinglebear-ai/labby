@@ -64,8 +64,8 @@ Each person signs in to their own Claude and Codex accounts, either way needing
   labby auth account remove personal --server https://labby.example
   ```
 
-  `login` signs in again to an account that exists. `default` and `check` take
-  an account's name or id too.
+  `login` signs in again to an account that exists. `default`, `check` and
+  `usage` take an account's name or id too.
 
 Labby runs the agent program's own login on its host and hands out the link it
 shows, which you can open on any device:
@@ -92,7 +92,64 @@ An account belongs to the sign-in that added it. A command that uses the
 server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
 a person who signs in does not see it, and says so.
 
-Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
+### This machine's own login
+
+A machine that already has `claude` or `codex` signed in, for the user Labby
+runs as, can lend that login to agent sessions. They then run in the same
+`~/.claude` or `~/.codex` as the programs somebody starts there by hand, with
+its settings and chats.
+
+The login belongs to whoever owns the machine, not to everyone with
+`lab:admin`, so it is closed until the machine's `config.toml` names who may
+use it, by the owner id their accounts are filed under:
+
+```toml
+[agent_host]
+machine_login_owners = ["OWNER_ID"]
+```
+
+Restart Labby, then add it by name:
+
+```sh
+labby auth account add codex this-machine --machine-login --server https://labby.example
+```
+
+Someone who is not named is refused, and the refusal shows their owner id.
+Everyone who reaches this Labby through a [linked Labby](#linked-labbys) acts as
+the owner of the token that link uses. So leave an owner off the list when a
+link uses their token, unless everyone on the other Labby may use the login. The
+static token's owner, `static-bearer`, is also everyone who holds that token.
+
+The list decides who can pick the login in Labby. It is not a wall against
+people with `lab:admin`: their agents run as the same user on the same machine,
+so a command they run there can still reach `~/.claude` and `~/.codex`. Give
+`lab:admin` only to people you trust with that.
+
+- It is an account to pick by name. It becomes the default only with
+  `labby auth account default`, and no session falls back to it.
+- Labby never reads, copies, replaces or removes the login. Of the folder it
+  reads only Claude Code's list of open chats, so that no chat is opened twice.
+  Removing the account leaves the machine signed in, and signing in again is
+  done on the machine, with `claude auth login` or `codex login`.
+- The agent program refreshes the login in place, as it does for two terminals
+  open at once.
+- `usage` does not ask Codex on this login, because that starts one more Codex
+  which could be stopped while it refreshes. Claude's limits show as usual.
+- Labby follows `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when its own environment
+  sets them. Another login, home or folder in `[agent_host.claude]` or
+  `[agent_host.codex]` `env` does not apply to agents on this login.
+- On macOS, Claude Code keeps its login in the Keychain. A Labby that runs
+  outside your login session can find it locked; `check` then says that it is not
+  signed in.
+- Taking a name off the list, with a restart, stops new sessions and stored
+  ones from starting on the login. They are refused, not moved to another
+  account.
+- Remove such an account before you go back to a Labby without this feature. The
+  older one never runs it, but cannot remove a Codex one.
+
+### Account actions
+
+The page and the commands use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
 `lab:admin`, and acts only on the caller's own accounts:
 
 | Action | Params | Does |
@@ -101,13 +158,34 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | `agent_host.accounts.sign_in` | `provider` and `label`, or `account_id` | starts a sign-in for a new account, or again for one that exists; returns `sign_in_id`, `url`, `user_code` (Codex), `needs_code` (Claude) and `expires_at` |
 | `agent_host.accounts.sign_in_finish` | `sign_in_id`, `code` (Claude only) | hands over the code, or waits up to 20 seconds for approval; answers `{"status": "waiting"}` or `{"status": "done", "account": ...}` |
 | `agent_host.accounts.sign_in_cancel` | `sign_in_id` | stops a sign-in that is still waiting |
-| `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only) | adds an account; a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
-| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive) |
+| `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only), `machine_login` | adds an account, or with `machine_login` `true` [this machine's own login](#this-machines-own-login); a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
+| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive); this machine's own login stays |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
+| `agent_host.accounts.usage` | `account_id` | returns `windows`, each with `name`, `used_percent`, `limit_reached`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
 
 `help` and `schema` describe these actions. A token is never returned.
+
+### Plan usage
+
+Settings, Agent accounts, and `labby auth account usage NAME` show how much of
+its plan an account has used and when each limit resets. The provider decides
+which limits there are.
+
+- **Codex** is asked each time, with `account/rateLimits/read` from
+  `codex app-server` in the account's own `CODEX_HOME`. This spends no message.
+- **Claude** cannot be asked: the login Labby stores can run a chat, but not
+  read the plan's usage. Its adapter reports the limits while a chat runs, so
+  Labby shows the last report and when it came. Reports are kept in memory, so
+  a restart of Labby forgets them, and one is dropped when its limit resets.
+  After the account is signed in to again, or removed, chats that were already
+  running go on under the old login and are no longer listened to.
+
+`limit_reached` means that limit is used up. A provider that sells more on top
+of the plan can still take work.
+
+A limit that is not known is said to be unknown, never shown as unused.
 
 ## Files and limits
 

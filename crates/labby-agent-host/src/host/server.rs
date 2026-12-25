@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Instant;
 
 use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
@@ -389,6 +390,23 @@ where
                     if method == crate::provider::INSTRUCTIONS_IN_PROMPT_METHOD)
                 {
                     instructions_delivered(&inner, &uri, &session).await;
+                }
+                if let ProviderEvent::Notification { method, params, .. } = &event
+                    && [
+                        "session/update",
+                        crate::provider::AGENT_STATE_METHOD,
+                        crate::provider::RATE_LIMITED_METHOD,
+                    ]
+                    .contains(&method.as_str())
+                {
+                    let account = inner.dispatcher.lock().account_of(&uri);
+                    if let Some((account, began)) = account {
+                        inner.accounts.note_update(&account, began, params);
+                    }
+                    if method == crate::provider::RATE_LIMITED_METHOD {
+                        // The turn's own error tells the client.
+                        continue;
+                    }
                 }
                 let context = MapContext {
                     provider: &inner.provider,
@@ -2299,6 +2317,7 @@ where
         .then(|| inner.workspaces.get())
         .flatten()
         .and_then(|root| workspace_of(root, &id));
+    let began = Instant::now();
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
     let outcome = launch(
@@ -2351,7 +2370,7 @@ where
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err(error.into());
     }
-    if !hand_over(inner, uri, &record, started, exits, reading) {
+    if !hand_over(inner, uri, &record, started, exits, began, reading) {
         // The adapter exited before the handoff, or the one before it was only
         // reported gone now and this one still runs.
         drop_adapter(inner, &id).await;
@@ -2385,6 +2404,7 @@ fn hand_over<S, P, A, M>(
     record: &SessionRecord,
     started: crate::StartedSession,
     exits: u64,
+    began: Instant,
     reading: bool,
 ) -> bool
 where
@@ -2400,7 +2420,7 @@ where
     }
     // The attached count takes the reserved slot over under the same lock the
     // cap check takes, so no other start sees it free in between.
-    core.set_attached(uri, Some(record.clone()), started.reopens);
+    core.set_attached(uri, Some(record.clone()), started.reopens, began);
     inner.starting.fetch_sub(1, Ordering::SeqCst);
     if reading {
         // It stops again before it does anything with its settings.

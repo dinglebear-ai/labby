@@ -96,6 +96,8 @@ pub(super) struct SessionEntry {
     /// How many times this session's adapter has exited, so a start that
     /// raced an exit can tell.
     pub(super) exits: u64,
+    /// When the start of the agent that runs now began.
+    began: Instant,
     /// The reaper queued a detach that has not run yet.
     detaching: bool,
     /// Restored from the index, with its history still only at the agent.
@@ -821,6 +823,7 @@ impl Core {
                 attached: false,
                 reopens: true,
                 exits: 0,
+                began: Instant::now(),
                 detaching: false,
                 unread: false,
                 reading: false,
@@ -2204,6 +2207,13 @@ impl Core {
         self.disposing.contains(uri)
     }
 
+    /// The account the session at `uri` runs under, once it is stored, and when
+    /// the start of its agent began.
+    pub(super) fn account_of(&self, uri: &str) -> Option<(AccountId, Instant)> {
+        let entry = self.sessions.get(uri)?;
+        Some((entry.record.as_ref()?.account.clone()?, entry.began))
+    }
+
     /// The session's index row with its title and working directories as the
     /// session state has them now, or `None` when it has no row yet.
     pub(super) fn refreshed_record(&mut self, uri: &str) -> Option<SessionRecord> {
@@ -2220,11 +2230,18 @@ impl Core {
         Some(record.clone())
     }
 
-    pub(super) fn set_attached(&mut self, uri: &str, record: Option<SessionRecord>, reopens: bool) {
+    pub(super) fn set_attached(
+        &mut self,
+        uri: &str,
+        record: Option<SessionRecord>,
+        reopens: bool,
+        began: Instant,
+    ) {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.attached = true;
             entry.unread = false;
             entry.reopens = reopens;
+            entry.began = began;
             entry.last_activity = Instant::now();
             if record.is_some() {
                 entry.record = record;

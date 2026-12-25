@@ -9,18 +9,23 @@
 //!   reaches the adapter only as `CLAUDE_CODE_OAUTH_TOKEN`.
 //! - **Codex**: each account gets its own `CODEX_HOME`, where the login writes
 //!   `auth.json`. Codex refreshes it itself, so Labby holds no Codex token.
+//! - **The machine's own login** ([`machine`]): what `claude` or `codex` use
+//!   here without Labby, for the owners the configuration names.
 //!
 //! Each owner has at most one default account per provider. A session that
 //! names no account runs under the default, or under the only account when
 //! there is just one. Team accounts and pools are a later phase.
 
 mod codex;
+mod machine;
 mod sign_in;
 mod store;
+mod usage;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use ahp_types::state::SessionConfigPropertySchema;
 use serde::Serialize;
@@ -31,7 +36,9 @@ use crate::{
 };
 
 pub use codex::CodexLogin;
+pub(crate) use machine::{OTHER_LOGIN_ENV, is as is_machine_login};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
+pub use usage::{AccountUsage, UsageWindow};
 
 /// The session config property that carries the account pick.
 pub const ACCOUNT_CONFIG_KEY: &str = "account";
@@ -41,6 +48,50 @@ pub const CLAUDE_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /// Environment variable that selects a Codex account in `codex-acp`.
 pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
+
+/// What an agent program Labby runs for an account may read from Labby's
+/// environment besides what an adapter gets: how to reach the network.
+const NETWORK_ENV: &[&str] = &[
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+];
+
+fn network_env() -> impl Iterator<Item = (String, String)> {
+    std::env::vars().filter(|(name, _)| NETWORK_ENV.contains(&name.as_str()))
+}
+
+/// A program in a process group of its own, killed with all it started when
+/// dropped: `codex` can be a script around the real program.
+struct Group(tokio::process::Child);
+
+impl Group {
+    fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        command.process_group(0);
+        command.spawn().map(Self)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        let running = self.0.id().and_then(|id| i32::try_from(id).ok());
+        if let Some(group) = running.and_then(rustix::process::Pid::from_raw) {
+            let signal = rustix::process::Signal::KILL;
+            if let Err(error) = rustix::process::kill_process_group(group, signal) {
+                tracing::debug!(%error, "an agent program was not stopped");
+            }
+        }
+    }
+}
 
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
@@ -69,6 +120,8 @@ pub struct Account {
     pub label: String,
     /// Whether sessions that name no account use it.
     pub is_default: bool,
+    /// Whether it is the login this machine already has, not one of its own.
+    pub machine_login: bool,
     /// When it was added.
     pub created_at: jiff::Timestamp,
 }
@@ -94,6 +147,8 @@ pub struct Accounts {
     claude_program: PathBuf,
     sealer: Arc<dyn SecretSealer>,
     sign_ins: sign_in::SignIns,
+    claude_reports: usage::ClaudeReports,
+    machine: machine::Machine,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -134,6 +189,8 @@ impl Accounts {
             claude_program: PathBuf::from("claude"),
             sealer,
             sign_ins: sign_in::SignIns::default(),
+            claude_reports: usage::ClaudeReports::default(),
+            machine: machine::Machine::default(),
         })
     }
 
@@ -149,6 +206,44 @@ impl Accounts {
     pub fn with_claude_program(mut self, program: impl Into<PathBuf>) -> Self {
         self.claude_program = program.into();
         self
+    }
+
+    /// Let `owners`, and nobody else, use the Claude and Codex logins of the
+    /// user Labby runs as.
+    #[must_use]
+    pub fn with_machine_login_for(mut self, owners: Vec<OwnerId>) -> Self {
+        self.machine = machine::Machine::of_this_user(owners);
+        self
+    }
+
+    /// Add the login this machine already has as an account. It is never made
+    /// the default by itself.
+    pub async fn add_machine_login(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        label: &str,
+    ) -> Result<Account> {
+        self.machine.allow(owner)?;
+        let row = store::NewAccount {
+            id: machine::new_id(),
+            owner: owner.clone(),
+            provider,
+            label: valid_label(label)?,
+            sealed: None,
+        };
+        self.blocking(move |connection| {
+            let existing = store::list(connection, &row.owner, Some(provider))?;
+            if let Some(account) = existing.iter().find(|account| account.machine_login) {
+                return Err(AgentHostError::Conflict(format!(
+                    "this machine's {} login is already your account `{}`",
+                    provider.as_str(),
+                    account.label
+                )));
+            }
+            store::insert(connection, &row)
+        })
+        .await
     }
 
     /// Add a Claude account from a `claude setup-token` token.
@@ -219,13 +314,16 @@ impl Accounts {
             .await
     }
 
-    /// Remove an account, its sealed token and, for Codex, its home.
+    /// Remove an account, its sealed token and, for Codex, its home. The
+    /// machine's own login only stops being an account: its folder stays.
     /// The Codex home goes first, so a failed cleanup leaves the row in place
     /// and the removal can be retried.
     pub async fn remove(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
         let record = self.owned(owner, account).await?;
         self.cancel_sign_in_to(owner, account);
-        if record.account.provider == ProviderKind::Codex {
+        let has_home =
+            record.account.provider == ProviderKind::Codex && !record.account.machine_login;
+        if has_home {
             let home = codex::home(&self.codex_root, account)?;
             crate::remove_tree(&home).await?;
         }
@@ -233,7 +331,8 @@ impl Accounts {
         let removed = self
             .blocking(move |connection| store::remove(connection, &owner, &id))
             .await?;
-        if removed.provider == ProviderKind::Codex {
+        self.claude_reports.forget(account);
+        if has_home {
             // A sign-in that was just being stored can have made it again.
             let home = codex::home(&self.codex_root, account)?;
             crate::remove_tree(&home).await.ok();
@@ -244,6 +343,7 @@ impl Accounts {
     /// How to sign a Codex account in again, for example after a revoked login.
     pub async fn codex_login(&self, owner: &OwnerId, account: &AccountId) -> Result<CodexLogin> {
         let record = self.owned(owner, account).await?;
+        refuse_machine_login(&record.account)?;
         if record.account.provider != ProviderKind::Codex {
             return Err(AgentHostError::InvalidRequest(
                 "only Codex accounts sign in through Labby; replace a Claude token by adding it again"
@@ -261,7 +361,19 @@ impl Accounts {
     /// sealed token opens, since only Anthropic can say whether it is valid.
     pub async fn check(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountHealth> {
         let record = self.owned(owner, account).await?;
-        let (ready, message) = match record.account.provider {
+        let provider = record.account.provider;
+        let (ready, message) = match provider {
+            _ if record.account.machine_login => {
+                let program = match provider {
+                    ProviderKind::Codex => &self.codex_program,
+                    _ => &self.claude_program,
+                };
+                match self.machine.status(owner, provider, program).await {
+                    Ok(status) => status,
+                    Err(AgentHostError::InvalidRequest(why)) => (false, why),
+                    Err(error) => return Err(error),
+                }
+            }
             ProviderKind::Claude => match self.claude_token(&record) {
                 Ok(_) => (
                     true,
@@ -289,6 +401,54 @@ impl Accounts {
         })
     }
 
+    /// How much of its plan `account` has used. Codex is asked now; for Claude
+    /// this is what its chats last reported.
+    pub async fn usage(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountUsage> {
+        let record = self.owned(owner, account).await?;
+        let (windows, message) = match record.account.provider {
+            ProviderKind::Claude => self.claude_reports.read(account),
+            // Asking starts another Codex, which may refresh the login and is
+            // stopped when it takes too long. Stopped between the two, it
+            // would sign the machine out.
+            ProviderKind::Codex if record.account.machine_login => (
+                Vec::new(),
+                Some("not known; Labby does not ask on this machine's own login, but `/status` in Codex shows it".into()),
+            ),
+            ProviderKind::Codex => {
+                let home = codex::home(&self.codex_root, account)?;
+                let (accounts, owner, account) = (self.clone(), owner.clone(), account.clone());
+                // Goes on when the caller leaves: Codex may be renewing the
+                // login, and a stop before it is saved signs the account out.
+                tokio::spawn(async move {
+                    let reading = usage::codex(&accounts.codex_program, &home).await;
+                    if let Err(gone @ AgentHostError::NotFound(_)) =
+                        accounts.owned(&owner, &account).await
+                    {
+                        // Removed meanwhile, so what Codex wrote must not stay.
+                        tokio::fs::remove_dir_all(&home).await.ok();
+                        return Err(gone);
+                    }
+                    Ok(reading)
+                })
+                .await
+                .map_err(join_error)??
+            }
+            // The store holds no accounts for custom agents.
+            ProviderKind::Custom(_) => (Vec::new(), None),
+        };
+        Ok(AccountUsage {
+            account_id: account.clone(),
+            windows,
+            message,
+        })
+    }
+
+    /// What agents reported of `account`'s limits.
+    #[cfg(test)]
+    pub(crate) fn reported(&self, account: &AccountId) -> Vec<UsageWindow> {
+        self.claude_reports.read(account).0
+    }
+
     /// The account choice for AHP `resolveSessionConfig`, under
     /// [`ACCOUNT_CONFIG_KEY`]. `None` when the owner has no account for the
     /// provider. Fixed after creation: an adapter process runs under one
@@ -298,15 +458,13 @@ impl Accounts {
         owner: &OwnerId,
         provider: ProviderKind,
     ) -> Result<Option<SessionConfigPropertySchema>> {
+        // Also the machine's login of an owner who may no longer use it: a pick
+        // of it is refused at the start, not swapped for another account.
         let accounts = self.list(owner, Some(provider)).await?;
+        let default = store::unnamed(&accounts).map(|account| account.id.as_str().into());
         if accounts.is_empty() {
             return Ok(None);
         }
-        let default = accounts
-            .iter()
-            .find(|account| account.is_default)
-            .or_else(|| (accounts.len() == 1).then(|| &accounts[0]))
-            .map(|account| account.id.as_str().into());
         Ok(Some(SessionConfigPropertySchema {
             r#type: "string".into(),
             title: "Account".into(),
@@ -397,6 +555,10 @@ impl AccountResolver for Accounts {
         self.session_config_property(owner, provider).await
     }
 
+    fn note_update(&self, account: &AccountId, began: Instant, params: &serde_json::Value) {
+        self.claude_reports.note(account, began, params);
+    }
+
     async fn resolve(
         &self,
         owner: &OwnerId,
@@ -440,6 +602,14 @@ impl AccountResolver for Accounts {
                 provider.as_str()
             )));
         }
+        if record.account.machine_login {
+            // Asked every time, so taking a name off the list counts.
+            self.machine.allow(owner)?;
+            return Ok(AccountLaunch {
+                account_id: record.account.id,
+                env: self.machine.env(provider)?,
+            });
+        }
         let mut env = BTreeMap::new();
         match provider {
             ProviderKind::Claude => {
@@ -463,6 +633,17 @@ impl AccountResolver for Accounts {
 
 fn aad(id: &AccountId) -> Vec<u8> {
     format!("labby-agent-host-account/v1/{id}").into_bytes()
+}
+
+/// Labby must not replace the login the machine's other programs use.
+fn refuse_machine_login(account: &Account) -> Result<()> {
+    if account.machine_login {
+        return Err(AgentHostError::InvalidRequest(format!(
+            "`{}` is this machine's own login; sign in to it there, with `claude auth login` or `codex login` as the user Labby runs as",
+            account.label
+        )));
+    }
+    Ok(())
 }
 
 fn valid_label(label: &str) -> Result<String> {

@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
-use super::Account;
+use super::{Account, machine};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result};
 
 const SCHEMA_VERSION: i64 = 1;
@@ -58,7 +58,7 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
 }
 
 /// Insert an account. The first account for an owner and provider becomes
-/// the default.
+/// the default, unless it is the machine's own login: that has to be picked.
 pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let has_default: bool = tx.query_row(
@@ -66,6 +66,8 @@ pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Ac
         params![row.owner.as_str(), row.provider.as_str()],
         |r| r.get(0),
     )?;
+    let machine_login = machine::is(&row.id);
+    let is_default = !has_default && !machine_login;
     let created_at = jiff::Timestamp::now();
     let inserted = tx.execute(
         "INSERT INTO accounts (id, owner, provider, label, sealed, is_default, created_at)
@@ -76,7 +78,7 @@ pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Ac
             row.provider.as_str(),
             row.label,
             row.sealed,
-            !has_default,
+            is_default,
             created_at.to_string(),
         ],
     );
@@ -99,7 +101,8 @@ pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Ac
         owner: row.owner.clone(),
         provider: row.provider,
         label: row.label.clone(),
-        is_default: !has_default,
+        is_default,
+        machine_login,
         created_at,
     })
 }
@@ -132,19 +135,23 @@ pub(super) fn list(
     rows.map(|row| Ok(row??.account)).collect()
 }
 
-/// The owner's default for `provider`, or the only account when there is
-/// just one.
+/// The one of an owner's `accounts` that runs when none is named: the default,
+/// or the only one when there is just one. The machine's own login runs only as
+/// the default, which somebody made it, and does not count otherwise.
+pub(super) fn unnamed(accounts: &[Account]) -> Option<&Account> {
+    let mut own = accounts.iter().filter(|account| !account.machine_login);
+    let only = own.next().filter(|_| own.next().is_none());
+    accounts.iter().find(|account| account.is_default).or(only)
+}
+
+/// The owner's account for sessions of `provider` that name none.
 pub(super) fn default_for(
     connection: &mut Connection,
     owner: &OwnerId,
     provider: ProviderKind,
 ) -> Result<Option<AccountId>> {
     let accounts = list(connection, owner, Some(provider))?;
-    Ok(accounts
-        .iter()
-        .find(|account| account.is_default)
-        .or_else(|| (accounts.len() == 1).then(|| &accounts[0]))
-        .map(|account| account.id.clone()))
+    Ok(unnamed(&accounts).map(|account| account.id.clone()))
 }
 
 pub(super) fn set_default(
@@ -236,6 +243,7 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
     let sealed: Option<Vec<u8>> = row.get(6)?;
     Ok(parsed.map(|(provider, created_at)| StoredAccount {
         account: Account {
+            machine_login: machine::is(&AccountId::new(id.as_str())),
             id: AccountId::new(id),
             owner: OwnerId::new(owner),
             provider,

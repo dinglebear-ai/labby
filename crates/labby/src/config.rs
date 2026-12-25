@@ -1986,6 +1986,11 @@ pub struct AgentHostPreferences {
     /// not speak it. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub acp_v2: bool,
+    /// Who may run agents on the Claude and Codex logins of the user Labby
+    /// runs as, by the owner id their accounts are filed under. Nobody by
+    /// default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machine_login_owners: Vec<String>,
     /// Launch for Claude sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude: Option<labby_agent_host::provider::LaunchSpec>,
@@ -3857,6 +3862,17 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         // Left off, it is not written out.
         let written = toml::to_string(&AgentHostPreferences::default()).expect("serialize");
         assert!(!written.contains("acp_v2"), "{written}");
+    }
+
+    #[test]
+    fn the_machines_login_is_open_to_nobody_until_told() {
+        let unset = parse_normalized_config("").agent_host;
+        assert_eq!(unset.machine_login_owners, Vec::<String>::new());
+        let cfg = parse_normalized_config(
+            "[agent_host]\nmachine_login_owners = [\"someone\"]\n[agent_host.happier]\ncommand = \"happier\"\n",
+        );
+        assert_eq!(cfg.agent_host.machine_login_owners, ["someone"]);
+        assert_eq!(cfg.agent_host.agents.len(), 1);
     }
 
     #[test]

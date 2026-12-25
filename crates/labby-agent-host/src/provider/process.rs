@@ -199,6 +199,8 @@ pub(super) struct AdapterProcess {
     exit: watch::Receiver<Option<String>>,
     /// Asks the watcher, which owns the child, to kill it.
     kill: Arc<Notify>,
+    /// How long it gets to exit by itself when its last lease ends.
+    grace: Duration,
     next_id: AtomicU64,
     pending: Arc<Mutex<Pending>>,
     routing: Arc<Mutex<Routing>>,
@@ -245,14 +247,21 @@ impl Lease {
 impl Drop for Lease {
     /// The last lease on a process with no sessions stops it, also when the
     /// operation that held it was cancelled; the exit watcher cleans up and
-    /// the pool replaces the dead process on next use.
+    /// the pool replaces the dead process on next use. It gets the usual time
+    /// to finish: it may be writing a login it just refreshed.
     fn drop(&mut self) {
         let mut leases = lock(&self.0.leases);
         *leases = leases.saturating_sub(1);
         if *leases == 0 && self.0.session_count() == 0 {
             // Dead from here on, so no later lease can be handed out on it.
             self.0.alive.store(false, Ordering::Release);
-            self.0.kill.notify_one();
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    let process = Arc::clone(&self.0);
+                    drop(runtime.spawn(async move { process.shutdown(process.grace).await }));
+                }
+                Err(_) => self.0.kill.notify_one(),
+            }
         }
     }
 }
@@ -263,6 +272,7 @@ impl AdapterProcess {
         provider: ProviderKind,
         spec: &LaunchSpec,
         env: &[(String, String)],
+        grace: Duration,
         events: ProviderEventSink,
     ) -> Result<Arc<Self>> {
         // Codex reads `.codex/config.toml` in its working folder as project
@@ -327,6 +337,7 @@ impl AdapterProcess {
             stdin: Mutex::new(stdin.map(|stdin| spawn_writer(stdin, Arc::clone(&kill)))),
             exit,
             kill: Arc::clone(&kill),
+            grace,
             next_id: AtomicU64::new(1),
             pending: Arc::default(),
             routing: Arc::default(),
@@ -1074,6 +1085,16 @@ async fn read_stdout(
                         params: json!({"messageId": message, "turnId": turn}),
                     };
                     send(&events, taken).await;
+                }
+                if let (Follow::Prompt(session_id, _), Err(error)) = (&pending.follow, &outcome)
+                    && let Some(limit) = error.pointer("/data/rateLimit")
+                {
+                    let limited = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: super::RATE_LIMITED_METHOD.to_owned(),
+                        params: json!({"error": {"data": {"rateLimit": limit}}}),
+                    };
+                    send(&events, limited).await;
                 }
                 // Not when another owner's session has joined it meanwhile.
                 if let (Follow::Tell(session_id, method), Ok(result)) = (&pending.follow, &outcome)
