@@ -8,7 +8,7 @@ import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
 import { agentHostWorkingFolder, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
-import type { PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
+import type { PhoenixAnswers, PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeline'
@@ -175,9 +175,14 @@ export function PhoenixAvailability() {
     return () => { void agentHost.release(watched) }
   }, [agentHost, open, sessionId])
 
+  // A question, or what is wrong with its answer, comes into view once; then the panel stays put while it is answered.
+  const asked = inputs[0]?.requestId
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-  }, [messages, sending])
+    if (asked) scrollRef.current?.querySelector('[data-phoenix-question]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }, [asked])
+  useEffect(() => {
+    if (!asked) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
+  }, [asked, messages, sending])
 
   useEffect(() => {
     if (!sending || !sessionId) return
@@ -373,10 +378,11 @@ export function PhoenixAvailability() {
     })
   }
 
-  const answerInput = async (request: PhoenixPendingInput, response: 'accept' | 'decline') => {
+  const answerInput = async (request: PhoenixPendingInput, response: 'accept' | 'decline', answers?: PhoenixAnswers) => {
     if (!sessionId) return
-    setInputs((current) => current.filter((entry) => entry.requestId !== request.requestId))
-    await agentHost.answerInput(sessionId, request.requestId, response).catch((reason: unknown) => {
+    setError(undefined)
+    // The question stays, with what was typed, until the agent host has the answer.
+    await agentHost.answerInput(sessionId, request.requestId, response, answers).catch((reason: unknown) => {
       setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that question')
     })
   }
@@ -506,7 +512,7 @@ export function PhoenixAvailability() {
           {approval.detail && approval.detail !== approval.title ? <span className="phoenix-meta">{approval.detail}</span> : null}
           <div className="flex flex-wrap gap-1.5">{approval.options.map((option) => <Button key={option.id} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => void answerApproval(approval, option.id)}>{option.label}</Button>)}</div>
         </section>)}
-        {inputs.map((request) => <PhoenixAgentQuestion key={request.requestId} request={request} onAnswer={(response) => void answerInput(request, response)}/>)}
+        {inputs.map((request) => <PhoenixAgentQuestion key={request.requestId} request={request} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}
       </div>

@@ -60,6 +60,19 @@ test('a running turn exposes its pending approval and question, and no final ans
   assert.deepEqual(view.inputs, [{ requestId: 'q1', message: 'Which branch?' }])
 })
 
+test('a question that waits brings its choices and what was answered before', () => {
+  const questions = [{ id: 'color', message: 'Which color?', kind: 'single-select', options: [{ id: 'r', label: 'Red' }] }]
+  const answers = { color: { state: 'draft', value: { kind: 'selected', value: 'r' } } }
+  const inputs = (request: object, response?: string) => projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [],
+    activeTurn: { id: 't1', startedAt, message: { text: 'go' }, usage: undefined, responseParts: [{ kind: 'inputRequest', request, response }] },
+  }).inputs
+  assert.deepEqual(inputs({ id: 'q1', questions }), [{ requestId: 'q1', message: '', questions }])
+  assert.deepEqual(inputs({ id: 'q1#1', message: 'Please fix', questions, answers }), [{ requestId: 'q1#1', message: 'Please fix', questions, answers }])
+  assert.deepEqual(inputs({ id: 'q1', questions }, 'accept'), [])
+})
+
 test('only a web address that shows where it goes becomes a link', () => {
   const link = (url: string) => projectAgentHostChat({
     resource: 'ahp-chat:/c1',
