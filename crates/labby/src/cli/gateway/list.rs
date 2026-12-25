@@ -4,10 +4,14 @@ use anyhow::Result;
 
 use crate::cli::gateway::LazyGatewayManager;
 use crate::config::LabConfig;
-use crate::dispatch::gateway::view_models::ServerView;
+use crate::dispatch::gateway::view_models::{CapabilityObservationState, ServerView};
 use crate::output::OutputFormat;
 
 use crate::live_gateway as remote;
+
+/// Said when the list was built from configuration instead of a daemon's
+/// runtime, so nobody reads it as the state of a running gateway.
+const LOCAL_LIST_NOTICE: &str = "No usable answer from a running Labby server. These are the configured servers, not their live status.";
 
 /// Render `gateway list` with a typed per-server layout instead of the generic
 /// Value-shape table (which renders nested objects as `{N keys}` placeholders).
@@ -26,8 +30,8 @@ pub(super) async fn run_gateway_list(
     config: &LabConfig,
     format: OutputFormat,
 ) -> Result<ExitCode> {
-    let servers = match fetch_servers(manager, config).await {
-        Ok(s) => s,
+    let (servers, live) = match fetch_servers(manager, config).await {
+        Ok(fetched) => fetched,
         Err(err) => {
             return Err(anyhow::anyhow!(
                 "{}",
@@ -37,6 +41,12 @@ pub(super) async fn run_gateway_list(
     };
 
     if format.is_json() {
+        if !live {
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("{LOCAL_LIST_NOTICE}");
+            }
+        }
         #[allow(clippy::print_stdout)]
         {
             println!(
@@ -47,21 +57,22 @@ pub(super) async fn run_gateway_list(
         return Ok(ExitCode::SUCCESS);
     }
 
-    render_gateway_list_human(&servers, format);
+    render_gateway_list_human(&servers, live, format);
     Ok(ExitCode::SUCCESS)
 }
 
+/// The configured servers, and whether a running daemon reported them.
 async fn fetch_servers(
     manager: &LazyGatewayManager<'_>,
     config: &LabConfig,
-) -> Result<Vec<ServerView>, crate::dispatch::error::ToolError> {
+) -> Result<(Vec<ServerView>, bool), crate::dispatch::error::ToolError> {
     if let Some(live) = remote::detect(config, "cli").await? {
         let live = live.with_team_id(manager.team_id().map(str::to_owned));
         let value = live
             .dispatch_action("gateway.list", serde_json::json!({}))
             .await?;
         if let Ok(servers) = serde_json::from_value::<Vec<ServerView>>(value) {
-            return Ok(servers);
+            return Ok((servers, true));
         }
         if !live.allows_local_fallback() {
             return Err(crate::dispatch::error::ToolError::Sdk {
@@ -80,36 +91,82 @@ async fn fetch_servers(
             sdk_kind: "internal_error".to_string(),
             message: format!("failed to build local gateway manager: {e}"),
         })?;
-    manager.list().await
+    Ok((manager.list().await?, false))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ServerStatus {
+    Connected,
+    /// Ready to connect on first use, but nothing has tried yet.
+    NotContacted,
+    Disconnected,
+    Disabled,
+}
+
+fn server_status(server: &ServerView) -> ServerStatus {
+    if !server.enabled {
+        ServerStatus::Disabled
+    } else if !server.connected {
+        ServerStatus::Disconnected
+    } else if server
+        .warnings
+        .iter()
+        .any(|warning| warning.code == "catalog_warming")
+        && server
+            .capability_observation
+            .as_ref()
+            .is_none_or(|observed| observed.tools.state == CapabilityObservationState::Unknown)
+    {
+        ServerStatus::NotContacted
+    } else {
+        ServerStatus::Connected
+    }
+}
+
+fn status_counts(servers: &[ServerView]) -> String {
+    let count = |status| {
+        servers
+            .iter()
+            .filter(|server| server_status(server) == status)
+            .count()
+    };
+    let mut parts = vec![format!("{} connected", count(ServerStatus::Connected))];
+    let not_contacted = count(ServerStatus::NotContacted);
+    if not_contacted > 0 {
+        parts.push(format!("{not_contacted} not contacted yet"));
+    }
+    parts.push(format!(
+        "{} disconnected",
+        count(ServerStatus::Disconnected)
+    ));
+    parts.push(format!("{} disabled", count(ServerStatus::Disabled)));
+    format!("({})", parts.join(", "))
+}
+
+/// One bounded line for a warning, whatever the upstream put in it.
+fn one_line(message: &str) -> String {
+    const MAX_CHARS: usize = 80;
+    let line = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_CHARS) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
 }
 
 #[allow(clippy::print_stdout)]
-fn render_gateway_list_human(servers: &[ServerView], format: OutputFormat) {
+fn render_gateway_list_human(servers: &[ServerView], live: bool, format: OutputFormat) {
     use crate::output::theme::CliTheme;
     let theme = CliTheme::from_context(format.render_context());
-
-    let mut connected = 0usize;
-    let mut failed = 0usize;
-    let mut disabled = 0usize;
-    for s in servers {
-        if !s.enabled {
-            disabled += 1;
-        } else if s.connected {
-            connected += 1;
-        } else {
-            failed += 1;
-        }
-    }
 
     let total = servers.len();
     println!(
         "{} {}",
         theme.section(&format!("Lab Gateway · {total} servers")),
-        theme.muted(format!(
-            "({} connected, {} disconnected, {} disabled)",
-            connected, failed, disabled
-        )),
+        theme.muted(status_counts(servers)),
     );
+    if !live {
+        println!("{}", theme.warn(LOCAL_LIST_NOTICE));
+    }
     println!();
 
     if servers.is_empty() {
@@ -118,13 +175,7 @@ fn render_gateway_list_human(servers: &[ServerView], format: OutputFormat) {
     }
 
     let mut servers: Vec<&ServerView> = servers.iter().collect();
-    servers.sort_by_key(|s| {
-        if !s.enabled {
-            2u8
-        } else {
-            u8::from(!s.connected)
-        }
-    });
+    servers.sort_by_key(|s| server_status(s));
     let servers = servers.as_slice();
 
     let name_width = servers
@@ -142,21 +193,19 @@ fn render_gateway_list_human(servers: &[ServerView], format: OutputFormat) {
         .max(5);
 
     for s in servers {
-        let icon = if !s.enabled {
-            theme.muted("⊘")
-        } else if s.connected {
-            theme.ok_badge()
-        } else {
-            theme.warn_badge()
+        let status = server_status(s);
+        let icon = match status {
+            ServerStatus::Disabled => theme.muted("⊘"),
+            ServerStatus::Connected => theme.ok_badge(),
+            ServerStatus::NotContacted => theme.muted("○"),
+            ServerStatus::Disconnected => theme.warn_badge(),
         };
 
         let name_padded = format!("{:width$}", s.name, width = name_width);
-        let name = if s.connected {
-            theme.primary(&name_padded)
-        } else if !s.enabled {
-            theme.muted(&name_padded)
-        } else {
-            theme.warn(&name_padded)
+        let name = match status {
+            ServerStatus::Connected | ServerStatus::NotContacted => theme.primary(&name_padded),
+            ServerStatus::Disabled => theme.muted(&name_padded),
+            ServerStatus::Disconnected => theme.warn(&name_padded),
         };
 
         let transport_raw = s.config_summary.transport.as_deref().unwrap_or("—");
@@ -165,6 +214,8 @@ fn render_gateway_list_human(servers: &[ServerView], format: OutputFormat) {
 
         let status_detail = if !s.enabled {
             theme.muted("disabled")
+        } else if status == ServerStatus::NotContacted {
+            theme.muted("not contacted yet")
         } else if s.connected {
             let mut parts = Vec::new();
             if s.exposed_tool_count > 0 {
@@ -187,14 +238,7 @@ fn render_gateway_list_human(servers: &[ServerView], format: OutputFormat) {
                 .warnings
                 .iter()
                 .find(|w| !w.message.is_empty())
-                .map(|w| {
-                    let m = w.message.trim();
-                    if m.len() > 80 {
-                        format!("{}…", &m[..80])
-                    } else {
-                        m.to_string()
-                    }
-                })
+                .map(|w| one_line(&w.message))
                 .unwrap_or_else(|| "not connected".to_string());
             theme.warn(&msg)
         };
@@ -223,5 +267,53 @@ fn render_gateway_list_human(servers: &[ServerView], format: OutputFormat) {
         };
 
         println!("  {icon} {name}  {transport}  {status_detail}  {tail}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(value: serde_json::Value) -> ServerView {
+        let mut base = serde_json::to_value(ServerView::default()).expect("default view");
+        for (key, field) in value.as_object().expect("fields") {
+            base[key] = field.clone();
+        }
+        serde_json::from_value(base).expect("server view")
+    }
+
+    #[test]
+    fn a_server_nobody_contacted_is_not_counted_as_connected() {
+        let warming = serde_json::json!([{"code": "catalog_warming", "message": "not yet"}]);
+        let servers = vec![
+            server(serde_json::json!({"enabled": true, "connected": true})),
+            server(serde_json::json!({"enabled": true, "connected": true, "warnings": warming})),
+            server(serde_json::json!({"enabled": true, "connected": false})),
+            server(serde_json::json!({"enabled": false, "connected": false})),
+        ];
+        assert_eq!(
+            servers.iter().map(server_status).collect::<Vec<_>>(),
+            [
+                ServerStatus::Connected,
+                ServerStatus::NotContacted,
+                ServerStatus::Disconnected,
+                ServerStatus::Disabled,
+            ]
+        );
+        assert_eq!(
+            status_counts(&servers),
+            "(1 connected, 1 not contacted yet, 1 disconnected, 1 disabled)"
+        );
+        assert_eq!(
+            status_counts(&servers[..1]),
+            "(1 connected, 0 disconnected, 0 disabled)"
+        );
+    }
+
+    #[test]
+    fn warning_text_is_cut_to_one_line_between_characters() {
+        assert_eq!(one_line(" a\n b\t c "), "a b c");
+        assert_eq!(one_line(&"é".repeat(80)), "é".repeat(80));
+        assert_eq!(one_line(&"é".repeat(81)), format!("{}…", "é".repeat(80)));
     }
 }

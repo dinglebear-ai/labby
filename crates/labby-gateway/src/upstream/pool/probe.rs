@@ -297,8 +297,13 @@ impl UpstreamPool {
                 );
                 return Ok(false);
             };
-            self.reconnect_upstream(config, oauth_subject, runtime_owner)
-                .await?;
+            if let Err(error) = self
+                .reconnect_upstream(config, oauth_subject, runtime_owner)
+                .await
+            {
+                self.note_failed_connect(config, &error).await;
+                return Err(error);
+            }
         }
         self.refresh_capability_caches_after_connect(config).await;
         Ok(true)

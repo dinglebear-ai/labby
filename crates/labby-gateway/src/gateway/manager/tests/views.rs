@@ -531,6 +531,39 @@ async fn lazily_seeded_healthy_upstream_reports_connected_before_first_use() {
 }
 
 #[tokio::test]
+async fn an_upstream_whose_first_probe_failed_is_not_reported_as_connected() {
+    // Bind and drop a listener so nothing answers on the port.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("free port")
+        .port();
+    let pool = UpstreamPool::new();
+    let mut upstream = fixture_http_upstream("dead-upstream");
+    upstream.url = Some(format!("http://127.0.0.1:{port}/mcp"));
+    pool.seed_lazy_upstreams(std::slice::from_ref(&upstream))
+        .await;
+
+    pool.reprobe_tools_for_upstream_as(&upstream, None, None)
+        .await
+        .expect_err("nothing listens");
+
+    let view = server_view_from_upstream(Some(&pool), &upstream).await;
+    assert!(!view.connected && !view.surfaces.mcp.connected);
+    assert_eq!(view.warnings.len(), 1, "{:?}", view.warnings);
+    assert_ne!(view.warnings[0].code, "catalog_warming");
+    assert!(
+        pool.upstream_last_error("dead-upstream")
+            .await
+            .is_some_and(|error| error.starts_with("upstream connect failed:"))
+    );
+    assert_eq!(
+        pool.upstream_tool_health("dead-upstream").await,
+        Some(UpstreamHealth::Healthy),
+        "a failed probe reports status and leaves the circuit breaker alone"
+    );
+}
+
+#[tokio::test]
 async fn oauth_upstream_with_empty_shared_catalog_is_not_reported_as_warming() {
     // Regression: OAuth upstreams (Asana, Linear, Notion) list tools per
     // authenticated subject, so the shared catalog never materializes. They
