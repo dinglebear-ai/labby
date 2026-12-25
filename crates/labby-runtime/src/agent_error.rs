@@ -431,6 +431,9 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         "feature_not_compiled" => AgentErrorOrigin::Policy,
         "rate_limited"
         | "queue_saturated"
+        // A capacity permit was not free, so the call was turned away before it
+        // committed anything.
+        | "busy"
         | "quota_exceeded"
         | "budget_exceeded"
         | "call_budget_exceeded"
@@ -589,7 +592,7 @@ pub fn recovery_for_kind(
             guidance: "List or search the available actions, tools, prompts, or resources, then retry with a valid identifier.".to_string(),
             retry_after_ms: None,
         },
-        "rate_limited" | "queue_saturated" => AgentRecoveryAdvice {
+        "rate_limited" | "queue_saturated" | "busy" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::RetryLater,
             same_arguments: AgentSameArgumentsRetry::Conditional,
             guidance: "Wait for the supplied retry interval when present, reduce concurrency, and retry after the limit clears.".to_string(),
@@ -807,6 +810,15 @@ pub fn recovery_for_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_is_a_retryable_admission_limit() {
+        let busy = metadata_for_kind("busy", Some(250));
+        assert_eq!(busy, metadata_for_kind("queue_saturated", Some(250)));
+        assert_eq!(busy.origin, AgentErrorOrigin::Budget);
+        assert_eq!(busy.side_effects, AgentSideEffectRisk::NoneExpected);
+        assert_eq!(busy.recovery.action, AgentRecoveryAction::RetryLater);
+    }
 
     #[test]
     fn agent_execution_kinds_are_classified() {

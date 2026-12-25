@@ -501,3 +501,19 @@ layer. It does not confirm receipt: the last bytes can still be in HTTP or
 socket buffers when a connection breaks, and a file small enough to fit in those
 buffers is recorded as `success` even if the client left while it was being
 sent. Downloads always return the whole file; `Range` headers are ignored.
+A failed MCP `resources/read` carries the same envelope in the JSON-RPC error
+`data`, with the requested URI as `uri` and `resource` and with
+`side_effects: none_expected`:
+
+| `kind` | When | `recovery.action` |
+| --- | --- | --- |
+| `not_found` | the URI is malformed, the file does not exist, or the caller may not read it | `rediscover` |
+| `quota_exceeded` | the file is over the MCP read limit | `reduce_work` |
+| `busy` | no read capacity became free in time | `retry_later` |
+| `integrity_error` | the stored bytes do not match the file's metadata | `inspect_and_escalate` |
+| `service_unavailable` | any other storage failure | `retry_later` |
+| `access_setup_required` | owner setup is not complete (this answer has no `uri` or `resource`) | `start_dependency` |
+
+The three `not_found` cases have the same code, message, and data apart from the
+caller's own URI, so a read does not reveal whether a file exists. A failed
+`resources/list` or `resources/templates/list` carries the envelope without a URI.

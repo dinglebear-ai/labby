@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
-use rmcp::model::{ReadResourceResult, Resource, ResourceContents, ResourceTemplate};
+use labby_runtime::agent_error::{AgentErrorContext, AgentSideEffectRisk};
+use rmcp::model::{ErrorCode, ReadResourceResult, Resource, ResourceContents, ResourceTemplate};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 use tokio::io::AsyncReadExt;
@@ -9,6 +10,7 @@ use tokio::io::AsyncReadExt;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::file_stash::{FileStashService, FileView, parse_stash_uri};
 use crate::file_stash::PrincipalId;
+use crate::mcp::agent_error::protocol_error_data;
 use crate::mcp::context::{
     auth_context_from_extensions, propagated_caller_auth, resolve_caller_authorization,
     verified_identity_from_extensions,
@@ -405,33 +407,75 @@ fn selected_stash_owner(
     Ok((Some(selection.kind), selection.id))
 }
 
+const LIST_ACTION: &str = "stash.resources.list";
+const READ_ACTION: &str = "stash.resources.read";
+
+/// Context for a Stash resource listing or read. Neither changes any state.
+fn resource_error_context(action: &str) -> AgentErrorContext {
+    AgentErrorContext {
+        side_effects: Some(AgentSideEffectRisk::NoneExpected),
+        ..AgentErrorContext::for_service_action("stash", action)
+    }
+}
+
 fn setup_required_error(error: &ToolError, action: &str) -> ErrorData {
-    let context =
-        labby_runtime::agent_error::AgentErrorContext::for_service_action("stash", action);
     ErrorData::invalid_request(
         error.user_message().to_owned(),
-        Some(error.to_agent_value_with_context(&context)),
+        Some(error.to_agent_value_with_context(&resource_error_context(action))),
     )
 }
 
 pub(super) fn list_error(error: &ToolError) -> ErrorData {
     if error.kind() == "access_setup_required" {
-        return setup_required_error(error, "stash.resources.list");
+        return setup_required_error(error, LIST_ACTION);
     }
-    ErrorData::internal_error(
+    crate::mcp::agent_error::internal(
+        error.kind(),
         "File Stash resources could not be listed",
-        Some(serde_json::json!({"kind": error.kind()})),
+        None,
+        &resource_error_context(LIST_ACTION),
     )
 }
 
+/// Map a failed read to its wire error.
+///
+/// A malformed URI, a denied caller and an absent file get one identical
+/// answer, so a read never tells whether a file exists. The answer repeats
+/// nothing but the caller's own URI.
 fn map_resource_read_error(error: &ToolError, uri: &str) -> ErrorData {
-    match error.kind() {
-        "access_setup_required" => setup_required_error(error, "stash.resources.read"),
-        "invalid_param" | "forbidden" | "not_found" => unknown(uri),
-        "quota_exceeded" => quota_exceeded(uri),
-        "busy" => busy(uri),
-        _ => unavailable(uri),
-    }
+    let (code, kind, message) = match error.kind() {
+        "access_setup_required" => return setup_required_error(error, READ_ACTION),
+        "invalid_param" | "forbidden" | "not_found" => (
+            ErrorCode::RESOURCE_NOT_FOUND,
+            "not_found",
+            "File Stash resource is unavailable",
+        ),
+        "quota_exceeded" => (
+            ErrorCode::INVALID_REQUEST,
+            "quota_exceeded",
+            "File Stash resource exceeds the MCP read limit",
+        ),
+        "busy" => (
+            ErrorCode::INTERNAL_ERROR,
+            "busy",
+            "File Stash resource capacity is busy",
+        ),
+        "integrity_error" => (
+            ErrorCode::INTERNAL_ERROR,
+            "integrity_error",
+            "File Stash resource could not be read",
+        ),
+        _ => (
+            ErrorCode::INTERNAL_ERROR,
+            "service_unavailable",
+            "File Stash resource could not be read",
+        ),
+    };
+    let mut context = resource_error_context(READ_ACTION);
+    context.resource = Some(uri.to_owned());
+    let extra = serde_json::json!({ "uri": uri });
+    let data = protocol_error_data(kind, message, Some(&extra), &context);
+    ErrorData::new(code, message, Some(data))
 }
 
 async fn collect_file_stash_resources(
@@ -498,37 +542,18 @@ fn forbidden() -> ToolError {
     }
 }
 
-fn unknown(uri: &str) -> ErrorData {
-    ErrorData::resource_not_found(
-        "File Stash resource is unavailable",
-        Some(serde_json::json!({"uri": uri})),
-    )
-}
-
-fn unavailable(uri: &str) -> ErrorData {
-    ErrorData::internal_error(
-        "File Stash resource could not be read",
-        Some(serde_json::json!({"uri": uri, "kind": "service_unavailable"})),
-    )
-}
-
-fn busy(uri: &str) -> ErrorData {
-    ErrorData::internal_error(
-        "File Stash resource capacity is busy",
-        Some(serde_json::json!({"uri": uri, "kind": "busy"})),
-    )
-}
-
-fn quota_exceeded(uri: &str) -> ErrorData {
-    ErrorData::invalid_request(
-        "File Stash resource exceeds the MCP read limit",
-        Some(serde_json::json!({"uri": uri, "kind": "quota_exceeded"})),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_agent_contract(data: &serde_json::Value, kind: &str, origin: &str, action: &str) {
+        assert_eq!(data["contract_version"], 1, "{data}");
+        assert_eq!(data["kind"], kind);
+        assert_eq!(data["origin"], origin);
+        assert_eq!(data["recovery"]["action"], action);
+        assert_eq!(data["side_effects"], "none_expected");
+        assert_eq!(data["service"], "stash");
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -697,15 +722,31 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(
-            running
+        // A denied, a missing and a malformed file differ only in the URI the
+        // caller sent.
+        let mut answers = Vec::new();
+        for (uri, context) in [
+            (uri, &stranger),
+            ("stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV", &reader),
+            ("stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV", &stranger),
+            ("stash://me/files/not-an-id", &reader),
+            ("stash://", &reader),
+        ] {
+            let error = running
                 .service()
-                .read_file_stash_resource(uri, &stranger)
+                .read_file_stash_resource(uri, context)
                 .await
-                .unwrap_err()
-                .code,
-            rmcp::model::ErrorCode::RESOURCE_NOT_FOUND
-        );
+                .unwrap_err();
+            assert_eq!(error.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+            let mut answer = serde_json::to_value(error).unwrap();
+            assert_agent_contract(&answer["data"], "not_found", "discovery", "rediscover");
+            for key in ["uri", "resource"] {
+                assert_eq!(answer["data"][key], uri);
+                answer["data"][key] = "<uri>".into();
+            }
+            answers.push(answer.to_string());
+        }
+        assert!(answers.windows(2).all(|pair| pair[0] == pair[1]));
         running.cancel().await.unwrap();
         runtime.shutdown().await;
     }
@@ -785,12 +826,45 @@ mod tests {
     }
 
     #[test]
-    fn oversized_resource_preserves_quota_exceeded_kind() {
-        let error = quota_exceeded("stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV");
-        assert_eq!(
-            error.data.as_ref().and_then(|data| data["kind"].as_str()),
-            Some("quota_exceeded")
-        );
+    fn operational_failures_carry_the_agent_error_contract() {
+        let uri = "stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let outage = ("service_unavailable", "upstream_transport", "retry_later");
+        for (kind, (reported, origin, action)) in [
+            ("busy", ("busy", "budget", "retry_later")),
+            (
+                "quota_exceeded",
+                ("quota_exceeded", "budget", "reduce_work"),
+            ),
+            (
+                "integrity_error",
+                ("integrity_error", "runtime", "inspect_and_escalate"),
+            ),
+            ("service_unavailable", outage),
+            // A kind that Stash does not document stays a plain outage.
+            ("internal_error", outage),
+        ] {
+            let error = ToolError::Sdk {
+                sdk_kind: kind.to_owned(),
+                message: "private detail".to_owned(),
+            };
+            let read = map_resource_read_error(&error, uri);
+            let data = read.data.expect("read error data");
+            assert_agent_contract(&data, reported, origin, action);
+            assert_eq!(data["uri"], uri);
+            assert_eq!(data["resource"], uri);
+            assert_eq!(data["action"], "stash.resources.read");
+            assert_eq!(data["message"], read.message.as_ref());
+            assert!(!data.to_string().contains("private detail"));
+
+            let listed = list_error(&error);
+            let data = listed.data.expect("list error data");
+            assert_eq!(data["kind"], kind);
+            assert_eq!(data["contract_version"], 1);
+            assert!(data["recovery"].is_object());
+            assert_eq!(data["side_effects"], "none_expected");
+            assert_eq!(data["action"], "stash.resources.list");
+            assert!(!data.to_string().contains("private detail"));
+        }
     }
 
     #[test]
@@ -807,13 +881,16 @@ mod tests {
                 message: "File Stash operation failed".to_owned(),
             },
         ];
-        for error in errors {
-            let response = map_resource_read_error(&error, uri);
+        let responses = errors.map(|error| map_resource_read_error(&error, uri));
+        for response in &responses {
             assert_eq!(response.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
             assert_eq!(response.message, "File Stash resource is unavailable");
+            let data = response.data.as_ref().expect("read error data");
+            assert_eq!(data["uri"], uri);
+            assert_agent_contract(data, "not_found", "discovery", "rediscover");
             assert_eq!(
-                response.data.as_ref().and_then(|data| data["uri"].as_str()),
-                Some(uri)
+                serde_json::to_string(response).unwrap(),
+                serde_json::to_string(&responses[0]).unwrap()
             );
         }
     }
