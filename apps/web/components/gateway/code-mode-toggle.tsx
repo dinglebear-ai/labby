@@ -23,6 +23,12 @@ export function CodeModeHeaderToggle() {
   // Code Mode can be toggled whenever it has data and is not already saving.
   const canToggle = Boolean(codeModeConfig) && !isLoading && !isSaving
 
+  const status = error
+    ? 'Code Mode settings unavailable'
+    : codeModeConfig
+      ? `Code Mode ${codeModeConfig.enabled ? 'enabled' : 'disabled'}`
+      : 'Code Mode settings loading'
+
   async function handleToggle(enabled: boolean) {
     if (!codeModeConfig || isSavingRef.current) return
     isSavingRef.current = true
@@ -48,8 +54,9 @@ export function CodeModeHeaderToggle() {
         error && 'border-aurora-error/45 text-aurora-error',
         codeModeConfig?.enabled && 'border-aurora-accent-primary/45 text-aurora-accent-strong',
       )}
-      title={error ? 'Code Mode settings unavailable' : `Code Mode ${codeModeConfig?.enabled ? 'enabled' : 'disabled'}`}
-      aria-label={error ? 'Code Mode settings unavailable' : `Code Mode ${codeModeConfig?.enabled ? 'enabled' : 'disabled'}`}
+      role="group"
+      title={status}
+      aria-label={status}
       aria-busy={isSaving}
     >
       <Code2 className={cn('size-4', isSaving && 'animate-pulse')} />
