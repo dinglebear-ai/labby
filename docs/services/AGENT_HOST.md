@@ -535,6 +535,7 @@ code:
 | Opening a session | 5 minutes in all, with its history | the start fails and says so; an agent that nothing else uses is stopped |
 | Ending a stopped turn | 30 seconds | an agent that has not ended it hangs: its session is closed as if the agent had exited, and the next message starts it again |
 | Agent that does not start | 3 tries in a row for one agent and account | it is left alone for about 1 second, then longer after each failed try, up to about a minute; until then a message fails at once, with the last reason |
+| Silent client | pinged every 20 seconds, silent for 60 | its connection counts as lost and is closed. Anything it sends keeps it, as does answering a ping, which WebSocket libraries and browsers do by themselves. One that has messages still to take, such as a large snapshot on a slow network, gets another second for each 8 KiB of them. The same goes for both sides of a connection to a linked Labby, a device or a joined machine |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
@@ -574,6 +575,7 @@ a message again by itself, because the agent may already have acted on it.
 | The disk is full, or the session database refuses a change | running sessions go on, but no agent starts or starts again; Labby saves again after about 1 second, then waits longer each time, up to about a minute. A restart before that loses the change |
 | The session index cannot be read | listing fails with the reason instead of showing no sessions, and so does `reconnect` for a session Labby does not hold (use `initialize`); running sessions go on, and the next listing reads it again |
 | A client does not keep up | its connection closes with WebSocket code 1013 and the reason; it can connect again |
+| A client is gone without closing its connection, as when a phone loses its network | after [60 seconds of silence](#limits-and-files) its connection closes, with code 1013 should it still be there. It then counts as disconnected: it leaves the active clients after their 30 seconds, and no longer keeps an idle agent running |
 | One session's row is damaged | that session is left out, and the log names it |
 | The machine runs out of memory | Linux stops an agent before Labby, and Labby's service goes on |
 
@@ -743,7 +745,8 @@ accept an SSH key of the OS user this Labby runs as. The
   until the next try is due. This Labby's own chats do not depend on it. A
   connection that is lost closes with code 1012, which tells the client to open
   it again, or 1008 when the device was removed; a close by the device's own
-  Labby is passed on as it is. Labby's log has each change, each connection and each step of a
+  Labby is passed on as it is. One that says nothing for 60 seconds counts as
+  lost. Labby's log has each change, each connection and each step of a
   setup.
 - **Open connections.** Removing a device closes them. So does signing out
   here or losing `lab:admin`, within about 30 seconds, as for this host's own

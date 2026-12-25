@@ -155,7 +155,8 @@ tries, and the rest follow if it goes well. `agent_host.relay.status` shows each
 with its reason and next try, and `agent_host.relay.retry` tries all at once.
 
 A connection counts as lost after a minute of silence; the main Labby pings every
-20 seconds. After a connection that held for 30 seconds the waits start over.
+20 seconds, and on an open agent host both sides do. There, a side that has
+messages still to take gets another second for each 8 KiB of them. After a connection that held for 30 seconds the waits start over.
 
 ## Logs
 

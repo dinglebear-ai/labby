@@ -98,3 +98,37 @@ fn the_wait_another_labby_asks_for_is_read() {
         );
     }
 }
+
+/// The other machine's agent host can send more than a slow network takes
+/// within the time for an answer.
+#[tokio::test]
+async fn a_tunnel_waits_for_a_large_message_and_ends_with_silence() {
+    use crate::dispatch::agent_host::pulse::SILENT_FOR;
+
+    const LARGE: usize = 24 << 20;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let accept = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut any_size = tungstenite::protocol::WebSocketConfig::default();
+        any_size.max_frame_size = None;
+        tokio_tungstenite::accept_async_with_config(stream, Some(any_size))
+            .await
+            .unwrap()
+    };
+    let (dialled, mut far) = tokio::join!(tokio_tungstenite::connect_async(url), accept);
+    let (ours, theirs) = pipe();
+    let mut tunnel = tokio::spawn(carry(dialled.unwrap().0, theirs));
+    tokio::time::pause();
+    ours.inbound.send("x".repeat(LARGE)).await.unwrap();
+    let slow = tokio::time::timeout(SILENT_FOR * 10, &mut tunnel).await;
+    assert!(slow.is_err(), "it ended while it carries a message");
+    loop {
+        if let tungstenite::Message::Text(text) = far.next().await.unwrap().unwrap() {
+            break assert_eq!(text.len(), LARGE);
+        }
+    }
+    // It answered no ping since, so nobody knows that it has the message.
+    let gone = tokio::time::timeout(Duration::from_hours(1), tunnel).await;
+    assert!(gone.is_ok(), "it stays open without a word");
+}

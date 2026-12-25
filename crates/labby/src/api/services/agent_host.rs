@@ -54,6 +54,7 @@ use crate::api::state::AppState;
 use crate::dispatch::agent_events::{EventAuthorityDecision, EventAuthorizer, recheck_authority};
 use crate::dispatch::agent_host::activity;
 use crate::dispatch::agent_host::peers::Links;
+use crate::dispatch::agent_host::pulse::{self, Pulse};
 use crate::dispatch::agent_host::usage::{self, UsageCaller};
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
 use crate::dispatch::codemode_notices::NoticeError;
@@ -63,6 +64,8 @@ const MAX_MESSAGE_BYTES: usize = 4 << 20;
 
 mod peers;
 pub(crate) mod relay;
+#[cfg(test)]
+mod silence;
 pub mod webhooks;
 
 pub fn routes(_state: AppState) -> RouteGroup {
@@ -346,6 +349,11 @@ const SIGNED_OUT: Close = (
 const UNCHECKED: Close = (
     close_code::AGAIN,
     "Labby could not check your sign-in: open the connection again",
+);
+
+const SILENT: Close = (
+    close_code::AGAIN,
+    "this client did not answer for a while: open the connection again",
 );
 
 /// The sign-in a socket was opened with, asked again while it is open.
@@ -738,7 +746,8 @@ async fn device_action(
     Ok((status, Json(body)).into_response())
 }
 
-/// Copy text frames both ways until either side closes.
+/// Copy text frames both ways until either side closes, or the client is gone
+/// without a word.
 async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future<Output = Close>) {
     let Connection {
         inbound,
@@ -746,29 +755,43 @@ async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future
         dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
+    let pulse = Pulse::default();
     let writer = async {
-        while let Some(message) = outbound.recv().await {
-            if sink.send(Message::Text(message.into())).await.is_err() {
+        let mut pings = pulse::pings();
+        loop {
+            let message = tokio::select! {
+                message = outbound.recv() => match message {
+                    Some(text) => {
+                        pulse.sends(&text);
+                        Message::Text(text.into())
+                    }
+                    None => break,
+                },
+                _ = pings.tick() => Message::Ping(pulse.ping().into()),
+            };
+            if sink.send(message).await.is_err() {
                 break;
             }
         }
     };
     let reader = async {
-        while let Some(Ok(message)) = source.next().await {
-            match message {
-                Message::Text(text) => {
+        while let Some(said) = pulse.hear(source.next()).await {
+            match said {
+                Some(Ok(Message::Text(text))) => {
                     if inbound.send(text.as_str().to_owned()).await.is_err() {
-                        break;
+                        return None;
                     }
                 }
-                Message::Close(_) => break,
-                _ => {}
+                Some(Ok(Message::Pong(carried))) => pulse.pong(&carried),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
+                Some(Ok(_)) => {}
             }
         }
+        Some(SILENT)
     };
     let why = tokio::select! {
         () = writer => dropped.get().map(|why| (close_code::AGAIN, why.as_str())),
-        () = reader => None,
+        gone = reader => gone,
         close = signed_out => {
             tracing::info!(
                 surface = "api",

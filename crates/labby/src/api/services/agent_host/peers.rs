@@ -10,10 +10,15 @@
 
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
-use futures::{SinkExt as _, StreamExt as _};
+use futures::{Sink, SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Mutex;
 use tokio_tungstenite::{WebSocketStream, tungstenite};
+
+use super::SILENT;
+use crate::dispatch::agent_host::pulse::{self, Pulse};
 
 pub(super) use labby_gateway::upstream::agent_host_peer::open_peer;
 
@@ -23,14 +28,18 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 /// Copy text frames both ways until either side closes, or what the peer was
 /// opened with has ENDED, which gives the code and reason; a close on one side closes the other. The peer's own
 /// close is passed on; any other tells the client whether to open it again.
+/// Each side is also asked whether it is there, since neither can see the other;
+/// one that says nothing for too long has ended it.
 /// Returns which of them ended it.
 pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     client: WebSocket,
     peer: WebSocketStream<S>,
     ended: impl Future<Output = (u16, &'static str)>,
 ) -> &'static str {
-    let (mut client_sink, mut client_source) = client.split();
-    let (mut peer_sink, mut peer_source) = peer.split();
+    let (client_sink, mut client_source) = client.split();
+    let (peer_sink, mut peer_source) = peer.split();
+    let (client_sink, peer_sink) = (Mutex::new(client_sink), Mutex::new(peer_sink));
+    let (client_pulse, peer_pulse) = (Pulse::default(), Pulse::default());
     let lost = || {
         let why = "the connection to the other machine ended: open it again";
         ("peer", close(close_code::RESTART, why))
@@ -39,13 +48,18 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     // Each gives who ended it, and the close the client gets.
     let up = async {
         loop {
-            match client_source.next().await {
+            let Some(said) = client_pulse.hear(client_source.next()).await else {
+                return ("client", close(SILENT.0, SILENT.1));
+            };
+            match said {
                 Some(Ok(Message::Text(text))) => {
+                    peer_pulse.sends(&text);
                     let text = tungstenite::Message::Text(text.as_str().into());
-                    if peer_sink.send(text).await.is_err() {
+                    if peer_sink.lock().await.send(text).await.is_err() {
                         return lost();
                     }
                 }
+                Some(Ok(Message::Pong(carried))) => client_pulse.pong(&carried),
                 Some(Ok(Message::Close(_))) | None => return ("client", None),
                 Some(Ok(_)) => {}
                 Some(Err(error)) => {
@@ -58,13 +72,18 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     };
     let down = async {
         loop {
-            match peer_source.next().await {
+            let Some(said) = peer_pulse.hear(peer_source.next()).await else {
+                return lost();
+            };
+            match said {
                 Some(Ok(tungstenite::Message::Text(text))) => {
+                    client_pulse.sends(&text);
                     let text = Message::Text(text.as_str().into());
-                    if client_sink.send(text).await.is_err() {
+                    if client_sink.lock().await.send(text).await.is_err() {
                         return ("client", None);
                     }
                 }
+                Some(Ok(tungstenite::Message::Pong(carried))) => peer_pulse.pong(&carried),
                 Some(Ok(tungstenite::Message::Close(said))) => {
                     let said = said.and_then(|said| close(said.code.into(), said.reason.as_str()));
                     return ("peer", said);
@@ -75,11 +94,21 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
             }
         }
     };
+    // On their own, so that each side hears of Labby while the other is slow.
+    let asking = async {
+        tokio::join!(
+            ask(&client_sink, &client_pulse, Message::Ping),
+            ask(&peer_sink, &peer_pulse, tungstenite::Message::Ping),
+        );
+        std::future::pending().await
+    };
     let (ended_by, said) = tokio::select! {
         end = up => end,
         end = down => end,
+        end = asking => end,
         (code, reason) = ended => ("revoked", close(code, reason)),
     };
+    let (mut client_sink, mut peer_sink) = (client_sink.into_inner(), peer_sink.into_inner());
     let closing = async {
         if said.is_some() {
             drop(client_sink.send(Message::Close(said)).await);
@@ -89,6 +118,19 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     };
     drop(tokio::time::timeout(CLOSE_LIMIT, closing).await);
     ended_by
+}
+
+/// Ask the side behind `sink` whether it is there until it takes no more, which
+/// whoever reads from it hears as well.
+async fn ask<M>(sink: &Mutex<impl Sink<M> + Unpin>, pulse: &Pulse, ping: fn(Bytes) -> M) {
+    let mut pings = pulse::pings();
+    loop {
+        pings.tick().await;
+        let mut sink = sink.lock().await;
+        if sink.send(ping(pulse.ping().into())).await.is_err() {
+            return;
+        }
+    }
 }
 
 fn close(code: u16, reason: &str) -> Option<CloseFrame> {

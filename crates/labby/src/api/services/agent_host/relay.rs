@@ -31,10 +31,11 @@ use crate::api::error::ApiError;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::state::AppState;
 use crate::dispatch::agent_host::SERVICE;
+use crate::dispatch::agent_host::pulse::{self, PING_EVERY, Pulse, SILENT_FOR};
 use crate::dispatch::agent_host::relay::hub::Hub;
 use crate::dispatch::agent_host::relay::{
-    JoinRequest, KEY_MISSING, KEY_REFUSED, MAX_MESSAGE_BYTES, PING_EVERY, Relay, SILENT_FOR,
-    TICKET_HEADER, installation_relay,
+    JoinRequest, KEY_MISSING, KEY_REFUSED, MAX_MESSAGE_BYTES, Relay, TICKET_HEADER,
+    installation_relay,
 };
 use crate::dispatch::error::ToolError;
 
@@ -527,15 +528,19 @@ pub(super) async fn carry(socket: WebSocket, connection: Connection, leash: Canc
         dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
+    let pulse = Pulse::default();
     let writer = async {
-        let mut ping = tokio::time::interval(PING_EVERY);
+        let mut pings = pulse::pings();
         loop {
             let message = tokio::select! {
                 message = outbound.recv() => match message {
-                    Some(text) => Message::Text(text.into()),
+                    Some(text) => {
+                        pulse.sends(&text);
+                        Message::Text(text.into())
+                    }
                     None => break,
                 },
-                _ = ping.tick() => Message::Ping(Default::default()),
+                _ = pings.tick() => Message::Ping(pulse.ping().into()),
             };
             if sink.send(message).await.is_err() {
                 break;
@@ -551,13 +556,14 @@ pub(super) async fn carry(socket: WebSocket, connection: Connection, leash: Canc
         drop(sink.close().await);
     };
     let reader = async {
-        while let Ok(Some(Ok(message))) = tokio::time::timeout(SILENT_FOR, source.next()).await {
+        while let Some(Some(Ok(message))) = pulse.hear(source.next()).await {
             match message {
                 Message::Text(text) => {
                     if inbound.send(text.as_str().to_owned()).await.is_err() {
                         break;
                     }
                 }
+                Message::Pong(carried) => pulse.pong(&carried),
                 Message::Close(said) => {
                     // Before `inbound` closes, where whoever reads it looks.
                     if let Some(said) = said.filter(|said| !said.reason.is_empty()) {

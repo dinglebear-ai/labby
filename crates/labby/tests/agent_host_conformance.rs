@@ -344,8 +344,15 @@ async fn a_browser_that_signs_out_loses_its_connection() {
     let (mut socket, _) = tokio_tungstenite::connect_async(request)
         .await
         .expect("open the socket");
+    // Pings aside, which come all the time.
+    let mut said = async || loop {
+        match socket.next().await {
+            Some(Ok(Message::Ping(_))) => {}
+            said => break said,
+        }
+    };
     // Longer than it takes to notice a sign-out.
-    let quiet = tokio::time::timeout(std::time::Duration::from_secs(25), socket.next()).await;
+    let quiet = tokio::time::timeout(std::time::Duration::from_secs(25), said()).await;
     assert!(quiet.is_err(), "a signed-in browser was cut off: {quiet:?}");
 
     let signed_out = http
@@ -359,7 +366,7 @@ async fn a_browser_that_signs_out_loses_its_connection() {
         .await
         .expect("sign out");
     assert!(signed_out.status().is_success(), "{}", signed_out.status());
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), socket.next()).await;
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), said()).await;
     assert!(
         matches!(&ended, Ok(Some(Ok(Message::Close(Some(said))))) if u16::from(said.code) == 1008),
         "still connected, or closed for another reason: {ended:?}"

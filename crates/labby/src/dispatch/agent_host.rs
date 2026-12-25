@@ -40,6 +40,7 @@ pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
 pub mod peers;
+pub mod pulse;
 pub mod relay;
 pub mod usage;
 

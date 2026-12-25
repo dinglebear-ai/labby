@@ -48,10 +48,6 @@ pub const KEY_REFUSED: &str = "relay_key_refused";
 /// The one for a request without a relay key. A machine always shows its own,
 /// so something on the way took it out, and the link goes on trying.
 pub const KEY_MISSING: &str = "relay_key_missing";
-/// How often the main Labby says something on an open connection.
-pub const PING_EVERY: Duration = Duration::from_secs(20);
-/// How long a connection may be silent before it counts as lost.
-pub const SILENT_FOR: Duration = Duration::from_mins(1);
 /// The largest message of an agent host, as its own socket takes it from a
 /// client; what a host sends can be larger.
 pub const MAX_MESSAGE_BYTES: usize = 64 << 20;
