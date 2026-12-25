@@ -696,7 +696,7 @@ test('gateway detail disable flow shows confirmation, persists disabled state, a
   await page.reload({ waitUntil: 'networkidle' })
 
   await page.getByRole('button', { name: 'More server actions' }).click()
-  await page.getByRole('button', { name: 'Server settings' }).click()
+  await page.getByRole('menuitem', { name: 'Server settings' }).click()
   const enabledSwitch = page.getByRole('switch', { name: 'Server enabled' })
   await assert.doesNotReject(() => enabledSwitch.waitFor())
   assert.equal(await enabledSwitch.getAttribute('aria-checked'), 'true')
