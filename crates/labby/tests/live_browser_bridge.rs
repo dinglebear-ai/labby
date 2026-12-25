@@ -368,6 +368,56 @@ async fn authenticated_socket_pairs_observes_calls_and_revokes_through_real_http
     assert_eq!(std::fs::read_to_string(&page_record).unwrap(), "accepted");
     assert_eq!(receive(&mut socket).await["type"], "acknowledged");
 
+    // The page tool acts and then fails: the caller gets the failure's own kind
+    // and is told the page may have changed.
+    for (reported, status, kind) in [
+        (
+            "tool_failed",
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "tool_failed",
+        ),
+        (
+            "permission_denied",
+            reqwest::StatusCode::FORBIDDEN,
+            "permission_denied",
+        ),
+        (
+            "unlisted_kind",
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "tool_failed",
+        ),
+    ] {
+        let request = action(&client, base, &token, "browser.call", params.clone());
+        let failed_call = tokio::spawn(async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap())
+        });
+        let call = receive(&mut socket).await;
+        assert_eq!(call["type"], "tool_call");
+        send(
+            &mut socket,
+            json!({"type":"tool_error","call_id":call["call_id"],"kind":reported,"message":"fixture peer text"}),
+        )
+        .await;
+        let (actual, body) = failed_call.await.unwrap();
+        assert_eq!(
+            (actual, body["kind"].as_str()),
+            (status, Some(kind)),
+            "{body}"
+        );
+        assert!(
+            !body["message"]
+                .as_str()
+                .unwrap()
+                .contains("fixture peer text")
+        );
+        if kind == "tool_failed" {
+            assert_eq!(body["side_effects"], "possible", "{body}");
+            assert_eq!(body["recovery"]["same_arguments"], "discouraged", "{body}");
+        }
+        assert_eq!(receive(&mut socket).await["type"], "acknowledged");
+    }
+
     // The peer repeats its claimed revision and fingerprint but changes the
     // actual schema. Neither old consent nor an old call may follow that change.
     send(&mut socket, json!({

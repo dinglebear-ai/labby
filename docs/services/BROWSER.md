@@ -1,7 +1,7 @@
 ---
 title: "Browser Bridge"
 created: "2026-08-29"
-updated: "2026-09-10"
+updated: "2026-12-25"
 ---
 
 # Browser Bridge
@@ -25,6 +25,25 @@ Browser storage admits one process owner through a persistent lock and requires 
 Once initialized, the runtime remains available after the extension socket disconnects. Initialization failures are cached for the lifetime of the daemon; correct the underlying problem and restart the daemon before retrying.
 
 Extension authentication and page-call replies are bound to the socket generation that started them. Disconnects cancel that generation's pending page calls; late results cannot be sent through a replacement connection. Each page retains at most 1,024 cancellation/call records. If cancellation evidence exceeds this bound, new invocations fail closed until the page is reloaded, rather than evicting evidence that could allow a delayed invocation to run.
+
+### Page-call failures
+
+A failed page call reports its own `kind` on every surface and in the invocation audit. The kind comes from the paired browser, so Labby accepts only the kinds below; any other reported kind becomes `tool_failed`. Labby supplies the message itself and does not pass on the browser's text.
+
+| Kind | Meaning | HTTP |
+| --- | --- | --- |
+| `tool_failed` | The page tool threw, or the browser reported a failure Labby does not know. | 422 |
+| `permission_denied` | Scanning is paused, or the site is no longer granted in the extension. The tool was not started. | 403 |
+| `stale_document` | The document was replaced, closed, or never enabled with this catalog. | 409 |
+| `stale_catalog` | The page's live tools differ from the reviewed catalog. | 409 |
+| `tool_not_found` | The page no longer offers the tool. | 404 |
+| `webmcp_unavailable` | The page has no usable WebMCP interface. | 503 |
+| `result_too_large` | The result exceeds 128 KiB or 32 levels. The tool may have completed. | 413 |
+| `browser_call_capacity_exhausted` | The page's call record is full; reload the page. | 409 |
+| `renderer_crashed`, `worker_crashed` | The page or the extension stopped during the call. | 502 |
+| `cancelled` | The page call was aborted. | 502 |
+
+Only `permission_denied` reports `side_effects: none_expected`. For every other kind a page callback may already have acted, so `side_effects` is `possible` or `unknown` and `recovery.same_arguments` is `discouraged` or `never`: check the page or its site before repeating a change. When a tool throws, the extension reports `tool_failed` whatever the page's error says.
 
 Discovery stores only the origin, sanitized path, title, immutable Chrome document identity, catalog revision/fingerprint, and bounded tool metadata. It does not store page contents, cookies, form values, or executable callbacks. Observed sessions begin disabled. An administrator reads `browser.session.get` and submits its server-computed `catalog_digest` with both `browser.session.enable` and `browser.call`. The digest binds the reviewed origin, revision, fingerprint, and actual tool schemas. Reusing a peer-supplied revision or fingerprint cannot preserve consent after the catalog changes. Calls fail closed when the browser disconnects, the document or catalog revision changes, the tool is absent, capacity is exhausted, or the deadline expires.
 

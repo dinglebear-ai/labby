@@ -264,6 +264,15 @@ pub(crate) fn canonical_kind(s: &str) -> &'static str {
         "tool_timeout" => "tool_timeout",
         "cancelled" => "cancelled",
         "stale_document" => "stale_document",
+        "tool_failed" => "tool_failed",
+        "permission_denied" => "permission_denied",
+        "stale_catalog" => "stale_catalog",
+        "tool_not_found" => "tool_not_found",
+        "webmcp_unavailable" => "webmcp_unavailable",
+        "result_too_large" => "result_too_large",
+        "browser_call_capacity_exhausted" => "browser_call_capacity_exhausted",
+        "renderer_crashed" => "renderer_crashed",
+        "worker_crashed" => "worker_crashed",
         _ => "internal_error",
     }
 }
@@ -275,7 +284,7 @@ mod tests {
 
     #[test]
     fn browser_error_kinds_survive_the_mcp_dispatch_boundary() {
-        use labby_browser::BrowserError;
+        use labby_browser::{BrowserError, PageToolFailure};
         let errors = [
             BrowserError::InvalidRequest("bad document".into()),
             BrowserError::NotFound,
@@ -287,6 +296,15 @@ mod tests {
             BrowserError::Cancelled,
             BrowserError::StaleDocument,
             BrowserError::StorageIo(std::io::Error::other("storage unavailable")),
+            BrowserError::PageTool(PageToolFailure::Failed),
+            BrowserError::PageTool(PageToolFailure::PermissionDenied),
+            BrowserError::PageTool(PageToolFailure::StaleCatalog),
+            BrowserError::PageTool(PageToolFailure::ToolNotFound),
+            BrowserError::PageTool(PageToolFailure::WebMcpUnavailable),
+            BrowserError::PageTool(PageToolFailure::ResultTooLarge),
+            BrowserError::PageTool(PageToolFailure::CapacityExhausted),
+            BrowserError::PageTool(PageToolFailure::RendererCrashed),
+            BrowserError::PageTool(PageToolFailure::WorkerCrashed),
         ];
         for error in errors {
             let expected = error.kind();
@@ -300,6 +318,7 @@ mod tests {
                 expected,
                 "browser error must retain its recovery contract"
             );
+            assert_eq!(canonical_kind(expected), expected);
         }
         assert_eq!(canonical_kind("unrecognized_peer_kind"), "internal_error");
     }

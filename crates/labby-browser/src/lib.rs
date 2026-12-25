@@ -10,7 +10,7 @@ mod hub;
 mod protocol;
 mod store;
 
-pub use error::{BrowserError, Result};
+pub use error::{BrowserError, PageToolFailure, Result};
 pub use hub::{BrowserBridge, BrowserConnection, BrowserEvent};
 pub use protocol::{
     BrowserEnvelope, BrowserMessage, CatalogObservation, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION,

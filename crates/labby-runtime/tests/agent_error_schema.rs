@@ -68,6 +68,11 @@ const KINDS: &[&str] = &[
     "snippet_not_found",
     // tool execution
     "tool_error",
+    "tool_failed",
+    // browser page calls
+    "stale_document",
+    "stale_catalog",
+    "tool_not_found",
     // upstream transport
     "upstream_error",
     "network_error",
