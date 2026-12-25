@@ -1878,8 +1878,17 @@ with `flowControl`.
   once with the [1Password CLI](../runtime/ENV.md#1password-references) and
   seals the value. Codex keeps its own `auth.json` in each account's
   `CODEX_HOME`, so Labby holds no Codex token. Tokens never appear in configuration, the action log or errors, and
-  Labby redacts known secret shapes in adapter output before forwarding or
-  logging it.
+  Labby redacts known secret shapes in adapter output (stderr, other
+  non-protocol lines and error objects, not chat content) before forwarding or
+  logging it. It masks, anywhere in a line: values of secret keys and headers
+  (`token=…`, `"apiKey": "…"`, `Authorization: Bearer …`), values of options
+  such as `--token …`, the `value` beside a `name` like `GITHUB_TOKEN`, a URL's
+  sign-in and its secret query fields, PEM private keys, and words with the
+  prefix of a known token (Claude and OpenAI, GitHub, GitLab, Slack, AWS,
+  Google, npm, Hugging Face, Stripe and Tailscale keys, and JWTs). IPv4
+  addresses and home folders are masked too; other text, paths and ids stay.
+  This is a second guard, not a promise: a secret in a form that Labby does not
+  know passes.
 - **Sign-in over AHP** is for agents whose configuration [asks for
   one](#sign-in-through-a-client). Any other `authenticate` is refused with the
   reason, and the token in it is not used, kept, logged or repeated.
