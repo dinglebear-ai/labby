@@ -1761,6 +1761,130 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_member_change_keeps_the_owner_rules() {
+        let (_directory, store, owner) = store().await;
+        let admin = identity("admin");
+        for (id, role) in [
+            ("admin", TeamRole::Admin),
+            ("second-owner", TeamRole::Owner),
+        ] {
+            seed_principal(&store, id, id).await;
+            store
+                .add_team_member(
+                    AddTeamMemberInput::new(owner.clone(), "bootstrap-initial-team", id, role)
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        let set_owner = |actor: &VerifiedIdentity, target: &str| {
+            store.set_team_member_role(
+                AddTeamMemberInput::new(
+                    actor.clone(),
+                    "bootstrap-initial-team",
+                    target,
+                    TeamRole::Owner,
+                )
+                .unwrap(),
+            )
+        };
+        let change = |actor, target, change| {
+            change_member(&store, actor, "bootstrap-initial-team", target, change)
+        };
+        change(&owner, "second-owner", "suspend").await.unwrap();
+        let before = recorded_state(&store).await;
+
+        // One active owner is left. Naming it owner again changes nothing;
+        // taking it away is still refused, however often it is asked.
+        set_owner(&owner, "bootstrap-owner").await.unwrap();
+        for _ in 0..2 {
+            for action in ["role", "suspend", "remove"] {
+                let result = change(&owner, "bootstrap-owner", action).await;
+                assert!(
+                    matches!(result, Err(AccessStoreError::LastActiveTeamOwner)),
+                    "{action}: {result:?}"
+                );
+            }
+        }
+        // A suspended owner is not the last active one, so its repeat is fine.
+        change(&owner, "second-owner", "suspend").await.unwrap();
+        // An admin may not touch an owner, even when nothing would change.
+        for result in [
+            set_owner(&admin, "bootstrap-owner").await,
+            change(&admin, "second-owner", "suspend").await,
+        ] {
+            assert!(matches!(result, Err(AccessStoreError::NotAuthorized)));
+        }
+        let after = store.with_connection(read_recorded_state).await.unwrap();
+        assert_eq!(after, before);
+    }
+
+    /// The Initial Team's policy epoch, audited status changes, and status.
+    async fn status_changes(store: &AccessStore) -> AccessStoreResult<(i64, i64, String)> {
+        store
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT policy_epoch,(SELECT count(*) FROM access_audit WHERE action='access.team.status'),status FROM groups WHERE group_id='bootstrap-initial-team'",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .map_err(map_sqlite_error)
+            })
+            .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_team_status_changes_record_each_real_change_once() {
+        let (directory, first, owner) = store().await;
+        let second = AccessStore::open(directory.path().join("access.db"))
+            .await
+            .unwrap();
+        let team = "bootstrap-initial-team";
+        let suspends = (0..8).map(|index| {
+            let store = if index % 2 == 0 { &first } else { &second };
+            store.suspend_team(owner.clone(), team.into())
+        });
+        for result in futures::future::join_all(suspends).await {
+            result.unwrap();
+        }
+        assert_eq!(
+            status_changes(&first).await.unwrap(),
+            (2, 1, "suspended".into())
+        );
+
+        // Mixed with the opposite change, every audit row is one epoch step and
+        // the last row names the status that is stored.
+        let mixed = (0..16).map(|index| {
+            let store = if index % 2 == 0 { &first } else { &second };
+            let status = if index % 3 == 0 {
+                "active"
+            } else {
+                "suspended"
+            };
+            set_team_status(store, &owner, team, status)
+        });
+        for result in futures::future::join_all(mixed).await {
+            result.unwrap();
+        }
+        let (epoch, audited, status) = status_changes(&second).await.unwrap();
+        assert_eq!(epoch, audited + 1);
+        let last: String = first
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT reason_code FROM access_audit WHERE action='access.team.status' ORDER BY policy_epoch DESC LIMIT 1",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_sqlite_error)
+            })
+            .await
+            .unwrap();
+        assert_eq!(last, status);
+    }
+
+    #[tokio::test]
     async fn serialized_transaction_protects_last_active_owner() {
         let (_directory, store, owner) = store().await;
         let demote = AddTeamMemberInput::new(
