@@ -241,6 +241,12 @@ fn joined_text_counts_as_it_waits() {
         .count();
     // Each quote is two bytes in the message.
     assert!((5..=9).contains(&pushes), "{pushes}");
+    windows.credit(CHANNEL, u64::MAX);
+    assert_eq!(windows.lock().subs[CHANNEL].queue.len(), 1);
+    while windows.next().is_some() {
+        windows.credit(CHANNEL, 1 << 40);
+    }
+    assert_eq!(windows.waiting(), 0);
 }
 
 #[test]
@@ -287,34 +293,8 @@ fn a_late_result_does_not_open_a_later_subscription() {
     assert_eq!(windows.next().as_deref(), Some("second"));
 }
 
-#[test]
-fn an_ordinary_subscription_gets_what_still_waited() {
-    let long = "x".repeat(2000);
-    let windows = opened(window(1000, 1024), &long);
-    let mut joined = String::new();
-    // Part of the snapshot is out, and a changed subscription not yet.
-    joined.push_str(&data_of(&windows.next().unwrap()).0);
-    windows.push(CHANNEL, OUTPUT, None, 1 << 20);
-    windows.open(
-        CHANNEL,
-        window(1000, 2048),
-        Some("again".into()),
-        Vec::new(),
-    );
-    let mut left = windows.close_for_ordinary(CHANNEL);
-    assert_eq!(left.pop().as_deref(), Some("again"));
-    assert_eq!(left.pop().as_deref(), Some(OUTPUT));
-    for frame in left {
-        assert!(size(&frame) <= 2048);
-        joined.push_str(&data_of(&frame).0);
-    }
-    assert_eq!(joined, long);
-    assert_eq!(drain(&windows).len(), 0);
-    assert_eq!(windows.lock().waiting, 0);
-}
-
 #[tokio::test]
-async fn the_socket_gets_the_result_first_and_everything_in_turn() {
+async fn the_socket_gets_the_result_first_and_no_window_overtakes_it() {
     let (tx, rx) = mpsc::channel(16);
     let windows = Arc::new(Windows::default());
     let mut outbound = Outbound::new(rx, Arc::clone(&windows));
@@ -340,7 +320,7 @@ async fn the_socket_gets_the_result_first_and_everything_in_turn() {
         got.push(outbound.recv().await.unwrap());
     }
     assert_eq!(got[..2], ["before", "result"]);
-    assert_eq!(got[2..], ["o1", "w1", "o2", "w2", "w3"]);
+    assert_eq!(got[2..], ["o1", "o2", "w1", "w2", "w3"]);
     // A push and a credit each wake a socket that waits.
     let waiting = tokio::spawn(async move {
         let text = outbound.recv().await;

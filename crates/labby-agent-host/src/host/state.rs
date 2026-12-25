@@ -192,6 +192,9 @@ pub(crate) struct WorkerChat {
 struct SubInfo {
     inc: u64,
     floor: u64,
+    /// It has or had a window, so the last action the client saw on any
+    /// channel does not tell what it saw on this one.
+    windowed: bool,
 }
 
 struct ClientRecord {
@@ -592,7 +595,7 @@ impl Core {
             match old.get(uri) {
                 Some(info) if info.inc == inc => {
                     let floor = last.max(info.floor);
-                    replay &= self.ring.covers(floor);
+                    replay &= !info.windowed && self.ring.covers(floor);
                     floors.insert(uri.clone(), floor);
                 }
                 _ => replay = false,
@@ -680,7 +683,13 @@ impl Core {
         if let Some(key) = self.client_key(conn)
             && let Some(record) = self.clients.get_mut(&key)
         {
-            record.subs.insert(uri.to_owned(), SubInfo { inc, floor });
+            let windowed = record.subs.get(uri).is_some_and(|old| old.windowed);
+            let info = SubInfo {
+                inc,
+                floor,
+                windowed,
+            };
+            record.subs.insert(uri.to_owned(), info);
         }
         Some(json!({"resource": uri, "state": state, "fromSeq": floor}))
     }
