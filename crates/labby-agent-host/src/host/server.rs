@@ -520,11 +520,13 @@ async fn run_connection<S, P, A, M>(
 pub(super) fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
     match outcome {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(error) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {"code": error.code, "message": error.message},
-        }),
+        Err(error) => {
+            let mut body = json!({"code": error.code, "message": error.message});
+            if let Some(data) = error.data {
+                body["data"] = data;
+            }
+            json!({"jsonrpc": "2.0", "id": id, "error": body})
+        }
     }
     .to_string()
 }
@@ -632,8 +634,11 @@ where
             let p: InitializeParams = params(raw)?;
             let version = ahp_types::negotiate_protocol_version(&p.protocol_versions)
                 .map_err(|error| rpc_error(rpc_codes::INVALID_PARAMS, error))?
-                .ok_or_else(|| {
-                    rpc_error(
+                .ok_or_else(|| RpcError {
+                    data: Some(json!({
+                        "supportedVersions": ahp_types::version::SUPPORTED_PROTOCOL_VERSIONS,
+                    })),
+                    ..rpc_error(
                         ahp_codes::UNSUPPORTED_PROTOCOL_VERSION,
                         "none of the offered protocol versions is supported",
                     )
@@ -1830,7 +1835,8 @@ async fn read_history<S, P, A, M>(
             entry.reading = false;
             return;
         }
-        entry.kept_settings = entry.state.config.clone().map(|config| config.values);
+        let config = entry.state.config.clone();
+        entry.kept_settings = Some(config.map(|config| config.values).unwrap_or_default());
         entry.record.clone()
     };
     let failed = match record {
@@ -1862,7 +1868,7 @@ async fn read_history<S, P, A, M>(
         let mut core = inner.dispatcher.lock();
         let kept = core.sessions.get_mut(uri).and_then(|entry| {
             entry.reading = false;
-            entry.kept_settings.take()
+            entry.kept_settings.take().filter(|kept| !kept.is_empty())
         });
         // What the agent started with is not what the session goes on with.
         let now = core.session_state(uri).and_then(|state| state.config);

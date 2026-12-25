@@ -893,6 +893,9 @@ impl Core {
         self.relist(uri);
         self.sync_changesets(uri, false);
         self.announce(uri);
+        if let Some(owner) = self.sessions.get(uri).map(|entry| entry.owner.clone()) {
+            self.publish_session_count(&owner);
+        }
         self.commit_internal(
             &first,
             action(json!({"type": "chat/movableChanged", "movable": false})),
@@ -992,7 +995,7 @@ fn no_turn(turn: &str) -> RpcError {
     invalid(format!("the source chat has no turn {turn:?}"))
 }
 
-fn being_deleted() -> RpcError {
+pub(super) fn being_deleted() -> RpcError {
     rpc_error(ahp_codes::CONFLICT, "the session is being deleted")
 }
 

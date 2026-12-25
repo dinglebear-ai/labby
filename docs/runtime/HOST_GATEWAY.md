@@ -110,7 +110,9 @@ journalctl -u labby.service -b
 ```
 
 For an `oom-kill` followed by `start-limit-hit`, reduce the Code Mode pool size
-and overflow to fit the host's memory budget, then run
+and overflow, or the agent host's `max_running_sessions` (see
+[Supported Sections](CONFIG.md#supported-sections)), to fit the host's memory
+budget, then run
 `systemctl reset-failed labby.service` and `systemctl start labby.service`.
 Verify the service and its loopback `/ready` response.
 

@@ -432,7 +432,9 @@ async fn shutdown_waits_until_every_shell_has_stopped() {
 #[tokio::test]
 async fn a_terminal_nobody_watches_is_closed_in_time() {
     let limits = Limits {
-        idle_timeout: Duration::from_secs(2),
+        // An agent's idle time says nothing of a terminal.
+        idle_timeout: Duration::ZERO,
+        terminal_timeout: Duration::from_secs(2),
         reap_interval: Duration::from_millis(100),
         ..Limits::default()
     };

@@ -53,6 +53,8 @@ pub(super) struct Watch {
     /// The connection that made it, which may still subscribe.
     creator: ConnId,
     grant: Grant,
+    /// What it watches, free of links.
+    real: PathBuf,
     /// Dropped with the watch, which ends the watcher's task.
     _stop: oneshot::Sender<()>,
 }
@@ -107,16 +109,27 @@ impl Core {
         })
     }
 
-    fn still_grants(&self, owner: &OwnerId, grant: &Grant) -> bool {
-        self.sessions.get(&grant.session).is_some_and(|entry| {
-            let listed = entry.state.working_directories.as_deref();
-            let listed = listed.unwrap_or_default();
-            &entry.owner == owner
-                && match &grant.listed {
-                    Some(directory) => listed.contains(directory),
-                    None => listed.is_empty(),
-                }
-        })
+    /// Whether one of the owner's sessions, not only the one it was made
+    /// through, still gives access to what `watch` watches.
+    fn still_grants(&self, watch: &Watch) -> bool {
+        let Grant {
+            session,
+            listed,
+            folder,
+        } = &watch.grant;
+        if listed.is_none() {
+            return self.sessions.get(session).is_some_and(|entry| {
+                let listed = entry.state.working_directories.as_deref();
+                entry.owner == watch.owner && listed.unwrap_or_default().is_empty()
+            });
+        }
+        self.sessions
+            .values()
+            .filter(|entry| entry.owner == watch.owner && entry.parent.is_none())
+            .flat_map(|entry| entry.state.working_directories.iter().flatten())
+            .filter_map(|directory| dispatchable::uri_path(directory))
+            // `real` has no links in it, so what it is in by name holds it.
+            .any(|open| open == *folder || watch.real.starts_with(open))
     }
 
     /// Whether `conn` may add a watch.
@@ -140,7 +153,7 @@ impl Core {
         &mut self,
         conn: ConnId,
         uri: String,
-        grant: Grant,
+        (grant, real): (Grant, PathBuf),
         state: Value,
         stop: oneshot::Sender<()>,
     ) -> Result<(), RpcError> {
@@ -154,6 +167,7 @@ impl Core {
                 subscribed: false,
                 creator: conn,
                 grant,
+                real,
                 _stop: stop,
             },
         );
@@ -161,12 +175,12 @@ impl Core {
     }
 
     /// End the watches nobody is subscribed to any more, those that `gone`
-    /// made and never subscribed to, and those whose session no longer has the
-    /// folder.
+    /// made and never subscribed to, and those whose folder is open to
+    /// none of the owner's sessions any more.
     pub(super) fn release_watches(&mut self, gone: Option<ConnId>) {
         let over = |watch: &Watch| {
             let unused = watch.subs.is_empty() && (watch.subscribed || Some(watch.creator) == gone);
-            unused || !self.still_grants(&watch.owner, &watch.grant)
+            unused || !self.still_grants(watch)
         };
         let over: Vec<String> = self
             .watches
@@ -207,7 +221,7 @@ impl Core {
 
     /// Send changes to a watch's subscribers. They are not kept for replay: a
     /// watch does not outlive its connections. Returns whether the watch is
-    /// still there; it ends once its session no longer has the folder.
+    /// still there; it ends once no session has the folder.
     pub(in crate::host) fn watch_changed(&mut self, uri: &str, changes: &[Value]) -> bool {
         self.release_watches(None);
         let Some(watch) = self.watches.get(uri) else {
