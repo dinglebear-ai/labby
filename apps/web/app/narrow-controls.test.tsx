@@ -50,43 +50,27 @@ const sidePadding = (box: CSSStyleDeclaration) => px(box.paddingLeft) + px(box.p
 /** Room a page has inside the full-width phone sheet. */
 const pageRoom = (width: number) => width - sidePadding(style('.orbit-sheet-body'))
 
-/** One flex row by the flexbox algorithm: break into lines, shrink to the item minimum, then justify. */
-function placeRow(row: CSSStyleDeclaration, items: Array<{ width: number; min?: number; shrink?: number }>, room: number): Box[] {
+/** One flex row of controls that never shrink: break into lines, then justify. */
+function placeRow(row: CSSStyleDeclaration, widths: number[], room: number): Box[] {
   const gap = px(row.columnGap || row.gap)
-  const lines: Array<typeof items> = [[]]
+  const lines: number[][] = [[]]
   let used = 0
-  for (const item of items) {
-    const next = used === 0 ? item.width : used + gap + item.width
+  for (const width of widths) {
+    const next = used === 0 ? width : used + gap + width
     if (row.flexWrap === 'wrap' && used > 0 && next > room) {
-      lines.push([item])
-      used = item.width
+      lines.push([width])
+      used = width
     } else {
-      lines[lines.length - 1].push(item)
+      lines[lines.length - 1].push(width)
       used = next
     }
   }
   return lines.flatMap((line, index) => {
-    const gaps = gap * (line.length - 1)
-    let over = line.reduce((sum, item) => sum + item.width, gaps) - room
-    const sizes = line.map((item) => item.width)
-    // Items that reach their minimum hand the rest of the overflow to the others.
-    for (let pass = 0; over > 0.01 && pass < line.length; pass += 1) {
-      const able = line.map((item, at) => ((item.shrink ?? 1) > 0 && sizes[at] > (item.min ?? item.width) ? item.width : 0))
-      const total = able.reduce((sum, value) => sum + value, 0)
-      if (total === 0) break
-      const share = over / total
-      able.forEach((weight, at) => {
-        const size = Math.max(line[at].min ?? line[at].width, sizes[at] - weight * share)
-        over -= sizes[at] - size
-        sizes[at] = size
-      })
-    }
-    const free = Math.max(0, room - gaps - sizes.reduce((sum, value) => sum + value, 0))
-    const around = row.justifyContent === 'space-around' ? free / line.length : 0
-    let left = row.justifyContent === 'flex-end' ? free : around / 2
-    return sizes.map((size) => {
-      const box = { left, right: left + size, line: index }
-      left = box.right + gap + around
+    const free = room - line.reduce((sum, width) => sum + width, gap * (line.length - 1))
+    let left = row.justifyContent === 'flex-end' ? Math.max(0, free) : 0
+    return line.map((width) => {
+      const box = { left, right: left + width, line: index }
+      left = box.right + gap
       return box
     })
   })
@@ -143,7 +127,7 @@ for (const { name, actions, widths, menu } of PAGES) {
       const row = style('.orbit-page-head > .orbit-page-actions')
       const all = menu ? [...widths, px(style('.orbit-icon-btn').minWidth) || 36] : widths
       const room = pageRoom(width)
-      const boxes = placeRow(row, all.map((value) => ({ width: value })), actionsWidth(row, all, room))
+      const boxes = placeRow(row, all, actionsWidth(row, all, room))
       assertInside(boxes, room, `${width}px`)
       // The server menu opens leftwards from its button and is 192px wide.
       if (menu) assert.ok(boxes[boxes.length - 1].right >= 192, `${width}px: the open menu keeps its left edge on screen, right edge ${boxes[boxes.length - 1].right}`)
@@ -157,7 +141,7 @@ test('page actions keep one line, at their own width, where they fit', async () 
   const row = style('.orbit-page-head > .orbit-page-actions')
   const widths = [130, 119, 121]
   assert.equal(actionsWidth(row, widths, 1000), 386)
-  assert.deepEqual(placeRow(row, widths.map((width) => ({ width })), 386).map((box) => box.line), [0, 0, 0])
+  assert.deepEqual(placeRow(row, widths, 386).map((box) => box.line), [0, 0, 0])
 })
 
 // Rounded widths, as above: a filter named after a long server beside its More filters button,
@@ -185,7 +169,7 @@ for (const { name, widths } of TOOLBARS) {
       setWidth(width)
       const row = style('.orbit-toolbar-extra')
       const room = pageRoom(width)
-      const boxes = placeRow(row, widths.map((value) => ({ width: value })), room)
+      const boxes = placeRow(row, widths, room)
       assertInside(boxes, room, `${width}px`)
     }
     setWidth(1280)
@@ -218,7 +202,7 @@ test('the inspector is never wider than the screen it floats over', async () => 
   }
 })
 
-test('every dock button stays on a phone screen, tall enough to touch', async () => {
+test('every dock button keeps a 44px target on a phone, and the bar scrolls to those that do not fit', async () => {
   const [{ OrbitDock, ORBIT_DOCK_TOOLS }, { ConsoleShellProvider }, { consoleSpaces }, { renderClient }, { ShellRoute }] = await Promise.all([
     import('@/components/console/orbit-dock.tsx'),
     import('@/components/console/console-shell-context.tsx'),
@@ -237,35 +221,29 @@ test('every dock button stays on a phone screen, tall enough to touch', async ()
     </ShellRoute>,
   )
   const dock = view.container.querySelector('[data-orbit-dock]')!
+  const buttons = [...dock.querySelectorAll('.orbit-dock-btn')]
+  assert.equal(buttons.length, 9, 'five spaces, Phoenix, Logs, Settings and Shortcuts')
   // 256px is 1280px at 500% zoom.
-  for (const width of [256, 280, ...WIDTHS]) {
+  for (const width of [256, ...WIDTHS]) {
     setWidth(width)
     const row = getComputedStyle(dock)
     assert.equal(style('[data-dock-label]', dock).display, 'none')
-    let edges = 0
-    const items = [...dock.children].map((child) => {
-      const box = getComputedStyle(child)
-      const shrink = box.flexShrink === '' ? 1 : Number(box.flexShrink)
-      if (!child.matches('.orbit-dock-btn')) {
-        const margins = px(box.marginLeft) + px(box.marginRight)
-        edges += margins
-        return { width: px(box.width) + margins, shrink: 0 }
-      }
-      assert.equal(box.height, '44px')
-      const icon = Number(child.querySelector('svg')?.getAttribute('width'))
-      return { width: Math.max(px(box.minWidth), icon + sidePadding(box), 44), min: Math.max(px(box.minWidth), icon + sidePadding(box)), shrink }
-    })
-    assert.ok(edges > 0, 'the separator keeps some air')
-    const room = width - sidePadding(row)
-    const boxes = placeRow(row, items, room)
-    assert.equal(boxes.length, 10, 'five spaces, the separator, Phoenix, Logs, Settings and Shortcuts')
-    assertInside(boxes, room, `${width}px`)
-    ;[...dock.children].forEach((child, at) => {
-      if (child.matches('.orbit-dock-btn')) assert.ok(boxes[at].right - boxes[at].left >= (width >= 320 ? 33 : 24), `${width}px: ${child.getAttribute('aria-label')} is ${(boxes[at].right - boxes[at].left).toFixed(1)}px wide`)
-    })
+    for (const button of buttons) {
+      const box = getComputedStyle(button)
+      const name = `${width}px: ${button.getAttribute('aria-label')}`
+      assert.equal(box.height, '44px', name)
+      assert.equal(box.minWidth, '44px', name)
+      assert.equal(box.flexShrink, '0', name)
+    }
+    const separator = style('.orbit-dock-sep', dock)
+    const content: number = buttons.length * 44 + px(separator.width) + px(separator.marginLeft) + px(separator.marginRight)
+    if (content <= width - sidePadding(row)) continue
+    assert.equal(row.overflowX, 'auto', `${width}px: ${content}px of buttons can be scrolled to`)
+    // A centred or evenly spaced row overflows on both sides, and nothing scrolls to its start.
+    assert.ok(!/center|space-(around|evenly)/.test(row.justifyContent), `${width}px: the row starts at the edge, justify-content is ${row.justifyContent}`)
   }
   setWidth(1280)
-  assert.equal(style('.orbit-dock-btn', dock).minWidth, '44px', 'the floating dock keeps 44px buttons')
+  assert.notEqual(getComputedStyle(dock).overflowX, 'auto', 'the floating dock has room for every button')
 })
 
 test('the phone top bar ends above the sheet and keeps the search button clear of a long workspace name', async () => {

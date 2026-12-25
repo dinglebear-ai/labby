@@ -323,11 +323,11 @@ The shell owns the global content measure and page padding. Product pages should
 
 The console shell is Orbit: floating chrome and a bottom dock over an animated backdrop, with every page in one glass sheet.
 
-- **Top chrome:** the brand mark (wordmark and realm badge) on the left, the command pill centred (440×46, `--radius-1`), and status, notifications, workspace and account on the right.
-- **Dock:** centred 24px above the bottom, `--radius-2`, 44px buttons. It holds the five spaces — Home, Gateway, Catalog, Workspace, Observe, bound to ⌘/Ctrl+1–5 — then Logs, Settings and Shortcuts. Only the active space shows its label.
-- **Sheet:** top 84px, bottom 96px, 24px from each side, `--radius-3`. Its header carries the space, the space's page pills, and the AppHeader breadcrumb and action slots; its body is the single scroll container and `main` landmark. While Phoenix is docked on the right, the sheet's right edge moves to `calc(min(420px, 36vw) + 24px)`.
+- **Top chrome:** the brand mark with the wordmark over the workspace switcher on the left, the command pill centred (up to 440px wide, 46px tall, `--radius-1`), and notifications and account on the right.
+- **Dock:** centred 24px above the bottom, `--radius-2`, 44px buttons. It holds the five spaces — Home, Gateway, Catalog, Workspace, Observe, bound to ⌘/Ctrl+1–5 — then Phoenix, Logs, Settings and Shortcuts. Only the active space shows its label.
+- **Sheet:** top 84px, bottom 96px, left `clamp(24px, 15vw, 240px)`, right 24px, `--radius-3`. Its header carries the space, the space's page pills, and the AppHeader breadcrumb and action slots; its body is the single scroll container and `main` landmark. While Phoenix is docked on the left, the sheet starts at 484px; while an inspector is open, its right edge moves to 384px.
 - **Home map:** on desktop, for admins, Home opens with the sheet closed over a live map. Gateway mode shows clients, the gateway core and servers; fleet mode (`?map=fleet`) shows devices (network origins), agents (client identities) and servers. A server's orbit radius encodes latency (150px at 30ms to 360px at 2s, 372px when offline) and its orb size encodes traffic. Selecting a node opens the floating inspector on the right.
-- **Mobile (≤900px):** the dock becomes a full-width bottom bar of icons, the sheet fills between the chrome and the dock, and no map is mounted. The bar never scrolls: its buttons stay 44px tall and share the width, 44px each where that fits and at least 33px on a 320px screen.
+- **Mobile (≤900px):** the dock becomes a full-width bottom bar of icons, the sheet fills between the chrome and the dock, and no map is mounted. Its buttons keep 44px targets, and the bar scrolls sideways where they do not all fit. The search pill becomes a 44px button at 520px and below, and a long workspace name is cut before it reaches it.
 
 Glass (`.orbit-glass`) belongs to this shell chrome — dock, command pill, sheet and inspector. It is not a card treatment; content inside the sheet keeps the panel tokens.
 
@@ -365,7 +365,7 @@ Labby is desktop-first, not desktop-only.
 - Search-driven lists should use one full-width search field with embedded filter/sort actions on narrow screens.
 - Move secondary controls into attached sheets, popovers, or inline panels rather than clipping rows or compressing the main input.
 - Prefer operational readability over preserving desktop density pixel-for-pixel.
-- Keep every control reachable down to 320px, which is also 1280px at 400% zoom. The sheet clips sideways, so page actions wrap onto more lines, aligned right, and a status badge drops below a long title.
+- Keep every control reachable down to 320px, which is also 1280px at 400% zoom. The sheet clips sideways, so page actions and the controls beside a search field wrap onto more lines, aligned right, and a status badge drops below a long title.
 
 ## Elevation & Depth
 
