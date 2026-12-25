@@ -371,11 +371,23 @@ const TWELVE: &str = r#"echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPe
 /// alone leaves running.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_read_that_is_given_up_stops_all_that_codex_started() {
+async fn a_read_that_fails_stops_all_that_codex_started() {
     let (_dir, accounts, id, home) = answering(
-        r#"(sleep 3; echo alive > "$CODEX_HOME/alive") & echo up > "$CODEX_HOME/up"; wait"#,
+        r#"(sleep 5; echo alive > "$CODEX_HOME/alive") & head -c 2000000 /dev/zero | tr '\0' a; wait"#,
     )
     .await;
+    let usage = accounts.usage(&owner("user-jake"), &id).await.unwrap();
+    assert_eq!(usage.message.as_deref(), Some("could not ask Codex"));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!home.join("alive").exists());
+}
+
+/// Codex may be renewing the login, which a kill would lose.
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_can_save_its_login_when_nobody_waits_any_more() {
+    let (_dir, accounts, id, home) =
+        answering(r#"echo up > "$CODEX_HOME/up"; sleep 1; echo saved > "$CODEX_HOME/saved""#).await;
     let read = tokio::spawn({
         let id = id.clone();
         async move { accounts.usage(&owner("user-jake"), &id).await }
@@ -384,8 +396,13 @@ async fn a_read_that_is_given_up_stops_all_that_codex_started() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     read.abort();
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    assert!(!home.join("alive").exists());
+    for _ in 0..200 {
+        if home.join("saved").is_file() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(home.join("saved").is_file());
 }
 
 #[cfg(unix)]
@@ -398,11 +415,14 @@ async fn an_answer_counts_though_codex_does_not_stop() {
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_that_says_too_much_or_nothing_is_given_up() {
-    let (_dir, usage) = ask(&format!(
-        "head -c 2000000 /dev/zero | tr '\\0' a\necho\n{TWELVE}"
+    // Given up, but not killed while it may still be saving its login.
+    let (_dir, accounts, id, home) = answering(&format!(
+        r#"trap '' PIPE; head -c 2000000 /dev/zero | tr '\0' a; echo; {TWELVE}; sleep 0.3; echo saved > "$CODEX_HOME/saved""#
     ))
     .await;
+    let usage = accounts.usage(&owner("user-jake"), &id).await.unwrap();
     assert_eq!(usage.message.as_deref(), Some("could not ask Codex"));
+    assert!(home.join("saved").is_file(), "killed before it could stop");
     // The clock goes on by itself while nothing else happens.
     let (_dir, accounts, id, _home) = answering("read -r line").await;
     tokio::time::pause();

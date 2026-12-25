@@ -262,14 +262,15 @@ async fn ask_codex(program: &Path, home: &Path) -> std::io::Result<Result<Value,
     };
     let answer = tokio::time::timeout(READ_TIMEOUT, question)
         .await
-        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
-    // Codex stops when its input closes; what does not is killed.
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()));
+    // Codex stops when its input closes, also after no answer, so that it can
+    // save a login it just renewed. What does not stop is killed.
     drop(stdin);
     drop(lines);
     tokio::time::timeout(STOP_TIMEOUT, codex.0.wait())
         .await
         .ok();
-    Ok(answer)
+    answer
 }
 
 /// The windows of Codex's answer. `rateLimitsByLimitId` has all its limits, and

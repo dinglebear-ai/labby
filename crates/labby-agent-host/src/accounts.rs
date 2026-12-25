@@ -351,13 +351,22 @@ impl Accounts {
             ProviderKind::Claude => self.claude_reports.read(account),
             ProviderKind::Codex => {
                 let home = codex::home(&self.codex_root, account)?;
-                let reading = usage::codex(&self.codex_program, &home).await;
-                if let Err(gone @ AgentHostError::NotFound(_)) = self.owned(owner, account).await {
-                    // Removed meanwhile, so what Codex wrote must not stay.
-                    tokio::fs::remove_dir_all(&home).await.ok();
-                    return Err(gone);
-                }
-                reading
+                let (accounts, owner, account) = (self.clone(), owner.clone(), account.clone());
+                // Goes on when the caller leaves: Codex may be renewing the
+                // login, and a stop before it is saved signs the account out.
+                tokio::spawn(async move {
+                    let reading = usage::codex(&accounts.codex_program, &home).await;
+                    if let Err(gone @ AgentHostError::NotFound(_)) =
+                        accounts.owned(&owner, &account).await
+                    {
+                        // Removed meanwhile, so what Codex wrote must not stay.
+                        tokio::fs::remove_dir_all(&home).await.ok();
+                        return Err(gone);
+                    }
+                    Ok(reading)
+                })
+                .await
+                .map_err(join_error)??
             }
             // The store holds no accounts for custom agents.
             ProviderKind::Custom(_) => (Vec::new(), None),
