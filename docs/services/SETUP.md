@@ -294,7 +294,8 @@ When local setup opens the browser, its link signs in without the bearer. The
 link lasts 60 seconds and works once. It also works in a tab that already shows
 the sign-in screen. That screen removes the link's secret from the address bar
 before it redeems the link. A refused link shows an error; run setup again for a
-new one.
+new one. A tab that is already signed in removes the secret as well, does not
+redeem the link, and stays signed in as it was.
 
 Run setup as your ordinary user. Native Linux setup requests elevation for the
 service portion.
