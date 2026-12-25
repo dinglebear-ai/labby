@@ -24,6 +24,9 @@ reads the same directory:
 3. `[log].dir` in `config.toml`
 4. The built-in default
 
+Use an absolute path. A relative one starts at each process's own working
+directory, and `~` is not expanded. A blank `LABBY_LOG_DIR` counts as not set.
+
 Restart the daemon after changing it. A value set only in the service manager's
 environment is not visible to `labby logs` in your shell; keep it in `.env` when
 both should use it.

@@ -3102,7 +3102,9 @@ fn gateway_external_credential_keys(
     for (key, value) in dotenv_paths
         .iter()
         .filter_map(|path| dotenvy::from_path_iter(path).ok())
-        .flat_map(|entries| entries.filter_map(Result::ok))
+        // Loading stops at the first error too, and a failed read can repeat for
+        // ever: a directory named `.env` opens but never reaches its end.
+        .flat_map(|entries| entries.map_while(Result::ok))
     {
         file_values.entry(key).or_insert(value);
     }
@@ -3152,25 +3154,43 @@ pub fn load_dotenv() -> Result<()> {
     Ok(())
 }
 
-/// `LABBY_LOG_DIR` as it will read once [`load_dotenv`] has run.
+const LOG_DIR_ENV: &str = "LABBY_LOG_DIR";
+static STARTUP_LOG_DIR_OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
+
+/// Resolve `LABBY_LOG_DIR` for the log writer and keep the answer for
+/// [`log_dir_override`].
 ///
-/// Tracing starts before `.env` is loaded, so the log writer peeks at that one
-/// key. `labby logs` reads it from the environment afterwards; both must name
-/// the same directory. An existing process value hides the file, and a blank
-/// one means "not set". Unreadable files are left for `load_dotenv` to report.
+/// Tracing starts before `.env` is loaded, so the writer peeks at that one key.
+/// An existing process value hides the file, and a blank one means "not set".
+/// Unreadable files are left for [`load_dotenv`] to report.
 #[must_use]
-pub fn startup_log_dir_override() -> Option<String> {
-    const KEY: &str = "LABBY_LOG_DIR";
-    std::env::var(KEY)
-        .ok()
-        .or_else(|| {
-            paths::dotenv_candidates()
-                .ok()?
-                .iter()
-                .filter_map(|path| std::fs::read(path).ok())
-                .find_map(|bytes| first_dotenv_value(&bytes, KEY))
+pub fn resolve_startup_log_dir_override() -> Option<String> {
+    STARTUP_LOG_DIR_OVERRIDE
+        .get_or_init(|| {
+            std::env::var(LOG_DIR_ENV)
+                .ok()
+                .or_else(|| {
+                    paths::dotenv_candidates()
+                        .ok()?
+                        .iter()
+                        .filter_map(|path| std::fs::read(path).ok())
+                        .find_map(|bytes| first_dotenv_value(&bytes, LOG_DIR_ENV))
+                })
+                .filter(|dir| !dir.trim().is_empty())
         })
-        .filter(|dir| !dir.trim().is_empty())
+        .clone()
+}
+
+/// The `LABBY_LOG_DIR` this process writes its log to, for log readers.
+///
+/// Without a started writer (tests) this is the current environment value.
+#[must_use]
+pub fn log_dir_override() -> Option<String> {
+    STARTUP_LOG_DIR_OVERRIDE.get().cloned().unwrap_or_else(|| {
+        std::env::var(LOG_DIR_ENV)
+            .ok()
+            .filter(|dir| !dir.trim().is_empty())
+    })
 }
 
 /// First value of `key`, as dotenv loading applies it: a leading byte-order

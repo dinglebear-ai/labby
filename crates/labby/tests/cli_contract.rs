@@ -1145,12 +1145,14 @@ fn assert_logs_find(
 #[test]
 #[cfg(feature = "gateway")]
 fn log_writer_and_logs_command_share_the_env_file_directory() {
-    // A byte-order mark, an expansion and a repeated key are read as dotenv
-    // loading reads them.
+    // A byte-order mark, an expansion and a repeated key are
+    // read as dotenv loading reads them.
     for body in [
         "LABBY_LOG_DIR=@DIR@\n",
         "\u{feff}LABBY_LOG_DIR='@DIR@'\r\n",
         "LOG_ROOT=@DIR@\nLABBY_LOG_DIR=${LOG_ROOT}\nLABBY_LOG_DIR=/dev/null/unused\n",
+        "export LABBY_LOG_DIR = \"@DIR@\" # comment\n",
+        "LABBY_LOG_DIR=$HOME/from-env-file\n",
     ] {
         let home = tempfile::tempdir().unwrap();
         let labby_home = home.path().join(".labby");
@@ -1173,6 +1175,122 @@ fn log_writer_and_logs_command_share_the_env_file_directory() {
         );
         assert!(!home.path().join("from-toml").exists());
         assert_logs_find(home.path(), None, &request_id);
+    }
+}
+
+#[test]
+#[cfg(feature = "gateway")]
+fn odd_env_file_log_directories_stay_shared_by_writer_and_logs_command() {
+    // (.env body, expected directory below the working directory)
+    for (body, expected) in [
+        ("LABBY_LOG_DIR=relative/logs\n", "relative/logs"),
+        ("LABBY_LOG_DIR=~/logs\n", "~/logs"),
+        ("LABBY_LOG_DIR='$HOME logs'\n", "$HOME logs"),
+        // The first entry counts, also when it is blank.
+        ("LABBY_LOG_DIR=\nLABBY_LOG_DIR=second\n", "from-toml"),
+        ("LABBY_LOG_DIR='  '\n", "from-toml"),
+        ("# LABBY_LOG_DIR=commented\n", "from-toml"),
+        ("LABBY_LOG_DIR_OLD=other\n", "from-toml"),
+        // Loading expands the first LD, the early read the second; both keep the latter.
+        ("LD=one\nLD=two\nLABBY_LOG_DIR=$LD\n", "two"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let labby_home = home.path().join(".labby");
+        std::fs::create_dir(&labby_home).unwrap();
+        std::fs::write(labby_home.join(".env"), body).unwrap();
+        std::fs::write(
+            labby_home.join("config.toml"),
+            format!("[log]\ndir = {:?}\n", home.path().join("from-toml")),
+        )
+        .unwrap();
+        let request_id = record_one_failure(home.path(), None);
+        assert!(
+            rolling_log_text(&home.path().join(expected)).contains(&request_id),
+            "{body:?} did not log to {expected}"
+        );
+        assert_logs_find(home.path(), None, &request_id);
+    }
+}
+
+#[test]
+#[cfg(feature = "gateway")]
+fn env_file_log_directory_comes_from_the_selected_installation() {
+    let home = tempfile::tempdir().unwrap();
+    let selected = home.path().join("elsewhere");
+    for (root, dir) in [
+        (home.path().join(".labby"), "by-home"),
+        (selected.clone(), "by-labby-home"),
+    ] {
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(
+            root.join(".env"),
+            format!("LABBY_LOG_DIR={}\n", home.path().join(dir).display()),
+        )
+        .unwrap();
+    }
+    for (labby_home, used, unused) in [
+        (Some(&selected), "by-labby-home", "by-home"),
+        (None, "by-home", "by-labby-home"),
+    ] {
+        let mut command = runtime_command(
+            home.path(),
+            &["--json", "code", "run", "--file", "missing.js"],
+        );
+        command.env_remove("LABBY_HOME");
+        if let Some(root) = labby_home {
+            command.env("LABBY_HOME", root);
+        }
+        assert_eq!(command.output().unwrap().status.code(), Some(1));
+        assert!(!rolling_log_text(&home.path().join(used)).is_empty());
+        assert!(!home.path().join(unused).exists());
+        std::fs::remove_dir_all(home.path().join(used)).unwrap();
+    }
+}
+
+#[test]
+#[cfg(all(unix, feature = "gateway"))]
+fn unusable_env_file_fails_with_an_error_instead_of_waiting() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for case in ["directory", "unreadable", "malformed", "not utf-8"] {
+        let home = tempfile::tempdir().unwrap();
+        let env_path = home.path().join(".labby/.env");
+        std::fs::create_dir(home.path().join(".labby")).unwrap();
+        match case {
+            "directory" => std::fs::create_dir(&env_path).unwrap(),
+            "malformed" => std::fs::write(&env_path, "SECRET_ONE=a b\nLABBY_LOG_DIR=x\n").unwrap(),
+            "not utf-8" => std::fs::write(&env_path, b"A=\xff\nLABBY_LOG_DIR=x\n").unwrap(),
+            _ => {
+                std::fs::write(&env_path, "LABBY_LOG_DIR=x\n").unwrap();
+                std::fs::set_permissions(&env_path, std::fs::Permissions::from_mode(0o000))
+                    .unwrap();
+                if std::fs::read(&env_path).is_ok() {
+                    continue; // running with powers that ignore file modes
+                }
+            }
+        }
+        let mut child = runtime_command(
+            home.path(),
+            &["--json", "code", "run", "--file", "missing.js"],
+        )
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("labby did not finish with this .env: {case}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{case}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("failed to load"), "{case}: {stderr}");
+        assert!(!home.path().join("x").exists(), "{case}");
     }
 }
 

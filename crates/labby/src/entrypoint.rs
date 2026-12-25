@@ -100,8 +100,8 @@ fn init_tracing(
 
     // ── Rolling file appender (survives OOM — guard must live as long as main) ──
     // Priority: LABBY_LOG_DIR (process env, then .env) > config.toml [log].dir > default.
-    // `dispatch::server_logs::client::log_dir` must resolve the same directory.
-    let log_dir = config::startup_log_dir_override().unwrap_or_else(|| {
+    // `dispatch::server_logs::client::log_dir` reads the same override.
+    let log_dir = config::resolve_startup_log_dir_override().unwrap_or_else(|| {
         log.dir.as_ref().map_or_else(
             || {
                 format!(

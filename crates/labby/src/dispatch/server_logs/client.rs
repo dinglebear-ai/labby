@@ -12,9 +12,7 @@ pub(super) struct LogFile {
 }
 
 pub(super) fn log_dir() -> PathBuf {
-    if let Ok(path) = std::env::var("LABBY_LOG_DIR")
-        && !path.trim().is_empty()
-    {
+    if let Some(path) = crate::config::log_dir_override() {
         return PathBuf::from(path);
     }
 
