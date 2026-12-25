@@ -4284,20 +4284,18 @@ async fn app_callback_markers_without_ui_owner_stay_hidden_and_uncallable() {
             "{name} must not escape raw-tool suppression without an exposed UI owner"
         );
 
-        let result = Box::pin(running.service().call_tool_impl(
-            CallToolRequestParams::new(name),
-            scoped_context(running.peer().clone(), &["lab:read"]),
-        ))
-        .await
-        .expect("call tool result");
-        assert!(result.is_error.unwrap_or(false));
-        let text = result.content[0].as_text().expect("text").text.as_str();
-        let envelope: Value = serde_json::from_str(text).expect("error envelope");
-        assert_eq!(envelope["error"]["kind"], "not_found");
-        assert!(
-            text.contains("hidden while code_mode mode is enabled"),
-            "callback-only metadata must not create an app-call bypass, got {text}"
-        );
+        // Neither tool declares itself read-only, so a read-only caller gets the
+        // answer for an unknown name instead of learning that the tool exists.
+        for (scopes, expected) in [
+            (&["lab:read"][..], TOOL_NOT_AVAILABLE),
+            (&["lab"][..], HIDDEN_BY_CODE_MODE),
+        ] {
+            assert_eq!(
+                code_mode_not_found_message(&running, name, scopes).await,
+                expected,
+                "callback-only metadata must not create an app-call bypass for {scopes:?}"
+            );
+        }
     }
 }
 
