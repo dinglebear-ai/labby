@@ -146,9 +146,10 @@ npx -y @dinglebear/labby mcp
 The launcher passes `TERM`, `INT`, `HUP`, and `QUIT` signals on to Labby, waits
 for it to shut down, and exits with the same status or signal. `npx` itself does
 not pass `TERM` on, so a process supervisor should start an installed `labby`
-command instead of `npx`. If the npm installer receives `INT`, `TERM`, or
-`HUP` during a download, it removes the partial download, leaves the existing
-binary in place, and exits with that signal.
+command instead of `npx`. If one of these signals arrives while the npm package
+is still downloading or extracting the release, the installer removes its
+temporary folders, keeps the binary that was there before, and ends by that
+signal.
 
 The npm launcher is a weaker trust path than the installer scripts. It
 downloads the release archive for the current platform and verifies only the
