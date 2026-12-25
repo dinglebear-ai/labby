@@ -753,6 +753,8 @@ async fn a_sessions_own_folder_is_open_to_its_owner_only() {
     }
 }
 
+// `rustix` has no `mknodat` for macOS.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn pipes_and_devices_are_not_opened() {
     let mut desk = Desk::new().await;

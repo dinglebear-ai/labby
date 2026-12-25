@@ -294,6 +294,13 @@ another person named an account, a pool or a chat.
   call and gives no cost. Claude reports each prompt with its subagents, by
   model, and an estimate of the cost at API prices, which a plan does not
   charge.
+- **Cost after a restart.** Claude reports a chat's total, and each turn gets
+  what it added. A Claude that was stopped goes on from its total; one that
+  crashed, and versions before about 2.1.300, start from an older total or from
+  zero. Labby compares each with what the turn's tokens can cost, going by
+  earlier turns with the same model. When not exactly one fits, that first
+  turn's cost is unknown, which is common in short chats. The turns after it are
+  counted.
 - **What is not known is not zero.** A turn whose agent did not say what it used
   is counted as a turn, and its tokens are `null` in the API and `unknown`
   elsewhere. `turns_unknown`, `turns_partial`, `turns_without_cost` and
@@ -302,10 +309,17 @@ another person named an account, a pool or a chat.
 - **Each turn counts once,** also after a restart, when an agent reads a chat's
   history out again, and when rows are saved a second time. A chat that moves to
   another account in a turn gets a row for each.
+- **Clocks.** Use that a linked Labby sends with a time still to come counts as
+  used when it arrives. The log says so when that clock is more than five
+  minutes ahead.
 - **Old turns keep their numbers.** A chat opened after a restart shows again
   what each turn used and cost. The chat waits at most half a second for that,
   and opens without it when the record cannot be read. A
   [fork](#starting-a-session)'s older turns show none: they ran in another chat.
+  The numbers are those the turn showed when it ended, and count every model it
+  used, also a small one that the agent runs beside the main one.
+  A turn that a client stopped shows them only after a restart: the agent counts
+  it once it is closed.
 - **What is stored.** Counts, times and ids, with the agent's own id of the
   turn's last message. No prompt, reply, title or path.
 - **When saving fails,** chats go on. Labby keeps the rows in memory and in
@@ -581,7 +595,9 @@ accept an SSH key of the OS user this Labby runs as. The
   suspended person. With the other logins a suspended person keeps the grants
   they have, so remove their address too. A token without a grant to renew, such
   as a machine client's or one from before this version, holds a connection only
-  until it expires. Code 1013 means that Labby could not check: open the
+  until it expires. A new connection or account action with a sign-in that is
+  over is refused at once, with `auth_failed`, although its access token has not
+  expired. Code 1013 means that Labby could not check: open the
   connection again.
 - **Removing it** closes its connections and removes the programs and the
   service. Chats, accounts, settings and the token in `~/.labby-device` stay,
@@ -760,7 +776,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
 | `session/metaChanged` `_meta.acpContext` | `{"used", "size"}` of a `usage_update` with no turn open, as the agents send after a replay. Newer than any turn's `_meta.context`; it goes when a turn reports its own |
-| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. When no `token_usage` names its model, as with codex-acp, the model comes with the turn's end, from the answer's `_meta.quota.model_usage` if that lists one model. A turn that a client cancelled, and the parts of a turn before a steering message, have no model then. An agent that reads its history out after a restart leaves out what each turn used, so those turns get it from the [record of token use](#token-use), with the turn's own cost as `_meta.turnCost` (`amount`, `currency`). A turn that the record does not have, or not all of, comes without |
+| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. Without `token_usage` the counts come with the turn's end, from every model in the answer's `_meta.quota.model_usage`, or from its `usage` when it lists none. When no `token_usage` names its model, as with codex-acp, the model comes with the turn's end, from the answer's `_meta.quota.model_usage` if that lists one model. A turn that a client cancelled, and the parts of a turn before a steering message, have no model then. An agent that reads its history out after a restart leaves out what each turn used, so those turns get it from the [record of token use](#token-use), with the turn's own cost as `_meta.turnCost` (`amount`, `currency`). A turn that the record does not have, or not all of, comes without |
 | `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes (of up to 1,024 that the host keeps), each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat |
 | `chat/truncated` from a client | `session/rewind`, `session/fork` or `session/new`: see [Going back](#going-back) |
 | `chat/truncated` from the host | `session_rewound`, when the agent goes back by itself, as after its own undo command |
@@ -1155,12 +1171,22 @@ The host still asks clients:
   those that the client itself brought included, and what a server asks during
   a call.
 
+Codex uses a server of its own configuration before one of the same name that a
+host gives it. So that another `labby`, in the person's or a project's
+`config.toml`, is never taken for Labby's own, Codex gets Labby's server in such
+a session under a name that only that session has, `labby_` and 16 hex digits.
+Clients see `labby` all the same, and instructions that name its tools as
+`mcp__labby__…` reach Codex with the right name. A `labby` of the configuration
+is there beside it, and clients are asked about its calls. A server behind Labby
+can't send a question marked as Codex's own whether a tool may run: Labby takes
+the mark off.
+
 Each call approved this way is in Labby's log with the session and the tool's
 name, never with what the call contained.
 
 Claude has `allowedTools` in `_meta.acp.agentOptions` for the same purpose.
 Codex's own `default_tools_approval_mode` for a server also stops the questions,
-but in `read-only` as well. The list is fixed for the session.
+but in `read-only` as well, and it does not reach Labby's server under that name. The list is fixed for the session.
 
 ### A Claude session open elsewhere
 

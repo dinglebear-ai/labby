@@ -978,17 +978,18 @@ impl ChatMapper {
         self.flush_steer(now_ms())
     }
 
-    /// The MCP server that Codex asks about in an approval of one of its tools.
-    pub(super) fn approval_server<'a>(&'a self, params: &'a Value) -> Option<&'a str> {
+    /// The MCP server that Codex asks about in an approval of one of its tools,
+    /// by the name Codex has for it. Only for a call that the turn shows and
+    /// that nobody has answered yet: anything else can be a server's own
+    /// question, made to look like Codex's.
+    pub(super) fn approval_server(&self, params: &Value) -> Option<&str> {
         if field(field(params, "_meta"), "is_mcp_tool_approval") != true {
             return None;
         }
-        let tool_call = field(params, "toolCall");
-        let id = text(tool_call, "toolCallId")?;
-        let call = self.turn.as_ref()?.calls.get(id);
-        call.and_then(|call| call.mcp_server.as_deref())
-            // A question that Codex could not tie to a call names it itself.
-            .or_else(|| text(field(tool_call, "rawInput"), "serverName"))
+        let id = text(field(params, "toolCall"), "toolCallId")?;
+        let call = self.turn.as_ref()?.calls.get(id)?;
+        let open = !call.finished && !call.asked && !call.by_setting;
+        call.mcp_server.as_deref().filter(|_| open)
     }
 
     /// The MCP tool a call of the turn runs, if Codex named one.
@@ -1527,7 +1528,8 @@ impl ChatMapper {
         if field(field(update, "_meta"), "is_mcp_tool_call") == true
             && let Some(server) = text(field(update, "rawInput"), "server")
         {
-            call.mcp_server = Some(server.to_owned());
+            let named = text(field(update, "_meta"), SERVER_NAME);
+            call.mcp_server = Some(named.unwrap_or(server).to_owned());
             call.mcp_tool = text(field(update, "rawInput"), "tool").map(str::to_owned);
         }
         // A content list, even an empty one, replaces the call's content.
@@ -1811,34 +1813,7 @@ impl ChatMapper {
         if let Some(model) = model {
             turn.usage.insert("model".to_owned(), json!(model));
         }
-        // AHP has room for one model and three counts: all of them, by model.
-        let mut models = usage_meta(turn)
-            .remove("tokenUsage")
-            .and_then(|models| match models {
-                Value::Array(models) => Some(models),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let known = models
-            .iter()
-            .position(|entry| text(entry, "model") == model)
-            .or_else(|| (models.len() >= MAX_MODELS).then(|| models.len() - 1));
-        let at = known.unwrap_or_else(|| {
-            models.push(json!({"model": model, "usage": {}}));
-            models.len() - 1
-        });
-        if let Some(sums) = models
-            .get_mut(at)
-            .and_then(|entry| entry.get_mut("usage"))
-            .and_then(Value::as_object_mut)
-        {
-            for (key, count) in tokens {
-                if let Some(count) = count.as_u64() {
-                    add_count(sums, key, count);
-                }
-            }
-        }
-        usage_meta(turn).insert("tokenUsage".to_owned(), Value::Array(models));
+        add_by_model(usage_meta(turn), model, tokens);
         Some(vec![usage_action(turn)])
     }
 
@@ -1913,7 +1888,7 @@ pub(super) fn notice_part(update: &Value) -> Option<Value> {
 }
 
 /// ACP's token counts that AHP has a field for.
-pub(super) const TOKEN_COUNTS: [(&str, &str); 3] = [
+pub(crate) const TOKEN_COUNTS: [(&str, &str); 3] = [
     ("inputTokens", "inputTokens"),
     ("outputTokens", "outputTokens"),
     ("cachedReadTokens", "cacheReadTokens"),
@@ -1955,6 +1930,42 @@ pub(super) fn add_count(counts: &mut Map<String, Value>, key: &str, count: u64) 
     counts.insert(key.to_owned(), json!(sum));
 }
 
+/// Add what one `model` used to `_meta.tokenUsage` of a turn's usage. AHP has
+/// room for one model and three counts, so that has all of them, by model.
+pub(super) fn add_by_model(
+    meta: &mut Map<String, Value>,
+    model: Option<&str>,
+    tokens: &Map<String, Value>,
+) {
+    let mut models = meta
+        .remove("tokenUsage")
+        .and_then(|models| match models {
+            Value::Array(models) => Some(models),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let known = models
+        .iter()
+        .position(|entry| text(entry, "model") == model)
+        .or_else(|| (models.len() >= MAX_MODELS).then(|| models.len() - 1));
+    let at = known.unwrap_or_else(|| {
+        models.push(json!({"model": model, "usage": {}}));
+        models.len() - 1
+    });
+    if let Some(sums) = models
+        .get_mut(at)
+        .and_then(|entry| entry.get_mut("usage"))
+        .and_then(Value::as_object_mut)
+    {
+        for (key, count) in tokens {
+            if let Some(count) = count.as_u64() {
+                add_count(sums, key, count);
+            }
+        }
+    }
+    meta.insert("tokenUsage".to_owned(), Value::Array(models));
+}
+
 /// `chat/usage` with what the turn has used so far.
 fn usage_action(turn: &TurnContext) -> Value {
     json!({"type": "chat/usage", "turnId": turn.id, "usage": turn.usage})
@@ -1977,6 +1988,30 @@ fn extend(target: &mut Value, extra: Map<String, Value>) {
 
 fn turn_call<'a>(turn: &'a mut TurnContext, id: &str) -> &'a mut Call {
     turn.calls.entry(id.to_owned()).or_default()
+}
+
+/// Where [`show_servers`] puts the name in a call's `_meta`.
+const SERVER_NAME: &str = "labbyServerName";
+
+/// Show Labby's own MCP server as `labby` in what an agent sent. An MCP call
+/// keeps the name that the agent has for its server, by which an approval knows
+/// Labby's from others.
+pub(super) fn show_servers(params: &mut Value) {
+    let server = field(field(params, "update"), "rawInput").get("server");
+    let server = server.cloned();
+    crate::mcp_token::show_plain(params);
+    let meta = params
+        .get_mut("update")
+        .and_then(|update| update.get_mut("_meta"))
+        .and_then(Value::as_object_mut);
+    if let Some(meta) = meta {
+        // Never one that came with the call.
+        meta.remove(SERVER_NAME);
+        if let Some(server) = server.filter(|_| meta.get("is_mcp_tool_call") == Some(&json!(true)))
+        {
+            meta.insert(SERVER_NAME.to_owned(), server);
+        }
+    }
 }
 
 fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {

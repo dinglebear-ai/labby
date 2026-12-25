@@ -421,7 +421,10 @@ async fn a_page_an_agent_saves_shows_beside_its_chat() {
         let mut agents = Vec::new();
         for start in host.sent("talker", "session/new") {
             let servers = start["mcpServers"].as_array().into_iter().flatten();
-            let labby = servers.clone().find(|server| server["name"] == "labby");
+            let labby = servers.clone().find(|server| {
+                let name = server["name"].as_str().unwrap_or_default();
+                name.starts_with("labby")
+            });
             let bearer = labby.and_then(|server| server["headers"][0]["value"].as_str());
             agents.push(bearer.ok_or("the agent got no Labby tools")?.to_owned());
         }

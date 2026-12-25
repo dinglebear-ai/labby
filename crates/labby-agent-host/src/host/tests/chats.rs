@@ -654,11 +654,7 @@ async fn what_the_host_approves_holds_for_all_chats_of_that_agent() {
         created(alice, "ahp-session:/s2", &format!("ahp-chat:/{chat}"), more).await;
         let agent = format!("ahp-session:/{}", last_agent(&rig.provider));
         let dispatcher = rig.host.dispatcher();
-        assert_eq!(
-            dispatcher.approves_mcp_server(&agent, "labby"),
-            approved,
-            "{chat}"
-        );
+        assert_eq!(approves_own(&dispatcher, &agent), approved, "{chat}");
     }
 }
 
@@ -1370,7 +1366,7 @@ async fn a_chat_made_from_a_moved_one_goes_by_its_new_session() {
     .await;
     let agent = format!("ahp-session:/{}", last_agent(&rig.provider));
     let dispatcher = rig.host.dispatcher();
-    assert!(!dispatcher.approves_mcp_server(&agent, "labby"));
+    assert!(!approves_own(&dispatcher, &agent));
 }
 
 #[tokio::test]

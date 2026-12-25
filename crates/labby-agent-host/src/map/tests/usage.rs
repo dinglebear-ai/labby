@@ -240,3 +240,111 @@ async fn old_turns_show_what_they_used_again_after_a_restart() {
     let total = r.report(Dimension::Chat).await.totals;
     assert_eq!((total.total_tokens, total.turns), (Some(240), 3));
 }
+
+/// Claude's `usage` is only the main model's, and its helper's is beside it.
+#[tokio::test]
+async fn a_turn_shows_every_models_use_and_the_same_after_a_restart() {
+    let count = |input: u64, read: u64, wrote: u64, output: u64| {
+        json!({"totalTokens": input + read + wrote + output, "inputTokens": input,
+            "cachedInputTokens": read, "cachedWriteTokens": wrote, "outputTokens": output})
+    };
+    let answer = |stop: &str, models: Value| {
+        json!({"stopReason": stop,
+            "usage": {"totalTokens": 18, "inputTokens": 2, "cachedReadTokens": 7,
+                "cachedWriteTokens": 3, "outputTokens": 6},
+            "_meta": {"quota": {"token_count": count(2, 7, 3, 6), "model_usage": models}}})
+    };
+    let mut r = Recorded::new().await;
+    let say = |kind: &str, id: &str| json!({"sessionUpdate": kind, "messageId": id, "content": {"type": "text", "text": id}});
+    let big = json!({"model": "claude-big", "token_count": count(2, 7, 3, 6)});
+    let small = json!({"model": "claude-small", "token_count": count(1210, 0, 0, 16)});
+    let none = json!({"model": "claude-big", "token_count": count(0, 0, 0, 0)});
+    let answers = [
+        answer("end_turn", json!([big, small])),
+        answer("end_turn", json!([big])),
+        json!({"stopReason": "end_turn", "usage": {"totalTokens": 18, "inputTokens": 12,
+            "cachedReadTokens": 7, "outputTokens": 6}}),
+        // It was stopped before anything was counted.
+        json!({"stopReason": "cancelled", "usage": count(0, 0, 0, 0),
+            "_meta": {"quota": {"model_usage": [none]}}}),
+    ];
+    for (at, answer) in answers.into_iter().enumerate() {
+        r.f.adapter.answer("session/prompt", answer);
+        r.f.start_turn(&format!("t{at}")).await;
+        r.f.update(say("agent_message_chunk", &format!("a{at}")))
+            .await;
+        r.f.feed_answer(PROMPT_RESULT_METHOD).await;
+    }
+    r.usage.flush().await;
+    let live = r.f.chat_state().turns;
+
+    let mut after = Fixture::build(r.f.store.clone()).await;
+    after.host.set_usage(r.usage.clone());
+    after.watch().await;
+    after
+        .eventually(|f| !f.adapter.calls("start").is_empty())
+        .await;
+    after.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    for at in 0..live.len() {
+        after
+            .update(say("user_message_chunk", &format!("u{at}")))
+            .await;
+        after
+            .update(say("agent_message_chunk", &format!("a{at}")))
+            .await;
+    }
+    after.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let restored = after.chat_state().turns;
+
+    let shown = |turn: &ahp_types::state::Turn| {
+        let used = serde_json::to_value(&turn.usage).unwrap();
+        let sums = ["inputTokens", "outputTokens", "cacheReadTokens"].map(|key| used[key].clone());
+        (sums, used["_meta"]["tokenUsage"].clone())
+    };
+    assert_eq!(live.len(), 4);
+    assert_eq!(restored.len(), 4);
+    for (live, restored) in live.iter().zip(&restored) {
+        assert_eq!(shown(live).0, shown(restored).0);
+    }
+    for at in [0, 1] {
+        assert_eq!(shown(&live[at]).1, shown(&restored[at]).1);
+    }
+    assert_eq!(shown(&live[0]).0, [json!(1212), json!(22), json!(7)]);
+    let model = |at: usize| live[at].usage.as_ref().unwrap().model.as_deref();
+    assert_eq!((model(0), model(1)), (None, Some("claude-big")));
+    assert_eq!(shown(&live[2]).0, [json!(5), json!(6), json!(7)]);
+    assert_eq!(shown(&live[3]).0, [Value::Null, Value::Null, Value::Null]);
+}
+
+/// Claude saves its total when it stops, so one that crashed starts from zero.
+#[tokio::test]
+async fn the_turn_after_a_crash_keeps_its_cost() {
+    let mut r = Recorded::new().await;
+    r.f.pump();
+    r.f.adapter.hold_prompts();
+    r.usage.fresh("s1");
+    for (at, input, output, cost) in [(0, 100, 20, 0.5), (1, 100, 20, 0.75), (2, 300, 60, 0.75)] {
+        if at == 2 {
+            let exited = ProviderEvent::Exited {
+                session_id: r.f.session.clone(),
+                reason: "crashed".into(),
+            };
+            r.f.mapper.events.send(exited).await.unwrap();
+            r.f.eventually(|f| f.acp_meta()["exited"] == "crashed")
+                .await;
+        }
+        r.f.adapter
+            .answer("session/prompt", claude_answer("end_turn", input, output));
+        r.f.start_turn(&format!("t{at}")).await;
+        r.f.update(
+            json!({"sessionUpdate": "usage_update", "used": 7, "size": 100,
+            "cost": {"amount": cost, "currency": "USD"}}),
+        )
+        .await;
+        r.f.adapter.release_prompt();
+        r.f.eventually(|f| f.chat_state().active_turn.is_none())
+            .await;
+    }
+    let used = r.report(Dimension::Chat).await.totals;
+    assert_eq!((used.cost_usd, used.turns_without_cost), (Some(1.5), 0));
+}
