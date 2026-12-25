@@ -1,7 +1,7 @@
 ---
 title: "Multi-user ownership migration and recovery"
 created: "2026-09-05"
-updated: "2026-12-23"
+updated: "2026-12-25"
 status: "implemented-runbook"
 ---
 
@@ -29,7 +29,10 @@ content-addressed payload store, not in the access schema. It does not
 reclassify existing owners or grant runtime access.
 
 Approval must name the actual source version, `target_version: 9`, and
-`target_fingerprint: labby-access-v9-20260918`.
+`target_fingerprint: labby-access-v9-20260918`. The document names its own
+format in `schema_version: labby.access-migration-approval/v1`.
+[ENV.md](../runtime/ENV.md#access-store-migration-approval)
+has a complete example and describes every key.
 
 The v8 execution expansion preserves ownership, bootstrap generation,
 authority revisions, definitions and sessions. It adds recurring schedule
@@ -72,7 +75,7 @@ Ordinary startup observes existing stores without migrating them. To upgrade
 an existing initialized v1–v8 store, stop the daemon and use the offline
 `labby state access migrate` command with `LABBY_ACCESS_MIGRATION_EVIDENCE`
 pointing to the owner-controlled approval document described in
-[ENV.md](../runtime/ENV.md). Bootstrap of a never-initialized legacy store is
+[ENV.md](../runtime/ENV.md#access-store-migration-approval). Bootstrap of a never-initialized legacy store is
 gated by the same evidence contract. Labby binds that document to an
 independent checkpoint, the exact source/target schema pair, a durable
 operation ID, and an explicit activation decision before opening an exclusive
@@ -121,8 +124,8 @@ owner or issue credentials.
 
 First rehearse against an independent, SQLite-consistent copy of the source
 store in an owner-only installation directory. Select that directory with
-`LABBY_HOME`. Create the approval document described in
-[ENV.md](../runtime/ENV.md), bound to a separate checkpoint of that rehearsal
+`LABBY_HOME`. Create the approval document from the example in
+[ENV.md](../runtime/ENV.md#access-store-migration-approval), bound to a separate checkpoint of that rehearsal
 store. Do not point rehearsal approval at the live installation. Run:
 
 ```sh
