@@ -51,7 +51,7 @@ export function serverLabel(server: { name: string; calls: number; avgMs?: numbe
   if (!server.connected) return `${server.name}, offline`
   if (!callsKnown) return `${server.name}, call count unknown`
   const latency = serverLatency(server)
-  return `${server.name}, ${server.calls} calls${typeof latency === 'number' ? `, ${formatLatency(latency)}` : ''}`
+  return `${server.name}, ${server.calls} ${server.calls === 1 ? 'call' : 'calls'}${typeof latency === 'number' ? `, ${formatLatency(latency)}` : ''}`
 }
 
 /** Calls per minute over the one-hour window, one decimal below ten. */
@@ -237,7 +237,9 @@ export function GatewayMap({
   )
   const reads = data.reads ?? ALL_READ
   const callsKnown = reads.servers === 'ready' && reads.calls === 'ready'
-  const total = data.servers.reduce((sum, server) => sum + server.calls, 0)
+  const total = data.totalCalls ?? data.servers.reduce((sum, server) => sum + server.calls, 0)
+  // The gateway's own total does not depend on the server list, as the sum over it does.
+  const totalKnown = reads.calls === 'ready' && (data.totalCalls !== undefined || reads.servers === 'ready')
   const maxCalls = data.servers.reduce((max, server) => Math.max(max, server.calls), 0)
   const healthy = data.servers.filter((server) => serverTone(server) === 'ok').length
   const scale = layout.scale
@@ -355,7 +357,7 @@ export function GatewayMap({
       />
       <span className="orbit-core-label" style={{ left: cx, top: cy + 66 }}>labby-gateway</span>
       <span className="orbit-core-meta" data-core-meta style={{ left: cx, top: cy + 82 }}>
-        {callsKnown ? callsPerMinute(total) : '—'} calls/min{typeof data.p50Ms === 'number' ? ` · p50 ${formatLatency(data.p50Ms)}` : ''}
+        {totalKnown ? callsPerMinute(total) : '—'} calls/min{typeof data.p50Ms === 'number' ? ` · p50 ${formatLatency(data.p50Ms)}` : ''}
       </span>
       {layout.rings.map((ring) => {
         const label = polar(layout.core, ring.r, RING_LABEL_ANGLE)
@@ -426,7 +428,7 @@ export function GatewayMap({
               />
             </span>
             {server.name}
-            <small>{!callsKnown ? (server.connected ? '—' : 'offline') : labels === 'rate' ? `${server.calls}/h` : !server.connected ? 'offline' : typeof latency === 'number' ? formatLatency(latency) : `${server.calls} calls`}</small>
+            <small>{!callsKnown ? (server.connected ? '—' : 'offline') : labels === 'rate' ? `${server.calls}/h` : !server.connected ? 'offline' : typeof latency === 'number' ? formatLatency(latency) : `${server.calls} ${server.calls === 1 ? 'call' : 'calls'}`}</small>
           </button>
         )
       })}
@@ -476,9 +478,9 @@ export function GatewayMap({
 
       {hero ? (
         <div className="orbit-hero" aria-live="polite" style={zoom < 1 ? { transform: `scale(${zoom})`, transformOrigin: '0 100%' } : undefined}>
-          <span className="orbit-hero-num" key={callsKnown ? total : 'unknown'}>{callsKnown ? total.toLocaleString() : '—'}</span>
+          <span className="orbit-hero-num" key={totalKnown ? total : 'unknown'}>{totalKnown ? total.toLocaleString() : '—'}</span>
           <span className="orbit-hero-meta">
-            calls in the last hour · {reads.servers === 'ready' ? `${healthy} of ${data.servers.length} servers healthy` : 'server health unknown'}{callsKnown ? ` · ${callsPerMinute(total)}/min` : ''}
+            {totalKnown && total === 1 ? 'call' : 'calls'} in the last hour · {reads.servers === 'ready' ? `${healthy} of ${data.servers.length} servers healthy` : 'server health unknown'}{totalKnown ? ` · ${callsPerMinute(total)}/min` : ''}
           </span>
         </div>
       ) : null}

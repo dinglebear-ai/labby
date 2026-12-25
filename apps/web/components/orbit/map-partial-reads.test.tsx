@@ -6,6 +6,8 @@ import { installTestDom } from '@/lib/testing/dom-install.ts'
 
 installTestDom()
 Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
+// The Overview's chart measures itself; the test DOM has no layout to report.
+Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class { observe() {} unobserve() {} disconnect() {} } })
 
 type Params = Record<string, unknown>
 type Respond = (action: string, params: Params) => unknown
@@ -277,4 +279,41 @@ test('a dropped connection is unknown too', async () => {
     assert.match(page.query('[role="alert"]')?.textContent ?? '', /server list.*could not be read/)
     assert.doesNotMatch(page.text(), /No servers configured|No clients in the last hour|\b0 (of|servers|agents|calls)/)
   }
+})
+
+/** One call in the window, to a server that has since been removed; `github` was not called. */
+const calledThenRemoved = (calls: number): Respond => (action, params) => {
+  if (action !== 'gateway.usage.metrics' || isTimeline(params) || isEdges(params)) return allUp(action, params)
+  return { ...usage, window_total_calls: calls, total_calls: calls, upstreams: calls ? [{ upstream: 'removed', calls, error_calls: 0, avg_elapsed_ms: 10, p50_elapsed_ms: 10 }] : [] }
+}
+const homeWithOverview = async () => {
+  const [map, { OverviewSheetPage }] = await Promise.all([homeMap(), import('./pages/home/overview-page.tsx')])
+  return <>{map}<OverviewSheetPage /></>
+}
+
+test('Home and its Overview give the same total for the last hour, calls to removed servers included', async () => {
+  for (const [calls, said] of [[0, '0 calls'], [1, '1 call'], [1200, '1,200 calls']] as const) {
+    const page = await mount(homeWithOverview, calledThenRemoved(calls))
+    const hero = page.query('.orbit-hero')?.textContent?.replace(/^([\d,]+)/, '$1 ') ?? ''
+    assert.ok(hero.startsWith(`${said} in the last hour · 1 of 1 servers healthy`), hero)
+    const head = page.query('[data-orbit-page-head]')?.textContent ?? ''
+    assert.ok(head.includes(`${said} · last hour · 1 of 1 server healthy`), head)
+    // The server itself was not called, and the map keeps saying so.
+    assert.match(page.query('[data-server="github"]')?.getAttribute('aria-label') ?? '', /^github, 0 calls/)
+  }
+})
+
+test('Activity counts every call of the hour it shows, not the last hour of Home', async () => {
+  const page = await mount(activityMap, (action, params) => {
+    if (action !== 'gateway.usage.metrics' || isTimeline(params)) return allUp(action, params)
+    const calls = params.until_unix === 1_800_007_200 ? 120 : 6000
+    return { ...usage, window_total_calls: calls, total_calls: calls }
+  })
+  assert.match(page.query('[data-core-meta]')?.textContent ?? '', /^2 calls\/min/)
+})
+
+test('the call total does not wait for a server list that could not be read', async () => {
+  const page = await mount(homeMap, (action, params) => action === 'gateway.list' ? undefined : calledThenRemoved(1)(action, params))
+  assert.match(page.query('.orbit-hero')?.textContent ?? '', /^1call in the last hour · server health unknown · 0\/min/)
+  assert.match(page.query('[role="alert"]')?.textContent ?? '', /^The server list could not be read/)
 })
