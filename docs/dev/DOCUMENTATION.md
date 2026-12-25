@@ -201,6 +201,21 @@ The npm launcher's README is an intentional exception to deduplication:
 packaging. Change the root and run the sync script; do not edit the copy
 independently.
 
+## In-app documentation viewer
+
+The web UI build runs `apps/web/scripts/sync-docs.mjs`, which copies `docs/`
+into the export without `archive/`, `sessions/`, `superpowers/` and instruction
+files. The `/docs` page shows one of those files, named by `?doc=` with a path
+below `docs/`. Without `?doc=` it opens `README.md`; a path the build does not
+hold is reported as a missing document.
+
+Section links work as they do on GitHub. The viewer gives each heading its
+GitHub anchor, numbers repeated headings the same way, and moves to the section
+named by a `#section` link or by the page address, so write heading fragments
+for GitHub. In the page, the element ids carry the prefix `md-section-`, which
+keeps heading text away from ids the UI uses; links and addresses never contain
+it. The rules live in `apps/web/components/markdown/section-links.ts`.
+
 ## Historical and generated boundaries
 
 `docs/sessions/` and `docs/superpowers/` are protected historical/work-product
