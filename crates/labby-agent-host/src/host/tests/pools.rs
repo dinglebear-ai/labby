@@ -117,6 +117,12 @@ async fn a_session_stays_on_the_account_its_pool_gave_it() {
     let answer = alice.call("createSession", fork).await;
     assert!(answer.get("error").is_none(), "{answer}");
     provider_saw(&provider, "start s2 /tmp/work None work").await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s2").await);
+    for uri in ["ahp-session:/s1", "ahp-session:/s2"] {
+        let shown = alice.call("subscribe", json!({"channel": uri})).await;
+        let shown = &shown["result"]["snapshot"]["state"];
+        assert_eq!(shown["_meta"]["account"], "work", "{shown}");
+    }
 
     // Its agent stops, and the next message starts it again.
     let (events, receiver) = mpsc::channel(8);
@@ -226,6 +232,39 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
     alice.dispatch(chat.as_str().unwrap(), 2, turn("t1")).await;
     provider_saw(&provider, "start s1 /tmp/work Some(\"acp-s1\") personal").await;
     provider_saw(&provider, "title acp-s1 Mine personal").await;
+}
+
+#[tokio::test]
+async fn an_added_chat_that_moves_alone_is_shown_under_its_new_account() {
+    let (host, _, provider, pool, mut alice) = pooled(Some("work")).await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let chat = json!({"channel": "ahp-session:/s1", "chat": "ahp-chat:/two"});
+    let created = alice.call("createChat", chat).await;
+    assert!(created.get("error").is_none(), "{created}");
+    let calls = provider.calls();
+    let start = calls.iter().rfind(|call| call.starts_with("start "));
+    let agent = start.unwrap().split(' ').nth(1).unwrap().to_owned();
+    let subscribe = json!({"channel": "ahp-session:/s1"});
+    alice.call("subscribe", subscribe.clone()).await;
+
+    *pool.1.lock().unwrap() = true;
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    let refused = ProviderEvent::Notification {
+        session_id: SessionId::new(&agent),
+        method: crate::provider::RATE_LIMITED_METHOD.into(),
+        params: json!({"error": {"code": -32003, "data": {"rateLimit": null}}}),
+    };
+    events.send(refused).await.unwrap();
+    // Those who follow the session are told.
+    alice
+        .wait(|m| {
+            let meta = &m["params"]["action"]["_meta"];
+            action_of(m, "session/metaChanged")
+                && meta["account"] == "work"
+                && meta["chats"]["ahp-chat:/two"]["account"] == "personal"
+        })
+        .await;
 }
 
 /// The running agent read the old login, so only a new one takes the next.

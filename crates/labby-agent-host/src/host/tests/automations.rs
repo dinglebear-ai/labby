@@ -587,6 +587,39 @@ async fn an_automation_whose_account_is_not_an_id_is_refused() {
     assert!(refused.contains("config.account"), "{refused}");
 }
 
+/// It can be from before the pick was checked.
+#[tokio::test]
+async fn a_stored_automation_whose_account_is_not_an_id_fails_its_run_and_can_be_set_right() {
+    let first = rig().await;
+    let mut alice = first.client("alice").await;
+    create(&mut alice, 1, A, definition("go")).await;
+    let (mut records, _) = first.store.load_automations().await.unwrap();
+    records[0].definition.session.config =
+        serde_json::from_value(json!({"account": {"id": "work"}})).unwrap();
+    first.store.put_automation(&records[0]).await.unwrap();
+
+    let later = rig_on(first.store.clone(), Limits::default()).await;
+    let mut alice = later.client("alice").await;
+    run(&mut alice, "r1").await;
+    let entry = later.entry("alice", last_is("failed")).await;
+    let error = &entry["runs"][0]["lifecycle"]["error"];
+    assert_eq!(error["errorType"], "invalidSessionTemplate");
+    let why = error["message"].as_str().unwrap();
+    assert!(why.contains("config.account must be"), "{why}");
+    assert!(why.contains("change the automation's session"), "{why}");
+    assert_eq!(later.starts(), 0);
+
+    let session = json!({"provider": "claude", "workingDirectories": ["file:///tmp/work"],
+        "config": {"account": "work"}});
+    update(&mut alice, 1, json!({"session": session})).await;
+    run(&mut alice, "r2").await;
+    let entry = later.entry("alice", last_is("completed")).await;
+    let started = entry["runs"][0]["primarySession"].clone();
+    let state = alice.call("subscribe", json!({"channel": started})).await;
+    let state = &state["result"]["snapshot"]["state"];
+    assert_eq!(state["_meta"]["account"], "work", "{state}");
+}
+
 async fn create_refused(client: &mut Client, seq: i64, uri: &str, what: Value, why: &str) {
     let action = json!({"type": "automation/createRequested", "resource": uri, "definition": what});
     client.dispatch(CATALOGUE, seq, action).await;

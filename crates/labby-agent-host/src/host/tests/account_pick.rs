@@ -110,3 +110,87 @@ async fn an_agent_with_its_own_login_names_no_account() {
     let shown = state(&mut alice, S1).await;
     assert!(shown["_meta"].get("account").is_none(), "{shown}");
 }
+
+/// The first account is gone: its id stays shown, since no other took over.
+#[derive(Clone)]
+struct Gone;
+
+impl AccountResolver for Gone {
+    async fn resolve(
+        &self,
+        _: &OwnerId,
+        _: ProviderKind,
+        requested: Option<&AccountId>,
+    ) -> Result<AccountLaunch> {
+        Err(crate::AgentHostError::NotFound(format!("{requested:?}")))
+    }
+}
+
+#[tokio::test]
+async fn a_session_whose_account_was_removed_still_names_it() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            asks(S1, "claude", json!({"account": "work"})),
+        )
+        .await;
+    assert!(wait_ready(&mut alice, S1).await);
+
+    let again = Host::new(
+        Limits::default(),
+        store,
+        provider.clone(),
+        Gone,
+        Recorder::default(),
+    );
+    let mut alice = Client {
+        conn: again.connect(OwnerId::new("alice")),
+        next_id: 0,
+        seen: Vec::new(),
+        patience: Duration::from_secs(5),
+    };
+    alice.initialize("c2").await;
+    let chat = state(&mut alice, S1).await["defaultChat"].clone();
+    state(&mut alice, chat.as_str().unwrap()).await;
+    let before = provider.calls();
+    alice.dispatch(chat.as_str().unwrap(), 1, turn("t1")).await;
+    alice.wait(|m| action_of(m, "chat/error")).await;
+    assert_eq!(provider.calls(), before);
+    assert_eq!(state(&mut alice, S1).await["_meta"]["account"], "work");
+}
+
+#[tokio::test]
+async fn a_moved_chat_takes_its_account_along() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    const S2: &str = "ahp-session:/s2";
+    const TWO: &str = "ahp-chat:/two";
+    for (uri, account) in [(S1, "work"), (S2, "personal")] {
+        let params = asks(uri, "claude", json!({"account": account}));
+        alice.call("createSession", params).await;
+        assert!(wait_ready(&mut alice, uri).await);
+    }
+    let chat = json!({"channel": S1, "chat": TWO});
+    let created = alice.call("createChat", chat).await;
+    assert!(created.get("error").is_none(), "{created}");
+    let shown = state(&mut alice, S1).await;
+    assert_eq!(shown["_meta"]["chats"][TWO]["account"], "work", "{shown}");
+
+    let to = json!({"channel": TWO, "destination": {"kind": "session", "session": S2}});
+    let moved = alice.call("moveChat", to).await;
+    assert!(moved.get("error").is_none(), "{moved}");
+    let left = state(&mut alice, S1).await;
+    assert!(left["_meta"].get("chats").is_none(), "{left}");
+    let into = state(&mut alice, S2).await;
+    assert_eq!(into["_meta"]["account"], "personal", "{into}");
+    assert_eq!(into["_meta"]["chats"][TWO]["account"], "work", "{into}");
+
+    let out = json!({"channel": TWO, "destination": {"kind": "newSession"}});
+    let moved = alice.call("moveChat", out).await;
+    let new = moved["result"]["session"].as_str().unwrap().to_owned();
+    assert_eq!(state(&mut alice, &new).await["_meta"]["account"], "work");
+}
