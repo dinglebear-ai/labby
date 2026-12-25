@@ -323,6 +323,9 @@ impl Dispatcher {
 /// How many agents may run at once only to read a session's history, so opening
 /// many chats leaves the slots to messages.
 const MAX_READERS: usize = 2;
+/// Longest wait, once such an agent has read a history out, for it to say how
+/// full its context is. Claude and Codex do so just after they answer the load.
+const CONTEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 struct Inner<S, P, A, M> {
     dispatcher: Dispatcher,
@@ -2251,6 +2254,12 @@ async fn read_history<S, P, A, M>(
                 Ok(_) => {
                     // All of the replay has to be here before the agent goes.
                     while !inner.mapper.caught_up(session).await {}
+                    let context = async {
+                        while inner.dispatcher.lock().lacks_context(uri) {
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        }
+                    };
+                    let _late = tokio::time::timeout(CONTEXT_WAIT, context).await;
                     if inner.dispatcher.lock().let_go(uri) {
                         stop_adapter(inner, uri, session).await;
                     }

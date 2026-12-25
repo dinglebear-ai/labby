@@ -3468,6 +3468,20 @@ impl Core {
         true
     }
 
+    /// Whether a running agent has yet to say how full its context is, in a chat
+    /// that has messages. A turn that waits to start will say so itself.
+    pub(super) fn lacks_context(&self, uri: &str) -> bool {
+        let Some(entry) = self.sessions.get(uri).filter(|entry| entry.attached) else {
+            return false;
+        };
+        let state = &entry.state;
+        let chat = state.default_chat.as_ref();
+        let chat = chat.and_then(|chat| self.chats.get(chat));
+        let meta = state.meta.as_ref();
+        chat.is_some_and(|chat| !chat.state.turns.is_empty() && chat.state.active_turn.is_none())
+            && !meta.is_some_and(|meta| meta.contains_key(crate::map::CONTEXT_KEY))
+    }
+
     /// Another process went on with the session: the adapter lets go of it, and
     /// its slot is held until it has. Returns whether there was one.
     pub(super) fn let_go(&mut self, uri: &str) -> bool {

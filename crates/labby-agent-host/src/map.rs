@@ -3162,7 +3162,7 @@ const OFFERS_KEY: &str = "acpOffers";
 
 /// The session `_meta` key for the context window the agent reported with no
 /// turn open, such as after a replay. A turn that reports its own removes it.
-const CONTEXT_KEY: &str = "acpContext";
+pub(crate) const CONTEXT_KEY: &str = "acpContext";
 
 /// Forget what only the last run of the agent said.
 pub(crate) fn forget_run(dispatcher: &Dispatcher, session: &SessionId) {
