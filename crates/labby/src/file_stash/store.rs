@@ -249,20 +249,24 @@ impl FileStashStore {
         .await
     }
     pub(super) async fn open(path: PathBuf, snapshot_id: String) -> Result<Self> {
-        Self::open_with_limits(path, snapshot_id, 64, ADMISSION_TIMEOUT).await
+        Self::open_with_limits(path, snapshot_id, true, 64, ADMISSION_TIMEOUT).await
     }
 
+    /// `may_initialize` says whether a database without a schema may become a
+    /// new, empty Stash.
     pub(super) async fn open_with_limits(
         path: PathBuf,
         snapshot_id: String,
+        may_initialize: bool,
         queue_capacity: usize,
         admission_timeout: Duration,
     ) -> Result<Self> {
         let p = path.clone();
         let owner_refs = OwnerRefs(snapshot_id.as_str().into());
-        let connection = tokio::task::spawn_blocking(move || open_connection(&p, &snapshot_id))
-            .await
-            .map_err(|_| FileStashStoreError::Unavailable)??;
+        let connection =
+            tokio::task::spawn_blocking(move || open_connection(&p, &snapshot_id, may_initialize))
+                .await
+                .map_err(|_| FileStashStoreError::Unavailable)??;
         let reader_path = path.clone();
         let readers = tokio::task::spawn_blocking(move || {
             (0..4)
@@ -903,7 +907,7 @@ fn map_constraint(error: rusqlite::Error) -> FileStashStoreError {
         _ => FileStashStoreError::sqlite(error),
     }
 }
-fn open_connection(path: &Path, snapshot_id: &str) -> Result<Connection> {
+fn open_connection(path: &Path, snapshot_id: &str, may_initialize: bool) -> Result<Connection> {
     // The Linux runtime supplies a path beneath `/proc/self/fd/<root-fd>` so
     // SQLite and its WAL sidecars remain anchored to the verified directory.
     // SQLITE_OPEN_NOFOLLOW rejects that required procfs descriptor link; the
@@ -918,6 +922,13 @@ fn open_connection(path: &Path, snapshot_id: &str) -> Result<Connection> {
     .map_err(FileStashStoreError::sqlite)?;
     c.busy_timeout(BUSY_TIMEOUT)
         .map_err(FileStashStoreError::sqlite)?;
+    let version: i64 = c
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(FileStashStoreError::sqlite)?;
+    if version == 0 && !may_initialize {
+        // A database without a schema cannot describe the blobs beside it.
+        return Err(FileStashStoreError::Corrupt);
+    }
     c.pragma_update(None, "journal_mode", "WAL")
         .map_err(FileStashStoreError::sqlite)?;
     c.pragma_update(None, "synchronous", "FULL")
