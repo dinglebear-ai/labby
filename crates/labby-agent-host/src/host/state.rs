@@ -2555,7 +2555,7 @@ impl Core {
     }
 
     /// Take a chat's session out of the archive, since a client goes on with it.
-    fn leave_archive(&mut self, chat: &str) {
+    pub(super) fn leave_archive(&mut self, chat: &str) {
         let Some(session) = self.session_of(chat).map(|own| self.shown_in(&own)) else {
             return;
         };

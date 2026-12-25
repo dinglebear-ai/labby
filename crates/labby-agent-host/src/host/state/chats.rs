@@ -461,6 +461,7 @@ impl Core {
         };
         let chat = entry.state.default_chat.clone().unwrap_or_default();
         if let Some(message) = message {
+            self.leave_archive(&chat);
             self.commit_internal(
                 &chat,
                 action(json!({
