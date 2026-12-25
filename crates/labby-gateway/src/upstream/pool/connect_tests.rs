@@ -1055,6 +1055,7 @@ fn oauth_http_config() -> UpstreamConfig {
         socket_path: None,
         headers: Default::default(),
         headers_env: Default::default(),
+        agent_host_url: None,
         bearer_token_env: None,
         command: None,
         args: vec![],

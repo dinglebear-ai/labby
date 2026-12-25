@@ -1785,19 +1785,22 @@ mod tests {
             .unwrap();
         let team = OwnerScope::Team(TeamId::new("stash-team").unwrap());
         let ceiling = crate::access::AuthorityCeiling::trusted_local();
-        assert!(
-            runtime
+        // Every member acts as the Team, so its files have one owner whoever
+        // uploaded them.
+        for identity in [&member, &owner] {
+            let principal = runtime
                 .resolve_file_stash_owner(
-                    member.clone(),
+                    identity.clone(),
                     ceiling.clone(),
                     team.clone(),
                     "stash.list",
                     Capability::ScopeRead,
-                    10
+                    10,
                 )
                 .await
-                .is_ok()
-        );
+                .unwrap();
+            assert_eq!(principal.as_str(), "team:stash-team");
+        }
         assert!(
             runtime
                 .resolve_file_stash_owner(

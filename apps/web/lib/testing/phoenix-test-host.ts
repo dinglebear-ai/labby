@@ -29,7 +29,13 @@ export const phoenixTestHost: PhoenixHost = {
   steer: (sessionId, input, attachments = []) => call('phoenix.turn.steer', { session_id: sessionId, input, attachments }),
   release: async () => undefined,
   confirm: async () => undefined,
-  declineInput: async () => undefined,
+  answerInput: async () => undefined,
+  // Agent settings have tests of their own; this host's agents offer none.
+  agentOf: () => undefined,
+  settings: () => undefined,
+  offered: async () => [],
+  configure: async () => undefined,
+  onChange: () => () => undefined,
 }
 
 export function installPhoenixTestHost(): void {

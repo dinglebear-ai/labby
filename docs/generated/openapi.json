@@ -8631,7 +8631,8 @@
           "size_bytes",
           "created_at",
           "updated_at",
-          "owned"
+          "owned",
+          "owner_ref"
         ],
         "properties": {
           "content_type": {
@@ -8652,6 +8653,10 @@
           },
           "owned": {
             "type": "boolean"
+          },
+          "owner_ref": {
+            "type": "string",
+            "description": "Same code on every file of one owner, as this caller sees them. It\nnever says who the owner is."
           },
           "size_bytes": {
             "type": "integer",

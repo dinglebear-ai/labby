@@ -1982,6 +1982,10 @@ fn parse_web_ui_auth_disabled_bool(name: &str, value: &str) -> Result<bool> {
 /// other `[agent_host.<name>]` table adds an ACP agent under that name.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentHostPreferences {
+    /// Offer agents the draft ACP v2, and use version 1 with those that do
+    /// not speak it. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub acp_v2: bool,
     /// Launch for Claude sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude: Option<labby_agent_host::provider::LaunchSpec>,
@@ -3839,6 +3843,20 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         crate::dispatch::gateway::config_store::write_gateway_config(&path, &cfg).unwrap();
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.contains("[agent_host.zed-1.env]"), "{after}");
+    }
+
+    #[test]
+    fn agent_host_offers_acp_v2_only_when_told_to() {
+        assert!(!parse_normalized_config("").agent_host.acp_v2);
+        let cfg = parse_normalized_config(
+            "[agent_host]\nacp_v2 = true\n[agent_host.happier]\ncommand = \"happier\"\n",
+        );
+        assert!(cfg.agent_host.acp_v2);
+        assert_eq!(cfg.agent_host.agents.len(), 1);
+        assert!(toml::from_str::<LabConfig>("[agent_host]\nacp_v2 = \"yes\"\n").is_err());
+        // Left off, it is not written out.
+        let written = toml::to_string(&AgentHostPreferences::default()).expect("serialize");
+        assert!(!written.contains("acp_v2"), "{written}");
     }
 
     #[test]

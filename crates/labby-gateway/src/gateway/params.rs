@@ -363,6 +363,9 @@ pub(crate) struct GatewayUpdatePatch {
     /// Replace environment-backed HTTP headers; an empty map clears them.
     #[serde(default)]
     pub headers_env: Option<BTreeMap<String, String>>,
+    /// Absent leaves the address alone; `null` works it out from `url` again.
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub agent_host_url: Option<Option<String>>,
     #[serde(default)]
     pub proxy_resources: Option<bool>,
     #[serde(default)]

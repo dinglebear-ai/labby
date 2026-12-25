@@ -134,15 +134,16 @@ sleep 3600
 #[cfg(not(windows))]
 #[tokio::test]
 async fn result_ack_reserve_handles_default_max_call_fanout() {
-    // `awk` emits the calls and validates the replies in one process each:
+    // `awk` emits the calls and `head` takes the replies in one process each:
     // a `sh` read-loop over 512 replies measures shell throughput rather
-    // than the reserve, and starves on a loaded host.
+    // than the reserve, and starves on a loaded host. `awk` must not read the
+    // replies: mawk, the default on Debian and Ubuntu, waits for a full input
+    // block before it handles a line, so the last replies would never arrive.
     let script = r#"
 IFS= read -r _
 awk 'BEGIN{for(i=1;i<=512;i++) printf "{\"type\":\"tool_call\",\"seq\":%d,\"id\":\"stub::slow\",\"params\":{}}\n", i}'
-awk '{ if ($0 !~ /"type":"tool_error"/) exit 24; n++; if (n==512) exit 0 } END{ if (n<512) exit 25 }'
-status=$?
-[ "$status" -eq 0 ] || exit "$status"
+acked=$(head -n 512 | grep -c '"type":"tool_error"')
+[ "$acked" -eq 512 ] || exit 24
 printf '%s\n' '{"type":"done","result":{"state":"json","value":{"acked":512}},"logs":[]}'
 sleep 3600
 "#;

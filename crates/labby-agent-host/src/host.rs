@@ -27,32 +27,43 @@ mod state;
 use std::future::Future;
 
 use ahp_types::actions::StateAction;
+use ahp_types::commands::CompletionItem;
+use ahp_types::state::Turn;
 
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 
-pub(crate) use dispatchable::file_uri;
+pub(crate) use dispatchable::{file_uri, new_chat_uri};
+pub(crate) use state::WorkerChat;
 
-use crate::{AccountId, ProviderEvent, SessionId};
+use crate::{AccountId, ForkPoint, ProviderEvent, SessionId};
 
 /// Work for one session, run in order on that session's queue.
 #[derive(Debug)]
 enum Job {
     /// Start the adapter for a new session: resume `resume`, the agent's own
-    /// session id, when given, then apply the client's starting `config`.
+    /// session id, or copy `fork` when given, then apply the client's starting
+    /// `config`.
     Create {
         account: Option<AccountId>,
         resume: Option<String>,
+        fork: Option<ForkPoint>,
         config: serde_json::Map<String, serde_json::Value>,
     },
     /// Stop the adapter and forget the session. `attached` says whether it
     /// held a running slot, which stays taken until the adapter has stopped.
-    Dispose { attached: bool },
+    /// `closed` hears how that went.
+    Dispose {
+        attached: bool,
+        closed: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    },
     /// An accepted action the mapper should see.
     Action {
         channel: String,
         action: Box<StateAction>,
     },
+    /// A client cut the session's history: have the agent go back with it.
+    Rewind(Rewind),
     /// Every message accepted before one was held back has had its turn in the
     /// queue, so the ones after it were sent knowing why.
     EndHold,
@@ -62,6 +73,62 @@ enum Job {
     Persist,
     /// Write the session's extras beside the index.
     PersistExtras,
+    /// Tell the agent whether the session is archived, if it is stopped.
+    Archive,
+    /// Tell the agent the title a client gave the session.
+    Rename,
+}
+
+/// A client's `chat/truncated`, already applied to the chat.
+#[derive(Debug, Clone)]
+pub struct Rewind {
+    /// The chat's URI.
+    pub chat: String,
+    /// The agent's cursor for the point it goes back to.
+    pub cursor_id: String,
+    /// Where the agent said that point is. A restarted agent can have another
+    /// cursor there.
+    pub anchor: serde_json::Value,
+    /// The last turn that stayed, if any did.
+    pub kept: Option<String>,
+    /// The turns that went, to put back if the agent does not go back.
+    pub removed: Vec<Turn>,
+}
+
+impl Rewind {
+    pub(crate) fn removed_ids(&self) -> Vec<String> {
+        self.removed.iter().map(|turn| turn.id.clone()).collect()
+    }
+}
+
+/// The error type of a start or turn refused because another process has the
+/// agent's session open.
+const HELD_ELSEWHERE: &str = "heldElsewhere";
+
+/// Why a session's agent did not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NotStarted {
+    message: String,
+    /// Another process has the agent's session open.
+    held_elsewhere: bool,
+}
+
+impl<T: Into<String>> From<T> for NotStarted {
+    fn from(message: T) -> Self {
+        Self {
+            message: message.into(),
+            held_elsewhere: false,
+        }
+    }
+}
+
+impl From<crate::AgentHostError> for NotStarted {
+    fn from(error: crate::AgentHostError) -> Self {
+        Self {
+            held_elsewhere: matches!(error, crate::AgentHostError::HeldElsewhere),
+            message: error.to_string(),
+        }
+    }
 }
 
 /// What a [`Mapper`] works with: the provider runtime, a handle that
@@ -106,6 +173,18 @@ pub trait Mapper<P>: Send + Sync + 'static {
         event: ProviderEvent,
     ) -> impl Future<Output = ()> + Send;
 
+    /// A client cut the session's history at a point its agent offered. The
+    /// mapper has the agent go back there, and puts the turns back if it does
+    /// not. `attached` says why no agent runs for it, if none does.
+    fn rewind(
+        &self,
+        _context: MapContext<'_, P>,
+        _rewind: Rewind,
+        _attached: Result<(), String>,
+    ) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
     /// The session was disposed; forget anything kept for it.
     fn session_disposed(&self, _session: &SessionId) {}
 
@@ -119,6 +198,15 @@ pub trait Mapper<P>: Send + Sync + 'static {
         _session: &SessionId,
     ) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()
+    }
+
+    /// The host ended a turn itself, before its prompt went out.
+    fn turn_failed(&self, _session: &SessionId, _turn_id: &str) {}
+
+    /// Wait until this mapper has handled all the agent has sent so far. An
+    /// answer to a request can overtake what the agent sent before it.
+    fn caught_up(&self, _session: &SessionId) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
     }
 
     /// The session's adapter (re)started with this session result, whose
@@ -135,6 +223,17 @@ pub trait Mapper<P>: Send + Sync + 'static {
     /// The session config values the agent last confirmed, without a client's
     /// change that is still on its way.
     fn confirmed(&self, session: &SessionId) -> serde_json::Map<String, serde_json::Value>;
+
+    /// What completes the message a client is typing on one of the session's
+    /// channels, at `offset` in UTF-16 units.
+    fn completions(
+        &self,
+        _session: &SessionId,
+        _input: &str,
+        _offset: usize,
+    ) -> Vec<CompletionItem> {
+        Vec::new()
+    }
 
     /// Set session config values on a just-started agent, one after another,
     /// before anything else reaches it. Returns the ones that did not take.

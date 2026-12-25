@@ -421,6 +421,9 @@ pub(crate) struct FileView {
     pub created_at: i64,
     pub updated_at: i64,
     pub owned: bool,
+    /// Same code on every file of one owner, as this caller sees them. It
+    /// never says who the owner is.
+    pub owner_ref: String,
 }
 #[derive(Debug, Serialize)]
 pub(crate) struct FilePage {
@@ -459,6 +462,7 @@ impl From<StashFile> for FileView {
             created_at: file.created_at,
             updated_at: file.updated_at,
             owned: file.owned,
+            owner_ref: file.owner_ref,
         }
     }
 }
@@ -1272,6 +1276,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             owned: true,
+            owner_ref: "owner".into(),
         };
         assert_eq!(f.uri(), "stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV")
     }
@@ -1302,6 +1307,7 @@ mod tests {
             created_at,
             updated_at: created_at,
             owned: true,
+            owner_ref: "owner".into(),
         };
         let first = page_local_search(
             vec![

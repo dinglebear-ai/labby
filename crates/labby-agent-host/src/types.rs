@@ -260,8 +260,19 @@ pub struct StartSession {
     pub mcp_servers: Vec<McpEndpoint>,
     /// Adapter session id to resume instead of creating a new one.
     pub resume: Option<String>,
+    /// Another adapter session of the same account to copy instead.
+    pub fork: Option<ForkPoint>,
     /// What the client added to the session.
     pub extras: SessionExtras,
+}
+
+/// Where a new session branches off another one (ACP `session/fork`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkPoint {
+    /// The adapter's id of the session to copy.
+    pub provider_session_id: String,
+    /// The position to copy up to; all of it when `None`.
+    pub cursor_id: Option<String>,
 }
 
 /// What a client adds to an agent's ACP session at `createSession`, under
@@ -284,13 +295,31 @@ pub struct SessionExtras {
     /// Session settings that differ from what the agent started with, as it
     /// last confirmed them. A restarted agent is set back to them.
     pub settings: serde_json::Map<String, Value>,
+    /// The session config the agent last listed, so that a client sees what a
+    /// restored session offers before its agent runs again.
+    pub config: Option<ahp_types::state::SessionConfigState>,
+    /// A client archived the session.
+    pub archived: bool,
+    /// The agent keeps the session in its own archive, as far as the host
+    /// knows. While it differs from `archived` the agent has yet to be told.
+    pub agent_archived: bool,
+    /// The title the agent gave the session before a client gave it one, empty
+    /// when the host knows of none. The agent can say it again, at each start or
+    /// at any time, and is ignored.
+    pub replaced_title: Option<String>,
 }
 
 impl SessionExtras {
     /// Whether there is anything a restart must keep.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.mcp_servers.is_empty() && self.system_prompt.is_none() && self.settings.is_empty()
+        self.mcp_servers.is_empty()
+            && self.system_prompt.is_none()
+            && self.settings.is_empty()
+            && self.config.is_none()
+            && !self.archived
+            && !self.agent_archived
+            && self.replaced_title.is_none()
     }
 }
 
@@ -302,6 +331,10 @@ impl fmt::Debug for SessionExtras {
             .field("system_prompt", &self.system_prompt.is_some())
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
+            .field("config", &self.config.is_some())
+            .field("archived", &self.archived)
+            .field("agent_archived", &self.agent_archived)
+            .field("replaced_title", &self.replaced_title.is_some())
             .finish()
     }
 }
@@ -416,12 +449,81 @@ pub trait ProviderRuntime: Send + Sync {
         outcome: std::result::Result<Value, Value>,
     ) -> impl Future<Output = Result<()>> + Send;
 
-    /// Stop a session; the adapter exits when it has no sessions left.
+    /// Whether a process that this runtime did not start has the session open
+    /// too. Both would then write its history.
+    fn is_held_elsewhere(&self, _session_id: &SessionId) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Stop a session; the adapter exits when it has no sessions left. An
+    /// error says that the session may still run in it.
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
+
+    /// [`ProviderRuntime::close`] a session its clients archived, and archive
+    /// it with the agent on the way. `false` when the agent has not archived
+    /// it, so that [`ProviderRuntime::set_archived`] is still to be called.
+    fn close_archived(&self, session_id: &SessionId) -> impl Future<Output = Result<bool>> + Send {
+        async move { self.close(session_id).await.map(|()| false) }
+    }
 
     /// The session was disposed, not only closed while idle: forget anything
     /// kept for its next start.
     fn forget(&self, _session_id: &SessionId) {}
+
+    /// The turn whose prompt carried the session's instructions, when they went
+    /// that way and it is known.
+    fn instructed_in(&self, _session_id: &SessionId) -> Option<String> {
+        None
+    }
+
+    /// The agent went back to an earlier point and no longer has the turns
+    /// `removed`, or any at all when `empty`. Send the session's instructions
+    /// with the next prompt if one of those carried them; returns whether so.
+    fn instruct_again(&self, _session_id: &SessionId, _removed: &[String], _empty: bool) -> bool {
+        false
+    }
+
+    /// Whether it is known what this agent offers beyond the basics, so that
+    /// asking for it starts no agent in vain.
+    fn knows_offers(&self, _provider: ProviderKind) -> bool {
+        true
+    }
+
+    /// Archive or unarchive a closed session with its agent, by the agent's
+    /// own session id. `false` when the agent keeps no archive. Starting the
+    /// session again takes it out of the agent's archive.
+    fn set_archived(
+        &self,
+        _provider: ProviderKind,
+        _account: &AccountLaunch,
+        _provider_session_id: &str,
+        _archived: bool,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
+
+    /// Give a session a title with its agent, running or not. Returns the
+    /// title the agent stored, or `None` when it takes none.
+    fn set_title(
+        &self,
+        _provider: ProviderKind,
+        _account: &AccountLaunch,
+        _provider_session_id: &str,
+        _title: &str,
+    ) -> impl Future<Output = Result<Option<String>>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Remove a session, running or not, from its agent's own history.
+    /// `false` when the agent cannot, and nothing was changed.
+    fn delete_session(
+        &self,
+        _provider: ProviderKind,
+        _account: &AccountLaunch,
+        _provider_session_id: &str,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
 }
 
 impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
@@ -465,12 +567,61 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         (**self).respond(session_id, request_id, outcome)
     }
 
+    fn is_held_elsewhere(&self, session_id: &SessionId) -> impl Future<Output = bool> + Send {
+        (**self).is_held_elsewhere(session_id)
+    }
+
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {
         (**self).close(session_id)
     }
 
+    fn close_archived(&self, session_id: &SessionId) -> impl Future<Output = Result<bool>> + Send {
+        (**self).close_archived(session_id)
+    }
+
     fn forget(&self, session_id: &SessionId) {
         (**self).forget(session_id);
+    }
+
+    fn instructed_in(&self, session_id: &SessionId) -> Option<String> {
+        (**self).instructed_in(session_id)
+    }
+
+    fn instruct_again(&self, session_id: &SessionId, removed: &[String], empty: bool) -> bool {
+        (**self).instruct_again(session_id, removed, empty)
+    }
+
+    fn knows_offers(&self, provider: ProviderKind) -> bool {
+        (**self).knows_offers(provider)
+    }
+
+    fn set_archived(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        provider_session_id: &str,
+        archived: bool,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        (**self).set_archived(provider, account, provider_session_id, archived)
+    }
+
+    fn set_title(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        provider_session_id: &str,
+        title: &str,
+    ) -> impl Future<Output = Result<Option<String>>> + Send {
+        (**self).set_title(provider, account, provider_session_id, title)
+    }
+
+    fn delete_session(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        provider_session_id: &str,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        (**self).delete_session(provider, account, provider_session_id)
     }
 }
 
@@ -582,6 +733,16 @@ mod tests {
         let id = SessionId::new("abc");
         assert_eq!(serde_json::to_value(&id).unwrap(), "abc");
         assert_ne!(SessionId::generate(), SessionId::generate());
+    }
+
+    #[test]
+    fn an_archived_flag_alone_is_worth_keeping() {
+        let archived = SessionExtras {
+            archived: true,
+            ..SessionExtras::default()
+        };
+        assert!(!archived.is_empty());
+        assert!(SessionExtras::default().is_empty());
     }
 
     #[test]

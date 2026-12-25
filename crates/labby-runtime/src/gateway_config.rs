@@ -847,6 +847,14 @@ pub struct UpstreamConfig {
     /// resolve at connection time and are never persisted in configuration.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers_env: BTreeMap<String, String>,
+    /// Agent host WebSocket of the Labby this upstream links to, when it
+    /// cannot be worked out from `url`, whose path neither ends in `/mcp` nor
+    /// is under `/mcp/`, such as a protected route behind a proxy prefix
+    /// (`https://proxy/labby-b/mcp/team-skills` needs
+    /// `wss://proxy/labby-b/v1/agent-host`). The relay sends the link's bearer
+    /// token there, so it must share `url`'s origin and proxy prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_host_url: Option<String>,
     /// Name of an env var holding the bearer token (not the token itself).
     #[serde(default)]
     pub bearer_token_env: Option<String>,
@@ -927,6 +935,28 @@ pub struct UpstreamConfig {
     /// external MCP config rather than added manually. Omitted for manual entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<ImportSource>,
+}
+
+/// `address`, parsed, when it is the agent host of the Labby behind the
+/// HTTP(S) `url`: a WebSocket on the same origin whose path is
+/// `{prefix}/v1/agent-host`, for a prefix that `url` is or is under.
+fn agent_host_for(address: &str, url: &str) -> Option<url::Url> {
+    let (address, url) = (url::Url::parse(address).ok()?, url::Url::parse(url).ok()?);
+    let prefix = address.path().strip_suffix("/v1/agent-host")?;
+    let fits = matches!(
+        (address.scheme(), url.scheme()),
+        ("wss", "https") | ("ws", "http")
+    ) && address.host() == url.host()
+        && address.port_or_known_default() == url.port_or_known_default()
+        && url
+            .path()
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        && address.username().is_empty()
+        && address.password().is_none()
+        && address.query().is_none()
+        && address.fragment().is_none();
+    fits.then_some(address)
 }
 
 /// Normalize an operator-approved Code Mode upstream capability hint.
@@ -1458,6 +1488,48 @@ impl UpstreamConfig {
         })
     }
 
+    /// The configured agent host address, or `None` when the relay works it
+    /// out from `url`.
+    ///
+    /// # Errors
+    ///
+    /// When the address is not the agent host of the Labby `url` reaches. The
+    /// relay sends that link's bearer token to this address.
+    pub fn configured_agent_host(&self) -> Result<Option<url::Url>, ConfigError> {
+        let Some(address) = self.agent_host_url.as_deref() else {
+            return Ok(None);
+        };
+        self.url
+            .as_deref()
+            .filter(|_| self.effective_transport() == Some(UpstreamTransport::Http))
+            .and_then(|url| agent_host_for(address, url))
+            .map(Some)
+            .ok_or_else(|| ConfigError::InvalidTransport {
+                name: self.name.clone(),
+                reason: "agent_host_url must be the ws:// or wss:// address of the Labby this http(s) url reaches: the same host, port and security, and a path of PREFIX/v1/agent-host where url is PREFIX or under PREFIX/".to_string(),
+            })
+    }
+
+    /// Whether `url` names the MCP endpoint, or a protected route under it, of
+    /// the Labby whose agent host is configured. Being valid is less: an
+    /// address at a proxy's root is on the way to every Labby behind it.
+    #[must_use]
+    pub fn agent_host_is_beside_mcp(&self) -> bool {
+        let Ok(Some(address)) = self.configured_agent_host() else {
+            return false;
+        };
+        let url = self
+            .url
+            .as_deref()
+            .and_then(|url| url::Url::parse(url).ok());
+        address
+            .path()
+            .strip_suffix("/v1/agent-host")
+            .zip(url.as_ref())
+            .and_then(|(prefix, url)| url.path().strip_prefix(prefix))
+            .is_some_and(|rest| rest == "/mcp" || rest.starts_with("/mcp/"))
+    }
+
     fn validate_transport(&self) -> Result<(), ConfigError> {
         let invalid = |reason: &str| ConfigError::InvalidTransport {
             name: self.name.clone(),
@@ -1502,6 +1574,7 @@ impl UpstreamConfig {
                 ));
             }
         }
+        self.configured_agent_host()?;
         if self.transport.is_none() && self.socket_path.is_some() {
             return Err(invalid("socket_path requires transport = \"unix_socket\""));
         }
@@ -3180,6 +3253,67 @@ CF-Access-Client-Secret="CF_CLIENT_SECRET"
             .unwrap();
             assert!(config.validate().is_err());
         }
+    }
+
+    #[test]
+    fn agent_host_url_stays_on_the_links_origin() {
+        let link = |url: &str, address: &str| -> UpstreamConfig {
+            toml::from_str(&format!(
+                "name='den'\nurl='{url}'\nagent_host_url='{address}'"
+            ))
+            .unwrap()
+        };
+        let mcp = "https://proxy.example/labby-b/mcp/team-skills";
+        for (url, address) in [
+            (mcp, "wss://proxy.example/labby-b/v1/agent-host"),
+            (mcp, "wss://proxy.example:443/labby-b/v1/agent-host"),
+            (
+                "https://proxy.example/labby-b",
+                "wss://proxy.example/labby-b/v1/agent-host",
+            ),
+            (
+                "http://10.0.0.5:8765/b/mcp/x",
+                "ws://10.0.0.5:8765/b/v1/agent-host",
+            ),
+        ] {
+            let config = link(url, address);
+            config.validate().unwrap();
+            let written = toml::to_string(&config).unwrap();
+            let restored: UpstreamConfig = toml::from_str(&written).unwrap();
+            assert_eq!(restored.agent_host_url.as_deref(), Some(address));
+        }
+        for (url, address) in [
+            (mcp, "wss://other.example/labby-b/v1/agent-host"),
+            (mcp, "wss://proxy.example:8443/labby-b/v1/agent-host"),
+            (mcp, "ws://proxy.example/labby-b/v1/agent-host"),
+            (mcp, "https://proxy.example/labby-b/v1/agent-host"),
+            (mcp, "wss://user:pass@proxy.example/labby-b/v1/agent-host"),
+            (mcp, "wss://proxy.example/labby-b/v1/agent-host?token=x"),
+            (mcp, "wss://proxy.example/labby-b/v1/agent-host#x"),
+            (mcp, "/labby-b/v1/agent-host"),
+            (mcp, "wss://proxy.example"),
+            (mcp, "wss://proxy.example/labby-b/mcp"),
+            // Another Labby behind the same proxy.
+            (mcp, "wss://proxy.example/labby-c/v1/agent-host"),
+            (mcp, "wss://proxy.example/labby/v1/agent-host"),
+            (
+                "wss://proxy.example/mcp",
+                "wss://proxy.example/v1/agent-host",
+            ),
+        ] {
+            let error = link(url, address).validate().unwrap_err();
+            assert!(error.to_string().contains("agent_host_url"), "{error}");
+        }
+        let stdio: UpstreamConfig = toml::from_str(
+            "name='den'\ncommand='server'\nagent_host_url='wss://proxy.example/v1/agent-host'",
+        )
+        .unwrap();
+        assert!(stdio.validate().is_err());
+        let socket: UpstreamConfig = toml::from_str(
+            "name='den'\ntransport='unix_socket'\nsocket_path='/run/den.sock'\nurl='http://den/mcp'\nagent_host_url='ws://den/v1/agent-host'",
+        )
+        .unwrap();
+        assert!(socket.configured_agent_host().is_err());
     }
 
     #[test]

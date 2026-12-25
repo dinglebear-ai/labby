@@ -113,7 +113,7 @@ async fn a_slow_answer_while_settings_go_back_does_not_forget_them() {
     let mut f = slow_exited_in_plan_mode().await;
     f.adapter.hold_config(true);
     f.dispatch(turn("t1")).await;
-    f.eventually(|f| told(f, "settingsLost")).await;
+    f.eventually(|f| ended_with(f, "settingsLost")).await;
     assert_eq!(kept(&f)["mode"], "plan");
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
@@ -307,7 +307,7 @@ async fn a_setting_that_stops_the_agent_twice_is_not_asked_for_again() {
     // The turn ended with its agent, so the next message says what was lost.
     f.eventually(|f| kept(f).is_empty()).await;
     f.dispatch(turn("t3")).await;
-    f.eventually(|f| told(f, "will not be asked for again"))
+    f.eventually(|f| ended_with(f, "will not be asked for again"))
         .await;
     f.start_turn("t4").await;
     assert_eq!(f.adapter.calls("session/set_mode").len(), 3);
@@ -403,7 +403,8 @@ async fn a_loss_a_settings_change_ran_into_is_shown_before_the_next_message() {
     f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 1)
         .await;
     f.dispatch(turn("t1")).await;
-    f.eventually(|f| told(f, "mode could not go back to")).await;
+    f.eventually(|f| ended_with(f, "mode could not go back to"))
+        .await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
     // Shown once: the next one goes.
     f.start_turn("t2").await;
@@ -497,7 +498,7 @@ async fn a_steering_message_sent_before_a_message_was_held_back_is_held_too() {
         .answer("session/set_mode", json!({"refuse": "not on this plan"}));
     f.adapter.release_config();
     f.eventually(|f| f.acp_meta()["pendingId"] == "p1").await;
-    assert!(told(&f, "settingsLost"));
+    assert!(ended_with(&f, "settingsLost"));
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
     // The person has seen why, so the next one goes.
     f.start_turn("t2").await;
@@ -515,7 +516,8 @@ async fn a_refused_change_of_a_lost_setting_still_shows_the_loss() {
     f.eventually(|f| f.acp_meta()["method"] == "session/set_mode")
         .await;
     f.dispatch(turn("t1")).await;
-    f.eventually(|f| told(f, "mode could not go back to")).await;
+    f.eventually(|f| ended_with(f, "mode could not go back to"))
+        .await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
     f.start_turn("t2").await;
 }
@@ -538,7 +540,7 @@ async fn a_late_answer_that_brings_a_setting_back_leaves_no_loss() {
     f.eventually(|f| f.setting("mode") == "plan").await;
     f.adapter.release_config();
     f.start_turn("t1").await;
-    assert!(!told(&f, "settingsLost"));
+    assert!(!ended_with(&f, "settingsLost"));
 }
 
 #[tokio::test]
@@ -549,7 +551,7 @@ async fn a_late_answer_means_the_next_slow_start_is_the_first_again() {
         f.dispatch(turn(id)).await;
         f.eventually(|f| f.chat_state().turns.iter().any(|turn| turn.id == id))
             .await;
-        assert!(told(&f, "settingsLost"));
+        assert!(ended_with(&f, "settingsLost"));
         assert_eq!(kept(&f)["mode"], "plan");
         f.adapter.hold_config(false);
         f.adapter.release_config();
@@ -586,10 +588,10 @@ async fn a_message_that_failed_with_its_settings_change_is_not_held_again() {
     f.eventually(waits_for_a_change).await;
     f.adapter.hold_config(false);
     f.adapter.release_config();
-    f.eventually(|f| told(f, "a settings change before it failed"))
+    f.eventually(|f| ended_with(f, "a settings change before it failed"))
         .await;
     f.start_turn("t2").await;
-    assert!(!told(&f, "settingsLost"));
+    assert!(!ended_with(&f, "settingsLost"));
 }
 
 #[tokio::test]
@@ -599,7 +601,8 @@ async fn a_change_that_died_with_the_agent_does_not_hide_the_loss() {
     f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
     f.adapter.hold_config(false);
     f.dispatch(turn("t1")).await;
-    f.eventually(|f| told(f, "mode could not go back to")).await;
+    f.eventually(|f| ended_with(f, "mode could not go back to"))
+        .await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
 
@@ -718,7 +721,7 @@ async fn choosing_the_value_the_agent_already_has_replaces_the_kept_one() {
     let mut f = slow_exited_in_plan_mode().await;
     f.adapter.hold_config(true);
     f.dispatch(turn("t1")).await;
-    f.eventually(|f| told(f, "settingsLost")).await;
+    f.eventually(|f| ended_with(f, "settingsLost")).await;
     f.adapter.hold_config(false);
     assert_eq!(f.setting("mode"), "default");
     f.dispatch_on(SESSION, change("default")).await;
@@ -784,7 +787,7 @@ async fn a_change_queued_behind_a_message_does_not_hide_its_loss() {
             || f.adapter.calls("session/prompt").len() == 1
     })
     .await;
-    f.eventually(|f| told(f, "settingsLost")).await;
+    f.eventually(|f| ended_with(f, "settingsLost")).await;
     assert_eq!(
         f.adapter.calls("session/prompt").len(),
         0,
@@ -900,7 +903,7 @@ async fn a_loss_told_to_a_message_that_was_stopped_still_shows() {
     f.adapter.release_config();
     tokio::time::sleep(Duration::from_millis(150)).await;
     f.dispatch(turn("t2")).await;
-    f.eventually(|f| told(f, "mode")).await;
+    f.eventually(|f| ended_with(f, "mode")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
 
@@ -977,7 +980,7 @@ async fn an_update_of_a_start_that_failed_is_not_the_next_agents() {
     *f.adapter.last_words.lock().unwrap() = Some((f.mapper.events.clone(), update));
     f.adapter.answer("start", json!({"refuse": "not now"}));
     f.dispatch(turn("t1")).await;
-    f.eventually(|f| told(f, "not now")).await;
+    f.eventually(|f| ended_with(f, "not now")).await;
     f.eventually(|f| f.mapper.lock()[&f.session].early_mode.is_some())
         .await;
     f.adapter.answer("start", agent_with_modes());
@@ -1045,7 +1048,7 @@ async fn changes_an_agent_that_cannot_start_never_took_go_back() {
         .await;
     f.dispatch_on(SESSION, change("auto")).await;
     f.dispatch(turn("t1")).await;
-    f.eventually(|f| told(f, "not now")).await;
+    f.eventually(|f| ended_with(f, "not now")).await;
     f.eventually(|f| f.setting("mode") == "plan").await;
 }
 
@@ -1098,7 +1101,7 @@ async fn a_change_lost_to_a_crash_is_made_before_the_message_goes() {
     );
     let resume = json!({"type": "chat/turnResume", "turnId": "t1"});
     f.dispatch(resume.clone()).await;
-    f.eventually(|f| told(f, "not now")).await;
+    f.eventually(|f| ended_with(f, "not now")).await;
     f.dispatch(resume).await;
     f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
         .await;
@@ -1150,7 +1153,7 @@ async fn a_message_behind_a_change_that_removes_its_own_setting_is_not_sent() {
     );
     f.adapter.hold_config(false);
     f.adapter.release_config();
-    f.eventually(|f| told(f, "was not sent")).await;
+    f.eventually(|f| ended_with(f, "was not sent")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
 
@@ -1183,6 +1186,6 @@ async fn a_message_after_a_stopped_one_still_waits_for_the_whole_change() {
     f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
         .await;
     f.adapter.release_config();
-    f.eventually(|f| told(f, "was not sent")).await;
+    f.eventually(|f| ended_with(f, "was not sent")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }

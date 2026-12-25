@@ -100,25 +100,34 @@ const MAX_ID_BYTES: usize = 128;
 
 fn property(title: &str, description: Option<&Value>, values: &[&Value], value_key: &str) -> Value {
     // A choice with no string value cannot be set, so it is left out.
-    let offered: Vec<(&str, &str)> = values
+    let offered: Vec<(&str, &str, &str)> = values
         .iter()
         .filter_map(|choice| {
             let value = choice.get(value_key)?.as_str()?;
             Some((
                 value,
                 choice.get("name").and_then(Value::as_str).unwrap_or(value),
+                choice
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
             ))
         })
         .take(MAX_CHOICES)
         .collect();
-    json!({
+    let mut property = json!({
         "type": "string",
         "title": title,
         "description": description.and_then(Value::as_str),
-        "enum": offered.iter().map(|(value, _)| value).collect::<Vec<_>>(),
-        "enumLabels": offered.iter().map(|(_, label)| label).collect::<Vec<_>>(),
+        "enum": offered.iter().map(|(value, ..)| value).collect::<Vec<_>>(),
+        "enumLabels": offered.iter().map(|(_, label, _)| label).collect::<Vec<_>>(),
         "sessionMutable": true,
-    })
+    });
+    // Parallel to `enum`, so a choice the agent says nothing about is empty.
+    if offered.iter().any(|(.., about)| !about.is_empty()) {
+        property["enumDescriptions"] = offered.iter().map(|(.., about)| *about).collect();
+    }
+    property
 }
 
 /// The session config the ACP result describes; `None` when it offers neither

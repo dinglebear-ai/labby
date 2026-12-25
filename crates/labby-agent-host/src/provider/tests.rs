@@ -38,6 +38,7 @@ fn start_request(session: &str, provider: ProviderKind, account: AccountLaunch) 
             bearer: SecretValue::new("not-a-real-token"),
         }],
         resume: None,
+        fork: None,
         extras: crate::SessionExtras::default(),
     }
 }
@@ -178,6 +179,9 @@ fn a_system_prompt_goes_to_the_agent_or_into_the_first_prompt() {
 #[test]
 fn initialize_advertises_questions_notices_and_acp_v1() {
     let request = initialize_params().unwrap();
+    for reported in ["promptSuggestions", "tokenUsage", "cursors", "compaction"] {
+        assert!(request["clientCapabilities"]["session"][reported].is_object());
+    }
     assert!(request["clientCapabilities"]["session"]["notices"].is_object());
     assert!(request["clientCapabilities"]["session"]["configOptions"]["boolean"].is_object());
     assert!(request["clientCapabilities"]["session"]["compaction"].is_object());
@@ -240,6 +244,8 @@ const FAKE_ADAPTER: &str = r#"
 echo "adapter starting with token=sk-ant-notreal-123456 in /home/alice/work" >&2
 if [ -n "${LABBY_FAKE_PIDFILE:-}" ]; then sleep 300 & echo $! > "$LABBY_FAKE_PIDFILE"; fi
 n=0
+archive=
+if [ -n "${LABBY_FAKE_ARCHIVE:-}" ]; then archive=',"archive":{},"status":{}'; fi
 id_of() { printf '%s' "$1" | sed -n 's/^{[^}]*"id":\([0-9][0-9]*\).*/\1/p'; }
 method_of() { printf '%s' "$1" | sed -n 's/^{[^}]*"method":"\([^"]*\)".*/\1/p'; }
 sid_of() { printf '%s' "$1" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p'; }
@@ -248,7 +254,7 @@ while IFS= read -r line; do
   id=$(id_of "$line"); method=$(method_of "$line")
   case "$method" in
     initialize)
-      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}$archive}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
     session/new)
       n=$((n+1))
       ok "$id" "{\"sessionId\":\"s-$n\"}"
@@ -256,6 +262,12 @@ while IFS= read -r line; do
     session/load)
       sid=$(sid_of "$line")
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"user_message_chunk"}}}\n' "$sid"
+      if [ "$sid" = "s-busy" ]; then
+        sub='"update":{"sessionUpdate":"subagent_update","sessionId":"s-busy-sub"'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-busy",%s}}}\n' "$sub"
+        printf '{"jsonrpc":"2.0","id":921,"method":"session/request_permission","params":{"sessionId":"s-busy-sub","options":[]}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-busy",%s,"state":{"state":"idle"}}}}\n' "$sub"
+      fi
       ok "$id" '{}' ;;
     session/prompt)
       sid=$(sid_of "$line"); turn=$id
@@ -270,11 +282,43 @@ while IFS= read -r line; do
           break
         fi
       done ;;
-    session/close|session/set_mode) ok "$id" '{}' ;;
-    session/cancel) ;;
+    session/archive|session/unarchive)
+      if [ -z "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "unasked $method" >&2; exit 4; fi
+      sid=$(sid_of "$line"); echo "$method $sid" >> "$LABBY_FAKE_ARCHIVE"
+      if [ "$sid" = "s-refuse" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"no such session"}}\n' "$id"; else ok "$id" '{}'; fi ;;
+    session/status)
+      sid=$(sid_of "$line"); echo "$method $sid" >> "$LABBY_FAKE_ARCHIVE"
+      case "$sid" in
+        s-lost) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"Resource not found"}}\n' "$id" ;;
+        s-new) ok "$id" '{"status":"hibernating"}' ;;
+        *) ok "$id" '{"status":"open"}' ;;
+      esac ;;
+    session/close)
+      if [ -n "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "$method $(sid_of "$line")" >> "$LABBY_FAKE_ARCHIVE"; fi
+      case "$(sid_of "$line")" in
+        s-gone) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"no such session"}}\n' "$id" ;;
+        s-keeps) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"still busy"}}\n' "$id" ;;
+        s-silent) ;;
+        *) ok "$id" '{}' ;;
+      esac ;;
+    session/set_mode)
+      if [ -n "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "$method $(sid_of "$line")" >> "$LABBY_FAKE_ARCHIVE"; fi
+      ok "$id" '{}' ;;
+    session/cancel)
+      printf '{"jsonrpc":"2.0","method":"_test/cancelled","params":{"sessionId":"%s"}}\n' "$(sid_of "$line")" ;;
     session/list)
       case "$line" in *'"slow"'*) sleep 5 ;; esac
       ok "$id" '{"sessions":[]}' ;;
+    test/subagent)
+      sid=$(sid_of "$line")
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"subagent_update","sessionId":"%s-sub"}}}\n' "$sid" "$sid"
+      printf '{"jsonrpc":"2.0","id":911,"method":"session/request_permission","params":{"sessionId":"%s-sub","options":[]}}\n' "$sid"
+      printf '{"jsonrpc":"2.0","id":912,"method":"session/request_permission","params":{"sessionId":"%s","options":[]}}\n' "$sid"
+      ok "$id" '{}' ;;
+    test/subagent_idle)
+      sid=$(sid_of "$line")
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"subagent_update","sessionId":"%s-sub","state":{"state":"idle"}}}}\n' "$sid" "$sid"
+      ok "$id" '{}' ;;
     test/noise)
       echo 'plain text with password=hunter22'
       printf '{"jsonrpc":"2.0","method":"_vendor/thing","params":{"x":1}}\n'
@@ -322,6 +366,7 @@ fn harness_with_env(env: BTreeMap<String, String>) -> Harness {
         custom: [("mock".to_owned(), spec)].into(),
         initialize_timeout: Duration::from_secs(10),
         shutdown_grace: Duration::from_millis(500),
+        acp_v2: false,
     };
     let (sink, events) = mpsc::channel(64);
     Harness {
@@ -577,6 +622,11 @@ async fn instructions_wait_across_an_idle_close_end_on_dispose_and_reach_a_resum
     restored.resume = Some("acp-h3".into());
     h.runtime.start(restored).await.unwrap();
     assert!(!prompt_saw_instructions(&mut h, "h3").await);
+    // Which turn had them is not known any more, so any cut can have taken it.
+    let h3 = SessionId::new("h3");
+    assert!(!h.runtime.instruct_again(&h3, &[], false));
+    assert!(h.runtime.instruct_again(&h3, &["t9".to_owned()], false));
+    assert!(prompt_saw_instructions(&mut h, "h3").await);
     h.runtime.shutdown().await;
 }
 
@@ -1197,4 +1247,325 @@ async fn a_cancelled_listing_still_stops_its_adapter() {
         !alive,
         "the listing's adapter group ({pid}) is still running"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_closed_session_is_archived_and_a_resume_takes_it_out_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("archive.log");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_ARCHIVE".to_owned(),
+        log.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    let rt = &h.runtime;
+    let account = launch("x", &[]);
+    let set =
+        |id: &'static str, archived| rt.set_archived(ProviderKind::Codex, &account, id, archived);
+    assert!(set("s-7", true).await.unwrap());
+    assert!(
+        lock(&rt.processes).is_empty(),
+        "a process only for the archive stops too"
+    );
+    assert!(set("s-refuse", true).await.is_err());
+    assert!(set("s-8", false).await.unwrap());
+    let mut resumed = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    resumed.resume = Some("s-7".into());
+    rt.start(resumed).await.unwrap();
+    // A session of its own is in no archive.
+    rt.start(start_request("h2", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "session/archive s-7\nsession/archive s-refuse\nsession/unarchive s-8\nsession/status s-7\nsession/unarchive s-7\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_archived_session_is_archived_by_the_agent_that_runs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("archive.log");
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_ARCHIVE".to_owned(),
+        log.to_string_lossy().into_owned(),
+    )]);
+    let h = harness_with_env(env);
+    let rt = &h.runtime;
+    let started = |id: &str, resume: Option<&str>| {
+        let mut request = start_request(id, ProviderKind::Codex, launch("x", &[]));
+        request.resume = resume.map(str::to_owned);
+        rt.start(request)
+    };
+    started("h1", None).await.unwrap();
+    started("h2", Some("s-refuse")).await.unwrap();
+    assert!(rt.close_archived(&SessionId::new("h1")).await.unwrap());
+    // One the agent does not archive is closed all the same.
+    assert!(!rt.close_archived(&SessionId::new("h2")).await.unwrap());
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        log.lines().skip(2).collect::<Vec<_>>(),
+        [
+            "session/archive s-1",
+            "session/archive s-refuse",
+            "session/close s-refuse"
+        ]
+    );
+    assert!(lock(&rt.sessions).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_is_asked_whether_it_still_has_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = BTreeMap::from([(
+        "LABBY_FAKE_ARCHIVE".to_owned(),
+        dir.path().join("log").to_string_lossy().into_owned(),
+    )]);
+    let mut h = harness_with_env(env);
+    let mut request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    request.resume = Some("s-lost".into());
+    let lost = h.runtime.start(request.clone()).await;
+    assert!(
+        matches!(&lost, Err(AgentHostError::NotFound(why)) if why.contains("no longer has")),
+        "{lost:?}"
+    );
+    // A status this host does not know counts as saved, and starts it too.
+    for (id, status) in [("s-7", "open"), ("s-new", "saved")] {
+        request.session_id = SessionId::new(id);
+        request.resume = Some(id.into());
+        h.runtime.start(request.clone()).await.unwrap();
+        let said = wait_for(&mut h.events, |event| {
+            is_notification(event, "session/status")
+        })
+        .await;
+        assert!(
+            matches!(&said, ProviderEvent::Notification { params, .. } if params["status"] == status),
+            "{said:?}"
+        );
+    }
+}
+
+/// The replay says how old work ended, not that the question asked now has.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_replayed_stop_leaves_a_subagents_new_question_open() {
+    let h = harness();
+    let mut request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    request.resume = Some("s-busy".into());
+    h.runtime.start(request).await.unwrap();
+    let session = SessionId::new("h1");
+    let process = Arc::clone(&lock(&h.runtime.sessions)[&session].process);
+    let open = process.open_requests(&session);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, 921);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_with_no_archive_is_asked_only_once() {
+    let h = harness();
+    let rt = &h.runtime;
+    let account = launch("x", &[]);
+    let archived = rt
+        .set_archived(ProviderKind::Codex, &account, "s-7", true)
+        .await;
+    assert!(!archived.unwrap());
+    // Known now: a stopped runtime can still answer, since nothing starts.
+    rt.shutdown().await;
+    let archived = rt
+        .set_archived(ProviderKind::Codex, &account, "s-7", true)
+        .await;
+    assert!(!archived.unwrap());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subagents_messages_reach_its_owners_session_and_its_questions_are_its_own() {
+    let mut h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x1", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    h.runtime
+        .request(&session, "test/subagent", json!({}))
+        .await
+        .unwrap();
+    let asked = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Request { .. })
+    })
+    .await;
+    let ProviderEvent::Request {
+        session_id, params, ..
+    } = asked
+    else {
+        unreachable!()
+    };
+    assert_eq!(session_id, session);
+    assert_eq!(params["sessionId"], "s-1-sub");
+
+    // Stopping the session's own turn leaves what the subagent asked open.
+    h.runtime
+        .notify(&session, "session/cancel", json!({}))
+        .await
+        .unwrap();
+    let settled = wait_for(&mut h.events, |event| {
+        is_notification(event, REQUEST_SETTLED_METHOD)
+    })
+    .await;
+    assert!(
+        matches!(&settled, ProviderEvent::Notification { params, .. } if params["requestId"] == 912)
+    );
+    let process = Arc::clone(&lock(&h.runtime.sessions)[&session].process);
+    assert_eq!(process.open_requests(&session).len(), 1);
+
+    // An id that is not one of the session's subagents stops nothing, least of
+    // all the session itself.
+    let refused = h
+        .runtime
+        .notify(&session, "session/cancel", json!({"sessionId": "s-9"}))
+        .await;
+    assert!(matches!(refused, Err(AgentHostError::NotFound(_))));
+    for (named, sent) in [
+        (json!({"sessionId": "s-1-sub"}), "s-1-sub"),
+        (json!({}), "s-1"),
+    ] {
+        // Without a settled request in between: the subagent's stays open
+        // only until it is stopped itself.
+        h.runtime
+            .notify(&session, "session/cancel", named)
+            .await
+            .unwrap();
+        let seen = wait_for(&mut h.events, |event| {
+            matches!(event, ProviderEvent::Notification { method, params, .. }
+                if method == "_test/cancelled" && params["sessionId"] == sent)
+        })
+        .await;
+        assert!(is_notification(&seen, "_test/cancelled"));
+    }
+    assert!(process.open_requests(&session).is_empty());
+
+    // One it asked before it stopped by itself is answered as cancelled.
+    h.runtime
+        .request(&session, "test/subagent", json!({}))
+        .await
+        .unwrap();
+    h.runtime
+        .request(&session, "test/subagent_idle", json!({}))
+        .await
+        .unwrap();
+    let left = process.open_requests(&session);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, 912);
+
+    drop(process);
+    h.runtime.close(&session).await.unwrap();
+    // The subagent's route went with it, or the process would live on.
+    assert!(lock(&h.runtime.processes).is_empty());
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_with_subagents_hears_of_its_agents_exit_once() {
+    let mut h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x1", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    h.runtime
+        .request(&session, "test/subagent", json!({}))
+        .await
+        .unwrap();
+    drop(h.runtime.request(&session, "test/die", json!({})).await);
+    let is_exit = |event: &ProviderEvent| matches!(event, ProviderEvent::Exited { .. });
+    wait_for(&mut h.events, is_exit).await;
+    while let Ok(Some(event)) =
+        tokio::time::timeout(Duration::from_millis(200), h.events.recv()).await
+    {
+        assert!(!is_exit(&event));
+    }
+    h.runtime.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_says_when_the_agent_may_still_have_the_session() {
+    let h = harness();
+    let rt = &h.runtime;
+    let start = |id: &str, resume: Option<&str>| {
+        let mut request = start_request(id, ProviderKind::Codex, launch("x", &[]));
+        request.resume = resume.map(str::to_owned);
+        rt.start(request)
+    };
+    // Another session keeps the adapter running.
+    start("other", None).await.unwrap();
+    for (session, why) in [
+        ("s-fine", None),
+        ("s-gone", None),
+        ("s-keeps", Some("still busy")),
+        ("s-silent", Some("did not answer in time")),
+    ] {
+        start("h1", Some(session)).await.unwrap();
+        let closed = rt.close(&SessionId::new("h1")).await;
+        match (why, closed) {
+            (None, closed) => closed.unwrap(),
+            (Some(why), closed) => {
+                let error = closed.unwrap_err().to_string();
+                assert!(error.contains(why), "{error}");
+            }
+        }
+    }
+    // With the last session the adapter goes, and all that ran in it.
+    rt.close(&SessionId::new("other")).await.unwrap();
+    start("h1", Some("s-keeps")).await.unwrap();
+    rt.close(&SessionId::new("h1")).await.unwrap();
+}
+
+/// A Claude Code outside the host has the session open: a `sleep` with a
+/// record like the ones Claude Code keeps.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_claude_session_open_outside_the_host_is_not_resumed() {
+    let config = tempfile::tempdir().unwrap();
+    let sessions = config.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let folder = config.path().to_string_lossy().into_owned();
+    let h = harness();
+    let rt = &h.runtime;
+    let start = |id: &str, provider| {
+        let account = launch("c", &[("CLAUDE_CONFIG_DIR", &folder)]);
+        let mut request = start_request(id, provider, account);
+        request.resume = Some("s-7".into());
+        rt.start(request)
+    };
+    start("h1", ProviderKind::Claude).await.unwrap();
+    let h1 = SessionId::new("h1");
+    assert!(!rt.is_held_elsewhere(&h1).await);
+
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let record = json!({
+        "pid": other.id(),
+        "sessionId": "s-7",
+        "updatedAt": jiff::Timestamp::now().as_millisecond(),
+    });
+    let file = sessions.join(format!("{}.json", other.id()));
+    std::fs::write(file, record.to_string()).unwrap();
+    assert!(rt.is_held_elsewhere(&h1).await);
+    rt.close(&h1).await.unwrap();
+    let refused = start("h1", ProviderKind::Claude).await.err();
+    assert!(matches!(refused, Some(AgentHostError::HeldElsewhere)));
+    // The records say nothing about another agent's sessions.
+    start("h2", ProviderKind::Codex).await.unwrap();
+
+    other.kill().unwrap();
+    other.wait().unwrap();
+    start("h1", ProviderKind::Claude).await.unwrap();
 }

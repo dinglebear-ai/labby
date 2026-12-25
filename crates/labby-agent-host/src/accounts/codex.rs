@@ -51,6 +51,13 @@ impl CodexLogin {
     }
 }
 
+/// Where Codex keeps its login in a `CODEX_HOME`.
+pub(super) const LOGIN_FILE: &str = "auth.json";
+/// Homes of sign-ins that are not finished, beside the accounts' own.
+const SIGN_IN_PREFIX: &str = ".sign-in-";
+/// Far longer than a sign-in lasts, so a home this old belongs to none.
+const LEFT_BEHIND: Duration = Duration::from_hours(1);
+
 /// The home for `id` under `root`. Ids are UUIDs, so the join cannot leave
 /// `root`.
 pub(super) fn home(root: &Path, id: &AccountId) -> Result<PathBuf> {
@@ -68,14 +75,65 @@ pub(super) fn prepare_home(home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A home for one sign-in, removed when dropped. Codex signs in there, not in
+/// an account's own home, whose login must outlast a sign-in that fails.
+pub(super) fn sign_in_home(root: &Path) -> Result<tempfile::TempDir> {
+    private_dir(root, true)?;
+    let home = tempfile::Builder::new()
+        .prefix(SIGN_IN_PREFIX)
+        .tempdir_in(root)?;
+    std::fs::write(home.path().join("config.toml"), CONFIG_TOML)?;
+    Ok(home)
+}
+
+/// Move the login in the sign-in home `from` to an account's `home`.
+pub(super) fn take_login(from: &Path, home: &Path) -> Result<()> {
+    if !home.is_dir() {
+        prepare_home(home)?;
+    }
+    std::fs::rename(from.join(LOGIN_FILE), home.join(LOGIN_FILE))?;
+    Ok(())
+}
+
+/// Remove sign-in homes a Labby that was killed left behind.
+pub(super) fn remove_left_behind(root: &Path) {
+    let old = |entry: &std::fs::DirEntry| {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(SIGN_IN_PREFIX)
+            && entry
+                .metadata()
+                .and_then(|data| data.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LEFT_BEHIND))
+    };
+    // No folder yet means no sign-ins either.
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        if old(&entry) {
+            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                tracing::warn!(%error, "an old Codex sign-in folder was not removed");
+            }
+        }
+    }
+}
+
 /// `(ready, message)` for the account whose home is `home`.
 pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
     let login = || CodexLogin::new(program, home.to_path_buf()).command;
-    if !home.join("auth.json").is_file() {
-        return (false, format!("not signed in; run `{}`", login()));
+    if !home.join(LOGIN_FILE).is_file() {
+        return (
+            false,
+            format!(
+                "not signed in; sign in again, or run `{}` on Labby's host",
+                login()
+            ),
+        );
     }
     let child = tokio::process::Command::new(program)
         .args(["login", "status"])
+        // Labby's environment can hold secrets, or a key that changes the answer.
+        .env_clear()
+        .envs(crate::provider::inherited_env(std::env::vars()))
         .env(super::CODEX_HOME_ENV, home)
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so it runs in its own home, not wherever Labby runs.
@@ -89,7 +147,10 @@ pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
         Ok(Ok(status)) if status.success() => (true, "signed in".into()),
         Ok(Ok(_)) => (
             false,
-            format!("Codex reports this login is not valid; run `{}`", login()),
+            format!(
+                "Codex reports this login is not valid; sign in again, or run `{}` on Labby's host",
+                login()
+            ),
         ),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => (
             false,

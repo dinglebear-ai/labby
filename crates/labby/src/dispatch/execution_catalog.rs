@@ -22,8 +22,10 @@ impl CanonicalExecutionCatalogProvider {
 
     pub(crate) fn production()
     -> Result<Arc<dyn ExecutionCapabilityCatalogProvider>, ExecutionLoadoutError> {
-        let store = ArtifactStore::new(labby_runtime::lab_home().join("artifacts"))
-            .map_err(catalog_error)?;
+        let installation =
+            crate::installation::InstallationPaths::resolve().map_err(catalog_error)?;
+        let store =
+            ArtifactStore::new(installation.root().join("artifacts")).map_err(catalog_error)?;
         Ok(Arc::new(Self::new(Arc::new(store))))
     }
 }

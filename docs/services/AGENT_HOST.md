@@ -1,7 +1,7 @@
 ---
 title: "Agent Host"
 created: "2026-12-19"
-updated: "2026-12-20"
+updated: "2026-12-23"
 ---
 
 # Agent host
@@ -49,12 +49,58 @@ the command, or an argument that is itself a file or a path such as
 
 ## Accounts
 
-`POST /v1/agent-host` takes the usual `{"action", "params"}` body, needs
+Each person signs in to their own Claude and Codex accounts, either way needing
+`lab:admin`:
+
+- **In the browser**: Settings, Agent accounts, Sign in.
+- **From a terminal**, against a running Labby:
+
+  ```sh
+  labby auth login --server https://labby.example
+  labby auth account add claude personal --server https://labby.example
+  labby auth account add codex work --server https://labby.example
+  labby auth account list --server https://labby.example
+  labby auth account login personal --server https://labby.example
+  labby auth account remove personal --server https://labby.example
+  ```
+
+  `login` signs in again to an account that exists. `default` and `check` take
+  an account's name or id too.
+
+Labby runs the agent program's own login on its host and hands out the link it
+shows, which you can open on any device:
+
+- **Claude** (`claude setup-token`): the page ends with a code. Paste it into
+  Labby, which stores the token it yields, encrypted.
+- **Codex** (`codex login --device-auth`): type the one-time code Labby shows on
+  the page. The login goes into the account's own `CODEX_HOME`. ChatGPT may ask
+  you, or your workspace's admin, to allow device code sign-in first.
+
+For this, `claude` and `codex` must be installed and on the `PATH` of the user
+Labby runs as; the ACP adapters alone are not enough. A sign-in waits 15
+minutes, a restart of Labby ends it, and each person has one at a time. An
+account keeps its old login until you finish signing in to it again. The
+browser sign-in does not work when Labby runs on Windows.
+
+Without the browser sign-in (`--no-browser`, or "Paste a token instead" on the
+page), a Claude account takes a token from `claude setup-token` run anywhere,
+or an `op://vault/item/field` reference, in a hidden prompt or from standard
+input, never as an argument. A Codex account returns the command that signs it
+in, to run on the Labby host. A token is never shown again.
+
+An account belongs to the sign-in that added it. A command that uses the
+server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
+a person who signs in does not see it, and says so.
+
+Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
 `lab:admin`, and acts only on the caller's own accounts:
 
 | Action | Params | Does |
 | --- | --- | --- |
 | `agent_host.accounts.list` | `provider` (optional: `claude` or `codex`) | lists the caller's accounts, defaults first |
+| `agent_host.accounts.sign_in` | `provider` and `label`, or `account_id` | starts a sign-in for a new account, or again for one that exists; returns `sign_in_id`, `url`, `user_code` (Codex), `needs_code` (Claude) and `expires_at` |
+| `agent_host.accounts.sign_in_finish` | `sign_in_id`, `code` (Claude only) | hands over the code, or waits up to 20 seconds for approval; answers `{"status": "waiting"}` or `{"status": "done", "account": ...}` |
+| `agent_host.accounts.sign_in_cancel` | `sign_in_id` | stops a sign-in that is still waiting |
 | `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only) | adds an account; a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
 | `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive) |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
@@ -101,6 +147,8 @@ The limits are fixed in code:
   agent host, or the link token lacks `lab:admin` there. The relay sends the
   bearer token from `bearer_token_env` and the link's `headers` and
   `headers_env`; it does not check the link's `enabled` setting.
+- **`the path ... does not say where the linked Labby's agent host is`**: set
+  `agent_host_url` on that upstream; see [Linked Labbys](#linked-labbys).
 
 ## Linked Labbys
 
@@ -109,8 +157,25 @@ Labbys link to each other as ordinary MCP upstreams. `GET /v1/agent-host/peers/{
 opens that Labby's `/v1/agent-host` with the link's own bearer token and copies text
 frames both ways, unchanged. A link URL ending in `/mcp` keeps what
 comes before it, so `https://proxy/labby-a/mcp` relays to
-`wss://proxy/labby-a/v1/agent-host`. Any other path is taken as a protected route, so
-`https://labby/mcp/team-skills` relays to `wss://labby/v1/agent-host`. The peer checks its own scopes, owners and limits, so the
+`wss://proxy/labby-a/v1/agent-host`. A path under `/mcp/` is taken as a protected route,
+so `https://labby/mcp/team-skills` relays to `wss://labby/v1/agent-host`; if your proxy
+puts another Labby there, set the address below. Any other path, such as `/svc` or a
+protected route behind a proxy prefix (`https://proxy/labby-b/mcp/team-skills`), doesn't
+say where the prefix ends, and Labby refuses to relay the link until you set the address
+on that upstream:
+
+```toml
+agent_host_url = "wss://proxy/labby-b/v1/agent-host"
+```
+
+It replaces the worked-out address. Because the relay sends the link token there, it must
+have the same host, port and security as `url`, and a path of `PREFIX/v1/agent-host` where
+`url` is `PREFIX` or under `PREFIX/`. Set it in `config.toml`, in `gateway.add`'s `spec`, or with
+`gateway.update`'s `patch.agent_host_url` (`null` removes it). When `gateway.update` moves
+`url`, the address stays only if the new `url` is `PREFIX/mcp` or under `PREFIX/mcp/`;
+otherwise it is removed, and you set it again.
+
+The peer checks its own scopes, owners and limits, so the
 link token needs `lab:admin` there. The peer sees only the link token, so every caller
 relayed through one link is the same owner there: they share that owner's sessions and
 accounts on the peer. Only an upstream that named itself `labby` when the
@@ -164,27 +229,117 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnCancelled` | `session/cancel`; what the agent still sends for that turn is dropped, and a turn started meanwhile sends its prompt once the cancelled one settles |
 | `chat/turnResume` | `session/prompt` again with the turn's message, after the host reattached the agent |
 | `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one |
-| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked |
-| `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create` forms; an answer that misses a required field or a limit is asked again with the drafts kept |
+| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over |
+| `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. A form's answer that misses a required field or a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
-| `chat/usage` `_meta.context` | `usage_update` |
-| `session/titleChanged` | `session_info_update` title |
+| `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
+| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. Usage reported between turns passes through |
+| `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes, each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat. With ACP v2 only |
+| `chat/truncated` from a client | `session/rewind`, with ACP v2 only: see [Going back](#going-back) |
+| `chat/truncated` from the host | `session_rewound`, when the agent goes back by itself, as after its own undo command |
+| `chat/truncated` without `turnId`, then `chat/turnsLoaded`, from the host | the turns a client cut come back, because the agent did not go back: see [Going back](#going-back) |
+| `session/metaChanged` `_meta.acp` with `method` `session/status` | the answer to `session/status`, asked before a session is loaded or resumed when the agent advertises `sessionCapabilities.status`: `open` when the agent has it in memory, for anyone, else `saved`. A session the agent no longer has fails to start with that reason |
+| `session/titleChanged` from the host | `session_info_update` title, and the title the agent stored when it differs from the one it was given |
+| `session/titleChanged` from a client | `session/set_title`, when the agent offers it, one at a time so that the last title stays. The host keeps the title for every agent. When no agent of that kind has run since Labby started, the host cannot know what it offers, so the title waits for the session's next start. A title that the agent gave before a client's, or that it gives while the client's is on its way, does not come back; a new one after that shows. When the host knew of no title from the agent, one that a replay tells before the agent has the client's counts as given before. A refusal reaches clients under `_meta.acp` with `method` `session/titleChanged` |
+| `disposeSession` with `_meta.acp.delete` `true` | `session/delete`: the agent removes its own history of the session too. A plain `disposeSession` only takes the session out of Labby. If the agent cannot delete, refuses or takes over 10 seconds, the command fails with that reason and the session stays. Asking again is safe: a session the agent no longer has counts as deleted. A client that disconnects meanwhile does not stop it |
+| `disposeSession` with `_meta.acp.wait` `true` | `session/close`: a plain `disposeSession` is answered at once, and with this it is answered once the agent has closed the session, so that something else can go on with it. The session leaves Labby either way. If the agent refuses or does not answer `session/close` within 3 seconds, or all of it takes over 30 seconds, as when the agent is still starting, the command fails and says that the agent may still have the session open |
+| `session/metaChanged` `_meta.acpOffers` | which of `fork`, `delete` and `title` this session's agent takes, so a client can show only what works. Missing means none, or not known yet: the host learns it when the session starts, and again after Labby restarts |
+| `session/metaChanged` `_meta.acpAuth` | the answer to `auth/status`, asked at each start when the agent offers it, then `auth/status_update`. Not asked for a Claude account whose token Labby gives each session: the process's own login says nothing about it. An agent process that sessions of several owners share is not asked either, and what its first owner was shown goes away when a second one joins |
+| `session/metaChanged` `_meta.acpQuota` | `quota/status` and `quota/status_update`, the same way |
+| the `completions` command, for a message that starts with `/` | `available_commands_update`; each item inserts the command and carries it whole under its attachment's `_meta.acpCommand`. The list is kept across an idle stop, and the update still reaches clients under `_meta.acp` |
+| `session/metaChanged` `_meta.acpSuggestions` | `prompt_suggestions_update` (the host advertises `session.promptSuggestions`): up to 8 suggestions of up to 8 KiB each, kept until the agent replaces them or starts again |
+| `session/isArchivedChanged` from a client | `session/archive` or `session/unarchive`, when the agent advertises `sessionCapabilities.archive`. ACP's archive ends a session's work, so one that still runs is archived when it stops: by the idle stop, or after its agent exits or fails to start. Starting the session again sends `session/unarchive` first. The host keeps the flag itself, across restarts, for every agent, with whether the agent has been told, and tells it after a restart if not. A refusal reaches clients under `_meta.acp`, and setting the flag again tries again |
+| `session/chatAdded`, a read-only worker chat | `subagent_update` (the host advertises `subagents`), up to 1024 subagents a session. The subagent's own updates, approvals and questions go to its chat, where a client can answer them, and its `idle` state ends its turn. A client cannot dispose of the chat. The tool call that names it gets a `subagent` result linking the chat. `chat/turnCancelled` in its chat sends `session/cancel` for the subagent alone, and is refused unless the agent advertises `capabilities.cancel` for it. Working directories outside the session's, which AHP does not allow a chat, reach clients only under `_meta.acp` |
+| `chat/backgroundWorkSet`, `chat/backgroundWorkRemoved` | a subagent that still works after its owner's turn ended; the session's agent is not stopped as idle meanwhile |
+| a user message with origin `agent` in a subagent's chat | `session_message` and `session_message_chunk` sent to the subagent, once no tool or question of the turn before is open; those it sends pass through |
+| a turn with no message from a client | output or a question the agent sends with no prompt open. ACP v1 does not say when such work ends, so the turn ends after 15 seconds without output, unless a question is open or a tool still runs, for up to 30 minutes without output; an [ACP v2](#acp-v2) agent says when. After a client stops such a turn, the agent's output is dropped until it has been quiet for 15 seconds. A question it asks meanwhile is answered as cancelled. A late update to a tool call of an ended turn passes through. A question asked while history replays passes through at once, and shows in the chat when the replay is over |
 | the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result. When an option has the id or the category `mode`, that option sets the mode and `modes` is ignored |
 | `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. When one change names several settings and one resets another, the reset one is set once more. A message that starts a turn after a change waits for it, and is not sent if any part of the change fails. A steering message for a turn that already runs does not wait |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
 | `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
-| `session/metaChanged` `_meta.acp` | everything else, including URL elicitations and any other agent request, which stays open for a client |
+| `session/metaChanged` `_meta.acp` | everything else, including any other agent request, which stays open for a client |
 
-Three newer ACP pieces are left out on purpose. The host does not advertise
-`session.cursors`: on ACP v1 a cursor only serves `session/fork`, and the host
-offers no AHP forks yet. ACP moved `session/rewind` to v2 on 2026-12-16, so
-`chat/truncated` stays refused. The host has no use for `session/status`: it
-starts an agent when a session needs one.
+### Going back
+
+A client can take a session back to before an earlier message, to edit it or
+undo it, where the agent offers that. Only [ACP v2](#acp-v2) agents can.
+
+- An `acpCursors` entry has `truncate` when a cut there is possible: `{}` for the
+  whole chat, or `{"turnId"}` for the last turn that stays. That is so right
+  before a client's message, and after all of a turn. Send a
+  `chat/truncated` with exactly that. Any other is refused, as is one while a
+  turn runs or while the agent is still going back. Until then the session
+  cannot be forked either.
+- The chat is cut at once, and a stopped agent is started for it. A message sent
+  right after waits until the agent has gone back.
+- If the agent refuses, exits or takes over a minute, the turns come back, the
+  reason is under `_meta.acp` with `method` `chat/truncated`, and a message that
+  waited is not sent and says why. To bring them back the host cuts the whole
+  chat and loads all its turns again, so a client may see it empty for a moment.
+  An agent that goes back after that minute still cuts the chat. Queued and
+  steering messages stay pending meanwhile, and go out after the next turn. When
+  a client stopped the last turn, queued ones wait until a client sends or
+  queues another message, also when the agent goes back. They also wait after a
+  turn that the agent ended as cancelled by itself, until the next one ends.
+- An agent that goes back by itself cuts the chat too. AHP can only cut between
+  turns: when it goes back to inside one, that turn stays whole, with a note
+  below it. The note also appears when the host cannot tell where the point is.
+- When the prompt that carried the session's instructions (`_meta.acp.systemPrompt`)
+  is among the turns that went, they go out again with the next one. After a
+  Labby restart the host no longer knows which one that was, so they go out again
+  after any cut, and with a fork at a cursor. They also do when the agent goes
+  back by itself to a point that the host cannot place.
+- Files stay as they are, and so do the title and the settings. A subagent's chat
+  is not cut.
+
+### Left out
+
+- **Going back with the official Claude and Codex adapters.** They speak ACP v1,
+  which has no method for it. Both have a private `_session/rewind`, which the
+  host does not use: it only answers the client that asked, and tells nobody when
+  the agent goes back by itself.
+- **A cut in the middle of a turn.** An agent that offers only such points can
+  still be forked there.
+- **Controls in Phoenix.** Labby's own chat has none yet to go back, or to fork,
+  rename or delete a session with its agent. It shows what another client did.
+- **Steering an ACP v2 agent**, unless it offers `_session/steering`: v2 has no
+  method for it. The message stays pending.
+- **AHP's own chat fork** (`createChat` with a source): ACP copies whole sessions,
+  so a fork is a session of its own.
+
+## ACP v2
+
+ACP v2 is a draft, so the host offers it only with `acp_v2 = true` under
+`[agent_host]` (see [Configuration](../runtime/CONFIG.md#supported-sections)).
+Off, the host sends what it sent before v2. On, it offers version 2 first. An
+agent that answers with an error or with version 1, as the official Claude and
+Codex adapters do, is stopped and started again with a version 1 `initialize`.
+It is not offered v2 again until Labby restarts, its `agentInfo` changes or it no
+longer starts with version 1. An agent that exits on the offer, or does not
+answer it in 60 seconds, also gets version 1, with a warning in Labby's log, and
+is offered v2 again the next time it starts. Any other version is an error.
+
+`provider/v2.rs` translates a v2 connection to the v1 messages in the table
+above, so both versions share one mapper. What differs:
+
+| ACP v2 | In the host |
+| --- | --- |
+| `state_update` | ends a turn: a prompt's on the `idle` that follows its work, with that update's stop reason, usage and error, and one the agent started by itself without the 15-second wait. `running` also opens a turn for such work. A repeated state changes nothing. After `unknown` the 15-second wait applies |
+| `session/resume` with `replayFrom` `start` | opens an existing session, always with its history, which ends at `replay_complete` |
+| messages by id | text goes on in the part that shows the message. AHP can only add to a part, so a message that is rewritten shows again below |
+| `tool_call_content_chunk`, `terminal_update`, `terminal_output_chunk` | the call's content as it grows, text and terminal output up to 19,900 characters each. A call keeps 256 blocks, and 4 MiB beyond its first; a session's open calls keep 64 MiB together. A note takes the place of what is left out |
+| a `diff` | a new file as an edit, any other patch as its text. Without a patch, the old and new text Happier puts in `_meta.happier`, else the paths it changed |
+| `session/request_permission` | its title and description go on the confirmation. One about a command or about no tool call shows as a call of its own, which its answer ends |
+| `$/cancel_request` for an open question | the host answers it as cancelled and closes the question; the turn goes on |
+| config options | as in v1, by `configId`. v2 has no modes: a mode is an option. An option that is neither a select nor a boolean is left out |
+
+A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
+v2 is also the only version with [`session/rewind`](#going-back).
 
 ## Starting a session
 
@@ -195,7 +350,8 @@ starts an agent when a session needs one.
 | `config.account` | the Labby account the adapter runs under, fixed for the session. The name is reserved: a custom agent's own option with the id `account` cannot be set here, only once the session is ready |
 | `workingDirectories` | the agent's working folder (`file:` URIs on the host). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind, and one that fails to start removes the folder made for it. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
 | any other `config` key | the agent's mode or config option of that id, set before the session is ready. One that did not take is under `_meta.refusedConfig` with why, and reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error"}` |
-| `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner |
+| `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner. A Claude session that is [open outside the host](#a-claude-session-open-elsewhere) is not started |
+| `_meta.acp.fork` | `{"session", "cursorId"?}`: `session/fork` of another of the owner's sessions, then its history. Without `cursorId` it copies all of it; with one, an `acpCursors` entry whose `capabilities` have `fork`, up to there. The copy keeps the provider, account and working directories, and takes over the MCP servers, the system prompt and the settings. A session without a working directory gets a private folder of its own, so files in the original's are not copied. The original must have started once. An agent that cannot fork fails the new session after `createSession` was answered, with the reason as its creation error. An ACP v1 agent without `loadSession` gives no history, and one that fails to load it leaves the copy working without: `{"method": "session/load", "params": {"sessionId", "error"}}` under `_meta.acp` says so. Not together with `sessionId` |
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
 
@@ -204,7 +360,8 @@ headers or environment can hold secrets, so they are never in the session
 index in the clear: they are kept beside it in `agent_session_extras`, sealed
 with the accounts' at-rest key and bound to the session, so a session restored
 after Labby restarts gets them again. Whether a prompt has already carried the
-instructions is kept with them, so a restored session is not given them twice.
+instructions is kept with them, so a restored session is not given them twice,
+unless it [went back](#going-back) since.
 Extras that cannot be read back reach clients under `_meta.acp`
 (`{"method": "restore", "error"}`), and the session starts without them, on the
 agent's own settings, its mode included. The saved copy is left as it is, so a
@@ -212,12 +369,43 @@ Labby restart can read it again; until then, settings changed in that session
 apply but are not saved. A copy that no restart can read, for example because its
 key is gone, needs a new session.
 
-`resolveSessionConfig` answers before a session starts. Only the account is
-known then: `schema.properties.account` lists the owner's accounts for the
-provider, and `values.account` is the client's pick when it is one of them,
-else the default. The agent's own modes, models and options appear in the
-session's config once it is ready; starting values for them go in
-`createSession`'s `config` unchanged, so `resolveSessionConfig` echoes them.
+`resolveSessionConfig` answers before a session starts.
+`schema.properties.account` lists the owner's accounts for the provider, and
+`values.account` is the client's pick when it is one of them, else the default.
+An agent lists its modes, models and options only once a session runs, so the
+schema has those of the owner's most recently used session of that agent, and
+none when no session of theirs has run. Another folder,
+account or model can offer others: starting values go in `createSession`'s
+`config` unchanged, `resolveSessionConfig` echoes them, and the new session's
+own config and `_meta.refusedConfig` say what took.
+
+### A Claude session open elsewhere
+
+Two Claude Code processes that go on with one session both write its history,
+and each loses what the other wrote. So the host does not resume a Claude
+session that a Claude Code it did not start has open, and looks again before
+each turn and before it goes back in the session:
+
+- **On start,** the session's creation error has the `errorType`
+  `heldElsewhere` and says to close the session there.
+- **On a later turn,** the agent lets go of the session and the turn ends with
+  a `chat/error` of the same `errorType`. The turn can be sent again: once the
+  session is free, the agent opens it anew and knows what was written
+  meanwhile. Those turns are not added to the chat that clients already have;
+  a new host session on the same agent session shows them.
+
+The host reads this from the records that Claude Code keeps of its running
+processes in `sessions/` under its config folder. It cannot tell when Claude
+Code runs with another config folder, on another machine or in another
+container, on Windows, or in a version that keeps no records. The session then
+starts as usual. Between the look and the start another process can still
+open the session; the next turn then refuses it. The records' format is not
+documented by Anthropic, and an unreadable one counts as none.
+
+`claude-agent-acp` has a guard like this (`sessionWriterGuard`), but only for
+clients that declare the JetBrains AIR extension. Declaring it also changes
+the tool calls, subagents and plans that the adapter sends, so the host does
+not.
 
 ## Labby's MCP endpoint for agents
 
@@ -255,9 +443,11 @@ signs for the session's owner:
 A restored session's history loads when its next turn reattaches the agent,
 not when a client opens it. AHP has no action that sets a config schema, so
 the session config lands in the session's state before it is ready and reaches
-clients in their snapshot. A client that subscribed before `session/ready` (or,
-for a restored session, before its first turn reattached the agent) gets the
-schema by subscribing again; the agent's modes and options also reach it at once
+clients in their snapshot. It is kept with the session's extras, so a restored
+session shows what its agent last listed and takes changes before its first
+turn. A client that subscribed before `session/ready` (or before a restarted
+agent listed other choices) gets the new schema by subscribing again; the
+agent's modes and options also reach it at once
 under `_meta.acpSession`. A config change on a session whose agent was stopped
 starts the agent again to apply it; if the agent cannot start, the reason
 reaches `_meta.acp` and the change goes back to the agent's value. When a
@@ -284,7 +474,8 @@ agents' own history.
 
 ## Contract
 
-- **Nothing is dropped from what the agent sends.** Any ACP notification,
+- **Nothing is dropped from what the agent sends**, except tool output past the
+  [ACP v2](#acp-v2) limits. Any ACP notification,
   `_meta` field or extension method without a typed AHP mapping goes to clients verbatim as
   `session/metaChanged` under `_meta.acp`. Provider events travel on a bounded
   channel that applies backpressure rather than discarding. Adapter stderr and
@@ -296,8 +487,8 @@ agents' own history.
   stdout frame over 16 MiB stops the adapter (see
   [Files and limits](#files-and-limits)).
 - **Client actions the agent cannot follow.** `chat/truncated` is refused
-  (`this host cannot truncate an agent's history; start a new chat`), because
-  ACP v1 cannot remove turns from an agent session. The host offers no
+  where the agent [cannot go back](#going-back), since it would go on answering
+  with history the chat no longer shows. The host offers no
   customizations or MCP servers in AHP state, so `session/customizationToggled`
   and `session/mcpServer*Requested` have no effect. Working-directory actions
   change AHP state only; a running agent is not told.
@@ -331,10 +522,13 @@ agents' own history.
   logging it.
 - **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,
   session and chat channels; terminal, changeset, canvas, annotation and
-  automation channels are not served. ACP stays on protocol v1, and the host
-  stops an adapter that picks any other version.
+  automation channels are not served. ACP is on protocol v1, and on the v2
+  draft where that is [turned on](#acp-v2); the host stops an adapter that picks
+  any other version.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
-  `session/close` and `session/list` only when the adapter advertised them,
+  `session/close`, `session/list`, `session/fork`, `session/delete`,
+  `session/set_title`, `session/archive`, `session/status`, `auth/status` and
+  `quota/status` only when the adapter advertised them,
   gives Labby's HTTP MCP endpoint and a client's HTTP and SSE MCP servers
   only to an adapter that accepts them, and sends images, audio or embedded files in a prompt only
   when `promptCapabilities` allow them. It answers `fs/*` and `terminal/*` requests
@@ -348,7 +542,8 @@ agents, and the host is an ACP client, so the host is checked instead against
 the client requirements in the ACP Java SDK's protocol-conformance roster.
 `crates/labby-agent-host/src/provider/conformance_tests.rs` drives the real
 provider runtime against a scripted agent (`mock_acp_agent.py`) that records
-every line the host writes, and each test names the roster IDs it checks. The
+every line the host writes, and each test names the roster IDs it checks.
+`session_tests.rs` beside it does so for fork, delete and rename. The
 tests of settings, and one of a whole turn, run a custom agent behind the full
 host, with its real store, accounts and mapper, from an AHP client.
 
@@ -361,6 +556,10 @@ verify) or `untested`. `scripts/ci/test_acp_client_conformance.py` fails when a
 test cites a requirement that is not marked `tested`, or a `tested` entry names
 a test that does not cite it. CI runs it in the `docs-check` job whenever the
 checker, `client-requirements.json` or the host's Rust sources change.
+
+ACP v2 has no such roster yet. `provider/v2_tests.rs`, `rewind_tests.rs` and
+`session_tests.rs` run the host against a scripted v2 agent (`mock_acp_v2_agent.py`). The
+first reads what the host sends with the v2 types of `agent-client-protocol`.
 
 ## AHP shared test cases
 

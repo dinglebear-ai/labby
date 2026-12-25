@@ -259,7 +259,9 @@ pub(crate) fn update_upstream(
     if let Some(enabled) = patch.enabled {
         cfg.upstream[index].enabled = enabled;
     }
+    let mut moved = false;
     if let Some(url) = patch.url {
+        moved = cfg.upstream[index].url != url;
         cfg.upstream[index].url = url;
     }
     if let Some(command) = patch.command {
@@ -273,6 +275,15 @@ pub(crate) fn update_upstream(
     }
     if let Some(headers_env) = patch.headers_env {
         cfg.upstream[index].headers_env = headers_env;
+    }
+    if let Some(agent_host_url) = patch.agent_host_url {
+        cfg.upstream[index].agent_host_url = agent_host_url;
+    } else if cfg.upstream[index].configured_agent_host().is_err()
+        || (moved && !cfg.upstream[index].agent_host_is_beside_mcp())
+    {
+        // The link now points somewhere else, or may, so the old Labby's
+        // address must neither receive the new link's token nor block the edit.
+        cfg.upstream[index].agent_host_url = None;
     }
     if let Some(proxy_resources) = patch.proxy_resources {
         cfg.upstream[index].proxy_resources = proxy_resources;
@@ -1220,7 +1231,9 @@ fn validate_backend_target(origin: &str) -> Result<(), ToolError> {
 }
 
 fn invalid_transport_param(reason: &str) -> &'static str {
-    if reason.contains("socket_path") {
+    if reason.contains("agent_host_url") {
+        "agent_host_url"
+    } else if reason.contains("socket_path") {
         "socket_path"
     } else if reason.contains("header") || reason.contains("Authorization") {
         "headers"

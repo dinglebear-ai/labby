@@ -185,6 +185,9 @@ environment is an external override and stays authoritative until restart.
   provider. It brings its own login, so it takes no Labby account. Read when
   the host starts, on the first agent-host connection, so a change needs a
   restart.
+- `[agent_host]` `acp_v2` (`false` by default): offer the agents above the
+  draft ACP v2, and go on with version 1 for those that do not speak it (see
+  [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time.
 
 Top-level gateway timeouts, import mode, tombstones, and pending imports are
 serialized alongside those sections.
@@ -454,6 +457,8 @@ request path and `Host` authority; a custom `Authorization` header is rejected s
 credentials stay in `bearer_token_env` or `[upstream.oauth]`. For separate HTTP
 service credentials, `[upstream.headers_env]` maps header names to environment
 variable names; see [environment-backed headers](../services/UPSTREAM.md#environment-backed-http-headers).
+A link to another Labby needs `agent_host_url` when its `url` path neither ends in
+`/mcp` nor is under `/mcp/`, as for a protected route behind a proxy prefix; see [Linked Labbys](../services/AGENT_HOST.md#linked-labbys).
 Stdio secrets such as API keys use `[upstream.secret_env]`, which maps child
 variable names to credential-file keys. `labby server add|set --env NAME` reads
 each value from standard input and stores it in `$LABBY_HOME/.env`; see

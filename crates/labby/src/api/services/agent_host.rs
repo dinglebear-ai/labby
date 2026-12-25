@@ -68,7 +68,9 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         RouteDescriptor::new("POST", "/", "agent_host_call", "agent_host", RouteAuth::V1)
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
-            .side_effects("adds, removes or checks the caller's Claude and Codex accounts"),
+            .side_effects(
+                "adds, signs in, removes or checks the caller's Claude and Codex accounts",
+            ),
         RouteDescriptor::new(
             "GET",
             "/peers/{name}",

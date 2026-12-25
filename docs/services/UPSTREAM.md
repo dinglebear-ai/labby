@@ -181,6 +181,7 @@ command changes.
 | `lifecycle` | string | no | Handshake override. `auto` (default) tries `server/discover` and falls back to `initialize` when the peer proves it is legacy. `initialize` always opens with `initialize`, for legacy servers that exit on an unknown first request and so leave nothing to classify. |
 | `transport` | string | Unix socket only | Explicit `http`, `websocket`, `stdio`, or `unix_socket`. Legacy URL/command inference remains supported when omitted. |
 | `url` | string | HTTP/WebSocket/Unix | Network URL, or for `unix_socket`, the HTTP(S) request URI and `Host` authority. |
+| `agent_host_url` | string | no | HTTP only. Agent host address of a linked Labby whose `url` path neither ends in `/mcp` nor is under `/mcp/`. See [Linked Labbys](./AGENT_HOST.md#linked-labbys). |
 | `socket_path` | string | Unix socket | Filesystem socket path, or Linux abstract `@name` notation. |
 | `headers_env` | table | no | HTTP/Unix-socket header names mapped to environment variable names. Missing, empty, non-Unicode, or invalid values fail connection setup. Authorization is forbidden. |
 | `headers` | table | no | Custom headers for HTTP and Unix-socket requests. Inline `Authorization` is forbidden; use `bearer_token_env` or OAuth. |

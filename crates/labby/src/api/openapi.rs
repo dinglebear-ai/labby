@@ -165,6 +165,9 @@ pub struct StashFileDoc {
     pub created_at: i64,
     pub updated_at: i64,
     pub owned: bool,
+    /// Same code on every file of one owner, as this caller sees them. It
+    /// never says who the owner is.
+    pub owner_ref: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
