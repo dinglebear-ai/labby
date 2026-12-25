@@ -16,6 +16,10 @@ const LEVELS = ['ALL', 'ERROR', 'WARN', 'INFO', 'DEBUG'] as const
 export const LOG_LEVELS = LEVELS.slice(1)
 export type LogLevel = (typeof LOG_LEVELS)[number]
 
+const POLL_MS = 5_000
+/** A poll waits this long for the answer before it, then asks again. */
+const POLL_PATIENCE_MS = 30_000
+
 export function logSource(entry: ServerLogEntry) {
   return entry.service ?? entry.target ?? 'unknown'
 }
@@ -94,7 +98,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
   const [sourceFacetComplete, setSourceFacetComplete] = useState<boolean | null>(null)
   const [sessionKey, setSessionKey] = useState(() => getBrowserSessionContextIdentity())
   const [meta, setMeta] = useState({ matched: 0, scanned: 0, malformed: 0, scannedBytes: 0, maxScanBytes: 0, truncated: false })
-  const requestRef = useRef<AbortController | null>(null)
+  const requestRef = useRef<{ controller: AbortController; startedAt: number } | null>(null)
   const streamRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => subscribeToBrowserSession(() => {
@@ -102,7 +106,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
   }), [])
 
   useEffect(() => {
-    requestRef.current?.abort()
+    requestRef.current?.controller.abort()
     setEntries([])
     setKnownSources([])
     setSourceFacetComplete(null)
@@ -110,11 +114,10 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
   }, [sessionKey])
 
   const load = useCallback(async () => {
-    requestRef.current?.abort()
+    requestRef.current?.controller.abort()
     const controller = new AbortController()
     const requestSessionKey = sessionKey
-    requestRef.current = controller
-    setError(null)
+    requestRef.current = { controller, startedAt: Date.now() }
     try {
       const result = await queryServerLogs({
         limit: 250,
@@ -124,6 +127,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
         stop_after_limit: embedded,
       }, { signal: controller.signal })
       if (controller.signal.aborted || requestSessionKey !== getBrowserSessionContextIdentity()) return
+      setError(null)
       const scopedEntries = upstream ? result.entries.filter((entry) => entry.fields.upstream === upstream) : result.entries
       const needle = query.trim().toLowerCase()
       setEntries(upstream && needle ? scopedEntries.filter((entry) => JSON.stringify(entry).toLowerCase().includes(needle)) : scopedEntries)
@@ -149,16 +153,22 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
         setError(getErrorMessage(cause, 'Logs unavailable'))
       }
     } finally {
+      if (requestRef.current?.controller === controller) requestRef.current = null
       if (!controller.signal.aborted && requestSessionKey === getBrowserSessionContextIdentity()) {
         setLoading(false)
       }
     }
   }, [embedded, levels, query, sessionKey, source, upstream])
 
-  useEffect(() => { setLoading(true); setEntries([]); void load(); return () => requestRef.current?.abort() }, [load])
+  useEffect(() => { setLoading(true); setEntries([]); setError(null); void load(); return () => requestRef.current?.controller.abort() }, [load])
   useEffect(() => {
     if (!following) return
-    const timer = window.setInterval(() => void load(), 5_000)
+    const timer = window.setInterval(() => {
+      // An answer that takes longer than one poll still has to arrive.
+      const pending = requestRef.current
+      if (pending && Date.now() - pending.startedAt < POLL_PATIENCE_MS) return
+      void load()
+    }, POLL_MS)
     return () => window.clearInterval(timer)
   }, [following, load])
 
