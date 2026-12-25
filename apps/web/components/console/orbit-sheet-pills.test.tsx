@@ -8,15 +8,15 @@ import { installTestDom } from '@/lib/testing/dom-install.ts'
 const page = installTestDom()
 Object.defineProperty(globalThis, 'self', { configurable: true, value: page })
 
-// happy-dom has no layout, so the strip gets one here: every page link is PILL wide, the strip as
+// happy-dom has no layout, so the strip gets one here: every page link is `pillWidth` wide, the strip as
 // wide as `room`, and scrolling stops at both ends as it does in a browser.
-const PILL = 90
+let pillWidth = 90
 const STRIP_LEFT = 104
 let room = 954
 let resized: () => void = () => {}
 
 const isStrip = (element: Element) => element.classList.contains('orbit-pills')
-const contentWidth = (strip: Element) => strip.children.length * PILL
+const contentWidth = (strip: Element) => strip.children.length * pillWidth
 const offsets = new WeakMap<Element, number>()
 
 function define(name: string, get: (this: HTMLElement) => number, set?: (this: HTMLElement, value: number) => void) {
@@ -26,9 +26,9 @@ function define(name: string, get: (this: HTMLElement) => number, set?: (this: H
 before(() => {
   define('clientWidth', function () { return isStrip(this) ? Math.min(room, contentWidth(this)) : 0 })
   define('scrollWidth', function () { return isStrip(this) ? contentWidth(this) : 0 })
-  define('offsetWidth', function () { return isStrip(this) ? Math.min(room, contentWidth(this)) : PILL })
+  define('offsetWidth', function () { return isStrip(this) ? Math.min(room, contentWidth(this)) : pillWidth })
   define('offsetLeft', function () {
-    return isStrip(this) ? STRIP_LEFT : STRIP_LEFT + [...(this.parentElement?.children ?? [])].indexOf(this) * PILL
+    return isStrip(this) ? STRIP_LEFT : STRIP_LEFT + [...(this.parentElement?.children ?? [])].indexOf(this) * pillWidth
   })
   define('scrollLeft', function () { return offsets.get(this) ?? 0 }, function (value) {
     offsets.set(this, Math.max(0, Math.min(value, this.scrollWidth - this.clientWidth)))
@@ -54,6 +54,7 @@ afterEach(async () => {
   await view?.unmount()
   view = undefined
   room = 954
+  pillWidth = 90
 })
 
 async function mount(open: string) {
@@ -130,6 +131,13 @@ test('a new count or a content resize leaves the strip where the user scrolled i
   await view.show('/settings/', { 's-doctor': 3 })
   resized()
   assert.equal(view.strip.scrollLeft, 500)
+})
+
+test('links that get wider under an untouched strip do not push the open page out of view', async () => {
+  view = await mount('/settings/design-system/')
+  pillWidth = 100
+  resized()
+  assertCurrentShown(view.strip, 'after the font loads')
 })
 
 test('the strip marks each side that has more pages, and nothing when all fit', async () => {

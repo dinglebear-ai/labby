@@ -10,10 +10,10 @@ import { useConsoleShell } from '@/components/console/console-shell-context'
 import { isNavItemActive, mapHrefForSpace, type ConsoleSpace } from '@/components/console/nav-model'
 import { useRouter } from 'next/navigation'
 
-/** Left edge of the sheet while Phoenix is docked as the 440px left column. */
 /** Right edge of the sheet while an inspector (344px + gutters) is open. */
 export const INSPECTOR_CLEARANCE = '384px'
 
+/** Left edge of the sheet while Phoenix is docked as the 440px left column. */
 export const PHOENIX_DOCKED_LEFT = '484px'
 
 /** The `main` landmark, where the shell's skip link lands. */
@@ -41,7 +41,7 @@ function showCurrentPill(strip: HTMLElement) {
 
 /**
  * Keeps the open page's pill in view when the page or the strip's width changes. A new count or a
- * late font only changes the pills, so it leaves the strip where the user scrolled it.
+ * late font only changes the pills, so it moves the strip only if the user has not scrolled it.
  */
 function usePillStrip(pages: string | undefined) {
   const ref = React.useRef<HTMLElement | null>(null)
@@ -53,10 +53,12 @@ function usePillStrip(pages: string | undefined) {
     const onScroll = () => markHiddenPills(strip)
     strip.addEventListener('scroll', onScroll, { passive: true })
     let width = strip.clientWidth
+    let placed = strip.scrollLeft
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
-      if (strip.clientWidth !== width) {
+      if (strip.clientWidth !== width || strip.scrollLeft === placed) {
         width = strip.clientWidth
         showCurrentPill(strip)
+        placed = strip.scrollLeft
       }
       markHiddenPills(strip)
     })
