@@ -106,6 +106,7 @@ struct Call {
     kind: Option<String>,
     /// The MCP server whose tool it calls, as Codex names it.
     mcp_server: Option<String>,
+    mcp_tool: Option<String>,
     input: Option<String>,
     readied: bool,
     asked: bool,
@@ -947,6 +948,11 @@ impl ChatMapper {
             .or_else(|| text(field(tool_call, "rawInput"), "serverName"))
     }
 
+    /// The MCP tool a call of the turn runs, if Codex named one.
+    pub(super) fn mcp_tool(&self, call: &str) -> Option<&str> {
+        self.turn.as_ref()?.calls.get(call)?.mcp_tool.as_deref()
+    }
+
     /// The host approved the call because a client had asked for that, so it
     /// runs without a question.
     pub(super) fn approved_by_setting(&mut self, tool_call: &Value) -> Vec<Value> {
@@ -1392,6 +1398,7 @@ impl ChatMapper {
             && let Some(server) = text(field(update, "rawInput"), "server")
         {
             call.mcp_server = Some(server.to_owned());
+            call.mcp_tool = text(field(update, "rawInput"), "tool").map(str::to_owned);
         }
         // A content list, even an empty one, replaces the call's content.
         let mut blocks = content_blocks(update);
