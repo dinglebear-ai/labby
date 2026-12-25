@@ -294,6 +294,18 @@ pub trait SignInGate: Send + Sync {
         identity: &'a crate::VerifiedIdentity,
         email: &'a str,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>>;
+
+    /// Whether the product made this person an administrator itself, on top of
+    /// the configured administrator addresses. Asked at Google and Authelia
+    /// logins when somebody else wants to be given, or to renew, an `:admin`
+    /// scope. An error means "cannot tell now": nothing is issued and nothing
+    /// they have ends.
+    fn is_administrator<'a>(
+        &'a self,
+        _identity: &'a crate::VerifiedIdentity,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, AuthError>> + Send + 'a>> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 /// Finds the gateway's live OAuth manager for an upstream and the subject whose
@@ -859,16 +871,10 @@ impl AuthState {
             .viewer_domain_for_verified_email(Some(&email), Some(true)))
     }
 
-    /// Rejects new OAuth state rows when the pending count exceeds `max_pending_oauth_states`.
-    pub async fn ensure_pending_oauth_state_capacity(&self) -> Result<(), AuthError> {
-        let count = self.store.count_pending_oauth_states().await?;
-        if count >= self.config.max_pending_oauth_states {
-            return Err(AuthError::RateLimited {
-                message: "too many pending authorization requests".to_string(),
-                retry_after_ms: 5_000,
-            });
-        }
-        Ok(())
+    /// Asks for one more pending sign-in on behalf of the caller at `from`.
+    #[cfg(feature = "http-axum")]
+    pub(crate) fn pending_admission(&self, from: IpAddr) -> crate::sqlite::PendingAdmission {
+        crate::sqlite::PendingAdmission::new(from, self.config.max_pending_oauth_states)
     }
 
     /// Consume a signed assertion identifier once in the durable auth store.

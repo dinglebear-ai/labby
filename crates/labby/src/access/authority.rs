@@ -163,6 +163,12 @@ impl AuthorityRequest {
         &self.identity
     }
 
+    /// The same request, to be decided again at a later moment.
+    pub(crate) fn reissued_at(mut self, issued_at_millis: u64) -> Self {
+        self.issued_at_millis = issued_at_millis;
+        self
+    }
+
     pub(crate) fn for_resource(&self, resource: ResourceRef) -> Self {
         let mut request = self.clone();
         request.resource = resource;

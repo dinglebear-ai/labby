@@ -27,6 +27,7 @@ mod params;
 pub(crate) mod provision;
 pub(crate) mod proxy;
 pub(crate) use crate::installation::readiness;
+pub(crate) mod saved_token;
 mod secret_mask;
 use crate::installation::secure_file;
 mod settings;

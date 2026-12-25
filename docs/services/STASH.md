@@ -1,7 +1,7 @@
 ---
 title: "File Stash"
 created: "2026-09-05"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # File Stash
@@ -192,8 +192,9 @@ WAL/SHM files, `blobs/`, `tmp/`, and `snapshot-id`. Retain the previous binary.
 Copying the database alone does not provide a restorable Stash snapshot.
 
 Start the qualified new binary while client traffic remains blocked and wait
-for Stash readiness. Run the following read-only comparison, replacing both
-absolute paths with the upgraded and preserved roots. This procedure requires
+until `/ready` answers 200 without `file_stash_unavailable` in `degraded`; with
+that code the Stash is blocked although the process serves. Run the following
+read-only comparison, replacing both absolute paths with the upgraded and preserved roots. This procedure requires
 zero pending uploads so restart recovery cannot change the baseline. Every
 difference count must be zero; version must be `3`, integrity must be `ok`, and
 the foreign-key check must return no rows.
@@ -257,8 +258,8 @@ cmp /absolute/stash/snapshot-id /absolute/backup/snapshot-id
 Verify authenticated listing and an existing binary resource before reopening
 client traffic. If verification fails, stop the new service, preserve the
 upgraded root separately, restore the complete matching backup, restore the
-previous binary, then start it and verify readiness. Never point an older
-binary at v3 state. Once client writes resume, restoring the pre-upgrade backup
+previous binary, then start it and verify readiness the same way. Never point an
+older binary at v3 state. Once client writes resume, restoring the pre-upgrade backup
 discards subsequent changes; preserve the upgraded state for recovery.
 
 ## Operations and metadata
@@ -330,7 +331,11 @@ are rejected. The runtime reserves exactly the declared bytes transactionally,
 checks the incremental byte count while reading, and compares the final persisted
 byte count exactly to `Content-Length` before publication. Upload and download
 idle and total deadlines default to 30 seconds and 10 minutes, respectively.
-Pending reservations expire after 30 minutes. A
+Pending reservations expire after 30 minutes. An upload that fails does not wait
+for that: it releases its name and quota before the error is returned, or leaves
+them to the next janitor pass if the metadata writer stays unavailable. Finishing
+or releasing an admitted upload waits at least five seconds for that writer
+before it gives up as `busy`. A
 bounded janitor processes at most 100 expired items per pass with exponential
 backoff capped at five minutes; the cap cannot be shorter than the normal
 janitor interval. Permit or queue saturation returns a retryable
@@ -358,7 +363,9 @@ Only `committed` rows with a verified regular blob are readable. Restart recover
 reconciles pending publication state before readiness: it completes or rolls back
 pending rows, releases orphaned reservations, and fails closed on ambiguous state.
 After readiness, a cancellation-aware background scrub checks committed blobs and
-removes unreferenced temp/blob files in bounded batches. Reads independently verify
+removes unreferenced temp/blob files in bounded batches. A missing, resized, or
+unreadable blob, an unremovable file, or an entry Labby did not create is logged
+by its ID or name and skipped; it does not stop the pass. Reads independently verify
 the selected blob before opening it, so a database/blob mismatch remains an
 `integrity_error`, never an empty or missing file, while the scrub is in progress.
 
@@ -372,6 +379,17 @@ as non-critical background work; opened blobs still verify their expected size.
 Synchronous descriptor-relative filesystem batches run on the blocking pool.
 A recovery error changes the runtime to a blocked state and prevents the janitor
 from starting.
+
+Metadata is created only while `blobs/` is empty; any entry there counts. If
+`metadata.sqlite3` is missing, zero-length, or has no schema while `blobs/` is
+not empty, the Stash stays blocked and removes nothing: starting empty would
+leave every blob unreferenced, and the scrub would remove them. `snapshot-id` is
+created only together with new metadata, so metadata without it is blocked too.
+[Restoring a blocked Stash](#restoring-a-blocked-stash) describes the way back.
+
+`/ready` answers 503 while recovery runs. A blocked Stash does not hold the rest
+of the gateway back: `/ready` answers 200 with `status: "degraded"` and the code
+`file_stash_unavailable`, and Stash operations answer `service_unavailable`.
 
 SQLite mutations retain one serialized transactional writer. Query-only work is
 distributed across a bounded four-connection read pool, with shared queue and
@@ -389,6 +407,35 @@ Policy of `default-src 'none'; sandbox`, private no-store caching, and a generic
 binary media type. Header construction replaces control characters, quotes, and
 path separators that cannot be represented safely. The web UI never executes,
 frames, or previews uploaded content inline.
+
+### Restoring a blocked Stash
+
+The startup log names the reason: `file stash runtime initialization blocked`
+with `MetadataMissing`, `Corrupt`, `BackupMismatch`, or another cause. The stored
+files are still in `blobs/`. Keep them there until the Stash is ready again:
+
+1. Stop Labby.
+2. Copy the **entire** Stash root somewhere outside it, with ownership and
+   permissions preserved. Metadata from a backup does not list blobs stored after
+   that backup, and once the Stash is ready the scrub removes blobs that
+   metadata does not list. This copy is then the only place that has them.
+3. Restore the complete Stash root from one backup: `metadata.sqlite3`, its
+   WAL/SHM files if the backup has them, `snapshot-id`, `blobs/`, and `tmp/`. Leave no
+   other `metadata.sqlite3-wal` or `metadata.sqlite3-shm` beside the restored
+   database, because SQLite could apply a leftover WAL to it. `labby state restore`
+   does all of this for a root beneath `LABBY_HOME`, and also returns the rest of the
+   installation to the backup time.
+4. Start Labby, wait for readiness, and check a listing and a download.
+5. Compare `blobs/` with the copy. A blob that only the copy has was stored, or
+   not yet deleted, after the backup. Its name is an opaque ID and its bytes are
+   the unmodified file, so it can be identified by content and uploaded again.
+
+Restoring only `metadata.sqlite3` and `snapshot-id` beside the current blobs also
+works, but Labby cannot tell older metadata from current metadata: it removes
+every blob the restored database does not list. Without any backup, the files can
+still be read from the copy by content; names, owners, and folders were only in the
+metadata. To start empty, move the whole Stash root aside, never only the
+database.
 
 ## Surfaces and errors
 

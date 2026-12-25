@@ -73,6 +73,17 @@ pub(super) async fn cached_refresh_response(
             "refresh token subject is no longer authorized".to_string(),
         ));
     }
+    if !crate::authorize::may_still_hold_scope(state, &replacement.subject, &replacement.scope)
+        .await?
+    {
+        state
+            .store
+            .revoke_refresh_token_replay(predecessor, client_id)
+            .await?;
+        return Err(AuthError::InvalidGrant(
+            "administrative scope is no longer permitted; sign in again without it".to_string(),
+        ));
+    }
     // The access token was issued with its replacement, so part of its life is over.
     let age = crate::util::now_unix().saturating_sub(replacement.created_at);
     response.expires_in = response

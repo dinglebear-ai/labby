@@ -25,6 +25,7 @@ fn owner_scoped_snippet_actions_share_the_contextual_surface_contract() {
         "snippets.exec",
         "snippets.test",
         "snippets.fixture",
+        "snippets.create",
         "snippets.promote",
         "snippets.preview",
         "snippets.replay",
@@ -34,7 +35,7 @@ fn owner_scoped_snippet_actions_share_the_contextual_surface_contract() {
     ] {
         assert!(requires_execution_context(action), "{action}");
     }
-    for action in ["snippets.validate", "snippets.create", "snippets.get"] {
+    for action in ["snippets.validate", "snippets.get"] {
         assert!(!requires_execution_context(action), "{action}");
     }
 }

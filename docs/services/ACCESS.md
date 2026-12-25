@@ -91,8 +91,10 @@ Access actions use the canonical agent error envelope
   Team authority is proven).
 - `conflict`: removing or demoting the last active Team owner, a different
   Project Loadout assignment, or conflicting owner bootstrap state.
-- `service_unavailable`: the access store is missing, uninitialized, locked,
-  read-only, corrupt, insecure, newer than this binary, or busy.
+- `access_setup_required`: the access store is missing or uninitialized, or it
+  is of an older schema. The message says which: owner setup, a pending
+  bootstrap, or `labby state access migrate` with the found and needed schema.
+- `service_unavailable`: the access store is locked, read-only, corrupt, insecure, newer than this binary, or busy.
 
 ## Onboard a teammate ("No access yet")
 
@@ -129,6 +131,13 @@ Access actions use the canonical agent error envelope
    blocks allowlist re-admission.
 3. **Later changes** use the `access` service: `access.team.member.role.set`,
    `access.platform_admin.grant` / `.revoke`, `access.team.member.remove`.
+   Suspending or removing the last active Team membership of somebody who was
+   in the Initial Team also sets their default-Project membership to `disabled`,
+   in the same transaction and with an audit row of its own (reason
+   `no_active_team`). A platform-administrator grant is separate and ends only
+   with `.revoke`. To move somebody to another Team, add them there first: a
+   later `.add` does not bring a disabled Project membership back, and access
+   then needs `access.team_project.assign` for the new Team.
 4. **Removing the entry** (`DELETE /v1/auth/allowed-emails/:email`) revokes
    sign-in and the durable access the entry granted, in that order of
    evidence: for every provider-verified identity of the email it sets the

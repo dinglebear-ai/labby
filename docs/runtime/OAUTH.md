@@ -57,7 +57,7 @@ OAuth mode is configured through env vars and/or `config.toml`. Env vars take pr
 | `LABBY_AUTHELIA_CA_CERT_PATH` | no | Optional PEM CA certificate for the exact Authelia origin. Mount it read-only; this does not extend trust to other outbound requests. |
 | `LABBY_AUTH_SQLITE_PATH` | no | Override path for the SQLite auth database. |
 | `LABBY_AUTH_KEY_PATH` | no | Override path for the persisted JWT signing key. |
-| `LABBY_AUTH_ENABLE_DYNAMIC_REGISTRATION` | no | Enable public RFC 7591 registration. Defaults to `true`; set `false` (or `auth.enable_dynamic_registration = false`) to require CIMD or preregistered clients. Registration grants no user authority; redirect checks, rate limits, PKCE, and access policy still apply. |
+| `LABBY_AUTH_ENABLE_DYNAMIC_REGISTRATION` | no | Enable public RFC 7591 registration. Defaults to `true`; set `false` (or `auth.enable_dynamic_registration = false`) to require CIMD or preregistered clients. Registration grants no user authority; redirect checks, rate limits, PKCE, and access policy still apply. Labby keeps every client somebody signed in with, and the newest 4096 that nobody has; the redirect URIs of one registration may take 8 KiB together. |
 | `LABBY_AUTH_ALLOWED_REDIRECT_URIS` | no | Comma-separated redirect URI patterns allowed for dynamic client registration. When unset, Labby seeds common ChatGPT/Claude callback patterns. Set it explicitly to replace those defaults; use `https://*` only when the operator intentionally trusts any HTTPS DCR callback. Loopback/native-app callbacks are accepted by the auth layer. |
 | `LABBY_AUTH_ADMIN_EMAIL` | oauth mode | Verified email address of an administrator, or a comma-separated list of them. Entries are trimmed, lowercased, and deduplicated at startup; startup fails closed if the list is empty or an entry is not a single address. Only these identities' browser sessions receive the configured static-token scopes (default `lab:read lab:admin`). Additional users come from the SQLite-backed allowlist and are admitted without admin scope; see [Browser session scopes](#browser-session-scopes-and-domain-admission). |
 | `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` | no | Comma-separated domains admitted in addition to `LABBY_AUTH_ADMIN_EMAIL` and the SQLite-backed allowlist. Entries are trimmed, stripped of a leading `@`, and lowercased. `email_verified` is enforced first. At the login callback, Google matches the provider-asserted `hd` claim; Authelia and `oidc` match the exact domain of the verified email claim. With `oidc`, each entry must be one exact domain or startup fails. Later checks differ by provider and surface; see [Domain allowlist behavior](#domain-allowlist-behavior-by-provider-and-surface). Empty (the default) disables domain-based access. |
@@ -70,7 +70,7 @@ OAuth mode is configured through env vars and/or `config.toml`. Env vars take pr
 | `LABBY_AUTH_TOKEN_REQUESTS_PER_MINUTE` | no | Per-IP rate limit for credential-bearing `/token` and `/revoke` requests. Defaults to `120`. |
 | `LABBY_AUTH_MACHINE_CLIENTS_JSON` | client credentials | JSON array of preregistered machine clients. Each entry selects exactly one of `client_secret` or `jwks` and lists allowed `resources` and `scopes`. |
 | `LABBY_AUTH_ENTERPRISE_ISSUERS_JSON` | enterprise authorization | JSON array of trusted ID-JAG issuers with inline `jwks` or HTTPS `jwks_uri` and optional `allowed_client_ids`. |
-| `LABBY_AUTH_MAX_PENDING_OAUTH_STATES` | no | Maximum non-expired pending authorization + browser-login states stored at once. Defaults to `1024`. |
+| `LABBY_AUTH_MAX_PENDING_OAUTH_STATES` | no | Maximum non-expired pending authorization + browser-login states stored at once. Defaults to `1024`. At the limit the caller (peer IPv4 address or IPv6 /64) with the most pending sign-ins loses its oldest one to a caller with fewer; a caller that already has the most gets `429`. Behind a reverse proxy all callers share the proxy's address, so limit sign-in starts per client at the proxy. |
 | `LABBY_AUTH_CODEX_ISSUER_COMPATIBILITY` | no | Explicit temporary workaround for [openai/codex#34684](https://github.com/openai/codex/issues/34684). When `true`, Labby neither advertises nor emits the RFC 9207 authorization-response `iss` parameter. Defaults to `false`; remove the override after the affected Codex callback handling is fixed. |
 
 ### Linear
@@ -88,7 +88,8 @@ It uses Linear's authenticated `viewer` to verify membership in the configured
 workspace, and rejects inactive accounts, guests and apps. The workspace UUID
 and viewer UUID form the stable external subject. Workspace membership does
 not grant Labby access by itself: explicitly allow each user in Labby. Admins
-remain explicitly configured; ordinary allowlisted users cannot request an administrative scope.
+remain explicitly configured; ordinary allowlisted users cannot request an
+[administrative scope](#admin-scope-of-oauth-clients).
 Linear roles and email domains do not grant Labby roles.
 
 #### Linear through an MCP upstream
@@ -164,9 +165,9 @@ there proves nothing by itself. Labby admits a person only when the login says
 their email address is verified and the address is an administrator, is on the
 allowlist, or has a domain in `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS`. An empty
 policy, an unverified address and an address that is not one plain
-`name@domain` are all refused. Only administrators can be granted the `:admin`
-scope; a client that asks for it on behalf of anybody else is refused, so have
-clients ask for `lab:read lab`.
+`name@domain` are all refused. Only configured administrators can be granted the
+[`:admin` scope](#admin-scope-of-oauth-clients); a client that asks for it on
+behalf of anybody else is refused, so have clients ask for `lab:read lab`.
 
 Somebody suspended in Labby is refused as well, also when they come back with a
 second account at the login that has the same address or a `name+tag` form of it.
@@ -370,7 +371,8 @@ TOML, command lines, logs, or support bundles.
 flow for the operator account. Configure `LABBY_SERVER_URL=https://lab.example`
 for subsequent commands. Login does not create an identity grant or bypass
 platform authorization: the authenticated account must already have authority
-for the requested operation.
+for the requested operation. It asks for `lab:admin`, so the server refuses an
+account that is [no administrator](#admin-scope-of-oauth-clients).
 
 Client registration is selected from server metadata. Automatic login prefers
 Labby's server-hosted callback when the server advertises the complete native
@@ -528,6 +530,39 @@ from the access store (`crates/labby/src/api/platform_admin_elevation.rs`).
 Elevation needs a Ready access runtime; if the store is unavailable, the
 session keeps its lowered scopes. Elevation does not apply to MCP routes,
 OAuth JWTs, or the static bearer.
+
+### Admin scope of OAuth clients
+
+An MCP client gets the scopes it asks for, except that an `:admin` scope is
+only for administrators:
+
+| Inbound login | Who can be granted an `:admin` scope |
+|---|---|
+| Google, Authelia | an address in `LABBY_AUTH_ADMIN_EMAIL`, or a Principal that holds durable `platform.manage` in the access store |
+| Linear, `oidc` | an address in `LABBY_AUTH_ADMIN_EMAIL` |
+
+A sign-in that asks for it on behalf of anybody else is refused with
+`access_denied` and issues nothing, so have the clients of other people ask for
+`lab:read lab`. This includes `labby auth login`, which asks for `lab:admin`
+and so works only for administrators. A client can also start with the scope in
+the `401` challenge, `lab:read`. Somebody allowed with the `admin` role holds
+durable `platform.manage` from their first sign-in to the web UI on, not from
+their first MCP client.
+
+The rule is checked again when a code is redeemed and at every refresh. When
+the person is no longer an administrator, or the token is older than this rule,
+the refresh is refused and the client has to sign in again. With Google that
+ends this one token; with the other providers it ends all sign-ins of the
+person. If the access store cannot be read, durable administrators get a
+retryable server error and keep their tokens; configured administrators do not
+depend on it. An access token that was already issued lasts until it expires
+(`LABBY_AUTH_ACCESS_TOKEN_TTL_SECS`, one hour by default); replacing the signing
+key ends all of them at once.
+
+Machine clients and enterprise issuers are not people who sign in. A trusted
+issuer decides the scopes in its assertions. A machine client can ask for the
+scopes in its `scopes` list; without that list it can ask for every supported
+scope, `lab:admin` included, so always set one.
 
 Consequences for operators:
 

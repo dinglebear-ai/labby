@@ -18,7 +18,7 @@ Commands:
   route        Manage public protected MCP routes. Use replace for full configuration replacement
   loadout      Manage reusable capability loadouts. set patches supplied fields only
   code         Execute Code Mode and manage its settings, UI, and upstream hints
-  snippet      Manage saved executable snippets in the local installation
+  snippet      Manage saved executable snippets: on the configured Labby server, or else in the local installation
   skill        Read locally visible skills and manage daemon-backed upstream skill policy
   doctor       Audit configuration and dependencies without automatically repairing them
   logs         Query bounded local process logs, or explicitly select the deployment journal
@@ -6096,7 +6096,7 @@ Options:
 ## `labby snippet`
 
 ```text
-Manage saved executable snippets in the local installation
+Manage saved executable snippets: on the configured Labby server, or else in the local installation
 
 Usage: labby snippet [OPTIONS] <COMMAND>
 
@@ -6512,7 +6512,7 @@ Options:
           [possible values: auto, plain, color]
 
       --schemas <SCHEMAS>
-          Saved schema map keyed by upstream::tool; uses no gateway when supplied
+          Saved schema map keyed by upstream::tool, used instead of the gateway's live schemas
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail

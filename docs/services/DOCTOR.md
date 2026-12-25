@@ -45,7 +45,8 @@ the active configuration, and follow the recovery procedure in
 | --- | --- | --- |
 | `ready` | OK | No action required. |
 | `missing` | warning | Run the explicit owner-bootstrap workflow before enabling access enforcement. |
-| `uninitialized` | warning | Initialize or migrate the store and complete owner bootstrap before enforcement. |
+| `uninitialized` | warning | Initialize the store and complete owner bootstrap before enforcement. |
+| `migration_required` | warning | Stop Labby and run `labby state access migrate`; the finding names the found and needed schema. Users are kept, and owner bootstrap does not apply. |
 | `insecure` | failure | Secure the state directory, database, and any SQLite sidecars. |
 | `corrupt` | failure | Restore or explicitly repair the store before enforcement. |
 | `newer_schema` | failure | Upgrade Labby to a version that supports the store schema. |
@@ -53,7 +54,7 @@ the active configuration, and follow the recovery procedure in
 | `read_only` | failure | Restore writable, owner-only access. |
 | `unavailable` | failure | Verify the configured path and filesystem availability. |
 
-Missing and uninitialized stores are advisory only while access enforcement remains disabled. All other non-ready states fail closed for readiness. Neither `access.check` nor `audit.full` performs owner bootstrap or changes access-control state.
+Missing, uninitialized and older-schema stores are advisory only while access enforcement remains disabled. All other non-ready states fail closed for readiness. Neither `access.check` nor `audit.full` performs owner bootstrap or changes access-control state.
 
 ## Related Docs
 

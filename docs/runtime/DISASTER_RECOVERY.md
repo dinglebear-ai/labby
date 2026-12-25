@@ -1,7 +1,7 @@
 ---
 title: "Durable-State Disaster Recovery"
 created: "2026-09-04"
-updated: "2026-09-04"
+updated: "2026-12-25"
 ---
 
 # Durable-State Disaster Recovery
@@ -90,7 +90,11 @@ when its root remains beneath `LABBY_HOME`. Export rejects an externally
 configured File Stash root because copying only the database or only the blob
 tree would not be a consistent backup. After restore, prove runtime readiness
 and byte integrity through an authenticated metadata lookup plus HTTP download;
-successful archive extraction alone is not File Stash recovery proof.
+successful archive extraction alone is not File Stash recovery proof. If the
+Stash is blocked, or its metadata is lost, follow
+[Restoring a blocked Stash](../services/STASH.md#restoring-a-blocked-stash):
+copy the Stash root aside first, because files stored after the backup are
+otherwise removed.
 
 RPO and RTO are operator policies, not implicit product promises. Choose an
 export schedule whose maximum interval meets the required recovery point
