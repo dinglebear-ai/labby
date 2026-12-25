@@ -475,9 +475,6 @@ fn to_value<T: serde::Serialize>(value: &T) -> Value {
 
 /// Build an action from its JSON form. Only used with literals this file
 /// writes, so a failure is a programming error that the reducer then rejects.
-/// Why a session that others' events start gets nothing from a client.
-const ONLY_READS: &str = "a webhook's session only reads, so it takes no tools or plugins of a client; set readOnly to false in the webhook's trigger for new ones that do";
-
 fn action(value: Value) -> StateAction {
     serde_json::from_value(value.clone()).unwrap_or(StateAction::Unknown(value))
 }
@@ -2366,16 +2363,9 @@ impl Core {
                     let entry = self.sessions.get(&uri)?;
                     if let StateAction::SessionActiveClientSet(set) = parsed
                         && entry.extras.read_only
-                        && (!set.active_client.tools.is_empty()
-                            || set
-                                .active_client
-                                .customizations
-                                .iter()
-                                .flatten()
-                                .next()
-                                .is_some())
+                        && let Some(why) = dispatchable::reader_refusal(&set.active_client)
                     {
-                        return Some(ONLY_READS.to_owned());
+                        return Some(why.to_owned());
                     }
                     (kind == Kind::Annotations)
                         .then(|| {

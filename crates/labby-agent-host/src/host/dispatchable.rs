@@ -602,6 +602,13 @@ fn no_such_server(id: &str) -> String {
 /// Why an agent cannot call the tools of a client.
 pub(super) const NO_CLIENT_TOOLS: &str = "the session's agent cannot call a client's tools: it takes no MCP server over ACP (mcpCapabilities.acp); update its adapter, or offer the tools as an MCP server in createSession's _meta.acp.mcpServers";
 
+/// Why a session that others' events start gets nothing from a client.
+pub(super) fn reader_refusal(client: &SessionActiveClient) -> Option<&'static str> {
+    let brings =
+        !client.tools.is_empty() || client.customizations.iter().flatten().next().is_some();
+    brings.then_some("a webhook's session only reads, so it takes no tools or plugins of a client; set readOnly to false in the webhook's trigger for new ones that do")
+}
+
 /// Why a client cannot bring what it offers to a session.
 pub(super) fn client_offer_refusal(
     session: Option<&SessionState>,

@@ -407,10 +407,16 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     assert!(me.get("error").is_none(), "{me}");
     let tools = json!([{"name": "look", "inputSchema": {"type": "object"}}]);
     let lends = json!({"type": "session/activeClientSet",
-        "activeClient": {"clientId": "c1", "tools": tools}});
+        "activeClient": {"clientId": "c1", "tools": tools.clone()}});
     alice.dispatch(first.as_str().unwrap(), 9, lends).await;
     let why = refusal(&mut alice, 9).await;
     assert!(why.contains("only reads"), "{why}");
+    let copy = json!({"channel": "ahp-session:/lent", "provider": "claude",
+        "activeClient": {"clientId": "c1", "tools": tools},
+        "_meta": {"acp": {"fork": {"session": first}}}});
+    let answer = alice.call("createSession", copy).await;
+    let why = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("only reads"), "{answer}");
 
     // What it says holds for new events, which leave the session that reads.
     let mut triggers = hooked("Answer it.")["triggers"].clone();

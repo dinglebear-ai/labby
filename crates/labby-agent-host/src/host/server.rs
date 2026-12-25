@@ -1252,6 +1252,13 @@ where
             if let Some(why) = dispatchable::client_offer_refusal(None, &client, lacks) {
                 return Err(rpc_error(rpc_codes::INVALID_PARAMS, why));
             }
+            if source
+                .as_ref()
+                .is_some_and(|source| source.extras.read_only)
+                && let Some(why) = dispatchable::reader_refusal(&client)
+            {
+                return Err(rpc_error(rpc_codes::INVALID_PARAMS, why));
+            }
             Some(serde_json::to_value(client).unwrap_or_default())
         }
     };
