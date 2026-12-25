@@ -647,8 +647,9 @@ running with `confirmed: "setting"`.
 
 The host still asks clients:
 
-- in the mode `read-only` and in Codex's plan mode, from the moment a client
-  picks one, and while the session's mode is not known;
+- in every mode but `workspace-write` and `agent`, from the moment a client
+  picks it, and in Codex's plan mode. A permission profile of the person's Codex
+  configuration is a mode too, and the host can't tell whether it may write;
 - about anything else: commands, file changes, other servers' tools, and what a
   server itself asks during a call.
 

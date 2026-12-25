@@ -346,12 +346,14 @@ impl Live {
         self.cancelled.is_some() || self.is_changing() || self.rewinding.is_some()
     }
 
-    /// Whether the host may approve an MCP tool call: the agent's mode is known
-    /// and neither it nor one on its way there is for reading or planning only.
-    fn may_approve(&self) -> bool {
+    /// Whether the host may approve an MCP tool call: the agent's mode is one
+    /// of Codex's own that write, and no other is on its way or among the
+    /// settings clients see, `shown`. A permission profile of the person's
+    /// configuration is a mode too, and can be for reading only.
+    fn may_approve(&self, shown: &Map<String, Value>) -> bool {
         let restricts = |key: &str, value: &Value| match key {
-            config::MODE_KEY => value == "read-only",
-            "collaboration_mode" => value == "plan",
+            config::MODE_KEY => value != "workspace-write" && value != "agent",
+            "collaboration_mode" => value != "default",
             _ => false,
         };
         let changes = self.changes.iter().map(|(key, value)| (key, value));
@@ -366,6 +368,7 @@ impl Live {
                 )
                 .chain(self.overdue.values().map(|(key, value)| (key, value)))
                 .chain(changes)
+                .chain(shown)
                 .any(|(key, value)| restricts(key, value))
     }
 
@@ -2130,7 +2133,7 @@ impl AcpMapper {
 
     /// The answer to Codex's question whether a tool of an MCP server may run,
     /// when a client asked at the session's start that the host approves that
-    /// server's calls. Never while the session only reads or plans.
+    /// server's calls. Only in a mode known to write.
     fn approve(
         &self,
         dispatcher: &Dispatcher,
@@ -2138,8 +2141,11 @@ impl AcpMapper {
         child: Option<&str>,
         params: &Value,
     ) -> Option<Value> {
+        let uri = dispatcher.session_uri(session);
+        // It has a client's change before the session's queue gets to it.
+        let shown = dispatcher.session_state(&uri)?.config?.values;
         let server = self.with(session, |live| {
-            if !live.may_approve() {
+            if !live.may_approve(&shown) {
                 return None;
             }
             let lane = live.lane(child)?;
@@ -2148,7 +2154,7 @@ impl AcpMapper {
             // Another question about the call is open.
             (!lane.parked.contains_key(call)).then_some(server)
         })?;
-        if !dispatcher.approves_mcp_server(&dispatcher.session_uri(session), &server) {
+        if !dispatcher.approves_mcp_server(&uri, &server) {
             return None;
         }
         // Only this call: a lasting answer would hold in read-only mode too.
