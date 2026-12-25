@@ -27,6 +27,7 @@ import {
 } from '@/lib/dashboard/dashboard-metrics'
 import type { MetricsWindow } from '@/lib/types/metrics'
 import { metricsLoadState } from '@/lib/dashboard/dashboard-load-state'
+import { getErrorMessage } from '@/lib/utils'
 
 const ToolVolumeChart = dynamic(() =>
   import('@/components/dashboard/tool-volume-chart').then((module) => module.ToolVolumeChart),
@@ -104,7 +105,9 @@ export function OverviewSheetPage() {
           <OrbitBanner
             title="The server list could not be read."
             action={<OrbitButton icon={<RefreshCw />} onClick={() => void reloadGateways()}>Retry</OrbitButton>}
-          />
+          >
+            {getErrorMessage(gatewaysError, '')}
+          </OrbitBanner>
         ) : null}
         {metricsState === 'unavailable' ? (
           <OrbitBanner title="Usage metrics aren't available on this Labby server yet." />

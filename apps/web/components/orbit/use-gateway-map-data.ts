@@ -17,6 +17,12 @@ export function mapRead(source: { data?: unknown; error?: unknown }): MapRead {
   return source.error ? 'failed' : 'loading'
 }
 
+/** The reason to show: a source that never answered comes before one that only failed to refresh. */
+export function readError(...sources: Array<{ data?: unknown; error?: unknown }>): Error | undefined {
+  const source = sources.find((candidate) => mapRead(candidate) === 'failed') ?? sources.find((candidate) => candidate.error)
+  return source?.error as Error | undefined
+}
+
 /** Two sources behind one figure: it is known only when both have answered. */
 export function mapReadBoth(first: MapRead, second: MapRead): MapRead {
   if (first === 'failed' || second === 'failed') return 'failed'
@@ -134,7 +140,7 @@ export function useGatewayMapData(): GatewayMapData {
     ...(typeof metrics.data?.latency.p50 === 'number' ? { p50Ms: metrics.data.latency.p50 } : {}),
     gateways: views,
     loading: Boolean(gateways.isLoading && !gateways.data),
-    error: ((gateways.error ?? metrics.error ?? clients.error) as Error | undefined) ?? undefined,
+    error: readError(gateways, clients, metrics),
     reads: { servers: mapRead(gateways), calls: mapRead(metrics), clients: mapRead(clients) },
     retry: () => {
       if (gateways.error) void gateways.mutate()

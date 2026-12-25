@@ -25,7 +25,7 @@ import { externalClientCommand } from '@/lib/settings/external-clients'
 import type { Gateway, UpdateGatewayInput } from '@/lib/types/gateway'
 import { getErrorMessage } from '@/lib/utils'
 import { formatLatency } from './map-geometry'
-import { useGatewayMapData } from './use-gateway-map-data'
+import { ALL_READ, unreadTitle, useGatewayMapData, type MapReads } from './use-gateway-map-data'
 import { useFleetMapData } from './use-fleet-map-data'
 
 /** How a server authenticates upstream, from its config. */
@@ -43,10 +43,19 @@ export function serverOriginLabel(gateway: Pick<Gateway, 'config' | 'source'>): 
   return gateway.source && gateway.source !== 'config' ? gateway.source : 'Added in console'
 }
 
-/** Inspector for something the map no longer has. */
-function Gone({ icon, title, detail, onClose }: { icon: LucideIcon; title: string; detail: string; onClose: () => void }) {
-  return <OrbitInspector icon={icon} title={title} onClose={onClose}><p className="orbit-muted">{detail}</p></OrbitInspector>
+/** Inspector for something the map does not have: gone only once `from` was read, unknown until then. */
+function Gone({ icon, title, detail, reads = ALL_READ, from, onClose }: { icon: LucideIcon; title: string; detail: string; reads?: MapReads; from: Array<keyof MapReads>; onClose: () => void }) {
+  const relevant: MapReads = { ...ALL_READ, ...Object.fromEntries(from.map((source) => [source, reads[source]])) }
+  const unread = unreadTitle(relevant)
+  const loading = !unread && from.some((source) => reads[source] === 'loading')
+  return (
+    <OrbitInspector icon={icon} title={unread ? 'Not known' : loading ? 'Loading' : title} onClose={onClose}>
+      <p className="orbit-muted">{unread ? `${unread}.` : loading ? 'Reading from the gateway…' : detail}</p>
+    </OrbitInspector>
+  )
 }
+
+const CALLS_UNREAD = 'Calls could not be read'
 
 /** The gateway core: process health, host load, traffic and gateway-wide actions. */
 export function CoreInspector({ onClose }: { onClose: () => void }) {
@@ -114,12 +123,13 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
   const [busy, setBusy] = React.useState<string>()
   const [editing, setEditing] = React.useState(false)
   const [removing, setRemoving] = React.useState(false)
-  if (!server || !gateway) return <Gone icon={Server} title="Not found" detail="This server is no longer configured." onClose={onClose} />
+  if (!server || !gateway) return <Gone icon={Server} title="Not found" detail="This server is no longer configured." reads={data.reads} from={['servers']} onClose={onClose} />
 
   const operational = describeGatewayOperationalState(gateway)
   const auth = serverAuthLabel(gateway)
   const status = gateway.status
   const u = usage.data
+  const usageUnknown = usage.error ? CALLS_UNREAD : 'Loading…'
   const tone: OrbitTone = operational.kind === 'healthy' ? 'success' : operational.kind === 'disconnected' ? 'error' : operational.kind === 'disabled' ? 'neutral' : 'warn'
   const run = async (action: string, task: () => Promise<string>) => {
     setBusy(action)
@@ -159,17 +169,17 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
         badges={[{ tone, label: operational.label === 'Healthy' ? 'Connected' : operational.label }, { tone: 'neutral', label: auth.badge }]}
         big={u && u.calls ? formatLatency(u.p95Ms) : '—'}
         bigTone={operational.kind === 'healthy' ? 'accent' : 'warn'}
-        bigLabel={u ? `p95 · ${u.calls.toLocaleString()} calls in 24 h` : 'p95 · loading'}
+        bigLabel={u ? `p95 · ${u.calls.toLocaleString()} calls in 24 h` : usage.error ? 'p95 · calls could not be read' : 'p95 · loading'}
         spark={u?.series}
         fields={[
           { label: 'Endpoint', value: gateway.config.url ?? ([gateway.config.command, ...(gateway.config.args ?? [])].filter(Boolean).join(' ') || '—'), mono: true },
           { label: 'Auth', value: auth.field },
-          { label: 'p50 / p95', value: u && u.calls ? `${formatLatency(u.p50Ms)} / ${formatLatency(u.p95Ms)}` : 'No calls in 24 h' },
+          { label: 'p50 / p95', value: !u ? usageUnknown : u.calls ? `${formatLatency(u.p50Ms)} / ${formatLatency(u.p95Ms)}` : 'No calls in 24 h' },
           { label: 'Last check', value: status.reconciled_at ? formatUiRelativeTime(status.reconciled_at) : '—' },
           { label: 'Origin', value: serverOriginLabel(gateway) },
           ...(status.last_error ? [{ label: 'Last error', value: status.last_error }] : []),
         ]}
-        list={{ title: 'Most-called tools', rows: (u?.top ?? []).map((tool) => ({ a: tool.tool, b: tool.calls.toLocaleString() })), empty: 'No calls in 24 h.' }}
+        list={{ title: 'Most-called tools', rows: (u?.top ?? []).map((tool) => ({ a: tool.tool, b: tool.calls.toLocaleString() })), empty: u ? 'No calls in 24 h.' : usageUnknown }}
         actions={actions}
         secondary={{ label: 'Edit', run: () => setEditing(true) }}
         primary={{ label: 'Open server', href: `/gateway?id=${encodeURIComponent(gateway.id)}` }}
@@ -200,7 +210,7 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
 export function ClientInspector({ clientKey, onClose }: { clientKey: string; onClose: () => void }) {
   const data = useGatewayMapData()
   const client = data.clients.find((candidate) => candidate.key === clientKey)
-  if (!client) return <Gone icon={Bot} title="No longer connected" detail="This client is not in the client registry any more." onClose={onClose} />
+  if (!client) return <Gone icon={Bot} title="No longer connected" detail="This client is not in the client registry any more." reads={data.reads} from={['clients']} onClose={onClose} />
   const sessions = client.sessions ?? 1
   const target = client.raw ? setupTargetFor(client.raw) : undefined
   const command = target ? externalClientCommand([target], 'saved-cli') : undefined
@@ -237,9 +247,10 @@ export function ClientInspector({ clientKey, onClose }: { clientKey: string; onC
 
 /** A network origin and the agents seen from it. */
 export function DeviceInspector({ id, onClose }: { id: string; onClose: () => void }) {
-  const { model } = useFleetMapData()
+  const { model, reads = ALL_READ } = useFleetMapData()
+  const callsKnown = reads.calls === 'ready'
   const device = model.devices.find((candidate) => candidate.id === id)
-  if (!device) return <Gone icon={MonitorSmartphone} title="No longer seen" detail="No client from this origin is in the last hour or the client registry." onClose={onClose} />
+  if (!device) return <Gone icon={MonitorSmartphone} title="No longer seen" detail="No client from this origin is in the last hour or the client registry." reads={reads} from={['clients', 'calls']} onClose={onClose} />
   const agents = model.agents.filter((agent) => agent.deviceId === device.id)
   const reaching = [...new Set(agents.flatMap((agent) => agent.servers.map((server) => server.upstream)))]
   const oauth = [...new Set(agents.map((agent) => agent.authorizedClientId).filter(Boolean))]
@@ -257,14 +268,14 @@ export function DeviceInspector({ id, onClose }: { id: string; onClose: () => vo
       title={device.label}
       meta={[device.userAgents[0], 'seen in the last hour'].filter(Boolean).join(' · ')}
       badges={[{ tone: 'success', label: 'Connected' }]}
-      big={device.calls.toLocaleString()}
+      big={callsKnown ? device.calls.toLocaleString() : '—'}
       bigLabel="calls this hour"
       fields={[
         { label: 'Network origin', value: device.origin, mono: true },
         ...(oauth.length ? [{ label: 'OAuth clients', value: oauth.join(', '), mono: true }] : []),
-        { label: 'Reaching', value: reaching.length ? reaching.join(', ') : 'No calls', mono: true },
+        { label: 'Reaching', value: reaching.length ? reaching.join(', ') : callsKnown && reads.servers === 'ready' ? 'No calls' : 'Not known', mono: true },
       ]}
-      list={{ title: 'Agents on this device', rows: agents.map((agent) => ({ a: `${agent.label}${agent.version ? ` ${agent.version}` : ''}`, b: String(agent.calls) })) }}
+      list={{ title: 'Agents on this device', rows: agents.map((agent) => ({ a: `${agent.label}${agent.version ? ` ${agent.version}` : ''}`, b: callsKnown ? String(agent.calls) : '—' })) }}
       secondary={{ label: 'Copy ID', run: () => void copyId() }}
       primary={{ label: 'Sessions', href: '/agents' }}
       onClose={onClose}
@@ -274,9 +285,10 @@ export function DeviceInspector({ id, onClose }: { id: string; onClose: () => vo
 
 /** One client identity on one origin and the servers it calls. */
 export function AgentInspector({ id, onClose }: { id: string; onClose: () => void }) {
-  const { model } = useFleetMapData()
+  const { model, reads = ALL_READ } = useFleetMapData()
+  const callsKnown = reads.calls === 'ready'
   const agent = model.agents.find((candidate) => candidate.id === id)
-  if (!agent) return <Gone icon={Bot} title="No longer seen" detail="This client is not in the last hour or the client registry." onClose={onClose} />
+  if (!agent) return <Gone icon={Bot} title="No longer seen" detail="This client is not in the last hour or the client registry." reads={reads} from={['clients', 'calls']} onClose={onClose} />
   const device = model.devices.find((candidate) => candidate.id === agent.deviceId)
   const live = agent.lastSeenAt ? Date.now() - Date.parse(agent.lastSeenAt) < 5 * 60_000 : agent.calls > 0
   return (
@@ -286,14 +298,14 @@ export function AgentInspector({ id, onClose }: { id: string; onClose: () => voi
       title={agent.label}
       meta={`on ${device?.label ?? agent.deviceId}${agent.version ? ` · ${agent.version}` : ''}`}
       badges={[{ tone: live ? 'accent' : 'neutral', label: live ? 'Live' : 'Idle' }]}
-      big={agent.calls.toLocaleString()}
+      big={callsKnown ? agent.calls.toLocaleString() : '—'}
       bigLabel="calls this hour"
       fields={[
         ...(agent.subjectTag ? [{ label: 'Subject', value: agent.subjectTag, mono: true }] : []),
         ...(agent.authorizedClientId ? [{ label: 'OAuth client', value: agent.authorizedClientId, mono: true }] : []),
         ...(agent.lastSeenAt ? [{ label: 'Last seen', value: formatUiRelativeTime(agent.lastSeenAt) }] : []),
       ]}
-      list={{ title: 'Calling', rows: agent.servers.map((server) => ({ a: server.upstream, b: `${server.calls}/h` })), empty: 'No calls in the last hour.' }}
+      list={{ title: 'Calling', rows: agent.servers.map((server) => ({ a: server.upstream, b: `${server.calls}/h` })), empty: callsKnown && reads.servers === 'ready' ? 'No calls in the last hour.' : 'Calls are not known.' }}
       secondary={{ label: 'Activity', href: '/usage' }}
       primary={{ label: 'Sessions', href: '/agents' }}
       onClose={onClose}
@@ -319,11 +331,11 @@ export function HourInspector({ since, onClose }: { since: number; onClose: () =
       icon={Clock}
       title={`At ${hour}`}
       meta={`Scrubbed · ${today ? 'today' : 'yesterday'}`}
-      badges={[failed ? { tone: 'warn', label: `${failed} failed` } : { tone: 'success', label: 'Steady' }]}
+      badges={[!s ? { tone: 'neutral', label: slice.error ? 'Unknown' : 'Loading' } : failed ? { tone: 'warn', label: `${failed} failed` } : { tone: 'success', label: 'Steady' }]}
       big={s ? (perMinute < 10 ? String(Number(perMinute.toFixed(1))) : String(Math.round(perMinute))) : '—'}
       bigLabel={`calls / min${s?.p95Ms ? ` · p95 ${formatLatency(s.p95Ms)}` : ''}`}
       fields={[{ label: 'What happened', value: s ? `${total.toLocaleString()} calls${busiest && busiest.calls ? `, busiest ${busiest.name} (${busiest.calls.toLocaleString()})` : ''}${failed ? `, ${failed} failed` : ''}` : slice.error ? 'Usage for this hour is unavailable.' : 'Loading…' }]}
-      list={{ title: 'Top tools this hour', rows: (s?.top ?? []).map((tool) => ({ a: tool.tool.split('::').pop() ?? tool.tool, b: tool.calls.toLocaleString() })), empty: 'No calls this hour.' }}
+      list={{ title: 'Top tools this hour', rows: (s?.top ?? []).map((tool) => ({ a: tool.tool.split('::').pop() ?? tool.tool, b: tool.calls.toLocaleString() })), empty: s ? 'No calls this hour.' : slice.error ? 'Usage for this hour is unavailable.' : 'Loading…' }}
       secondary={{ label: 'Ask Phoenix', run: () => window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT)) }}
       primary={{ label: 'Open Logs', run: () => shell?.setLogsOpen(true) }}
       onClose={onClose}

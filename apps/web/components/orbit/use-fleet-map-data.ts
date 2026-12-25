@@ -10,9 +10,22 @@ import { buildFleetModel, type FleetModel } from '@/lib/fleet/fleet-model'
 import { useConnectedClients } from '@/lib/hooks/use-connected-clients'
 import { useDashboardMetrics } from '@/lib/hooks/use-dashboard-metrics'
 import { useGateways } from '@/lib/hooks/use-gateways'
-import { joinServers, mapRead, mapReadBoth, type MapReads } from './use-gateway-map-data'
+import { joinServers, mapRead, readError, type MapRead, type MapReads } from './use-gateway-map-data'
 
-export type FleetMapData = { model: FleetModel; truncated: boolean; loading: boolean; error?: Error; reads?: MapReads; retry?: () => void }
+export type FleetMapData = {
+  model: FleetModel
+  truncated: boolean
+  loading: boolean
+  error?: Error
+  /** Which sources have answered; `calls` are the agents' calls. Omitted means all of them. */
+  reads?: MapReads
+  /** Calls per server come from the gateway's own totals; omitted means they are known. */
+  serverCalls?: MapRead
+  /** Why the agents shown come from an earlier read: the latest one failed. */
+  stale?: Error
+  /** Reads the sources that failed again. */
+  retry?: () => void
+}
 
 /** Devices, agents and their per-server calls over the last hour, refreshed every 15 s. */
 export function useFleetMapData(): FleetMapData {
@@ -33,8 +46,10 @@ export function useFleetMapData(): FleetMapData {
     model: buildFleetModel({ clients: clients.data ?? [], edges: edges.data?.edges ?? [], servers }),
     truncated: Boolean(edges.data?.truncated),
     loading: Boolean((edges.isLoading && !edges.data) || (clients.isLoading && !clients.data)),
-    error: ((edges.error ?? clients.error ?? gateways.error ?? metrics.error) as Error | undefined) ?? undefined,
-    reads: { servers: mapRead(gateways), calls: mapReadBoth(mapRead(edges), mapRead(metrics)), clients: mapRead(clients) },
+    error: readError(edges, clients, gateways, metrics),
+    reads: { servers: mapRead(gateways), calls: mapRead(edges), clients: mapRead(clients) },
+    serverCalls: mapRead(metrics),
+    stale: [edges, clients].find((source) => source.error && source.data)?.error as Error | undefined,
     retry: () => {
       if (gateways.error) void gateways.mutate()
       if (metrics.error) void metrics.refresh().catch(() => {})
