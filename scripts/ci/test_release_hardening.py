@@ -37,6 +37,81 @@ def release_row(tag: str, *, draft: bool = False, prerelease: bool = False,
     }
 
 
+# Actions a published build may use because, called as below, they restore
+# nothing from the GitHub Actions cache or a shared compiler cache. Check a new
+# action's inputs and defaults before adding it.
+CACHE_FREE_ACTIONS = {
+    "actions/checkout", "actions/download-artifact", "actions/upload-artifact",
+    "actions/attest-build-provenance", "anchore/sbom-action/download-syft",
+    "dtolnay/rust-toolchain", "pnpm/action-setup", "actions/setup-node",
+    "dinglebear-ai/workflows/.github/workflows/mcp-registry-publish.yml",
+}
+CACHE_GATE = "inputs.enable-cache == 'true'"
+
+
+def publishing_workflows() -> set[str]:
+    """Workflows that sign or publish, plus the local workflows they call."""
+    workflows = {
+        path.name: yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        for path in (ROOT / ".github/workflows").glob("*.y*ml")
+    }
+    found = set()
+    for name, workflow in workflows.items():
+        jobs = workflow["jobs"].values()
+        for permissions in (workflow.get("permissions"), *(job.get("permissions") for job in jobs)):
+            granted = permissions if isinstance(permissions, dict) else {}
+            if permissions == "write-all" or "write" in (
+                granted.get(scope) for scope in ("id-token", "attestations", "packages")
+            ):
+                found.add(name)
+        scripts = "\n".join(step.get("run", "") for job in jobs for step in job.get("steps", []))
+        if re.search(r"(npm|cargo) publish|gh release (create|upload)|upload-immutable-release-assets", scripts):
+            found.add(name)
+    pending = list(found)
+    while pending:
+        for job in workflows[pending.pop()]["jobs"].values():
+            use = job.get("uses", "")
+            called = Path(use).name
+            if use.startswith("./") and called not in found:
+                found.add(called)
+                pending.append(called)
+    return found
+
+
+def restored_caches(steps: list[dict], gated_off: bool = False) -> list[str]:
+    """Name every way these steps, or the local actions they call, turn a cache on."""
+    problems = []
+    for step in steps:
+        condition = " ".join(step.get("if", "").split())
+        # Without its parenthesised groups the condition must stay a plain
+        # conjunction, or another alternative could run the step.
+        plain = re.sub(r"\([^()]*\)", "", condition)
+        if gated_off and condition.startswith(CACHE_GATE) and "||" not in plain:
+            continue
+        use = step.get("uses", "")
+        inputs = {
+            key: "" if gated_off and re.fullmatch(
+                r"\$\{\{ " + re.escape(CACHE_GATE) + r" && '[^']*' \|\| '' \}\}", value) else value
+            for key, value in step.get("with", {}).items()
+        }
+        if use.startswith("./"):
+            action = yaml.load((ROOT / use / "action.yml").read_text(), Loader=yaml.BaseLoader)
+            off = inputs.get("enable-cache") == "false"
+            if not off:
+                problems.append(f"{use} is not called with enable-cache: \"false\"")
+            problems += restored_caches(action["runs"]["steps"], gated_off=off)
+        elif use:
+            action = use.split("@")[0]
+            if action not in CACHE_FREE_ACTIONS:
+                problems.append(f"{use} is not a reviewed cache-free action")
+            if inputs.get("cache", "false") not in ("", "false"):
+                problems.append(f"{use} sets cache: {inputs['cache']}")
+            # setup-node also turns its npm cache on by itself, from package.json.
+            if action == "actions/setup-node" and inputs.get("package-manager-cache") != "false":
+                problems.append(f"{use} leaves package-manager-cache on")
+    return problems
+
+
 def resolve_baseline(releases: list, merged: list[str], candidate: str = "v1.16.1",
                      assets: tuple[str, ...] = LINUX_ASSETS) -> subprocess.CompletedProcess:
     with tempfile.TemporaryDirectory() as tmp:
@@ -887,6 +962,51 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("KACHE_S3_ACCESS_KEY: ${{ secrets.KACHE_S3_ACCESS_KEY }}", workflow)
         self.assertIn("KACHE_S3_PREFIX_ENFORCED", workflow)
         self.assertIn("KACHE_S3_PREFIX_ENFORCED", self.text("scripts/ci/check-cache-boundary.py"))
+
+    def test_published_builds_restore_no_cache(self) -> None:
+        names = publishing_workflows()
+        self.assertLessEqual({"release.yml", "mcp-registry.yml"}, names)
+        for name in sorted(names):
+            for job_name, job in yaml.load(self.text(f".github/workflows/{name}"), Loader=yaml.BaseLoader)["jobs"].items():
+                steps = job.get("steps", [])
+                if job.get("uses") and not job["uses"].startswith("./"):
+                    steps = [{"uses": job["uses"]}]
+                with self.subTest(workflow=name, job=job_name):
+                    self.assertEqual([], restored_caches(steps))
+
+    def test_ordinary_ci_keeps_its_caches(self) -> None:
+        for name in ("setup-rust-kache", "build-gateway-admin"):
+            with self.subTest(action=name):
+                action = yaml.load(self.text(f".github/actions/{name}/action.yml"), Loader=yaml.BaseLoader)
+                self.assertEqual("true", action["inputs"]["enable-cache"]["default"])
+        for job in yaml.load(self.text(".github/workflows/ci.yml"), Loader=yaml.BaseLoader)["jobs"].values():
+            for step in job.get("steps", []):
+                if step.get("uses") == "./.github/actions/build-gateway-admin":
+                    self.assertNotIn("enable-cache", step.get("with", {}))
+
+    def test_cache_check_recognises_each_way_to_turn_a_cache_on(self) -> None:
+        node = "actions/setup-node@" + "0" * 40
+        on = {
+            "cache action": {"uses": "actions/cache/restore@" + "0" * 40},
+            "Cargo cache": {"uses": "Swatinem/rust-cache@" + "0" * 40},
+            "setup-node pnpm": {"uses": node, "with": {"cache": "pnpm", "package-manager-cache": "false"}},
+            "setup-node default": {"uses": node, "with": {"node-version": "24"}},
+            "pnpm store": {"uses": "pnpm/action-setup@" + "0" * 40, "with": {"cache": "true"}},
+            "Rust action default": {"uses": "./.github/actions/setup-rust-kache"},
+            "web action default": {"uses": "./.github/actions/build-gateway-admin"},
+            "computed switch": {
+                "uses": "./.github/actions/setup-rust-kache",
+                "with": {"enable-cache": "${{ runner.os == 'Linux' }}"},
+            },
+        }
+        for label, step in on.items():
+            with self.subTest(label):
+                self.assertTrue(restored_caches([step]))
+        gated = {"uses": "Swatinem/rust-cache@" + "0" * 40, "if": CACHE_GATE + " && runner.os == 'Linux'"}
+        self.assertEqual([], restored_caches([gated], gated_off=True))
+        self.assertTrue(restored_caches([gated], gated_off=False))
+        gated["if"] += " || runner.os == 'macOS'"
+        self.assertTrue(restored_caches([gated], gated_off=True))
 
     def test_pull_request_workflow_has_no_repository_cache_secret_reference(self) -> None:
         workflows = "\n".join(path.read_text() for path in (ROOT / ".github/workflows").glob("*.yml"))

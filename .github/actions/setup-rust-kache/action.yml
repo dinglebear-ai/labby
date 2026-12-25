@@ -15,7 +15,9 @@ inputs:
     required: false
     default: ""
   enable-cache:
-    description: Enable the shared MinIO-backed Kache wrapper.
+    description: >-
+      Use a build cache: shared Kache when its credentials are present, else the
+      GitHub Actions Cargo cache. Published builds pass "false".
     required: false
     default: "true"
   cache-key:

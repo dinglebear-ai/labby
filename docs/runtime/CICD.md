@@ -475,7 +475,20 @@ repository-level shared-cache credentials. Remove any legacy copies of those
 secrets from repository settings. The fallback uses Swatinem/rust-cache: the
 heavy `test-build`, `clippy`, `doctests`, and `rustdoc` jobs pass their own
 `cache-key`, every other job shares `labby-credentialless-fallback`, and caches
-are saved only on `main`, so pull requests restore but never write. A future shared writer must use a separately
+are saved only on `main`, so pull requests restore but never write.
+
+Release builds use no such cache. `release.yml` jobs call the
+`setup-rust-kache` and `build-gateway-admin` actions with
+`enable-cache: "false"` and `setup-node` with `package-manager-cache: false`,
+so the published archives and the web UI inside them come from the tagged
+source and freshly downloaded, lockfile-checked dependencies. Linux release
+binaries therefore compile cold, as macOS already did; the added time has not
+been measured, and each build job keeps its 90-minute limit.
+`scripts/ci/test_release_hardening.py` fails when a job in a signing or
+publishing workflow turns a cache on or uses an action it does not list as
+cache-free.
+
+A future shared writer must use a separately
 protected environment whose deployment-branch policy permits only `main`, plus
 server-enforced least-privilege credentials; a client-side prefix is not an
 authorization boundary.

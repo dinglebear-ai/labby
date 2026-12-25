@@ -13,6 +13,9 @@ details there and keep this file focused on rules for editing `.github/`.
   GitHub-cache mode. Repository-level shared MinIO credentials are forbidden:
   same-repository pull requests can edit workflow content and must never be
   able to name a repository secret that grants shared-cache access.
+- Jobs in workflows that sign or publish restore no cache: pass
+  `enable-cache: "false"` to the local setup actions and
+  `package-manager-cache: false` to `setup-node`.
 - Binary/container candidate builds, stateful upgrade qualification, signing,
   and attestations start from immutable stable-version tag pushes on
   GitHub-hosted runners. The GitHub release remains draft until the final

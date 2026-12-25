@@ -33,6 +33,7 @@ path for the current hosted runner:
   must not enable that path for branch-controlled PR jobs.
 - Disabled caching and non-Linux callers clear the compiler wrapper; individual
   jobs may configure their own Cargo cache.
+- Release jobs pass `enable-cache: "false"` and build without any cache.
 
 The action does not depend on persistent host services or runner-local state.
 Each hosted runner receives a fresh job workspace.
