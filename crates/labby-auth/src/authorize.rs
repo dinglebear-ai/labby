@@ -1908,6 +1908,26 @@ pub mod tests {
         assert_eq!(second.status(), StatusCode::ACCEPTED);
     }
 
+    /// The pages carry their CSS and fonts inline, so the policy that reaches
+    /// the browser through the router must allow both.
+    fn assert_page_styles_allowed(response: &axum::response::Response) {
+        let policies: Vec<_> = response
+            .headers()
+            .get_all(header::CONTENT_SECURITY_POLICY)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(policies.len(), 1, "{policies:?}");
+        for directive in [
+            "default-src 'none'",
+            "style-src 'unsafe-inline'",
+            "font-src data:",
+            "frame-ancestors 'none'",
+        ] {
+            assert!(policies[0].contains(directive), "{policies:?}");
+        }
+    }
+
     #[tokio::test]
     async fn native_callback_direct_hit_shows_expired_page_and_never_stores_a_code() {
         let app = router(test_auth_state().await);
@@ -1921,6 +1941,7 @@ pub mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::GONE);
+        assert_page_styles_allowed(&response);
     }
 
     #[tokio::test]
@@ -2017,6 +2038,7 @@ pub mod tests {
         // The native branch never redirects the browser — it shows a static
         // "signed in" page directly.
         assert_eq!(response.status(), StatusCode::OK);
+        assert_page_styles_allowed(&response);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -4081,6 +4103,10 @@ pub mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'; frame-ancestors 'none'"
+        );
     }
 
     pub async fn test_auth_state() -> AuthState {

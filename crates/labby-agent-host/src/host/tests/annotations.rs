@@ -135,7 +135,7 @@ async fn a_comment_that_breaks_a_rule_is_rejected_with_the_reason() {
             "a chat this session does not have",
         ),
         (range((-1, 0), (2, 0)), "negative"),
-        (range((1, 0), (1, -2)), "negative"),
+        (range((1, 0), (2, -2)), "negative"),
         (range((3, 4), (3, 3)), "ends before it starts"),
         (turn("t1"), "does not apply"),
     ];
@@ -320,15 +320,24 @@ async fn comments_on_a_session_that_never_started_are_not_kept() {
 async fn a_restored_session_counts_its_comments_from_the_start() {
     let (host, store, provider, _) = host(Limits::default());
     let mut alice = alice(&host).await;
-    act(&mut alice, 1, set(note("n1", &["e1"]))).await;
-    while store
-        .1
-        .lock()
-        .unwrap()
-        .values()
-        .all(|e| e.annotations.is_empty())
-    {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    // The second waits for its own write, not for one that was done.
+    for (seq, id) in [(1, "n1"), (2, "n2")] {
+        act(&mut alice, seq, set(note(id, &["e1"]))).await;
+        let kept = |n| {
+            store
+                .1
+                .lock()
+                .unwrap()
+                .values()
+                .any(|e| e.annotations.len() == n)
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !kept(usize::try_from(seq).unwrap()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the comment is stored");
     }
     let (limits, sink) = (Limits::default(), Recorder::default());
     let restarted = Host::new(limits, store.clone(), provider.clone(), Accounts, sink);
@@ -338,7 +347,7 @@ async fn a_restored_session_counts_its_comments_from_the_start() {
     assert_eq!(act(&mut again, 1, gone).await, Value::Null);
     let told = |m: &Value| {
         m["method"] == "root/sessionSummaryChanged"
-            && m["params"]["changes"]["annotations"]["annotationCount"] == 0
+            && m["params"]["changes"]["annotations"]["annotationCount"] == 1
     };
     again.wait(told).await;
     // What could not be read is not written over.
@@ -347,6 +356,6 @@ async fn a_restored_session_counts_its_comments_from_the_start() {
         let mut core = dispatcher.lock();
         core.sessions.get_mut(SESSION).unwrap().extras_unread = true;
     }
-    let reason = act(&mut again, 2, set(note("n2", &["e1"]))).await;
+    let reason = act(&mut again, 2, set(note("n3", &["e1"]))).await;
     assert!(reason.as_str().unwrap().contains("could not be read"));
 }

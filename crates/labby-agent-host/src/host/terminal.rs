@@ -236,6 +236,8 @@ mod unix {
                 .env_clear()
                 .envs(crate::provider::inherited_env(std::env::vars()))
                 .env("TERM", "xterm-256color")
+                // Nor do they wait for the start files of whoever runs them.
+                .envs(cfg!(test).then(|| ("HOME", std::env::temp_dir())))
                 .kill_on_drop(true)
                 .spawn(inside)
                 .map_err(failed)?;
@@ -454,16 +456,15 @@ mod unix {
     /// The live processes of the session that `leader` leads. `None` when the
     /// system did not list its processes.
     fn members(leader: Pid) -> Option<Vec<Pid>> {
-        let mut members = processes().ok()?;
-        members.retain(|pid| {
-            rustix::process::getsid(Some(*pid)).is_ok_and(|session| session == leader)
-        });
-        Some(members)
+        let processes = processes().ok()?.into_iter();
+        let members = processes.filter(|(_, session)| *session == Some(leader));
+        Some(members.map(|(pid, _)| pid).collect())
     }
 
-    /// Every process that has not ended.
+    /// Every process that has not ended, and its session. A kernel thread's is
+    /// 0, which `rustix::process::getsid` cannot give, so there is none.
     #[cfg(target_os = "linux")]
-    fn processes() -> std::io::Result<Vec<Pid>> {
+    fn processes() -> std::io::Result<Vec<(Pid, Option<Pid>)>> {
         let live = std::fs::read_dir("/proc")?.flatten().filter_map(|entry| {
             let pid = entry.file_name().to_str()?.parse().ok()?;
             let stat = match std::fs::read(entry.path().join("stat")) {
@@ -476,9 +477,12 @@ mod unix {
             // any bytes.
             let stat = String::from_utf8_lossy(&stat);
             let (_, state) = stat.rsplit_once(") ")?;
-            (!state.starts_with(['Z', 'X']))
-                .then(|| Pid::from_raw(pid))?
-                .map(Ok)
+            if state.starts_with(['Z', 'X']) {
+                return None;
+            }
+            // The state, the parent, the process group and the session.
+            let session = state.split(' ').nth(3)?.parse().ok()?;
+            Some(Ok((Pid::from_raw(pid)?, Pid::from_raw(session))))
         });
         live.collect()
     }
@@ -492,7 +496,7 @@ mod unix {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn processes() -> std::io::Result<Vec<Pid>> {
+    fn processes() -> std::io::Result<Vec<(Pid, Option<Pid>)>> {
         let listed = std::process::Command::new("/bin/ps")
             .args(["-axo", "pid=,stat="])
             .env_clear()
@@ -504,7 +508,11 @@ mod unix {
             .lines()
             .filter_map(|line| {
                 let (pid, state) = line.trim().split_once(' ')?;
-                (!state.trim().starts_with('Z')).then(|| Pid::from_raw(pid.parse().ok()?))?
+                if state.trim().starts_with('Z') {
+                    return None;
+                }
+                let pid = Pid::from_raw(pid.parse().ok()?)?;
+                Some((pid, rustix::process::getsid(Some(pid)).ok()))
             })
             .collect();
         Ok(live)

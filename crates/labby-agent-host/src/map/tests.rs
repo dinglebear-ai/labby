@@ -354,7 +354,8 @@ impl Fixture {
             },
         );
         let mut fixture = Self::build(store).await;
-        fixture.watch().await;
+        // Opening the chat would have the agent run for its history first.
+        fixture.find_chat().await;
         fixture
     }
 
@@ -392,6 +393,13 @@ impl Fixture {
 
     /// Subscribe to the session and its default chat.
     async fn watch(&mut self) {
+        self.find_chat().await;
+        let chat = self.chat.clone();
+        self.call("subscribe", json!({"channel": chat})).await;
+    }
+
+    /// Subscribe to the session, which names its default chat.
+    async fn find_chat(&mut self) {
         let snapshot = self
             .call("subscribe", json!({"channel": "ahp-session:/s1"}))
             .await;
@@ -399,8 +407,6 @@ impl Fixture {
             .as_str()
             .unwrap()
             .to_owned();
-        let chat = self.chat.clone();
-        self.call("subscribe", json!({"channel": chat})).await;
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Value {
