@@ -8275,7 +8275,7 @@ Commands:
   status     Read labby.service status
   restart    Restart labby.service
   rollback   Restore the verified release retained by the last --install-self upgrade
-  uninstall  Stop, disable, and remove labby.service
+  uninstall  Stop, disable, and remove labby.service and its optional watchdog units
 
 Options:
       --json
@@ -8522,7 +8522,7 @@ Options:
 ## `labby host service uninstall`
 
 ```text
-Stop, disable, and remove labby.service
+Stop, disable, and remove labby.service and its optional watchdog units
 
 Usage: labby host service uninstall [OPTIONS]
 
