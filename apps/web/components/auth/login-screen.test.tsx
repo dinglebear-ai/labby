@@ -317,3 +317,93 @@ for (const [name, url, returnTo] of [
     }
   })
 }
+
+async function openInThisTab(fragment: string) {
+  await act(async () => {
+    window.location.hash = fragment
+    window.dispatchEvent(new window.Event('hashchange'))
+  })
+}
+
+const handoff = (letter: string) => `setup_handoff=${letter.repeat(43)}`
+const linkRefused = 'This local setup link expired or could not be verified. Run setup again.'
+
+test('signs in with a setup link opened while the sign-in screen is showing', async () => {
+  const requests: string[] = []
+  const view = await renderSignIn({
+    url: 'http://127.0.0.1/settings/?tab=core',
+    fetch: async (url) => {
+      requests.push(`${url} ${window.location.href}`)
+      return url === '/auth/session'
+        ? Response.json({ authenticated: true, user: { sub: 'operator' }, expires_at: 4102444800, csrf_token: 'csrf' })
+        : Response.json({})
+    },
+  })
+  try {
+    await openInThisTab(handoff('a'))
+    await waitFor(() => assert.equal(document.body.textContent, 'signed in'))
+    // The link was out of the address bar before the first request left.
+    assert.deepEqual(requests, [
+      '/auth/setup-handoff/redeem http://127.0.0.1/settings/?tab=core',
+      '/auth/session http://127.0.0.1/settings/?tab=core',
+    ])
+    await openInThisTab(handoff('b'))
+    assert.equal(requests.length, 2)
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('tries each setup link opened after a refused one and announces it again', async () => {
+  let requests = 0
+  const view = await renderSignIn({ url: setupLink, fetch: async () => { requests += 1; return new Response('', { status: 403 }) } })
+  try {
+    await waitFor(() => assert.deepEqual(alertTexts(), [linkRefused]))
+    const first = document.querySelector('[role="alert"]')
+    // The same link again: its fragment left the address, so opening it is a change.
+    await openInThisTab(handoff('a'))
+    await waitFor(() => assert.equal(requests, 2))
+    await waitFor(() => assert.deepEqual(alertTexts(), [linkRefused]))
+    assert.notEqual(document.querySelector('[role="alert"]'), first)
+
+    await openInThisTab('setup_handoff=too-short')
+    await waitFor(() => assert.deepEqual(alertTexts(), ['This local setup link is invalid. Run setup again.']))
+    assert.equal(window.location.hash, '')
+    assert.equal(requests, 2)
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('leaves an ordinary page section opened on the sign-in screen alone', async () => {
+  let requests = 0
+  const view = await renderSignIn({ fetch: async () => { requests += 1; return new Response('', { status: 403 }) } })
+  try {
+    await openInThisTab('part-2')
+    assert.equal(window.location.hash, '#part-2')
+    assert.equal(requests, 0)
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('shows the outcome of the setup link, not of the token sign-in it overtook', async () => {
+  const answers = new Map<string, (response: Response) => void>()
+  const view = await renderSignIn({ fetch: (url) => new Promise((resolve) => answers.set(url, resolve)) })
+  const submitLabel = () => document.querySelector('button[type="submit"]')?.textContent
+  try {
+    await submitToken('wrongtoken')
+    await openInThisTab(handoff('a'))
+    await act(async () => { answers.get('/auth/bearer-session')?.(new Response('', { status: 401 })) })
+    await waitFor(() => assert.equal(document.querySelector<HTMLInputElement>('#labby-bearer-token')?.value, ''))
+    // The link is still being checked.
+    assert.equal(submitLabel(), 'Signing in…')
+    assert.deepEqual(alertTexts(), [])
+    await act(async () => { answers.get('/auth/setup-handoff/redeem')?.(new Response('', { status: 403 })) })
+    await waitFor(() => assert.deepEqual(alertTexts(), [linkRefused]))
+    assert.equal(tokenField().invalid, null)
+    assert.equal(submitLabel(), 'Continue')
+  } finally {
+    await view.unmount()
+  }
+})
