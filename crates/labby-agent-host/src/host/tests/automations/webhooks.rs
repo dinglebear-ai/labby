@@ -1,9 +1,10 @@
 //! Webhook triggers: who can make a run with one, that one event makes one
 //! run, and that a conversation goes on in its own session.
 
+use std::task::Poll;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures::FutureExt as _;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 
 use super::*;
@@ -766,8 +767,8 @@ async fn a_sender_that_hangs_up_loses_nothing() {
     create(&mut alice, 1, A, hooked("go")).await;
     let to = rig.open("alice").await.unwrap();
     let event = event("1", "x");
-    let gone = rig.deliver(&to, &event).now_or_never();
-    assert_eq!(gone, None);
+    let gone = tokio::time::timeout(Duration::ZERO, rig.deliver(&to, &event)).await;
+    assert!(gone.is_err());
     rig.entry("alice", runs(1, "completed")).await;
 }
 
