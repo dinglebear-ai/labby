@@ -34,6 +34,9 @@
 #   LABBY_SETUP_AUTH      bearer|oauth|both
 #   LABBY_SETUP_OAUTH     none|google|authelia
 #   LABBY_SETUP_NO_BROWSER 1 avoid opening a browser
+#
+# Exit status: 0 done, 3 the binary to install does not run on this system.
+# First-run setup returns its own status; any other failure is 1.
 
 set -eu
 
@@ -535,10 +538,12 @@ remove_retired_companions() {
 require_runnable_binary() {
     # $1 = staged binary, $2 = release tag it must report, or empty.
     # Run from the install directory: a temporary directory may forbid execution.
-    if ! reported_version=$("$1" --version 2>"$activation_dir/version-error" </dev/null); then
-        say "$(head -n 5 "$activation_dir/version-error" 2>/dev/null || :)"
-        fail "labby ${resolved_version} does not run on this system; the installed version was not changed.
+    if ! reported_version=$("$1" --version </dev/null); then
+        say "install.sh: labby ${resolved_version} does not run on this system; the installed version was not changed.
 Prebuilt Linux binaries need glibc 2.39 or newer. On an older system, build Labby from source."
+        # A source build may still run here.
+        [ "$install_source:$ALLOW_SOURCE_FALLBACK" != release:1 ] || return 1
+        exit 3
     fi
     [ -z "$2" ] || [ "${reported_version##* }" = "${2#v}" ] ||
         fail "release $2 contains a binary that reports '$reported_version'; the installed version was not changed"
@@ -587,7 +592,10 @@ install_binary_atomic() {
     mkdir "$activation_dir" || fail "cannot create $activation_dir"
     chmod 700 "$activation_dir" || fail "cannot protect $activation_dir"
     install -m 755 "$artifact" "$activation_dir/new-binary" || fail "cannot stage the new binary in $activation_dir"
-    require_runnable_binary "$activation_dir/new-binary" "$expected_release"
+    require_runnable_binary "$activation_dir/new-binary" "$expected_release" || {
+        [ -z "$UNCOMMITTED_ARTIFACT_DIR" ] || rm -rf "$UNCOMMITTED_ARTIFACT_DIR"
+        return 1
+    }
     write_receipt "$activation_dir/receipt" "$install_source" "$VERSION" "$resolved_version" "$digest" ||
         fail "cannot write the installation receipt"
     if [ -f "$RECEIPT_PATH" ]; then
@@ -777,7 +785,7 @@ run_first_run_setup() {
 install_from_source() {
     [ "$CHANNEL" != dev ] || [ "$VERSION" != latest ] || fail "dev source fallback requires an explicit immutable dev tag"
     command -v cargo >/dev/null 2>&1 || return 1
-    say "no release asset available — building from source (this takes a while) ..."
+    say "release install failed — building from source (this takes a while) ..."
     make_tmp_dir
     cargo_root="$CREATED_TMP_DIR"
     if [ "$VERSION" = "latest" ]; then

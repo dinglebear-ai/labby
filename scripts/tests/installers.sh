@@ -1737,13 +1737,12 @@ EOF
 }
 
 test_binary_that_cannot_run_is_never_activated() {
-    local case_root fixtures fake_bin home metadata artifact digest
+    local case_root fixtures fake_bin home metadata digest status=0
     prepare_upgraded_home unrunnable
     make_release "$fixtures" v3.0.0 '' $'#!/nonexistent/loader\n'
     make_release "$fixtures" v4.0.0 '' $'#!/bin/sh\necho "labby 3.9.9"\n'
-    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>"$case_root/err"; then
-        fail "a binary that cannot start was installed"
-    fi
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" = 3 ] || fail "installing a binary that cannot start exited $status"
     assert_contains "$case_root/err" "does not run on this system"
     assert_contains "$case_root/err" "glibc 2.39"
     assert_upgraded_home_unchanged "a binary that cannot start"
@@ -1760,6 +1759,50 @@ test_binary_that_cannot_run_is_never_activated() {
         fail "a local binary that cannot start was installed"
     fi
     assert_upgraded_home_unchanged "a local binary that cannot start"
+}
+
+test_rollback_to_a_binary_that_cannot_run_is_refused() {
+    local case_root fixtures fake_bin home metadata prior digest status=0
+    prepare_upgraded_home unrunnable-rollback
+    prior=$(sed -n 's/^artifact_sha256=//p' "$metadata/previous-receipt")
+    printf '#!/nonexistent/loader\n' >"$metadata/artifacts/$prior/labby"
+    digest=$(shasum -a 256 "$metadata/artifacts/$prior/labby" | awk '{print $1}')
+    sed "s/^sha256=.*/sha256=$digest/" "$metadata/previous-receipt" >"$case_root/previous.before"
+    cp "$case_root/previous.before" "$metadata/previous-receipt"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" = 3 ] || fail "a rollback to a binary that cannot start exited $status"
+    assert_contains "$case_root/err" "labby v1.0.0 does not run on this system"
+    assert_upgraded_home_unchanged "a rollback to a binary that cannot start"
+}
+
+test_source_fallback_replaces_a_release_binary_that_cannot_run() {
+    local case_root fixtures fake_bin home metadata status=0
+    prepare_upgraded_home unrunnable-fallback
+    make_release "$fixtures" v3.0.0 '' $'#!/nonexistent/loader\n'
+    make_release "$fixtures" v4.0.0 '' $'#!/bin/sh\necho "labby 3.9.9"\n'
+    cat >"$fake_bin/cargo" <<'EOF'
+#!/bin/sh
+while [ "$1" != --root ]; do shift; done
+mkdir -p "$2/bin"; printf '%s' "$LABBY_TEST_PROGRAM" >"$2/bin/labby"
+EOF
+    chmod 755 "$fake_bin/cargo"
+    # Only a binary that cannot run may be replaced, not one of another version.
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v4.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' >"$case_root/out" 2>"$case_root/err"; then
+        fail "a source build replaced a release binary reporting another version"
+    fi
+    assert_upgraded_home_unchanged "a release binary reporting another version"
+    # The result of the source build is checked too.
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/nonexistent/loader\n' >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" = 3 ] || fail "a source build that cannot start exited $status"
+    assert_upgraded_home_unchanged "a source build that cannot start"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' >"$case_root/out" 2>"$case_root/err" ||
+        fail "the source fallback did not follow a release binary that cannot start"
+    [ "$("$home/bin/labby")" = built ] || fail "the source build was not installed"
+    assert_contains "$metadata/receipt" "source=source"
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 2 ] || fail "the binary that cannot start was retained"
 }
 
 test_temporary_directory_path_may_contain_spaces() {
@@ -1872,6 +1915,8 @@ test_directory_named_labby_is_refused
 test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
 test_binary_that_cannot_run_is_never_activated
+test_rollback_to_a_binary_that_cannot_run_is_refused
+test_source_fallback_replaces_a_release_binary_that_cannot_run
 test_temporary_directory_path_may_contain_spaces
 test_interrupted_download_leaves_no_files
 test_interrupted_lock_release_leaves_no_lock

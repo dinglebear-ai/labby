@@ -179,7 +179,8 @@ skip first-run setup. See the [setup guide](./docs/services/SETUP.md) for exampl
 Override install behavior with `LABBY_INSTALL_DIR`, `LABBY_INSTALL_VERSION`, or
 `LABBY_INSTALL_REPO`. Source fallback is off by default. Opt in with
 `LABBY_ALLOW_SOURCE_FALLBACK=1`; a pinned `LABBY_INSTALL_VERSION` is passed to
-Cargo as the exact tag instead of silently building the default branch.
+Cargo as the exact tag instead of silently building the default branch. The
+fallback also builds from source when the release binary does not run on this system.
 
 Each successful install retains the verified binary by SHA-256 plus an
 owner-only receipt beneath `<install-dir>/.labby-install/`. At least the prior
