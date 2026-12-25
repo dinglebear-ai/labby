@@ -503,3 +503,86 @@ async fn a_disposed_session_takes_its_windows_along() {
     let pong = alice.call("ping", json!({"channel": "ahp-root://"})).await;
     assert!(pong.get("error").is_none());
 }
+
+/// Everything that still comes for a channel once the client gives credit.
+async fn after_credit(client: &mut Client, channel: &str) -> Vec<String> {
+    let mut late = Window::new(channel, LIMITS);
+    late.received = 1 << 20;
+    late.release(client).await;
+    let mut got = Vec::new();
+    while let Some(text) = raw(client).await {
+        if text.contains(channel) && !text.contains("root/") {
+            got.push(text);
+        }
+    }
+    got
+}
+
+#[tokio::test]
+async fn nothing_comes_for_a_channel_that_was_left_or_disposed() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let uri = "ahp-session:/s1";
+    let chat = ready_session(&mut alice, uri).await;
+    let start = format!("{{\"text\":\"{}\"", "long ".repeat(2000));
+    open_turn(&host, &chat);
+    host.dispatcher()
+        .dispatch(&chat, delta("long", &start))
+        .unwrap();
+    // The window holds a part of the snapshot, so the rest waits for credit.
+    Window::open(&mut alice, &chat, (1024, 1024)).await;
+    while raw(&mut alice).await.is_some() {}
+    alice
+        .send(json!({"jsonrpc": "2.0", "method": "unsubscribe", "params": {"channel": chat}}))
+        .await;
+    assert_eq!(after_credit(&mut alice, &chat).await, [""; 0]);
+
+    Window::open(&mut alice, &chat, (1024, 1024)).await;
+    while raw(&mut alice).await.is_some() {}
+    alice.call("disposeSession", json!({"channel": uri})).await;
+    assert_eq!(after_credit(&mut alice, &chat).await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_new_client_gets_the_windowed_snapshot_once() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    let items = json!([{"channel": chat, "flowControl": offer(LIMITS)}]);
+    let subs = json!(["ahp-root://", chat]);
+    let (_, answer) = reconnect(&host, "alice", "new", subs, items).await;
+    let result = &answer["result"];
+    assert_eq!(result["type"], "snapshot", "{answer}");
+    assert_eq!(result["snapshots"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(result["snapshots"][0]["resource"], "ahp-root://");
+    assert_eq!(result["windows"]["items"][0]["channel"], *chat);
+}
+
+#[tokio::test]
+async fn a_window_starts_over_when_the_host_forgot_what_it_missed() {
+    let (host, ..) = host(Limits {
+        replay_actions: 2,
+        ..Limits::default()
+    });
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    let mut window = Window::open(&mut alice, &chat, LIMITS).await;
+    let snapshot = window.next(&mut alice).await;
+    let applied = snapshot["params"]["snapshot"]["fromSeq"].clone();
+    drop(alice);
+    open_turn(&host, &chat);
+    for _ in 0..3 {
+        host.dispatcher()
+            .dispatch(&chat, delta("long", "x"))
+            .unwrap();
+    }
+    let items = json!([
+        {"channel": chat, "flowControl": offer(LIMITS), "lastAppliedServerSeq": applied}
+    ]);
+    let (_, answer) = reconnect(&host, "alice", "c1", json!([chat]), items).await;
+    let kept = &answer["result"]["windows"]["items"][0];
+    assert_eq!(kept["recovery"], "snapshot", "{answer}");
+}
