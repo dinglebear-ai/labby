@@ -8,6 +8,8 @@
 //! rules follow go-ahp's `internal/reducer/validate.go` and the "Server
 //! Validation of Client Actions" tables of the AHP channel specifications.
 
+use std::collections::HashMap;
+
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
     ChatInteractivity, ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState,
@@ -16,12 +18,11 @@ use ahp_types::state::{
 
 use serde_json::Value;
 
-use crate::map::CURSORS_KEY;
-
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
 const WATCH_PREFIX: &str = "ahp-resource-watch:/";
 const TERMINAL_PREFIX: &str = "ahp-terminal:/";
+const CHANGESET_PREFIX: &str = "ahp-changeset:/";
 
 /// Client-dispatchable action types on the channels this host serves.
 const CLIENT_DISPATCHABLE: &[&str] = &[
@@ -63,6 +64,7 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "terminal/claimed",
     "terminal/titleChanged",
     "terminal/cleared",
+    "changeset/filesReviewChanged",
 ];
 
 /// The kind of channel a URI names.
@@ -74,6 +76,7 @@ pub(super) enum Kind {
     /// A file watch, which only the host sends actions on.
     Watch,
     Terminal,
+    Changeset,
 }
 
 impl Kind {
@@ -84,6 +87,7 @@ impl Kind {
             Self::Chat => "chat",
             Self::Watch => "resource watch",
             Self::Terminal => "terminal",
+            Self::Changeset => "changeset",
         }
     }
 }
@@ -100,6 +104,8 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Watch)
     } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
         Some(Kind::Terminal)
+    } else if uri.strip_prefix(CHANGESET_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Changeset)
     } else {
         None
     }
@@ -126,11 +132,21 @@ pub(super) fn new_watch_uri() -> String {
     format!("{WATCH_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
+/// A fresh changeset URI.
+pub(super) fn new_changeset_uri() -> String {
+    changeset_uri(&uuid::Uuid::new_v4().to_string())
+}
+
+/// The changeset URI with this id.
+pub(super) fn changeset_uri(id: &str) -> String {
+    format!("{CHANGESET_PREFIX}{id}")
+}
+
 /// A local path as a `file://` URI, percent-encoding what a URI path cannot
 /// carry as is.
 pub(crate) fn file_uri(path: &std::path::Path) -> String {
     let mut uri = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
+    for &byte in path.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {
             uri.push(char::from(byte));
         } else {
@@ -196,6 +212,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Chat)
     } else if action_type.starts_with("terminal/") {
         Some(Kind::Terminal)
+    } else if action_type.starts_with("changeset/") {
+        Some(Kind::Changeset)
     } else {
         None
     }
@@ -204,6 +222,9 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
 /// State a client action is checked against.
 pub(super) struct Env<'a> {
     pub(super) client_id: &'a str,
+    /// What runs the channel. For a chat beside its session's first this is not
+    /// the `session` clients see.
+    pub(super) agent: Option<&'a SessionState>,
     pub(super) root: &'a RootState,
     /// The target session, or for a chat action its session.
     pub(super) session: Option<&'a SessionState>,
@@ -212,22 +233,18 @@ pub(super) struct Env<'a> {
     pub(super) cancellable: bool,
     /// The session's agent is still going back to an earlier point.
     pub(super) rewinding: bool,
+    /// The chat lacks history that its agent has.
+    pub(super) partial: bool,
+    pub(super) cuts: Option<&'a Cuts>,
 }
 
-/// The agent's cursor for a cut of `chat` that keeps the turns up to `kept`:
-/// the newest one the session lists for exactly that cut.
-pub(super) fn rewind_point<'a>(
-    session: &'a SessionState,
-    chat: &str,
-    kept: Option<&str>,
-) -> Option<&'a Value> {
-    let cursors = session.meta.as_ref()?.get(CURSORS_KEY)?.as_array()?;
-    cursors.iter().rev().find(|cursor| {
-        cursor.get("chat").and_then(Value::as_str) == Some(chat)
-            && cursor
-                .get("truncate")
-                .is_some_and(|cut| cut.get("turnId").and_then(Value::as_str) == kept)
-    })
+/// The agent's cursor for each cut of the session's own chat it can follow, by
+/// the last turn that stays.
+pub(crate) type Cuts = HashMap<Option<String>, Value>;
+
+/// Whether the agent takes a listed cursor for `method`.
+pub(crate) fn takes(cursor: &Value, method: &str) -> bool {
+    cursor["capabilities"][method].is_object()
 }
 
 /// `None` when the host should accept the action, otherwise the reason it
@@ -256,6 +273,8 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
         Kind::Watch => None,
         // The host checks the rest against its clients and the shell.
         Kind::Terminal => None,
+        // Marking files as reviewed needs nothing, and unknown ones are ignored.
+        Kind::Changeset => None,
     }
 }
 
@@ -420,19 +439,13 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         StateAction::ChatToolCallContentChanged(change) => {
             client_tool(chat, env.client_id, &change.turn_id, &change.tool_call_id)
         }
-        StateAction::ChatWorkingDirectorySet(set) => env
-            .session
-            .filter(|session| {
-                !session
-                    .working_directories
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains(&set.directory)
-            })
-            .map(|_| {
-                "a chat working directory must be one of the session's working directories"
-                    .to_owned()
-            }),
+        // Its agent would go on where it runs.
+        StateAction::ChatWorkingDirectorySet(_) | StateAction::ChatWorkingDirectoryRemoved(_) => {
+            Some(
+                "a chat keeps the folders it was opened with; change the session's instead"
+                    .to_owned(),
+            )
+        }
         StateAction::ChatPendingMessageSet(set) => set
             .id
             .is_empty()
@@ -443,28 +456,29 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                 .then(|| format!("no pending message {}", removed.id))
         }
         StateAction::ChatConfigChanged(change) => {
-            let schema = chat
-                .config
-                .as_ref()
-                .and_then(|config| config.schema.as_ref())
-                .or_else(|| {
-                    env.session
-                        .and_then(|s| s.config.as_ref())
-                        .map(|c| &c.schema)
-                });
-            let Some(schema) = schema else {
-                return Some("the chat has no configuration schema".to_owned());
+            let Some(config) = env.agent.and_then(|agent| agent.config.as_ref()) else {
+                return Some("the chat has no configuration".to_owned());
             };
-            change
-                .config
-                .keys()
-                .find_map(|key| match schema.properties.get(key) {
+            if change.replace == Some(true)
+                && let Some(dropped) = chat
+                    .config
+                    .iter()
+                    .flat_map(|own| own.values.keys())
+                    .find(|key| !change.config.contains_key(*key))
+            {
+                return Some(format!(
+                    "replace leaves out chat config property {dropped:?}, which cannot be unset"
+                ));
+            }
+            change.config.iter().find_map(|(key, value)| {
+                match config.schema.properties.get(key) {
                     None => Some(format!("unknown chat config property {key:?}")),
                     Some(property) if property.chat_mutable != Some(true) => {
                         Some(format!("config property {key:?} is not chatMutable"))
                     }
-                    Some(_) => None,
-                })
+                    Some(_) => crate::map::config::refusal(config, key, value),
+                }
+            })
         }
         StateAction::ChatInputAnswerChanged(change) => (!open_input(chat, &change.request_id))
             .then(|| format!("no open input request {}", change.request_id)),
@@ -476,12 +490,27 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             Some("a turn is in progress; stop it first".to_owned())
         }
         StateAction::ChatTruncated(_) if env.rewinding => {
-            Some("the agent is still going back to an earlier point".to_owned())
+            Some("the agent is still going back to an earlier point, or deletes the session".to_owned())
+        }
+        // The agent would lose what nobody has seen.
+        StateAction::ChatTruncated(cut)
+            if env.partial
+                && cut.turn_id.is_none()
+                && env.cuts.is_none_or(|cuts| !cuts.contains_key(&None)) =>
+        {
+            Some("the chat does not show its whole history, so it cannot be cut as a whole".to_owned())
         }
         StateAction::ChatTruncated(cut) => env
-            .session
-            .and_then(|session| rewind_point(session, &chat.resource, cut.turn_id.as_deref()))
-            .is_none()
+            .agent
+            .filter(|session| session.default_chat.as_deref() == Some(chat.resource.as_str()))
+            .is_none_or(|_| {
+                let listed = env.cuts.is_some_and(|cuts| cuts.contains_key(&cut.turn_id));
+                // A cut of all of it needs no cursor: the session goes on in a
+                // new one of its agent. A chat that shows nothing may only not
+                // have its history yet.
+                let whole = cut.turn_id.is_none() && !chat.turns.is_empty();
+                !listed && !whole
+            })
             .then(|| {
                 "the agent cannot go back to this point; `_meta.acpCursors` lists where it can, with a `truncate` each".to_owned()
             }),
@@ -599,6 +628,14 @@ mod tests {
         assert_eq!(uri_path("file://remote/srv"), None);
         assert_eq!(uri_path("relative"), None);
         assert_eq!(uri_path("file:///bad%zz"), None);
+        #[cfg(unix)]
+        {
+            // Names that are not text stay apart, and name no other file.
+            use std::os::unix::ffi::OsStrExt as _;
+            let uri = |name| file_uri(std::ffi::OsStr::from_bytes(name).as_ref());
+            assert_eq!(uri(b"/x\xfe"), "file:///x%FE");
+            assert_eq!(uri_path(&uri(b"/x\xff")), None);
+        }
     }
 
     #[test]
@@ -614,9 +651,12 @@ mod tests {
             client_id: "c",
             root: &root,
             session: None,
+            agent: None,
             chat: None,
             cancellable: false,
             rewinding: false,
+            partial: false,
+            cuts: None,
         };
         let action: StateAction = serde_json::from_value(
             serde_json::json!({"type":"root/activeSessionsChanged","activeSessions":3}),
@@ -657,9 +697,12 @@ mod tests {
             client_id: "c",
             root: &root,
             session: None,
+            agent: None,
             chat: Some(&chat),
             cancellable: false,
             rewinding: false,
+            partial: false,
+            cuts: None,
         };
         for truncate in [
             serde_json::json!({"type": "chat/truncated"}),

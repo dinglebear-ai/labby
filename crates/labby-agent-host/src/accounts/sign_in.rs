@@ -398,7 +398,7 @@ impl Accounts {
                 _ => (
                     &accounts.claude_program,
                     &["setup-token"],
-                    tempfile::Builder::new().prefix("labby-claude-").tempdir()?,
+                    codex::sign_in_folder(&accounts.codex_root)?,
                     "CLAUDE_CONFIG_DIR",
                 ),
             };
