@@ -215,6 +215,9 @@ code:
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
+| Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
+| Forwarded connections | 64 for an owner, over all their clients | a further `createTcpConnection` fails until one is closed |
+| Forwarded connection steps | 10 seconds to open, 30 for the client to subscribe, 10 to write the rest after a close | the connection is refused, closed or reset |
 | Terminals | 16 for one owner, with exited ones | `N terminals are open, the limit; close one before opening another` |
 | Terminal title, terminal claim | 4,096 bytes each | the request or action is refused |
 | Terminal size | 1 to 2,000 columns and rows | the request or resize is refused |
@@ -901,6 +904,116 @@ back, remove the `[agent_host.<name>]` tables and move
 `agent-host/sessions.sqlite3` aside, which drops the session list but not the
 agents' own history.
 
+## Windowed delivery
+
+A client that offers `flowControl` in `subscribe` gets
+[windowed delivery](https://microsoft.github.io/agent-host-protocol/specification/windowed-delivery)
+on any channel. The host then sends no more than the client's window before the
+client answers with `channel/credit`, cuts messages above `maxFrameBytes` into
+frames, and lets the windows of one connection take turns, so a long chat does
+not hold up the others.
+
+- The host takes a client's limits up to a window of 4 MiB and frames of
+  128 KiB, and gives a client a window of 1 MiB and frames of 128 KiB for what
+  it sends, all in UTF-16 bytes. It refuses limits the protocol does not allow,
+  and falls back to ordinary delivery when a channel's name leaves no room in
+  a frame.
+- While a window is full, text that streams into one part of a chat is joined
+  into one action. Nothing else is joined, and nothing is dropped while the
+  channel exists. A client that
+  lets too much wait is disconnected, as one with ordinary delivery is, and
+  catches up when it reconnects.
+- A terminal's output waits while its window is full, for as long as it does for
+  [any slow client](#files-and-limits), and a file watch merges its changes until then.
+- A client that sends into a full window, a message above `maxFrameBytes`, or
+  frames that do not join to one message of that channel is disconnected. A
+  client's unfinished framed messages can hold 4 MiB of text together.
+- On `reconnect`, each channel in `windows` is replayed from its
+  `lastAppliedServerSeq`, or gets a new snapshot when the host no longer
+  has every action after it or they are more than 8 MiB. A channel that had a
+  window and is not in `windows` gets every channel without one a new snapshot,
+  since `lastSeenServerSeq` does not say what arrived there.
+- A `subscribe` without `flowControl` ends a window only once everything on it
+  was sent. Until then it is refused, and the window stays.
+
+## Comments on files
+
+Every session has an [annotations channel](https://microsoft.github.io/agent-host-protocol/reference/annotations),
+which its summary names in `annotations.resource` with the number of comments. A
+client leaves, answers, resolves and removes comments there with the
+`annotations/*` actions, and every client of the owner sees them.
+
+- They are kept with the session and outlive a restart. A session's take no more
+  than 1 MiB together. A fork starts with none.
+- The host rejects, with the reason, a comment with no entry or two entries of
+  one id, a new one that is resolved already, one whose `origin` is another
+  session or a chat the session does not have, a negative or reversed range, and
+  the removal of a comment's last entry.
+- The agent does not see them by itself. A message with an `annotations`
+  attachment gives it the named ones, or all, as text: file, lines and columns
+  counted from 1, and every entry, each comment once. A message that names a comment that is gone,
+  or another session's, is refused.
+
+## Progress of a start
+
+A `createSession` with a `progressToken` gets one `root/progress` when its agent
+starts, with no `total` since nobody can tell how long that takes, and a last one
+when the session is ready, failed or was disposed. The last one goes to the
+client's newest connection. A token that already stands for a start of the same
+client is ignored.
+
+## Telemetry
+
+`initialize` names three
+[telemetry channels](https://microsoft.github.io/agent-host-protocol/specification/telemetry-channel)
+that carry OpenTelemetry data as OTLP/JSON while a client is subscribed. An
+owner gets only what is about their own sessions.
+
+- **Logs**, `ahp-otlp://logs{?level}`: a session that is ready or failed to
+  start and each turn's start and end at `info`, tool calls at `debug`, and
+  failures at `error`.
+- **Traces**, `ahp-otlp://traces`: a span for each turn that ended, with
+  `ahp.turn.state`.
+- **Metrics**, `ahp-otlp://metrics`: `ahp.turn.duration` and `ahp.turn.tokens`,
+  as deltas for each turn that ended.
+
+They carry the session, chat, turn and tool call identifiers, tool names, the
+model and error types. The host never puts a title, message, command, path or
+result there, since a client can pass them on to a collector others read.
+Clients and agents choose turn identifiers, tool names and models themselves;
+one longer than 200 bytes or with a space is left out. A tool call that its turn
+cuts off has no log record of its own end.
+
+A turn that is resumed after a failure gives a second span and only what it used
+since. A turn whose client gave it times OTLP cannot hold has log records only.
+What a client missed is not sent again, and what waits too long for a client's
+window is dropped. An `ahp-otlp:` channel the host does not have is refused, also
+in `initialize` and `reconnect`.
+
+## Port forwarding
+
+A client can reach a program that listens on the machine Labby runs on, such as
+an agent's development server, through a
+[TCP channel](https://microsoft.github.io/agent-host-protocol/specification/tcp-channel).
+`createTcpConnection` opens one connection, and the client then subscribes to it
+with `flowControl`.
+
+- Only loopback addresses are reachable. The host resolves the name itself and
+  checks the addresses it then connects to, so a name that points to another
+  machine is refused with `PermissionDenied`. There is no setting for more. When
+  Labby runs in a container, that is the container's own loopback.
+- It takes the same `lab:admin` as the rest of the agent host. Someone with that
+  can already start an agent, which reaches the same programs, so forwarding
+  gives nobody more access than they had. That includes a Labby's own port and
+  whatever else trusts a loopback caller.
+- Through a [linked Labby](#linked-labbys), the connection opens on the linked
+  one, to its loopback, for whoever may use its agent host through the link.
+- A channel belongs to the AHP connection that made it. Another client, of the
+  same owner too, gets "not found", and the channel is in no list or log. It
+  closes with the AHP connection and is never resumed.
+- An error names the kind of failure. The system's own words for it go to
+  Labby's log.
+
 ## Contract
 
 - **Nothing is dropped from what the agent sends**, except tool output past the
@@ -975,10 +1088,11 @@ agents' own history.
 - **No sign-in over AHP.** Agents use the accounts described above, and the host
   names no protected resource, so `authenticate` is refused with that reason. The
   token in it is not used, kept, logged or repeated.
-- **Protocol pins.** AHP is pinned to 1.1.0 and serves its root, session, chat,
-  terminal, resource-watch and changeset channels and its
-  [file requests](#session-files); canvas, annotation and automation channels
-  are not served. ACP is on protocol v1, and on the v2
+- **Protocol pins.** AHP is pinned to 1.1.0. The host serves its root, session,
+  chat, annotations, telemetry, TCP, terminal, resource-watch and changeset
+  channels and its [file requests](#session-files); automation channels are not
+  served. A canvas channel is refused, since no agent the host can run offers
+  canvases: ACP has no word for them. ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.
 - **Refused versions.** A client that offers no version the host speaks gets
@@ -1056,8 +1170,8 @@ its types and reducers.
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures for the channel
-kinds the host does not serve (canvases, annotations,
-automations) are left out.
+kinds the host does not serve (canvases, automations)
+are left out.
 
 Pools of lent logins and sharing with linked Labbys are later phases and are not
 part of this contract yet.

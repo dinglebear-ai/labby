@@ -101,6 +101,8 @@ struct Call {
     id: String,
     name: String,
     display_name: String,
+    /// The agent gave no name, so `name` is the title.
+    unnamed: bool,
     status: Option<String>,
     /// ACP's tool kind (execute, read, edit, ...).
     kind: Option<String>,
@@ -1860,8 +1862,7 @@ fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {
     let title = text(update, "title").unwrap_or(&id).to_owned();
     let name = text(field(field(update, "_meta"), "claudeCode"), "toolName")
         .or_else(|| text(update, "name"))
-        .unwrap_or(&title)
-        .to_owned();
+        .map(str::to_owned);
     turn.waiting = None;
     turn.parts.push(Part {
         id: id.clone(),
@@ -1870,7 +1871,8 @@ fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {
     });
     let call = turn_call(turn, &id);
     call.id.clone_from(&id);
-    call.name = name;
+    call.unnamed = name.is_none();
+    call.name = name.unwrap_or_else(|| title.clone());
     call.display_name = title;
     call.kind = text(update, "kind").map(str::to_owned);
     call
@@ -1908,6 +1910,9 @@ fn tool_start(turn_id: &str, call: &Call) -> Value {
         "displayName": call.display_name,
     });
     extend(&mut action, call_meta(call));
+    if call.unnamed {
+        action["_meta"]["labby"]["unnamed"] = json!(true);
+    }
     action
 }
 

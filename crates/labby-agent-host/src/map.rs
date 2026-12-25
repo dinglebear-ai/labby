@@ -75,6 +75,9 @@ pub const QUIET_METHOD: &str = "_labby/turn_quiet";
 
 /// How long an agent may take to answer a settings change before the change
 /// counts as refused.
+/// What the id of a turn that only shows a notice begins with.
+pub(crate) const NOTICE_TURN: &str = "notice-";
+
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Comes behind what the agent has sent so far. See [`Mapper::caught_up`].
@@ -664,7 +667,7 @@ impl AcpMapper {
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
-        let blocks = prompt::to_acp_prompt(message);
+        let blocks = prompt::to_acp_prompt(message, &annotations(context, message));
         let (actions, send) = self.with(context.session, |live| {
             live.chat = Some(chat.to_owned());
             live.cursors.reopen(turn_id);
@@ -1073,7 +1076,7 @@ impl AcpMapper {
         if sent {
             return;
         }
-        match prompt::to_acp_prompt(message) {
+        match prompt::to_acp_prompt(message, &annotations(context, message)) {
             Ok(blocks) => {
                 let uri = context.dispatcher.session_uri(context.session);
                 context.dispatcher.prompted(&uri);
@@ -1354,7 +1357,7 @@ impl AcpMapper {
         let Some(chat) = self.chat_of(dispatcher, session) else {
             return;
         };
-        let turn_id = format!("notice-{}", uuid::Uuid::new_v4());
+        let turn_id = format!("{NOTICE_TURN}{}", uuid::Uuid::new_v4());
         let actions = [
             json!({
                 "type": "chat/turnStarted",
@@ -2617,6 +2620,15 @@ fn set_instead(now: Option<&Value>) -> String {
         || NOT_OFFERED.to_owned(),
         |now| format!("the agent set it to {now} instead"),
     )
+}
+
+/// The session's comments on files, if the message names any.
+fn annotations<P>(context: &MapContext<'_, P>, message: &Value) -> prompt::Annotations {
+    if !prompt::names_annotations(message) {
+        return prompt::Annotations::default();
+    }
+    let session = context.dispatcher.session_uri(context.session);
+    context.dispatcher.annotations(&session)
 }
 
 /// A change's settings in the order they go to the agent: `mode` last, since

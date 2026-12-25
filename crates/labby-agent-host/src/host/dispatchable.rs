@@ -22,6 +22,7 @@ use serde_json::Value;
 
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
+const ANNOTATIONS_PREFIX: &str = "ahp-annotations:/";
 const WATCH_PREFIX: &str = "ahp-resource-watch:/";
 const TERMINAL_PREFIX: &str = "ahp-terminal:/";
 const CHANGESET_PREFIX: &str = "ahp-changeset:/";
@@ -61,6 +62,11 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "chat/inputAnswerChanged",
     "chat/inputCompleted",
     "chat/truncated",
+    "annotations/set",
+    "annotations/updated",
+    "annotations/removed",
+    "annotations/entrySet",
+    "annotations/entryRemoved",
     "terminal/input",
     "terminal/resized",
     "terminal/claimed",
@@ -75,6 +81,10 @@ pub(super) enum Kind {
     Root,
     Session,
     Chat,
+    /// The comments on files in a session.
+    Annotations,
+    /// OpenTelemetry data about the owner's sessions.
+    Telemetry,
     /// A file watch, which only the host sends actions on.
     Watch,
     Terminal,
@@ -87,6 +97,8 @@ impl Kind {
             Self::Root => "root",
             Self::Session => "session",
             Self::Chat => "chat",
+            Self::Annotations => "annotations",
+            Self::Telemetry => "telemetry",
             Self::Watch => "resource watch",
             Self::Terminal => "terminal",
             Self::Changeset => "changeset",
@@ -102,6 +114,10 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if uri.strip_prefix(CHAT_PREFIX).is_some_and(valid_id) {
         Some(Kind::Chat)
+    } else if uri.strip_prefix(ANNOTATIONS_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Annotations)
+    } else if super::state::is_telemetry(uri) {
+        Some(Kind::Telemetry)
     } else if uri.strip_prefix(WATCH_PREFIX).is_some_and(valid_id) {
         Some(Kind::Watch)
     } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
@@ -111,6 +127,22 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
     } else {
         None
     }
+}
+
+/// The annotations channel of a session.
+pub(crate) fn annotations_uri(session: &str) -> String {
+    let id = session_id_of(session).unwrap_or_default();
+    format!("{ANNOTATIONS_PREFIX}{id}")
+}
+
+/// The session URI whose annotations channel this is.
+pub(super) fn session_of_annotations(uri: &str) -> Option<String> {
+    uri.strip_prefix(ANNOTATIONS_PREFIX).map(session_uri)
+}
+
+/// The id in a chat URI.
+pub(super) fn chat_id_of(uri: &str) -> Option<&str> {
+    uri.strip_prefix(CHAT_PREFIX)
 }
 
 /// The identifier part of a session URI.
@@ -212,6 +244,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if action_type.starts_with("chat/") {
         Some(Kind::Chat)
+    } else if action_type.starts_with("annotations/") {
+        Some(Kind::Annotations)
     } else if action_type.starts_with("terminal/") {
         Some(Kind::Terminal)
     } else if action_type.starts_with("changeset/") {
@@ -273,6 +307,10 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
             .session
             .and_then(|session| validate_session(env, session, action)),
         Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
+        // `Core` has them.
+        Kind::Annotations => None,
+        // No action applies to it.
+        Kind::Telemetry => None,
         // No client action has this scope.
         Kind::Watch => None,
         // The host checks the rest against its clients and the shell.

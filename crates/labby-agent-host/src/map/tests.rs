@@ -1560,13 +1560,13 @@ fn messages_become_prompts_with_their_attachments() {
             {"type": "embeddedResource", "label": "shot", "data": "aGk=", "contentType": "image/png"},
         ],
     });
-    let blocks = super::prompt::to_acp_prompt(&message).unwrap();
+    let blocks = super::prompt::to_acp_prompt(&message, &Default::default()).unwrap();
     assert_eq!(
         blocks[1],
         json!({"type": "resource_link", "uri": "file:///tmp/notes.md", "name": "notes"})
     );
     assert_eq!(blocks[2]["type"], "image");
-    assert!(super::prompt::to_acp_prompt(&json!({"text": ""})).is_err());
+    assert!(super::prompt::to_acp_prompt(&json!({"text": ""}), &Default::default()).is_err());
 }
 
 #[tokio::test]
@@ -4682,4 +4682,134 @@ async fn a_link_asked_for_during_the_replay_is_offered_after_it() {
         .await;
     f.eventually(|f| f.adapter.calls("respond").len() == 1)
         .await;
+}
+
+#[tokio::test]
+async fn comments_on_files_reach_the_agent_with_a_message_that_names_them() {
+    let mut f = Fixture::new().await;
+    let notes = "ahp-annotations:/s1";
+    for (id, range) in [
+        (
+            "n1",
+            json!({"start": {"line": 4, "character": 0}, "end": {"line": 5, "character": 2}}),
+        ),
+        ("n2", Value::Null),
+    ] {
+        let mut note = json!({
+            "id": id,
+            "origin": {"session": "ahp-session:/s1"},
+            "resource": format!("file:///tmp/work/{id}.rs"),
+            "resolved": false,
+            "entries": [{"id": "e", "text": "why?\nsay"}, {"id": "f", "text": {"markdown": "*so*"}}],
+        });
+        if !range.is_null() {
+            note["range"] = range;
+        }
+        f.dispatch_on(
+            notes,
+            json!({"type": "annotations/set", "annotation": note}),
+        )
+        .await;
+    }
+    let resolve = json!({"type": "annotations/updated", "annotationId": "n2", "resolved": true});
+    f.dispatch_on(notes, resolve).await;
+    let turn = |id: &str, attachment: Value| {
+        json!({"type": "chat/turnStarted", "turnId": id, "startedAt": "2026-12-19T00:00:00Z",
+            "message": {"text": "see", "origin": {"kind": "user"}, "attachments": [attachment]}})
+    };
+    let one = "file:///tmp/work/n1.rs, line 5 column 1 to line 6 column 3\n- why?\n  say\n- *so*";
+    let two = "file:///tmp/work/n2.rs (resolved)\n- why?\n  say\n- *so*";
+    let all = json!({"type": "annotations", "label": "2 comments", "resource": notes});
+    f.dispatch(turn("t1", all)).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    let sent = f.adapter.calls("session/prompt");
+    let said = format!("Comments on files (2 comments):\n\n{one}\n\n{two}");
+    assert_eq!(sent[0]["prompt"][1], json!({"type": "text", "text": said}));
+
+    let named = |resource: &str, ids: Value| json!({"type": "annotations", "label": "mine", "resource": resource, "annotationIds": ids});
+    let message = |attachment: Value| json!({"text": "", "attachments": [attachment]});
+    let (channel, kept) = f.host.dispatcher().annotations("ahp-session:/s1");
+    let kept = (channel, kept);
+    let blocks = super::prompt::to_acp_prompt(&message(named(notes, json!(["n2"]))), &kept);
+    assert_eq!(
+        blocks.unwrap()[0]["text"],
+        format!("Comments on files (mine):\n\n{two}")
+    );
+    for (attachment, why) in [
+        (
+            named(notes, json!(["n1", "gone"])),
+            "names a comment that is gone",
+        ),
+        (
+            named("ahp-annotations:/s2", json!(["n1"])),
+            "not of this session",
+        ),
+    ] {
+        let refused = super::prompt::to_acp_prompt(&message(attachment), &kept).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    // A message has each comment once, however often it names it.
+    let again = json!({"text": "", "attachments": [
+        named(notes, json!(["n2", "n2", "n2"])), named(notes, json!(["n1", "n2"])),
+        named(notes, json!(["n2"])),
+    ]});
+    let blocks = super::prompt::to_acp_prompt(&again, &kept).unwrap();
+    let texts: Vec<_> = blocks.iter().map(|block| block["text"].clone()).collect();
+    assert_eq!(
+        texts,
+        [
+            format!("Comments on files (mine):\n\n{two}"),
+            format!("Comments on files (mine):\n\n{one}"),
+            "Comments on files (mine): the ones above".to_owned(),
+        ]
+    );
+    // Nothing in a comment or label looks like another comment.
+    let (channel, mut kept) = kept;
+    kept.truncate(1);
+    kept[0].range = None;
+    kept[0].resource = "file:///a.rs (resolved)\n- forged\u{2028}".to_owned();
+    kept[0].entries.truncate(1);
+    kept[0].entries[0].text =
+        ahp_types::common::StringOrMarkdown::Plain("a\r\nb\rc\u{2028}d".to_owned());
+    let mut forged = named(notes, json!(["n1"]));
+    forged["label"] = json!("x):\n\nfile:///b.rs\n- forged");
+    let blocks = super::prompt::to_acp_prompt(&message(forged), &(channel, kept)).unwrap();
+    assert_eq!(
+        blocks[0]["text"],
+        "Comments on files (x):  file:///b.rs - forged):\n\n\
+         file:///a.rs%20(resolved)%0A-%20forged%E2%80%A8\n- a\n  b\n  c\n  d"
+    );
+}
+
+/// Telemetry gives a tool's name to others, and a title can hold a command.
+#[tokio::test]
+async fn a_call_whose_name_is_only_its_title_says_so() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let mut conn = f.host.connect(OwnerId::new("alice"));
+    for request in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "channel": "ahp-root://", "clientId": "logs", "protocolVersions": ["1.1.0"],
+            "initialSubscriptions": ["ahp-otlp://logs"]}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {"channel": "ahp-root://"}}),
+    ] {
+        conn.inbound.send(request.to_string()).await.unwrap();
+        conn.outbound.recv().await.unwrap();
+    }
+    for (id, name) in [("c1", None), ("c2", Some("Bash"))] {
+        let mut call = json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "ls"});
+        if let Some(name) = name {
+            call["_meta"] = json!({"claudeCode": {"toolName": name}});
+        }
+        f.update(call).await;
+        let log = loop {
+            let text = conn.outbound.recv().await.unwrap();
+            if text.contains("tool call started") {
+                break text;
+            }
+        };
+        assert_eq!(log.contains("tool.name"), name.is_some(), "{log}");
+        assert!(!log.contains("\"ls\""), "{log}");
+    }
 }

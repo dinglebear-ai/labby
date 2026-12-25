@@ -29,6 +29,7 @@ mod settings_search;
 mod state;
 #[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminal;
+mod window;
 
 use std::future::Future;
 
@@ -38,6 +39,7 @@ use ahp_types::state::Turn;
 
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
+pub use window::Outbound;
 
 pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
 pub(crate) use state::WorkerChat;

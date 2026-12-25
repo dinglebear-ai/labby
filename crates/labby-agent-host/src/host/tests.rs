@@ -3120,6 +3120,7 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
     );
 }
 
+mod annotations;
 mod archive;
 mod authenticate;
 #[cfg(unix)]
@@ -3135,6 +3136,8 @@ mod reopen;
 #[cfg(unix)]
 mod resources;
 mod settings_search;
+mod tcp;
+mod telemetry;
 #[cfg(unix)]
 mod terminals;
 
@@ -3280,4 +3283,74 @@ async fn an_agent_that_starts_again_reports_with_its_new_start() {
         since_restart(),
         "its reports still count as the first agent's"
     );
+}
+mod windows;
+
+#[tokio::test]
+async fn a_client_that_asks_hears_how_a_start_goes() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let mut phone = Client::new(&host, "alice");
+    phone.initialize("c2").await;
+    let frames = |client: &Client| -> Vec<Value> {
+        let all = client.seen.iter();
+        let own = all.filter(|m| m["method"] == "root/progress");
+        own.map(|m| m["params"].clone()).collect()
+    };
+    let create = |uri: &str| {
+        json!({"channel": uri, "provider": "claude", "progressToken": uri,
+            "workingDirectories": ["file:///tmp/work"]})
+    };
+    // One that works, one that fails, and one disposed before it is ready.
+    alice.call("createSession", create("ahp-session:/s1")).await;
+    alice.wait(|m| m["params"]["total"] == 1).await;
+    provider.fail_next_resume("gone");
+    let mut refused = create("ahp-session:/s2");
+    refused["_meta"] = json!({"acp": {"sessionId": "gone"}});
+    alice.call("createSession", refused).await;
+    alice
+        .wait(|m| m["params"]["total"] == 1 && m["params"]["progressToken"] == "ahp-session:/s2")
+        .await;
+    let gate = provider.hold_starts();
+    alice.call("createSession", create("ahp-session:/s3")).await;
+    assert_eq!(frames(&alice).len(), 5);
+    alice
+        .call("disposeSession", json!({"channel": "ahp-session:/s3"}))
+        .await;
+    gate.add_permits(4);
+    let mut expected = Vec::new();
+    for uri in ["ahp-session:/s1", "ahp-session:/s2", "ahp-session:/s3"] {
+        expected.push(
+            json!({"channel": "ahp-root://", "progressToken": uri, "progress": 0,
+            "message": "Starting the agent"}),
+        );
+        expected.push(
+            json!({"channel": "ahp-root://", "progressToken": uri, "progress": 1,
+            "total": 1}),
+        );
+    }
+    assert_eq!(frames(&alice), expected);
+    // Nobody else hears of it, nor does a client that did not ask.
+    ready_session(&mut phone, "ahp-session:/s4").await;
+    assert_eq!(frames(&phone), [Value::Null; 0]);
+    // A token used twice at once stands for the first start only, and a client
+    // that reconnected meanwhile still hears of its end.
+    let gate = provider.hold_starts();
+    alice.call("createSession", create("ahp-session:/s5")).await;
+    let mut twice = create("ahp-session:/s6");
+    twice["progressToken"] = json!("ahp-session:/s5");
+    alice.call("createSession", twice).await;
+    assert_eq!(frames(&alice).len(), 7);
+    let mut again = Client::new(&host, "alice");
+    let back = json!({"channel": "ahp-root://", "clientId": "c1", "lastSeenServerSeq": 0,
+        "subscriptions": ["ahp-session:/s6"]});
+    again.call("reconnect", back).await;
+    gate.add_permits(8);
+    again.wait(|m| action_of(m, "session/ready")).await;
+    again.wait(|m| m["method"] == "root/progress").await;
+    again.call("ping", json!({"channel": "ahp-root://"})).await;
+    let ended = frames(&again);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["progressToken"], "ahp-session:/s5");
 }

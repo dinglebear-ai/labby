@@ -387,12 +387,11 @@ impl Core {
             at.clone(),
             at,
             None,
-            Some(chat.session),
+            extras.clone(),
         );
         self.dress_chat(&uri, &extras);
         if let Some(entry) = self.sessions.get_mut(&uri) {
             entry.renamed = Some(entry.state.title.clone()).filter(|title| !title.is_empty());
-            entry.extras = extras;
         }
         let message = p.initial_message.as_ref().map(to_value);
         self.enqueue(
@@ -891,7 +890,7 @@ impl Core {
     }
 
     /// Keep an entry's extras. The receiver hears whether that worked.
-    fn save(&self, uri: &str) -> oneshot::Receiver<bool> {
+    fn save(&mut self, uri: &str) -> oneshot::Receiver<bool> {
         let (kept, answer) = oneshot::channel();
         self.enqueue(uri, Job::PersistExtras(Some(kept)));
         answer

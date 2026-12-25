@@ -337,6 +337,8 @@ pub struct SessionExtras {
     /// The agent opened the session as a new one and has had no message in it
     /// since, so it may have kept nothing of it.
     pub unprompted: bool,
+    /// The comments clients left on files in the session.
+    pub annotations: Vec<ahp_types::state::Annotation>,
     /// For a chat beside a session's first: the URI of the session that lists it.
     pub parent: Option<String>,
     /// The first chat's URI, kept once others can name it.
@@ -401,6 +403,7 @@ impl SessionExtras {
             && !self.agent_archived
             && self.replaced_title.is_none()
             && !self.unprompted
+            && self.annotations.is_empty()
             && self.parent.is_none()
             && self.chat.is_none()
             && !self.first_closed
@@ -427,6 +430,7 @@ impl fmt::Debug for SessionExtras {
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
             .field("unprompted", &self.unprompted)
+            .field("annotations", &self.annotations.len())
             .field("parent", &self.parent)
             .field("chat", &self.chat)
             .field("chats", &self.chats.len())

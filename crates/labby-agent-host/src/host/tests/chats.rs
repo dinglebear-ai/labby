@@ -1285,6 +1285,57 @@ async fn an_agent_that_does_not_stop_is_said_to_be_closing() {
     assert!(why.contains("still closing"), "{why}");
 }
 
+/// Clients see one session, whichever agent runs the chat.
+#[tokio::test]
+async fn comments_and_telemetry_are_of_the_session_that_lists_the_chat() {
+    let mut rig = rig(Limits::default()).await;
+    let two = "ahp-chat:/two";
+    let mut logs = Client::new(&rig.host, "alice");
+    logs.initialize("c2").await;
+    let channel = json!({"channel": "ahp-otlp://logs"});
+    logs.call("subscribe", channel).await;
+    created(&mut rig.alice, S1, two, json!({})).await;
+    let note = json!({"id": "n1", "origin": {"session": S1, "chat": two},
+        "resource": "file:///a.rs", "resolved": false, "entries": [{"id": "e1", "text": "why?"}]});
+    let notes = json!({"channel": "ahp-annotations:/s1"});
+    rig.alice.call("subscribe", notes).await;
+    let set = json!({"type": "annotations/set", "annotation": note});
+    rig.alice.dispatch("ahp-annotations:/s1", 1, set).await;
+    let taken = rig.alice.wait(|m| action_of(m, "annotations/set")).await;
+    assert!(taken["params"].get("rejectionReason").is_none(), "{taken}");
+
+    // The agent of the second chat is given them, under the name clients use.
+    let agent = format!("ahp-session:/{}", last_agent(&rig.provider));
+    let (named, kept) = rig.host.dispatcher().annotations(&agent);
+    assert_eq!((named.as_str(), kept.len()), ("ahp-annotations:/s1", 1));
+    let hidden = json!({"channel": agent.replace("session", "annotations")});
+    let answer = rig.alice.call("subscribe", hidden).await;
+    assert_eq!(answer["error"]["code"], -32008, "{answer}");
+
+    ask(&mut rig.alice, two, 2, "t1", "hi").await;
+    let started = logs
+        .wait(|m| {
+            m["method"] == "otlp/exportLogs"
+                && !m.to_string().contains("session ready")
+                && m.to_string().contains("turn started")
+        })
+        .await;
+    assert!(started.to_string().contains(r#"{"stringValue":"s1"}"#));
+    let told = |m: &&Value| m.to_string().contains("session ready");
+    assert_eq!(logs.seen.iter().filter(told).count(), 0);
+
+    // A comment stays, and can change, when its chat is gone.
+    let gone = rig.alice.call("disposeChat", json!({"channel": two})).await;
+    assert!(gone.get("error").is_none(), "{gone}");
+    let mut done = note;
+    done["resolved"] = json!(true);
+    let set = json!({"type": "annotations/set", "annotation": done});
+    rig.alice.dispatch("ahp-annotations:/s1", 3, set).await;
+    let mine = |m: &Value| m["params"]["origin"]["clientSeq"] == 3;
+    let taken = rig.alice.wait(mine).await;
+    assert!(taken["params"].get("rejectionReason").is_none(), "{taken}");
+}
+
 /// A chat moved in from another session brings what that one approved,
 /// but a chat made from it gets this session's servers.
 #[tokio::test]

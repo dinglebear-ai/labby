@@ -11,7 +11,7 @@ use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
     CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, FetchTurnsParams,
     InitializeParams, MoveChatParams, ReconnectParams, ResolveSessionConfigParams,
-    ResolveSessionConfigResult, SessionConfigCompletionsParams,
+    ResolveSessionConfigResult, SessionConfigCompletionsParams, SubscribeParams,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
@@ -25,6 +25,7 @@ use tokio::task::JoinHandle;
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
+use super::window::{Outbound, Windows};
 use super::{
     GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Reopen, Rewind,
 };
@@ -43,7 +44,7 @@ pub struct Connection {
     /// Text frames from the client.
     pub inbound: mpsc::Sender<String>,
     /// JSON-RPC messages for the client.
-    pub outbound: mpsc::Receiver<String>,
+    pub outbound: Outbound,
 }
 
 /// Opens connections for an owner without naming the host's types.
@@ -172,6 +173,17 @@ impl Dispatcher {
     /// The session's agent is sent a message.
     pub(crate) fn prompted(&self, uri: &str) {
         self.lock().prompted(uri);
+    }
+
+    /// The comments clients left on files in the session that shows what the
+    /// entry `uri` runs, with their channel.
+    pub(crate) fn annotations(&self, uri: &str) -> (String, Vec<ahp_types::state::Annotation>) {
+        let core = self.lock();
+        let shown = core.shown_in(uri);
+        (
+            dispatchable::annotations_uri(&shown),
+            core.annotations(&shown),
+        )
     }
 
     /// The agent no longer has the prompt with the session's instructions.
@@ -441,9 +453,17 @@ where
     pub fn connect(&self, owner: OwnerId) -> Connection {
         let (inbound, inbound_rx) = mpsc::channel(64);
         let (outbound_tx, outbound) = mpsc::channel(self.inner.limits.outbound_queue);
-        let conn = self.inner.dispatcher.lock().add_conn(owner, outbound_tx);
+        let windows = Arc::new(Windows::default());
+        let conn = self
+            .inner
+            .dispatcher
+            .lock()
+            .add_conn(owner, outbound_tx, Arc::clone(&windows));
         tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
-        Connection { inbound, outbound }
+        Connection {
+            inbound,
+            outbound: Outbound::new(outbound, windows),
+        }
     }
 
     /// A [`Connector`] for this host, for surfaces that should not name its
@@ -654,28 +674,17 @@ where
     };
     let method = message["method"].as_str().unwrap_or_default().to_owned();
     let raw = message.get("params").cloned().unwrap_or(Value::Null);
-    match method.as_str() {
-        "dispatchAction" => {
-            let channel = raw["channel"].as_str().unwrap_or_default();
-            let client_seq = raw["clientSeq"].as_i64().unwrap_or_default();
-            inner
-                .dispatcher
-                .lock()
-                .dispatch_client(conn, channel, client_seq, &raw["action"]);
-            return;
-        }
-        "unsubscribe" => {
-            if let Some(channel) = raw["channel"].as_str() {
-                inner.dispatcher.lock().unsubscribe(conn, channel);
-            }
-            return;
-        }
-        _ => {}
-    }
-    // Notifications other than the two above get no reply.
-    let Some(id) = message.get("id").cloned() else {
+    let id = message.get("id").cloned();
+    let Some(id) = id.filter(|_| !matches!(method.as_str(), "dispatchAction" | "unsubscribe"))
+    else {
+        inner.dispatcher.lock().notified(conn, &method, &raw, text);
         return;
     };
+    if method == "createTcpConnection" {
+        let dispatcher = &inner.dispatcher;
+        dispatcher.lock().create_tcp(dispatcher, conn, &id, &raw);
+        return;
+    }
     #[cfg(unix)]
     if super::resources::serves(&method) && inner.dispatcher.lock().is_ready(conn) {
         // Only fails once the connection's file task is gone, at its end.
@@ -708,6 +717,7 @@ where
         matches!(&outcome, Err(error) if error.code == ahp_codes::UNSUPPORTED_PROTOCOL_VERSION);
     let mut core = inner.dispatcher.lock();
     core.send(conn, reply(&id, outcome));
+    core.open_windows(conn);
     if close {
         core.close(conn);
     }
@@ -755,6 +765,7 @@ where
                 &p.client_id,
                 p.last_seen_server_seq,
                 &p.subscriptions,
+                p.windows.as_ref(),
             )
         }
         "ping" => Ok(Value::Null),
@@ -840,17 +851,13 @@ where
 {
     let channel = raw["channel"].as_str().unwrap_or_default();
     match method {
-        "subscribe" => inner
-            .dispatcher
-            .lock()
-            .subscribe(conn, channel, view_turns(raw))
-            .map(|snapshot| json!({"snapshot": snapshot}))
-            .ok_or_else(|| {
-                rpc_error(
-                    ahp_codes::NOT_FOUND,
-                    format!("channel not found: {channel}"),
-                )
-            }),
+        "subscribe" => {
+            let p: SubscribeParams = params(raw)?;
+            inner
+                .dispatcher
+                .lock()
+                .subscribe_as(conn, &p, view_turns(raw))
+        }
         "createSession" => create_session(inner, conn, raw).map(|()| Value::Null),
         "disposeSession" => inner
             .dispatcher
@@ -1081,6 +1088,10 @@ where
             chat: None,
         },
     )?;
+    if let Some(token) = p.progress_token {
+        let mut core = inner.dispatcher.lock();
+        core.start_progress(conn, &p.channel, token);
+    }
     tokio::spawn(run_session(Arc::downgrade(inner), p.channel, jobs));
     Ok(())
 }
@@ -1603,12 +1614,12 @@ where
             surface = "agent_host",
             session = uri,
             kind = error.kind(),
-            "could not keep a session's MCP servers, instructions, settings, offered choices, archive state and cut off replies"
+            "could not keep a session's MCP servers, instructions, settings, offered choices, archive state, annotations and cut off replies"
         );
         crate::map::pass_through(
             &inner.dispatcher,
             session,
-            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings, archive state and cut off replies could not be saved, so a Labby restart loses them"}),
+            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings, archive state, annotations and cut off replies could not be saved, so a Labby restart loses them"}),
         );
         return false;
     }
@@ -1667,7 +1678,7 @@ where
                             surface = "agent_host",
                             action = "restore",
                             kind = error.kind(),
-                            "could not read a session's MCP servers, instructions and settings"
+                            "could not read a session's MCP servers, instructions, settings and annotations"
                         );
                         unreadable.push(record.id.clone());
                         SessionExtras::default()
@@ -1696,7 +1707,7 @@ where
             crate::map::pass_through(
                 &inner.dispatcher,
                 session,
-                json!({"method": "restore", "error": "this session's MCP servers, instructions and settings, such as its mode, could not be read back, so it starts without them and with the agent's own settings. The saved copy is kept: restart Labby to read it again. Until then, settings changed here are not saved. If this comes back after a restart, start a new session"}),
+                json!({"method": "restore", "error": "this session's MCP servers, instructions, comments on files and settings, such as its mode, could not be read back, so it starts without them and with the agent's own settings. The saved copy is kept: restart Labby to read it again. Until then, settings changed here are not saved and comments are refused. If this comes back after a restart, start a new session"}),
             );
         }
     }
@@ -1837,10 +1848,7 @@ async fn run_session<S, P, A, M>(
                 }
             }
             Job::PersistExtras(kept) => {
-                let extras = {
-                    let core = inner.dispatcher.lock();
-                    core.sessions.get(&uri).map(|entry| entry.extras.clone())
-                };
+                let extras = inner.dispatcher.lock().extras_to_keep(&uri);
                 let written = match extras {
                     Some(extras) => keep_extras(&inner, &session, &extras).await,
                     None => false,
@@ -3126,7 +3134,9 @@ where
         inner.dispatcher.lock().agent_archived(uri, false);
         keep_extras(inner, &id, &extras).await;
     }
-    let kept = (!extras.is_empty()).then(|| extras.clone());
+    // Also none for a new session: an earlier one with its id may have left
+    // some.
+    let kept = (!extras.is_empty() || created_at.is_none()).then(|| extras.clone());
     // Nothing to do with its agent.
     extras.replies.clear();
     // The folder this start makes. Without an index row nothing else would

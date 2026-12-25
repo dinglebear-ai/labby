@@ -223,6 +223,16 @@ fn extras() -> SessionExtras {
         agent_archived: true,
         replaced_title: Some("Its own".into()),
         unprompted: true,
+        annotations: vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "n1",
+                "origin": {"session": "ahp-session:/s1"},
+                "resource": "file:///a.rs",
+                "resolved": false,
+                "entries": [{"id": "e1", "text": "why?"}],
+            }))
+            .unwrap(),
+        ],
         parent: Some("ahp-session:/s0".into()),
         chat: Some("ahp-chat:/side".into()),
         chats: vec!["ahp-chat:/side".into()],
