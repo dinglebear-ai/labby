@@ -96,6 +96,18 @@ impl Machine {
             .contains_key(&SessionId::new("m1"))
     }
 
+    /// Have the agent's session open in a terminal, by the note given back.
+    fn open_elsewhere(&self) -> PathBuf {
+        let notes = self.root.path().join("agent/sessions");
+        std::fs::create_dir_all(&notes).unwrap();
+        let pid = std::process::id();
+        let note = notes.join(format!("{pid}.json"));
+        let now = jiff::Timestamp::now().as_millisecond();
+        let open = json!({"pid": pid, "sessionId": AGENT, "updatedAt": now});
+        std::fs::write(&note, open.to_string()).unwrap();
+        note
+    }
+
     fn starts(&self) -> usize {
         let calls = self.provider.calls();
         calls
@@ -392,6 +404,31 @@ async fn a_copy_is_only_for_the_move_that_gave_the_session_up() {
 }
 
 #[tokio::test]
+async fn a_session_opened_elsewhere_on_the_way_is_not_given_up() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    den.open_elsewhere();
+    let why = step(&mut here, "commit", id).await.unwrap_err();
+    assert!(why.contains("another Claude Code"), "{why}");
+    assert!(den.knows() && den.has_agent_session());
+}
+
+#[tokio::test]
+async fn a_copy_that_was_not_checked_is_not_put_in_place() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
+    let id = json!({"move": offer["manifest"]["move"]});
+    let why = step(&mut there, "finish", id).await.unwrap_err();
+    assert!(why.contains("no such session waiting"), "{why}");
+    assert!(!mac.knows() && !mac.has_agent_session());
+}
+
+#[tokio::test]
 async fn a_history_that_changed_on_the_way_is_not_given_up() {
     let (den, mac) = (Machine::new(), Machine::new());
     let (mut here, _) = den.session().await;
@@ -517,13 +554,7 @@ async fn a_busy_foreign_or_open_session_stays() {
     assert!(why.contains("not found"), "{why}");
 
     // Open in a terminal, as Claude Code notes it about itself.
-    let notes = den.root.path().join("agent/sessions");
-    std::fs::create_dir_all(&notes).unwrap();
-    let pid = std::process::id();
-    let note = notes.join(format!("{pid}.json"));
-    let now = jiff::Timestamp::now().as_millisecond();
-    let open = json!({"pid": pid, "sessionId": AGENT, "updatedAt": now});
-    std::fs::write(&note, open.to_string()).unwrap();
+    let note = den.open_elsewhere();
     let params = json!({"channel": URI});
     here.send(
         json!({"jsonrpc": "2.0", "id": 900, "method": "_labby/move/offer", "params": params}),
@@ -563,7 +594,8 @@ async fn somebody_else_cannot_finish_or_cancel_a_move() {
     let id = copy(&mut here, &mut there, &mac.uri_of()).await;
     step(&mut here, "commit", id.clone()).await.unwrap();
     let mut eve = mac.client_of("eve").await;
-    step(&mut eve, "finish", id.clone()).await.unwrap_err();
+    let why = step(&mut eve, "finish", id.clone()).await.unwrap_err();
+    assert!(why.contains("no such session waiting"), "{why}");
     step(&mut eve, "cancel", id.clone()).await.unwrap();
     let mut eve = den.client_of("eve").await;
     step(&mut eve, "offer", json!({})).await.unwrap_err();
