@@ -172,6 +172,13 @@ Grant only the narrow directory needed by that upstream; these values expand
 the child filesystem trust boundary and should be reviewed like executable or
 command changes.
 
+Labby stops the stdio upstreams it started when it stops itself, whether it runs
+as `labby serve` or as a standalone `labby mcp`. Each one first sees its input
+close; its process group then receives `SIGTERM` and `SIGKILL`, so a server that
+ignores both does not outlive Labby. This last step takes at most about eleven
+seconds, also when a tool call is still running. A Labby that is itself killed
+with `SIGKILL` cannot do this.
+
 ### Config Fields
 
 | Field | Type | Required | Description |

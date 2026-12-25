@@ -1,9 +1,10 @@
 //! Pool lifecycle: selective upstream reconciliation plus `drain_for_swap`, which
 //! tears down all connections, probe tasks, and catalog state when the pool is
-//! swapped out (e.g. on config reload).
+//! swapped out (e.g. on config reload), and `drain_for_exit`, its bounded form
+//! for a process that is about to end.
 
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::{StreamExt, future::join_all};
 
@@ -12,6 +13,13 @@ use labby_runtime::gateway_config::UpstreamConfig;
 use super::helpers::CONNECTION_SHUTDOWN_CONCURRENCY;
 use super::relay::RelayClientHandler;
 use super::{UpstreamConnection, UpstreamPool};
+
+/// Time a stopping process gives its upstreams to close by themselves. Covers
+/// the subject, relay and generic connections one after the other, each up to
+/// `STDIO_SHUTDOWN_TIMEOUT` plus the pause before `SIGKILL`.
+const EXIT_DRAIN_GRACE: Duration = Duration::from_secs(10);
+/// Time to detach whatever the grace period left behind.
+const EXIT_DETACH_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(crate) struct UpstreamReconcileGuards {
     _connect_guards: Vec<tokio::sync::OwnedMutexGuard<()>>,
@@ -344,6 +352,59 @@ impl UpstreamPool {
             "upstream pool drain finish"
         );
     }
+
+    /// Drain the pool of a process that is about to end.
+    ///
+    /// Nothing drops the published pool at process exit, so without this a
+    /// stdio upstream that ignores the end of its input outlives Labby. A call
+    /// that is still running cannot hold this up: after the grace period every
+    /// remaining connection is dropped, which kills its process group.
+    pub async fn drain_for_exit(&self) {
+        self.drain_for_exit_within(EXIT_DRAIN_GRACE).await;
+    }
+
+    async fn drain_for_exit_within(&self, grace: Duration) {
+        if tokio::time::timeout(grace, self.drain_for_swap("process.exit"))
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        tracing::warn!(
+            surface = "dispatch",
+            service = "upstream.pool",
+            action = "upstream.pool.drain",
+            event = "timeout",
+            operation = "pool.drain",
+            reason = "process.exit",
+            timeout_ms = grace.as_millis(),
+            "upstream pool drain deadline reached; dropping the remaining connections"
+        );
+        // Independent of each other, so one held lock cannot keep the rest.
+        tokio::join!(
+            detach(async { self.subject_connections.write().await.clear() }),
+            detach(async { self.relay_connections.write().await.clear() }),
+            detach(async { self.task_routes.write().await.clear() }),
+            detach(async { drop(self.drain_connection_catalog_bindings().await) }),
+        );
+    }
+}
+
+async fn detach(connections: impl Future<Output = ()>) {
+    if tokio::time::timeout(EXIT_DETACH_TIMEOUT, connections)
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            surface = "dispatch",
+            service = "upstream.pool",
+            action = "upstream.pool.drain",
+            event = "error",
+            operation = "pool.drain",
+            reason = "process.exit",
+            "upstream connections are still in use at process exit"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -389,6 +450,50 @@ mod tests {
 
         assert_eq!(pool.connection_count_for_tests().await, 0);
         assert_eq!(pool.catalog.read().await.len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn drain_for_exit_kills_upstream_processes_while_a_call_still_runs() {
+        use std::time::Duration;
+
+        let pool = static_catalog_pool("alpha").await;
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("300")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn an upstream process");
+        pool.connections
+            .write()
+            .await
+            .get_mut("alpha")
+            .expect("connected")
+            .runtime
+            .pgid = child.id();
+        let _running_call = pool.invocation_barrier.read().await;
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            pool.drain_for_exit_within(Duration::from_millis(50)),
+        )
+        .await
+        .expect("a running call does not hold up the exit");
+
+        tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("the upstream process is stopped")
+            .expect("exit status");
+        assert_eq!(pool.connection_count_for_tests().await, 0);
+    }
+
+    #[tokio::test]
+    async fn drain_for_exit_is_repeatable_and_accepts_an_empty_pool() {
+        let pool = static_catalog_pool("alpha").await;
+        pool.drain_for_exit().await;
+        pool.drain_for_exit().await;
+        assert_eq!(pool.connection_count_for_tests().await, 0);
+        UpstreamPool::new().drain_for_exit().await;
     }
 
     /// P-H2 + pool-swap semantics: a FRESH pool installed BEFORE the old pool is

@@ -82,6 +82,7 @@ filter = '''package(labby) & (
     | binary(=skills_mcp_e2e)
     | binary(=standalone_mcp)
     | binary(=standalone_mcp_https)
+    | binary(=upstream_shutdown)
     | binary(=webmcp_browser_qualification)
 )'''
 threads-required = 'num-test-threads'

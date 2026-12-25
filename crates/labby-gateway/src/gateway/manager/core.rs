@@ -652,6 +652,13 @@ impl GatewayManager {
         self.runtime.current_pool().await
     }
 
+    /// Stop every upstream of a process that is about to end, in bounded time.
+    pub async fn shutdown_upstream_pool(&self) {
+        if let Some(pool) = self.current_pool().await {
+            pool.drain_for_exit().await;
+        }
+    }
+
     /// Execute a caller-selected exact Prompt target only while the manager
     /// still publishes the caller's expected pool revision.
     ///

@@ -1145,6 +1145,8 @@ async fn run_server(
         "startup plan resolved"
     );
 
+    #[cfg(feature = "gateway")]
+    let upstream_shutdown = Arc::clone(&gateway_manager);
     let result = run_http(
         &host,
         port,
@@ -1162,6 +1164,9 @@ async fn run_server(
     )
     .await;
     file_stash_runtime.shutdown().await;
+    // Last, so that nothing still stopping can reconnect an upstream.
+    #[cfg(feature = "gateway")]
+    upstream_shutdown.shutdown_upstream_pool().await;
     result
 }
 
@@ -1858,7 +1863,7 @@ async fn wait_for_shutdown_signal(transport: &'static str) -> Result<()> {
         surface = "api",
         service = transport,
         action = "shutdown.signal",
-        "shutdown signal received; stopping hosted listener"
+        "shutdown signal received; stopping server"
     );
     Ok(())
 }
@@ -3113,40 +3118,52 @@ fn run_stdio(
         let channel = server.route_runtime.claude_channel.clone();
         #[cfg(feature = "gateway")]
         let messages = server.route_runtime.local_messages.clone();
-        let running = server.serve(rmcp::transport::stdio_pipes()).await;
-        let server_result: Result<()> = match running {
-            Ok(running) => {
-                tracing::info!(
-                    surface = "mcp",
-                    service = "stdio",
-                    action = "server.ready",
-                    subsystem = "mcp_server",
-                    phase = "ready",
-                    transport = "stdio",
-                    services = service_count,
-                    "stdio mcp server ready"
-                );
-                #[cfg(feature = "gateway")]
-                {
-                    if let Some(messages) = messages {
-                        messages
-                            .wait(running, channel.as_deref())
-                            .await
-                            .map_err(Into::into)
-                    } else if let Some(channel) = channel {
-                        channel.wait(running).await.map_err(Into::into)
-                    } else {
-                        running.waiting().await.map(|_| ()).map_err(Into::into)
+        let serving = async {
+            match server.serve(rmcp::transport::stdio_pipes()).await {
+                Ok(running) => {
+                    tracing::info!(
+                        surface = "mcp",
+                        service = "stdio",
+                        action = "server.ready",
+                        subsystem = "mcp_server",
+                        phase = "ready",
+                        transport = "stdio",
+                        services = service_count,
+                        "stdio mcp server ready"
+                    );
+                    #[cfg(feature = "gateway")]
+                    {
+                        if let Some(messages) = messages {
+                            messages
+                                .wait(running, channel.as_deref())
+                                .await
+                                .map_err(Into::into)
+                        } else if let Some(channel) = channel {
+                            channel.wait(running).await.map_err(Into::into)
+                        } else {
+                            running.waiting().await.map(|_| ()).map_err(Into::into)
+                        }
                     }
+                    #[cfg(not(feature = "gateway"))]
+                    running.waiting().await.map(|_| ()).map_err(Into::into)
                 }
-                #[cfg(not(feature = "gateway"))]
-                running.waiting().await.map(|_| ()).map_err(Into::into)
+                Err(error) => Err(error.into()),
             }
-            Err(error) => Err(error.into()),
         };
+        // Handling the signal also keeps one that a client sends after closing
+        // the input from ending the process before its upstreams are stopped.
+        #[cfg(unix)]
+        let server_result: Result<()> = tokio::select! {
+            result = serving => result,
+            result = wait_for_shutdown_signal("stdio") => result,
+        };
+        #[cfg(not(unix))]
+        let server_result: Result<()> = serving.await;
         #[cfg(feature = "gateway")]
         gateway_manager.shutdown_code_mode_runner_pool().await;
         file_stash_shutdown.shutdown().await;
+        #[cfg(feature = "gateway")]
+        gateway_manager.shutdown_upstream_pool().await;
         server_result?;
         tracing::info!(
             surface = "mcp",
