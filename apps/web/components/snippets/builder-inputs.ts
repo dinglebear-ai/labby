@@ -22,38 +22,73 @@ export function inputSpecFromSchema(schema: ParameterSchema): SnippetInputSpec {
       : {}),
   }
 }
+function exampleType(value: unknown): SnippetInputType {
+  if (typeof value === 'boolean' || typeof value === 'string')
+    return typeof value as SnippetInputType
+  if (typeof value === 'number')
+    return Number.isInteger(value) ? 'integer' : 'number'
+  return 'json'
+}
+
+function acceptsExample(ty: SnippetInputType, value: unknown): boolean {
+  if (value === null || ty === 'json') return true
+  if (ty === 'array') return Array.isArray(value)
+  if (ty === 'object') return typeof value === 'object' && !Array.isArray(value)
+  return exampleType(value) === ty || (ty === 'number' && typeof value === 'number')
+}
+
+function withoutDefault(spec: SnippetInputSpec): SnippetInputSpec {
+  const { default: omittedDefault, ...metadata } = spec
+  void omittedDefault
+  return { ...metadata, required: true }
+}
+
+/**
+ * The inputs a built draft declares. A default always comes from the current
+ * examples. `mappedInputs` is the plan's `inheritedInputSchema`: it lists every
+ * input a step uses, so an input whose default was removed is still declared
+ * (as required) while a step needs it, and is dropped otherwise.
+ */
 export function builderInputSpecs(
   existing: Record<string, SnippetInputSpec>,
   examples: Record<string, unknown>,
-  sensitivity?: ParameterSchema,
+  mappedInputs?: ParameterSchema,
 ): Record<string, SnippetInputSpec> {
-  const result = Object.fromEntries(Object.entries(existing).map(([name, spec]) => {
-    if (!containsSensitiveValue(spec.default, sensitivity?.properties?.[name], name)) return [name, spec]
-    const { default: omittedDefault, ...metadata } = spec
-    void omittedDefault
-    return [name, { ...metadata, required: true }]
-  }))
-  for (const [name, value] of Object.entries(examples))
-    if (!Object.prototype.hasOwnProperty.call(result, name)) {
-      const ty =
-        typeof value === 'boolean'
-          ? 'boolean'
-          : typeof value === 'number'
-            ? Number.isInteger(value)
-              ? 'integer'
-              : 'number'
-            : typeof value === 'string'
-              ? 'string'
-              : 'json'
-      result[name] = {
-        ty,
-        ...(containsSensitiveValue(value, sensitivity?.properties?.[name], name)
-          ? { required: true }
-          : { default: value, required: false }),
-        ...(value === null ? { nullable: true } : {}),
-      }
+  const has = (record: object, name: string) =>
+    Object.prototype.hasOwnProperty.call(record, name)
+  const sensitive = (name: string, value: unknown) =>
+    containsSensitiveValue(value, mappedInputs?.properties?.[name], name)
+
+  const kept = Object.entries(existing).flatMap(([name, spec]): [string, SnippetInputSpec][] => {
+    if (!has(examples, name)) {
+      // Without a default there was no example to remove.
+      if (spec.default === undefined) return [[name, spec]]
+      return !mappedInputs || has(mappedInputs.properties ?? {}, name)
+        ? [[name, withoutDefault(spec)]]
+        : []
     }
-  return result
+    const value = examples[name]
+    if (sensitive(name, spec.default) || sensitive(name, value))
+      return [[name, withoutDefault(spec)]]
+    // A required input keeps its example for the first run only.
+    if (spec.required && spec.default === undefined) return [[name, spec]]
+    return [[name, {
+      ...spec,
+      ty: acceptsExample(spec.ty, value) ? spec.ty : exampleType(value),
+      default: value,
+      ...(value === null ? { nullable: true } : {}),
+    }]]
+  })
+  const added = Object.entries(examples)
+    .filter(([name]) => !has(existing, name))
+    .map(([name, value]): [string, SnippetInputSpec] => [name, {
+      ty: exampleType(value),
+      ...(sensitive(name, value)
+        ? { required: true }
+        : { default: value, required: false }),
+      ...(value === null ? { nullable: true } : {}),
+    }])
+  return Object.fromEntries([...kept, ...added])
 }
 export function inputSpecsFrontmatter(
   specs: Record<string, SnippetInputSpec>,

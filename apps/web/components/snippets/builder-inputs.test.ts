@@ -5,6 +5,7 @@ import {
   inputSpecFromSchema,
   inputSpecsFrontmatter,
 } from './builder-inputs'
+import { inheritedInputSchema } from './execution-preview-model'
 test('guided edit preserves complete existing input contracts without requiring example values', () => {
   const existing = {
     required: {
@@ -18,7 +19,8 @@ test('guided edit preserves complete existing input contracts without requiring 
   }
   const result = builderInputSpecs(existing, {
     required: 1,
-    optional: true,
+    optional: false,
+    nullable: null,
     newInput: 'value',
   })
   for (const name of Object.keys(existing))
@@ -53,4 +55,42 @@ test('mapped input sensitivity omits new and existing generic defaults from save
   assert.deepEqual(specs.settings, { ty: 'json', required: true })
   assert.equal(specs.host.default, 'node')
   assert.doesNotMatch(inputSpecsFrontmatter(specs).join('\n'), /old-secret|new-secret|nested-secret/)
+})
+
+test('a changed example becomes the saved default of an input that is already declared', () => {
+  const existing = {
+    host: { ty: 'string' as const, required: false, default: 'old', description: 'Node' },
+    ratio: { ty: 'number' as const, required: true, default: 0.5 },
+    limit: { ty: 'integer' as const, required: false, default: 5 },
+    tags: { ty: 'array' as const, required: false, default: ['a'] },
+    note: { ty: 'string' as const, required: false },
+  }
+  assert.deepEqual(builderInputSpecs(existing, { host: 'new', ratio: 1, limit: 'all', tags: null, note: 'hi' }), {
+    host: { ty: 'string', required: false, default: 'new', description: 'Node' },
+    ratio: { ty: 'number', required: true, default: 1 },
+    limit: { ty: 'string', required: false, default: 'all' },
+    tags: { ty: 'array', required: false, default: null, nullable: true },
+    note: { ty: 'string', required: false, default: 'hi' },
+  })
+})
+
+test('a changed example with a nested credential is not saved as a default', () => {
+  assert.deepEqual(
+    builderInputSpecs({ settings: { ty: 'object', required: false, default: { host: 'node' } } }, { settings: { password: 'synthetic-private' } }),
+    { settings: { ty: 'object', required: true } },
+  )
+})
+
+test('a removed example drops its default and keeps the input only while a step uses it', () => {
+  const plan = { version: 1 as const, steps: [{ id: 'read', tool: 'host::read', dependsOn: [], mapping: { list: ['$input.host'] } }] }
+  const existing = {
+    host: { ty: 'string' as const, required: false, default: 'old', description: 'Node' },
+    unused: { ty: 'integer' as const, required: false, default: 0 },
+    never: { ty: 'string' as const, required: true },
+  }
+  const { host, never } = builderInputSpecs(existing, {}, inheritedInputSchema(plan, {}))
+  assert.deepEqual(host, { ty: 'string', required: true, description: 'Node' })
+  assert.deepEqual(never, existing.never)
+  assert.deepEqual(Object.keys(builderInputSpecs(existing, {}, inheritedInputSchema(plan, {}))), ['host', 'never'])
+  assert.deepEqual(Object.keys(builderInputSpecs(existing, {}, inheritedInputSchema({ version: 1, steps: [] }, {}))), ['never'])
 })
