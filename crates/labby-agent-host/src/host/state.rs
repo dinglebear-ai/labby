@@ -52,6 +52,7 @@ use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionI
 mod activity;
 mod annotations;
 pub(crate) mod canvases;
+pub(super) mod looks;
 mod past_use;
 pub(super) mod plugins;
 mod replies;
@@ -394,6 +395,8 @@ pub(super) struct Core {
     /// The tokens clients handed over, by whose they are and what for.
     tokens: HashMap<(OwnerId, String), sign_in::Token>,
     last_token: u64,
+    /// What agents say a new session offers.
+    looks: looks::Looks,
     /// The copies of plugins that are being made, for any session.
     copying: HashSet<std::path::PathBuf>,
     last_offer: u64,
@@ -482,6 +485,7 @@ impl Core {
             sign_ins: BTreeMap::new(),
             tokens: HashMap::new(),
             last_token: 0,
+            looks: looks::Looks::default(),
             copying: HashSet::new(),
             last_offer: 0,
             no_client_tools: HashSet::new(),
@@ -1418,6 +1422,7 @@ impl Core {
         working_directories: Vec<String>,
         active_client: Option<Value>,
         extras: SessionExtras,
+        runs_under: Option<&AccountId>,
         job: Job,
     ) -> Result<mpsc::UnboundedReceiver<Job>, RpcError> {
         if kind_of(uri) != Some(Kind::Session) {
@@ -1461,14 +1466,15 @@ impl Core {
             working_directories,
             active_client,
             extras,
+            runs_under,
             job,
         );
         self.list_plugins(uri);
         Ok(jobs)
     }
 
-    /// Add a new session and have its agent started. The caller runs the
-    /// returned job queue.
+    /// Add a new session and have its agent started, as it seems under the
+    /// account `runs_under`. The caller runs the returned job queue.
     #[allow(clippy::too_many_arguments)]
     fn open_session(
         &mut self,
@@ -1478,6 +1484,7 @@ impl Core {
         working_directories: Vec<String>,
         active_client: Option<Value>,
         extras: SessionExtras,
+        runs_under: Option<&AccountId>,
         job: Job,
     ) -> mpsc::UnboundedReceiver<Job> {
         let created_at = now();
@@ -1494,7 +1501,7 @@ impl Core {
         // action brings a schema. So a client that follows the start has the one
         // `resolveSessionConfig` shows for the agent, and gets the values with it.
         let mut config = crate::map::config::empty();
-        config.schema.properties = self.offered_settings(&owner, provider);
+        config.schema.properties = self.offered_settings(&owner, provider, runs_under);
         state.config = Some(config);
         state.origin = session_origin(&extras);
         let modified_at = created_at.clone();
@@ -4195,36 +4202,23 @@ impl Core {
         self.sync_config(uri);
     }
 
-    /// The settings the owner's most recently used session of `provider`
-    /// offers: the agent lists its modes, models and options only once a
-    /// session runs. Empty when the owner has none whose agent said so.
-    pub(super) fn offered_settings(
+    /// The owner's most recently used session of `provider`, under `account` if
+    /// one is named, whose agent said what it offers.
+    fn last_configured(
         &self,
         owner: &OwnerId,
         provider: ProviderKind,
-    ) -> HashMap<String, ahp_types::state::SessionConfigPropertySchema> {
-        self.last_configured(owner, provider)
-            .and_then(|entry| entry.state.config.as_ref())
-            .map(|config| config.schema.properties.clone())
-            .unwrap_or_default()
-    }
-
-    /// One of [`Self::offered_settings`] with the choices its schema has no
-    /// room for, if that session's agent has run since the host started.
-    pub(super) fn whole_setting(
-        &self,
-        owner: &OwnerId,
-        provider: ProviderKind,
-        key: &str,
-    ) -> Option<ahp_types::state::SessionConfigPropertySchema> {
-        let meta = self.last_configured(owner, provider)?.state.meta.as_ref()?;
-        crate::map::config::whole_property(meta.get("acpSession")?, key)
-    }
-
-    fn last_configured(&self, owner: &OwnerId, provider: ProviderKind) -> Option<&SessionEntry> {
+        account: Option<&AccountId>,
+    ) -> Option<&SessionEntry> {
         self.sessions
             .values()
             .filter(|entry| entry.owner == *owner && entry.provider == provider)
+            .filter(|entry| {
+                let record = entry.record.as_ref();
+                account.is_none_or(|account| {
+                    record.is_some_and(|record| record.account.as_ref() == Some(account))
+                })
+            })
             // One whose agent has not started only shows another's.
             .filter(|entry| entry.state.lifecycle == SessionLifecycle::Ready)
             .filter(|entry| {

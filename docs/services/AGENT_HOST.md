@@ -1169,12 +1169,48 @@ key is gone, needs a new session.
 `resolveSessionConfig` answers before a session starts.
 `schema.properties.account` lists the owner's accounts for the provider, and
 `values.account` is the client's pick when it is one of them, else the default.
-An agent lists its modes, models and options only once a session runs, so the
-schema has those of the owner's most recently used session of that agent, and
-none when no session of theirs has run. Another folder,
-account or model can offer others: starting values go in `createSession`'s
+The modes, models and options are those the agent offers under that account,
+also before the owner's first session with it: see
+[What an agent offers](#what-an-agent-offers). A project folder or another model
+can offer others: starting values go in `createSession`'s
 `config` unchanged, `resolveSessionConfig` echoes them, and the new session's
 own config and `_meta.refusedConfig` say what took.
+
+### What an agent offers
+
+Labby asks an agent what a new session would offer, in the background and before
+anybody starts one, with `session/options`. Claude's and Codex's adapters answer
+it without a session: no chat, no message to a model, no MCP server and no hook.
+
+- **For each account.** Plans offer different models, so each owner's accounts
+  are asked about one by one, under that account's own sign-in. What one says is
+  shown to its owner only, and kept sealed in the session index. An account
+  borrowed from another Labby is asked about too, until it is not shared any more.
+- **When.** When Labby starts, when an account is added or signed in again, when
+  a session's agent names another version of itself than the one that was asked,
+  and after 6 hours, once the owner is connected. A new account is noticed within
+  30 seconds, or at once when a client asks for its settings. Someone who is not
+  connected is asked for only while they may still use Labby, by the same rule as
+  their [automations](#automations).
+- **Beside sessions.** One agent at a time, in a process of its own that stops
+  after its answer, so a session never waits for it. After a failure the next try
+  waits 1 minute, and twice as long each time, up to 6 hours. A new sign-in is
+  tried at once. Until an answer comes, clients see the last one.
+- **Not the project's.** The agent is asked in an empty folder of Labby's,
+  `new-session-look` beside the folders of sessions. A project's own settings can
+  set another model or mode, allow fewer models, or add Codex permission profiles.
+  Those show once a session there is ready.
+- **No current values.** Clients see the choices and not which one a session
+  starts with: a client that sends that back would override the project's.
+- **Other agents.** One under its own `[agent_host.<name>]` is asked while its
+  owner is connected, and not while it needs a [sign-in](#sign-in-through-a-client) that nobody gave.
+  Labby never opens a session just to look, so for an agent without
+  `session/options` clients see what the owner's most recently used session under
+  the same account offered, and nothing before their first one.
+
+A change that Labby has no sign of shows after the 6 hours at the latest: a
+plan that changed, a Codex program updated on its own, or another person signed in
+on the machine.
 
 ### Folders and MCP servers
 
@@ -1453,8 +1489,8 @@ session shows what its agent last listed and takes changes before its first
 turn. While a new session starts, its config has the schema that
 `resolveSessionConfig` shows, without `account`, and no values, and takes no changes. The values
 come as `session/configChanged` just before `session/ready`. An agent that lists
-other choices than that, or than before a restart, or that no session of the
-owner's has run yet, brings a schema a client gets only by subscribing again; the
+other choices than that, or than before a restart, brings a schema a client gets
+only by subscribing again; the
 agent's modes and options also reach it at once
 under `_meta.acpSession`. A config change on a session whose agent was stopped
 starts the agent again to apply it; if the agent cannot start, the reason
@@ -1475,7 +1511,8 @@ settings share one 30 second limit, since Stop waits behind them.
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
 session index is at version 3 since these agents exist, at version 4 since there
-are automations, and at version 5 since there are webhooks, and an older Labby
+are automations, at version 5 since there are webhooks, and at version 6 since it
+keeps what agents offer, and an older Labby
 refuses to open it, and also refuses a configuration with such a table: to go
 back, remove the `[agent_host.<name>]` tables and move
 `agent-host/sessions.sqlite3` aside, which drops the session list but not the
@@ -1843,8 +1880,11 @@ with `flowControl`.
   stays in Labby's configuration: its [limits](#files-and-limits) protect every
   owner, accounts have [actions of their own](#accounts), and models and modes
   belong to a session, where `session/configChanged` sets them.
-- **Settings of a session that is still starting.** Its settings are known once
-  its agent runs, and no AHP action can bring a session's `config.schema` to a
+- **Settings that differ from those the agent named before.** A session that is
+  still starting shows [what its agent offers](#what-an-agent-offers). It can turn
+  out to have others: a project's own, ones that changed since the agent was last
+  asked, or those of an agent without `session/options` that no session has run
+  yet. No AHP action can bring a session's `config.schema` to a
   client that subscribed before: `session/configChanged` has only values, only
   `chat/moved` has a schema, for a chat, and a new snapshot comes only with a new
   subscription. Such a client gets the settings in `_meta.acpSession` with
@@ -1853,7 +1893,7 @@ with `flowControl`.
   the one [known gap](../dev/TESTING.md#agent-host-conformance).
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
   `session/close`, `session/list`, `session/fork`, `session/delete`,
-  `session/set_title`, `session/archive`, `session/status`, `auth/status` and
+  `session/set_title`, `session/archive`, `session/status`, `session/options`, `auth/status` and
   `quota/status` only when the adapter advertised them,
   gives Labby's HTTP MCP endpoint and a client's HTTP and SSE MCP servers
   only to an adapter that accepts them, and sends images, audio or embedded files in a prompt only

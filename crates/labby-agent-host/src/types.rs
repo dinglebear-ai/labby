@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ahp_types::state::SessionConfigPropertySchema;
@@ -512,6 +512,44 @@ pub struct StartedSession {
     pub takes_client_tools: bool,
 }
 
+/// What an agent says of the sessions it would start, asked without starting one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Looked {
+    /// The `modes` and `configOptions` a new session would have, as ACP has
+    /// them. `None` when the agent does not say without a session.
+    pub offers: Option<Value>,
+    /// The agent's name and version, as it gives them when it starts.
+    pub agent: Value,
+}
+
+/// A [`Looked`] that is kept: whose it is, and from when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptLook {
+    /// Whose account it is. Nobody else is shown it.
+    pub owner: OwnerId,
+    /// Which agent.
+    pub provider: ProviderKind,
+    /// The account it ran under: plans offer different models.
+    pub account: AccountId,
+    /// What it said.
+    pub looked: Looked,
+    /// When it said so.
+    pub at: jiff::Timestamp,
+}
+
+/// An account that sessions can run under now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsableAccount {
+    /// Whose it is.
+    pub owner: OwnerId,
+    /// Which agent it signs in to.
+    pub provider: ProviderKind,
+    /// The account.
+    pub account: AccountId,
+    /// Something that is another after a new sign-in, and never the login.
+    pub login: String,
+}
+
 /// Something an adapter sent the host, kept as raw ACP JSON-RPC parts.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderEvent {
@@ -682,6 +720,24 @@ pub trait ProviderRuntime: Send + Sync {
         true
     }
 
+    /// Ask an agent, under `account`, what a new session would offer. It starts
+    /// none, in an agent process of its own that ends with the answer, and runs
+    /// in `folder`.
+    fn look(
+        &self,
+        _provider: ProviderKind,
+        _account: &AccountLaunch,
+        _folder: &Path,
+    ) -> impl Future<Output = Result<Looked>> + Send {
+        std::future::ready(Ok(Looked::default()))
+    }
+
+    /// The name and version of the agent that runs a session, as
+    /// [`Looked::agent`] has them.
+    fn agent_of(&self, _session_id: &SessionId) -> Option<Value> {
+        None
+    }
+
     /// Archive or unarchive a closed session with its agent, by the agent's
     /// own session id. `false` when the agent keeps no archive. Starting the
     /// session again takes it out of the agent's archive.
@@ -802,6 +858,19 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         (**self).knows_offers(provider)
     }
 
+    fn look(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        folder: &Path,
+    ) -> impl Future<Output = Result<Looked>> + Send {
+        (**self).look(provider, account, folder)
+    }
+
+    fn agent_of(&self, session_id: &SessionId) -> Option<Value> {
+        (**self).agent_of(session_id)
+    }
+
     fn set_archived(
         &self,
         session: StoredSession<'_>,
@@ -873,6 +942,27 @@ pub trait SessionStore: Send + Sync {
     ) -> impl Future<Output = Result<SessionExtras>> + Send {
         async { Ok(SessionExtras::default()) }
     }
+
+    /// Keep what an agent said of new sessions, in place of what it said before
+    /// under the same account. A store that cannot seal it keeps nothing.
+    fn put_look(&self, _look: &KeptLook) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Everything [`SessionStore::put_look`] kept.
+    fn looks(&self) -> impl Future<Output = Result<Vec<KeptLook>>> + Send {
+        async { Ok(Vec::new()) }
+    }
+
+    /// Forget what [`SessionStore::put_look`] kept for an account.
+    fn delete_look(
+        &self,
+        _owner: &OwnerId,
+        _provider: ProviderKind,
+        _account: &AccountId,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
 }
 
 /// What becomes of a chat whose account has reached its limit.
@@ -910,6 +1000,22 @@ pub trait AccountResolver: Send + Sync {
         _provider: ProviderKind,
     ) -> impl Future<Output = Result<Option<SessionConfigPropertySchema>>> + Send {
         async { Ok(None) }
+    }
+
+    /// The account a session that asks for `requested` would run under now, or
+    /// `None` when there is none.
+    fn runs_under(
+        &self,
+        _owner: &OwnerId,
+        _provider: ProviderKind,
+        _requested: Option<&AccountId>,
+    ) -> impl Future<Output = Option<AccountId>> + Send {
+        async { None }
+    }
+
+    /// Every owner's accounts that are signed in.
+    fn usable(&self) -> impl Future<Output = Result<Vec<UsableAccount>>> + Send {
+        async { Ok(Vec::new()) }
     }
 
     /// The `params` of an update, or of how a turn ended, from an agent that
@@ -981,6 +1087,19 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         provider: ProviderKind,
     ) -> impl Future<Output = Result<Option<SessionConfigPropertySchema>>> + Send {
         (**self).session_config(owner, provider)
+    }
+
+    fn runs_under(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        requested: Option<&AccountId>,
+    ) -> impl Future<Output = Option<AccountId>> + Send {
+        (**self).runs_under(owner, provider, requested)
+    }
+
+    fn usable(&self) -> impl Future<Output = Result<Vec<UsableAccount>>> + Send {
+        (**self).usable()
     }
 
     fn note_update(&self, account: &AccountId, began: Instant, params: &Value) {

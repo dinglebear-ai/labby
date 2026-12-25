@@ -6,7 +6,7 @@ use crate::{AgentHostError, Result};
 
 /// "LAHS": marks the file as a Labby agent host session index.
 const APPLICATION_ID: i64 = 0x4c41_4853;
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// What a client added to a session (its MCP servers and instructions),
 /// sealed with the installation's key.
@@ -69,7 +69,7 @@ pub(super) const V4: &str = "
 
 /// The event a run was made of, until the run starts, the address and sealed
 /// key of each webhook trigger that has them, and whether a session only reads.
-const V5: &str = "
+pub(super) const V5: &str = "
     ALTER TABLE agent_automation_runs ADD COLUMN event TEXT;
     ALTER TABLE agent_sessions ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE agent_webhooks (
@@ -79,6 +79,16 @@ const V5: &str = "
         trigger_id TEXT NOT NULL,
         sealed BLOB NOT NULL,
         UNIQUE(owner, automation, trigger_id));
+";
+
+/// What agents said of new sessions, sealed with the installation's key.
+const V6: &str = "
+    CREATE TABLE agent_looks (
+        owner TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        account TEXT NOT NULL,
+        sealed BLOB NOT NULL,
+        PRIMARY KEY(owner, provider, account));
 ";
 
 /// Create the schema in an empty file, bring an older file forward,
@@ -98,6 +108,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
         tx.execute_batch(V2)?;
         tx.execute_batch(V4)?;
         tx.execute_batch(V5)?;
+        tx.execute_batch(V6)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if application == APPLICATION_ID && (1..SCHEMA_VERSION).contains(&version) {
@@ -112,8 +123,18 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
         if version < 4 {
             tx.execute_batch(V4)?;
         }
-        tx.execute_batch(V5)?;
+        if version < 5 {
+            tx.execute_batch(V5)?;
+        }
+        tx.execute_batch(V6)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    } else if application == APPLICATION_ID && version > SCHEMA_VERSION {
+        return Err(AgentHostError::Conflict(format!(
+            "a newer Labby has upgraded the session index (`agent-host/sessions.sqlite3` in \
+             Labby's data folder) to version {version}, and this one reads up to version \
+             {SCHEMA_VERSION}; install the newer Labby again, or move the file aside, which \
+             empties the list of chats and keeps the chats with their agents"
+        )));
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
         return Err(AgentHostError::Conflict(format!(
             "session index has application_id {application} and schema version {version}, \

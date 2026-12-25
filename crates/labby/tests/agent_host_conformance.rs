@@ -70,7 +70,7 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("request/resourceRequest", &["ok", "refused"]),
     ("request/fetchTurns", &["ok", "refused"]),
     ("request/authenticate", &["ok", "refused"]),
-    ("request/resolveSessionConfig", &["ok", "refused"]),
+    ("request/resolveSessionConfig", &["ok", "ok-before-a-session", "refused"]),
     ("request/sessionConfigCompletions", &["ok", "refused"]),
     ("request/completions", &["ok", "refused"]),
     ("request/invokeChangesetOperation", &["ok", "refused"]),

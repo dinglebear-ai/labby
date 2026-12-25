@@ -19,10 +19,11 @@ use ahp_types::state::{
     SessionConfigPropertySchema, SessionState,
 };
 use serde_json::{Value, json};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 pub(super) mod automations;
+mod looks;
 
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
@@ -369,6 +370,8 @@ struct Inner<S, P, A, M> {
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
     workspaces: OnceLock<PathBuf>,
     automations: OnceLock<automations::Automations>,
+    /// Wakes the look at what agents offer.
+    look_soon: Arc<Notify>,
     private: OnceLock<PathBuf>,
     /// For each owner, held by a file request that looks at a file and then
     /// changes it. One owner's slow disk does not hold up the others.
@@ -484,6 +487,7 @@ where
                 mcp_tokens: OnceLock::new(),
                 workspaces: OnceLock::new(),
                 automations: OnceLock::new(),
+                look_soon: Arc::default(),
                 private: OnceLock::new(),
                 #[cfg(unix)]
                 file_writes: Mutex::default(),
@@ -588,6 +592,7 @@ where
             Arc::clone(&dropped),
         );
         self.inner.dispatcher.lock().name_actor(conn, actor);
+        self.inner.look_soon.notify_one();
         tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
         Connection {
             inbound,
@@ -1030,6 +1035,7 @@ where
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
+                return create_session(inner, conn, raw).await.map(|()| Value::Null);
             }
             ready_command(inner, conn, method, raw)
         }
@@ -1069,7 +1075,6 @@ where
                 .lock()
                 .subscribe_as(conn, &p, view_turns(raw))
         }
-        "createSession" => create_session(inner, conn, raw).map(|()| Value::Null),
         "disposeSession" => inner
             .dispatcher
             .lock()
@@ -1190,7 +1195,7 @@ fn take_account(config: &mut serde_json::Map<String, Value>) -> Option<AccountId
         .map(AccountId::new)
 }
 
-fn create_session<S, P, A, M>(
+async fn create_session<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
     raw: &Value,
@@ -1293,6 +1298,9 @@ where
         None
     };
     check_approved_servers(provider, &extras)?;
+    let owner = inner.dispatcher.lock().owner_of(conn);
+    let owner = owner.ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+    let runs_under = looks::runs_under(inner, &owner, provider, account.as_ref()).await;
     inner
         .storm
         .admit(&inner.limits)
@@ -1304,6 +1312,7 @@ where
         directories,
         active_client,
         extras,
+        runs_under.as_ref(),
         Job::Create {
             account,
             resume,
@@ -1373,11 +1382,11 @@ where
 }
 
 /// AHP `resolveSessionConfig`: what a new session can be configured with
-/// before it starts. The account is known then. The agent's own modes, models
-/// and options are those the owner's last session of that agent listed, if
-/// any: another folder, account or model can offer others, so a starting value
-/// for them goes in `createSession`'s `config` as is, and the client's values
-/// come back unchanged.
+/// before it starts: the account, and the modes, models and options its agent
+/// said a new session has ([`looks`]), or those the owner's last session under
+/// that account listed. A project folder or another model can offer others, so a
+/// starting value for them goes in `createSession`'s `config` as is, and the
+/// client's values come back unchanged.
 async fn resolve_session_config<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -1390,7 +1399,8 @@ where
     M: Mapper<P>,
 {
     let p: ResolveSessionConfigParams = params(raw)?;
-    let (_, _, properties) = start_settings(inner, conn, p.provider.as_deref()).await?;
+    let (.., properties) =
+        start_settings(inner, conn, p.provider.as_deref(), p.config.as_ref()).await?;
     let mut values = p.config.unwrap_or_default();
     let key = crate::accounts::ACCOUNT_CONFIG_KEY;
     if let Some(account) = properties.get(key) {
@@ -1428,10 +1438,12 @@ async fn start_settings<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
     provider: Option<&str>,
+    config: Option<&serde_json::Map<String, Value>>,
 ) -> Result<
     (
         OwnerId,
         ProviderKind,
+        Option<AccountId>,
         HashMap<String, SessionConfigPropertySchema>,
     ),
     RpcError,
@@ -1458,14 +1470,29 @@ where
                 format!("could not read the accounts: {}", error.kind()),
             )
         })?;
-    let mut properties = inner.dispatcher.lock().offered_settings(&owner, provider);
     let key = crate::accounts::ACCOUNT_CONFIG_KEY;
+    // One that is not offered is passed over, as `resolveSessionConfig` does.
+    let offered = |value: &&Value| {
+        let choices = account.as_ref().and_then(|account| account.r#enum.as_ref());
+        choices.is_some_and(|choices| choices.contains(value))
+    };
+    let picked = config
+        .and_then(|config| config.get(key))
+        .filter(offered)
+        .and_then(Value::as_str)
+        .map(AccountId::new);
+    let runs_under = looks::runs_under(inner, &owner, provider, picked.as_ref()).await;
+    let mut properties =
+        inner
+            .dispatcher
+            .lock()
+            .offered_settings(&owner, provider, runs_under.as_ref());
     // An agent's own option of that name never stands for the account.
     properties.remove(key);
     if let Some(account) = account {
         properties.insert(key.to_owned(), account);
     }
-    Ok((owner, provider, properties))
+    Ok((owner, provider, runs_under, properties))
 }
 
 /// AHP `sessionConfigCompletions`: the values of one property that
@@ -1482,8 +1509,8 @@ where
     M: Mapper<P>,
 {
     let p: SessionConfigCompletionsParams = params(raw)?;
-    let (owner, provider, mut properties) =
-        start_settings(inner, conn, p.provider.as_deref()).await?;
+    let (owner, provider, runs_under, mut properties) =
+        start_settings(inner, conn, p.provider.as_deref(), p.config.as_ref()).await?;
     let mut property = properties.remove(&p.property);
     if property
         .as_ref()
@@ -1491,7 +1518,7 @@ where
     {
         let core = inner.dispatcher.lock();
         property = core
-            .whole_setting(&owner, provider, &p.property)
+            .whole_setting(&owner, provider, runs_under.as_ref(), &p.property)
             .or(property);
     }
     super::settings_search::search(&p, property.as_ref())
@@ -4279,6 +4306,12 @@ where
             });
         }
     };
+    if let Some(agent) = inner.provider.agent_of(id) {
+        let mut core = inner.dispatcher.lock();
+        if core.agent_started(owner, provider, &account_id, &agent) {
+            inner.look_soon.notify_one();
+        }
+    }
     Ok((account_id, picked, started))
 }
 
@@ -4340,16 +4373,21 @@ async fn session_workspace(root: &Path, id: &SessionId, fresh: bool) -> Result<P
             return Err("could not clear an earlier session's folder for this id".to_owned());
         }
     }
-    let made = folder.clone();
+    make_private(folder.clone())
+        .await
+        .map_err(|error| format!("could not make the session's folder: {}", error.kind()))?;
+    Ok(folder)
+}
+
+/// Make a folder that only this user can read, if it is not there yet.
+async fn make_private(folder: PathBuf) -> std::io::Result<()> {
     tokio::task::spawn_blocking(move || {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&made)
+        builder.create(&folder)
     })
     .await
-    .map_err(|_| "could not make the session's folder".to_owned())?
-    .map_err(|error| format!("could not make the session's folder: {}", error.kind()))?;
-    Ok(folder)
+    .map_err(|_| std::io::Error::other("the work broke off"))?
 }

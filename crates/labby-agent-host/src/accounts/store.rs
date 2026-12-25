@@ -167,6 +167,15 @@ pub(super) fn list(
     rows.map(|row| Ok(row??.account)).collect()
 }
 
+/// Every owner's accounts, without those a newer Labby wrote.
+pub(super) fn all(connection: &mut Connection) -> Result<Vec<StoredAccount>> {
+    let mut statement = connection.prepare(&format!("SELECT {COLUMNS} FROM {TABLES}"))?;
+    let rows = statement
+        .query_map([], stored)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().filter_map(Result::ok).collect())
+}
+
 /// The one of an owner's `accounts` that runs when none is named: the default,
 /// or the only one when there is just one. The machine's own login runs only as
 /// the default, which somebody made it, and does not count otherwise.

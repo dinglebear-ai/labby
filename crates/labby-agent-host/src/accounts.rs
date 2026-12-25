@@ -35,11 +35,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use ahp_types::state::SessionConfigPropertySchema;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     AccountId, AccountLaunch, AccountResolver, AgentHostError, LimitReached, OwnerId, ProviderKind,
-    Result, SecretValue,
+    Result, SecretValue, UsableAccount,
 };
 
 pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, valid_home};
@@ -601,6 +604,37 @@ impl Accounts {
         Ok(record)
     }
 
+    /// `None` for an account that is not signed in, or that its owner may not
+    /// use any more. A borrowed one may turn out not to be ready.
+    fn usable_as(&self, record: &store::StoredAccount) -> Option<UsableAccount> {
+        let account = &record.account;
+        let (owner, provider) = (&account.owner, account.provider);
+        if account.is_withdrawn() {
+            return None;
+        }
+        let login = if account.machine_login {
+            self.machine.expect(owner, provider, &account.id).ok()?;
+            // Labby does not look at the login itself.
+            self.machine.env(provider).ok()?;
+            String::new()
+        } else if provider == ProviderKind::Codex {
+            let home = codex::home(&self.codex_root, &account.id).ok()?;
+            let written = std::fs::metadata(home.join(LOGIN_FILE)).ok()?.modified();
+            format!("{:?}", written.ok()?)
+        } else if let Some(mirrored) = &record.mirrored {
+            mirrored.version.clone()
+        } else {
+            // Sealed anew by each sign-in.
+            URL_SAFE_NO_PAD.encode(Sha256::digest(record.sealed.as_deref()?))
+        };
+        Some(UsableAccount {
+            owner: owner.clone(),
+            provider,
+            account: account.id.clone(),
+            login,
+        })
+    }
+
     /// A Claude token as it is stored for account `id`.
     fn sealed(&self, id: &AccountId, token: &SecretValue) -> Result<Vec<u8>> {
         let token = token.expose().trim();
@@ -662,6 +696,37 @@ impl AccountResolver for Accounts {
         provider: ProviderKind,
     ) -> Result<Option<SessionConfigPropertySchema>> {
         self.session_config_property(owner, provider).await
+    }
+
+    async fn runs_under(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        requested: Option<&AccountId>,
+    ) -> Option<AccountId> {
+        if !provider.has_accounts() {
+            return Some(own_login(provider));
+        }
+        let Some(requested) = requested else {
+            let of = owner.clone();
+            let default = move |connection: &mut _| store::default_for(connection, &of, provider);
+            return self.blocking(default).await.ok()?;
+        };
+        let picked = self.picked(owner, requested).await.ok()?;
+        let account = self.owned(owner, &picked).await.ok()?.account;
+        (account.provider == provider).then_some(account.id)
+    }
+
+    async fn usable(&self) -> Result<Vec<UsableAccount>> {
+        let this = self.clone();
+        self.blocking(move |connection| {
+            let stored = store::all(connection)?;
+            Ok(stored
+                .iter()
+                .filter_map(|record| this.usable_as(record))
+                .collect())
+        })
+        .await
     }
 
     async fn after_limit(
@@ -795,7 +860,7 @@ impl AccountResolver for Accounts {
     ) -> Result<AccountLaunch> {
         // A custom agent brings its own login: it runs under no Labby account.
         if !provider.has_accounts() {
-            let own = AccountId::new(format!("{}:own-login", provider.as_str()));
+            let own = own_login(provider);
             if let Some(requested) = requested.filter(|requested| **requested != own) {
                 return Err(AgentHostError::InvalidRequest(format!(
                     "{} brings its own login, so it cannot run under account {requested}",
@@ -889,6 +954,11 @@ impl Accounts {
         let home = codex::home(&self.codex_root, &record.account.id)?;
         Ok(codex_launch(record.account.id, &home))
     }
+}
+
+/// What a custom agent runs under: it brings its own login.
+pub(crate) fn own_login(provider: ProviderKind) -> AccountId {
+    AccountId::new(format!("{}:own-login", provider.as_str()))
 }
 
 fn claude_launch(account_id: AccountId, token: SecretValue) -> AccountLaunch {

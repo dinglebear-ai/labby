@@ -11,9 +11,9 @@ use tokio::sync::mpsc;
 use super::{Connection, Dispatcher, Host, Limits, MapContext, Mapper};
 use crate::mcp_token::McpTokens;
 use crate::{
-    AccountId, AccountLaunch, AccountResolver, McpEndpoint, OwnerId, ProviderEvent, ProviderKind,
-    ProviderRuntime, Result, SecretValue, SessionExtras, SessionId, SessionRecord, SessionStore,
-    StartSession, StartedSession, StoredSession,
+    AccountId, AccountLaunch, AccountResolver, Looked, McpEndpoint, OwnerId, ProviderEvent,
+    ProviderKind, ProviderRuntime, Result, SecretValue, SessionExtras, SessionId, SessionRecord,
+    SessionStore, StartSession, StartedSession, StoredSession,
 };
 
 #[derive(Default, Clone)]
@@ -166,6 +166,13 @@ struct StartControl {
     no_fork: Mutex<Option<ProviderKind>>,
     /// No agent has run yet, so nobody knows what it offers.
     offers_unknown: std::sync::atomic::AtomicBool,
+    /// What the agent of an account says of new sessions; without one, a look
+    /// fails.
+    looks: Mutex<HashMap<String, Looked>>,
+    /// While set, each look waits for a permit.
+    look_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// The name and version of the agent that runs sessions.
+    agent: Mutex<Option<Value>>,
 }
 
 impl ProviderRuntime for Provider {
@@ -328,6 +335,27 @@ impl ProviderRuntime for Provider {
         }
         self.0.lock().unwrap().push(format!("stored {id} {title}"));
         Ok(Some(title.to_owned()))
+    }
+    async fn look(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        folder: &std::path::Path,
+    ) -> Result<Looked> {
+        assert!(folder.is_dir());
+        let id = account.account_id.to_string();
+        let called = format!("look {} {id}", provider.as_str());
+        self.0.lock().unwrap().push(called);
+        let gate = self.1.look_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
+        }
+        self.0.lock().unwrap().push(format!("looked {id}"));
+        let said = self.1.looks.lock().unwrap().get(&id).cloned();
+        said.ok_or_else(|| crate::AgentHostError::Provider("adapter refused".into()))
+    }
+    fn agent_of(&self, _: &SessionId) -> Option<Value> {
+        self.1.agent.lock().unwrap().clone()
     }
     fn cannot_fork(&self, provider: ProviderKind) -> bool {
         *self.1.no_fork.lock().unwrap() == Some(provider)
@@ -3281,6 +3309,7 @@ mod chats;
 mod going_back;
 mod lending;
 mod logging;
+mod looks;
 mod manage;
 mod move_chat;
 mod official;

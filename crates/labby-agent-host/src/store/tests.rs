@@ -350,7 +350,7 @@ fn a_version_1_index_is_brought_forward() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     let tables: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name = 'agent_session_extras'",
@@ -401,10 +401,14 @@ fn old_index(path: &Path, version: i64) {
             schema::V4,
             "INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
                 VALUES ('x', 'o', 'r', 1, NULL);",
+            schema::V5,
+            "INSERT INTO agent_webhooks (address, owner, automation, trigger_id, sealed)
+                VALUES ('w', 'o', 'r', 't', x'01');",
         ][..match version {
             1 => 0,
             2 => 1,
-            _ => 3,
+            4 => 3,
+            _ => 5,
         }]
             .concat(),
     ))
@@ -413,7 +417,7 @@ fn old_index(path: &Path, version: i64) {
 
 #[tokio::test]
 async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
-    for version in [1, 2, 4] {
+    for version in [1, 2, 4, 5] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.sqlite3");
         old_index(&path, version);
@@ -430,6 +434,17 @@ async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
         session.provider = ProviderKind::from_name("happier").unwrap();
         store.put_session(&session).await.unwrap();
         assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
+
+        // What agents offer has its table, and webhooks keep theirs.
+        let store = store.with_sealer(Arc::new(TagSealer));
+        let look = look("alice", "a", "opus");
+        store.put_look(&look).await.unwrap();
+        assert_eq!(store.looks().await.unwrap(), [look], "version {version}");
+        let webhooks = store.run(|db| {
+            let count = "SELECT count(*) FROM agent_webhooks";
+            Ok(db.query_row(count, [], |row| row.get::<_, i64>(0))?)
+        });
+        assert_eq!(webhooks.await.unwrap(), i64::from(version == 5));
     }
 }
 
@@ -511,4 +526,81 @@ async fn a_damaged_automation_does_not_take_the_others_with_it() {
     log.line(&["ERROR", "resource=r", "create it again"]);
     log.line(&["ERROR", "resource=x", "run its automation again"]);
     assert!(!log.text().contains("secret"), "{}", log.text());
+}
+
+fn look(owner: &str, account: &str, model: &str) -> KeptLook {
+    KeptLook {
+        owner: OwnerId::new(owner),
+        provider: ProviderKind::Claude,
+        account: AccountId::new(account),
+        looked: crate::Looked {
+            offers: Some(serde_json::json!({"configOptions": [{"id": model}]})),
+            agent: serde_json::json!({"version": "1"}),
+        },
+        at: "2026-12-25T12:00:00Z".parse().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn looks_are_kept_sealed_for_their_owner_and_account() {
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let (alice, bob) = (look("alice", "a", "opus"), look("bob", "a", "haiku"));
+    for one in [&look("alice", "a", "older"), &alice, &bob] {
+        store.put_look(one).await.unwrap();
+    }
+    let mut kept = store.looks().await.unwrap();
+    kept.sort_by_key(|one| one.owner.to_string());
+    assert_eq!(kept, [alice, bob.clone()]);
+
+    // A row that was given to someone else does not open.
+    let moved = "UPDATE agent_looks SET owner = 'eve' WHERE owner = 'alice'";
+    let done = store.run(move |db| Ok(db.execute(moved, [])?)).await;
+    assert_eq!(done.unwrap(), 1);
+    assert_eq!(store.looks().await.unwrap(), [bob.clone()]);
+    // Nor does it stay, so that it is told of once.
+    let rows = store.run(|db| {
+        Ok(db.query_row("SELECT count(*) FROM agent_looks", [], |row| {
+            row.get::<_, i64>(0)
+        })?)
+    });
+    assert_eq!(rows.await.unwrap(), 1);
+    store
+        .delete_look(&bob.owner, bob.provider, &bob.account)
+        .await
+        .unwrap();
+    assert_eq!(store.looks().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_store_without_a_sealer_keeps_no_looks() {
+    let store = SqliteSessionStore::memory().unwrap();
+    store.put_look(&look("alice", "a", "opus")).await.unwrap();
+    let rows = store.run(|db| {
+        Ok(db.query_row("SELECT count(*) FROM agent_looks", [], |row| {
+            row.get::<_, i64>(0)
+        })?)
+    });
+    assert_eq!(rows.await.unwrap(), 0);
+}
+
+#[test]
+fn an_index_of_a_newer_labby_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    drop(SqliteSessionStore::open_at(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 99).unwrap();
+    drop(db);
+    let error = SqliteSessionStore::open_at(&path).err().unwrap();
+    let error = error.to_string();
+    for part in [
+        "agent-host/sessions.sqlite3",
+        "version 99",
+        "install the newer Labby",
+        "move the file aside",
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
 }

@@ -487,3 +487,37 @@ async fn use_recorded_while_the_accounts_cannot_be_read_still_names_their_lender
     let unsent = start().await.not_copied(HUB, &jake, 9).await.unwrap();
     assert_eq!(lenders(&unsent.rows), [hub(), hub()]);
 }
+
+/// Its agent is asked what it offers like that of an account of this machine.
+#[tokio::test]
+async fn a_borrowed_account_is_usable_until_it_is_withdrawn() {
+    let (dir, accounts, _) = joined().await;
+    let (claude, codex) = (id(), id());
+    let mut both = [
+        account(&claude, CLAUDE, "work"),
+        account(&codex, CODEX, "plus"),
+    ];
+    mirror(&accounts, &both, &[]).await;
+    let usable = async || {
+        let all = accounts.usable().await.unwrap().into_iter();
+        all.map(|one| (one.account, one.login)).collect::<Vec<_>>()
+    };
+    // Nobody signed in to the Codex one here.
+    let first = usable().await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    sign_in(&dir, &codex, "u");
+    assert_eq!(usable().await.len(), 2);
+
+    // Signed in to again at its own Labby.
+    both[0].version = "2".into();
+    mirror(&accounts, &both[..1], &[]).await;
+    let now = usable().await;
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(now[0].0, claude);
+    assert_ne!(now, first);
+
+    mirror(&accounts, &[], &[]).await;
+    assert_eq!(usable().await, []);
+    let jake = owner("jake");
+    assert_eq!(accounts.runs_under(&jake, CLAUDE, None).await, None);
+}

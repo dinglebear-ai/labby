@@ -307,8 +307,8 @@ cargo nextest run -p labby --all-features --test agent_host_conformance \
 ```
 
 CI runs it in a `labby-int-*` shard and prints the gaps that are left. One is
-left, and only a change of AHP can close it: see "Settings of a session that is
-still starting" in the [agent host's contract](../services/AGENT_HOST.md#contract).
+left, and only a change of AHP can close it: see "Settings that differ from
+those the agent named before" in the [agent host's contract](../services/AGENT_HOST.md#contract).
 
 ## Command Guidance
 

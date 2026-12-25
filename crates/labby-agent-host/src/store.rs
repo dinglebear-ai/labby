@@ -17,6 +17,7 @@
 //! not depend on the product crate.
 
 mod automations;
+mod looks;
 pub(crate) use automations::Webhook;
 mod schema;
 
@@ -29,7 +30,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
 use crate::accounts::SecretSealer;
 use crate::{
-    AccountId, AgentHostError, OwnerId, ProviderKind, Result, SessionExtras, SessionId,
+    AccountId, AgentHostError, KeptLook, OwnerId, ProviderKind, Result, SessionExtras, SessionId,
     SessionRecord, SessionStore,
 };
 
@@ -245,6 +246,28 @@ impl SessionStore for SqliteSessionStore {
                 )?,
                 None => db.execute("DELETE FROM agent_session_extras WHERE id = ?1", [id])?,
             };
+            Ok(())
+        })
+        .await
+    }
+
+    async fn put_look(&self, look: &KeptLook) -> Result<()> {
+        self.write_look(look).await
+    }
+
+    async fn looks(&self) -> Result<Vec<KeptLook>> {
+        self.read_looks().await
+    }
+
+    async fn delete_look(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+    ) -> Result<()> {
+        let key = [owner.as_str(), provider.as_str(), account.as_str()].map(str::to_owned);
+        self.run(move |db| {
+            db.execute(looks::DELETE, key)?;
             Ok(())
         })
         .await

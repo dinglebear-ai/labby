@@ -1295,13 +1295,15 @@ pub async fn installation_host(
         }
         // Without its automations the host still serves chats, and says to its
         // clients that it has none.
-        let scheduler = host.start_automations(store, Arc::new(gate)).await;
+        let gate: Arc<dyn labby_agent_host::host::OwnerGate> = Arc::new(gate);
+        let scheduler = host.start_automations(store, Arc::clone(&gate)).await;
         let scheduler = scheduler.inspect_err(|error| {
             tracing::error!(service = SERVICE, kind = error.kind(), error = %error, "agent host automations could not be loaded and do not run");
         }).ok();
         // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
+        drop(host.run_looks(gate));
         let (connector, dispatcher) = (host.connector(), host.dispatcher());
         let webhooks: Arc<dyn Webhooks> = Arc::new(host);
         Ok((connector, tokens, runtime, scheduler, dispatcher, webhooks))
