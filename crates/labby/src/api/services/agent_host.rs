@@ -10,10 +10,13 @@
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
 //! Codex accounts, pick defaults, and group them in pools), bound to the caller
-//! as owner.
+//! as owner. Its `agent_host.usage.report` shows a caller their own token use
+//! without `lab:admin`, and everyone's with it.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Path, State};
 use axum::{
@@ -35,6 +38,7 @@ use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::state::AppState;
+use crate::dispatch::agent_host::usage::{self, UsageCaller};
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
 use crate::dispatch::error::ToolError;
 
@@ -70,7 +74,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use",
+                "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used",
             ),
         RouteDescriptor::new(
             "GET",
@@ -122,6 +126,28 @@ async fn agent_owner(
     }
 }
 
+/// The email of everyone who has signed in, for a report on everyone.
+async fn people(state: &AppState) -> BTreeMap<String, String> {
+    let Some(auth) = &state.oauth_state else {
+        return BTreeMap::new();
+    };
+    match auth.store.known_inbound_identities().await {
+        Ok(known) => (known.into_iter())
+            .filter(|person| !person.email.is_empty())
+            .map(|person| (person.subject, person.email))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(
+                surface = "api",
+                service = accounts::SERVICE,
+                %error,
+                "the names of people could not be read, so the usage report shows ids"
+            );
+            BTreeMap::new()
+        }
+    }
+}
+
 async fn handle_action(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -130,7 +156,21 @@ async fn handle_action(
     identity: Option<Extension<VerifiedIdentity>>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let auth = require_admin(auth)?;
+    let is_admin = |auth: &AuthContext| auth.scopes.iter().any(|scope| scope == "lab:admin");
+    let auth = match auth {
+        // Anyone who is signed in may see what they used themselves.
+        Some(Extension(auth)) if request.action == usage::REPORT => auth,
+        auth => require_admin(auth)?,
+    };
+    let caller = UsageCaller {
+        is_admin: is_admin(&auth),
+        people: if is_admin(&auth) && usage::is_for_everyone(&request.params) {
+            people(&state).await
+        } else {
+            BTreeMap::new()
+        },
+        agents: Arc::new(state.config.agent_host.clone()),
+    };
     let meta = dispatch_meta_from_headers(
         &headers,
         Some(&auth),
@@ -148,6 +188,7 @@ async fn handle_action(
             let context = AgentHostDispatchContext {
                 owner,
                 accounts: accounts::installation_accounts().await?,
+                caller,
             };
             accounts::dispatch(&context, &action, params).await
         },
@@ -363,6 +404,36 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(refused.error.kind(), "service_unavailable");
+    }
+
+    /// Without `lab:admin` a person gets as far as the lookup for the report on
+    /// token use, and no further than the door for anything else.
+    #[tokio::test]
+    async fn only_the_usage_report_opens_without_admin() {
+        let ask = |action: &'static str| async move {
+            let (state, mut auth) = unreadable();
+            auth.scopes = vec!["lab".into()];
+            let request =
+                serde_json::from_value(serde_json::json!({ "action": action, "params": {} }))
+                    .unwrap();
+            let refused = handle_action(
+                State(state),
+                None,
+                HeaderMap::new(),
+                Some(Extension(auth)),
+                Some(Extension(crate::access::test_support::browser(
+                    "owner-subject",
+                ))),
+                Json(request),
+            )
+            .await
+            .unwrap_err();
+            refused.error.kind().to_owned()
+        };
+        assert_eq!(ask(usage::REPORT).await, "service_unavailable");
+        for action in ["agent_host.accounts.list", "agent_host.usage.reports", ""] {
+            assert_eq!(ask(action).await, "forbidden", "{action}");
+        }
     }
 
     /// A bearer token has no login it could move from, so it needs no lookup.
