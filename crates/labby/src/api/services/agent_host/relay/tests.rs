@@ -723,3 +723,27 @@ async fn use_counts_when_the_account_is_gone_or_the_machine_only_borrows() {
     let expected = [(None, Some(10)), (Some(work.to_string()), Some(10))];
     assert_eq!(accounts, expected);
 }
+
+#[tokio::test]
+async fn a_turn_the_main_labby_refuses_does_not_hold_up_the_others() {
+    let (folder, main, _server, laptop, work) = two().await;
+    let home = Some("installation-main");
+    laptop.used(&folder, "a", (work.as_str(), home)).await;
+    laptop.used(&folder, "bad", (work.as_str(), home)).await;
+    // The clock was set back while it ran.
+    let file = folder.path().join("usage-laptop/usage.sqlite3");
+    let changed = rusqlite::Connection::open(file).unwrap().execute(
+        "UPDATE usage_turns SET updated_ms = started_ms - 1 WHERE id = 'bad'",
+        [],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    laptop.used(&folder, "c", (work.as_str(), home)).await;
+    laptop.ask("relay.retry", json!({})).await;
+    main.counts(2, Dimension::Machine).await;
+    let status = laptop
+        .until("copied", |status| {
+            !status["joined"]["usage"]["copied_at"].is_null()
+        })
+        .await;
+    assert!(status["joined"]["usage"]["problem"].is_null(), "{status}");
+}

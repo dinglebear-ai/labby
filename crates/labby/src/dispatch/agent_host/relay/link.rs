@@ -295,6 +295,14 @@ enum Phase {
     Ended { reason: String },
 }
 
+/// Why the main Labby did not get what turns used.
+enum NotSent {
+    /// It may take the same later.
+    Later(String),
+    /// It never takes these as they are.
+    Refused(String),
+}
+
 struct State {
     phase: Phase,
     since: jiff::Timestamp,
@@ -1270,9 +1278,7 @@ impl Link {
                 !self.joined.accounts_only || row.account_home.as_deref() == Some(labby)
             });
             if !rows.is_empty() {
-                let turns = rows.len();
-                self.send_usage(rows).await?;
-                sent += turns;
+                sent += self.send_all(rows).await?;
             }
             usage
                 .copied(labby, owner, batch.cursor)
@@ -1281,31 +1287,74 @@ impl Link {
         }
     }
 
-    async fn send_usage(&self, rows: Vec<UsageRow>) -> Result<(), String> {
-        let params = serde_json::to_value(UsageCopy { rows }).map_err(|error| error.to_string())?;
+    /// Send these turns. Should the main Labby refuse them, they go one by one,
+    /// so that a single bad one does not hold up all that follow. When it takes
+    /// none, the fault is not in one of them, and all are kept for later.
+    async fn send_all(&self, rows: Vec<UsageRow>) -> Result<usize, String> {
+        let turns = rows.len();
+        let mut refused = match self.send_usage(rows.clone()).await {
+            Ok(()) => return Ok(turns),
+            Err(NotSent::Later(why)) => return Err(why),
+            Err(NotSent::Refused(why)) => why,
+        };
+        let mut left_out = Vec::new();
+        for row in rows {
+            let id = row.id.clone();
+            match self.send_usage(vec![row]).await {
+                Ok(()) => {}
+                Err(NotSent::Later(why)) => return Err(why),
+                Err(NotSent::Refused(why)) => {
+                    refused = why;
+                    left_out.push(id);
+                }
+            }
+        }
+        if left_out.len() == turns {
+            return Err(refused);
+        }
+        tracing::warn!(
+            service = SERVICE,
+            event = "relay.usage",
+            outcome = "refused",
+            labby = %self.joined.labby_name,
+            turns = left_out.len(),
+            first = left_out.first(),
+            reason = %refused,
+            "the Labby this machine joined does not take the token use of some turns; it counts here only"
+        );
+        Ok(turns - left_out.len())
+    }
+
+    async fn send_usage(&self, rows: Vec<UsageRow>) -> Result<(), NotSent> {
+        use NotSent::{Later, Refused};
+        let params =
+            serde_json::to_value(UsageCopy { rows }).map_err(|error| Later(error.to_string()))?;
         let answer = match self.call("usage.copy", &params, SYNC_TIMEOUT).await {
             Ok(answer) => answer,
-            Err(Unanswered::Away(open)) => return Err(open.reason),
-            Err(Unanswered::Ended(reason)) => return Err(reason),
+            Err(Unanswered::Away(open)) => return Err(Later(open.reason)),
+            Err(Unanswered::Ended(reason)) => return Err(Later(reason)),
             Err(Unanswered::Refused { kind, .. }) if kind == "unknown_action" => {
-                return Err(format!(
+                return Err(Later(format!(
                     "{} is too old to take it; update it",
                     self.joined.labby_name
-                ));
+                )));
             }
-            Err(Unanswered::Refused { message, .. }) => return Err(message),
+            Err(Unanswered::Refused { kind, message, .. }) if kind == "invalid_param" => {
+                return Err(Refused(message));
+            }
+            Err(Unanswered::Refused { message, .. }) => return Err(Later(message)),
         };
         match serde_json::from_value(answer) {
             Ok(UsageCopied { not_now: None, .. }) => Ok(()),
             Ok(UsageCopied {
                 not_now: Some(why), ..
-            }) => Err(format!(
+            }) => Err(Later(format!(
                 "{} could not save it: {why}",
                 self.joined.labby_name
+            ))),
+            Err(_) => Err(Later(
+                "its answer could not be read; update the older of the two Labbys".into(),
             )),
-            Err(_) => {
-                Err("its answer could not be read; update the older of the two Labbys".into())
-            }
         }
     }
 

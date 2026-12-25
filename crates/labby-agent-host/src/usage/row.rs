@@ -136,8 +136,15 @@ impl UsageRow {
             return refuse("has an empty or overlong id");
         }
         let latest = now_ms.saturating_add(CLOCK_SKEW_MS);
-        if self.started_ms <= 0 || self.updated_ms < self.started_ms || self.updated_ms > latest {
-            return refuse("has a time that cannot be right; check both machines' clocks");
+        if self.started_ms <= 0 || self.updated_ms < self.started_ms {
+            return refuse("has a time that cannot be right");
+        }
+        if self.updated_ms > latest {
+            // Right again once the clocks are, so not refused for good.
+            return Err(AgentHostError::Unavailable(
+                "a usage row is from the future, so none of these rows were saved; check both machines' clocks"
+                    .into(),
+            ));
         }
         if self.rev < 1 || self.rev > i64::MAX / 2 {
             return refuse("has no valid revision");

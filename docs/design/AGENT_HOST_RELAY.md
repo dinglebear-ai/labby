@@ -120,7 +120,8 @@ whatever the row says.
 When the main Labby cannot save the rows it says so in a good answer. That keeps
 the breaker for its calls closed, so accounts can still be borrowed. The machine
 tries again after its next `sync`. An older main Labby refuses the call, which
-does no harm either.
+does no harm either. A row that it refuses is left out and logged, so it does not
+hold up the rest. When it refuses all of them, the machine keeps them for later.
 
 ## When something does not answer
 
