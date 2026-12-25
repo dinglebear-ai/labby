@@ -40,7 +40,9 @@ pub(crate) fn with_next(
     next: String,
 ) -> ToolError {
     let same_arguments = match action {
-        AgentRecoveryAction::Reauthenticate => AgentSameArgumentsRetry::Never,
+        AgentRecoveryAction::Reauthenticate | AgentRecoveryAction::DoNotRetry => {
+            AgentSameArgumentsRetry::Never
+        }
         _ => AgentSameArgumentsRetry::Conditional,
     };
     ToolError::contract(
