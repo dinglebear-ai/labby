@@ -228,6 +228,19 @@ fn extras() -> SessionExtras {
         own_directories: true,
         first_closed: true,
         context: Some("What was said.".into()),
+        replies: vec![crate::KeptReply {
+            turn_id: "t1".into(),
+            asked: "made-up-secret".into(),
+            attached: true,
+            nth: 1,
+            later: 1,
+            above: vec!["above".into()],
+            goes_on: true,
+            started_at: "2026-12-25T00:00:00Z".into(),
+            duration: Some(5),
+            stopped: true,
+            words: vec!["made-up-secret".into()],
+        }],
     }
 }
 
@@ -242,7 +255,8 @@ async fn extras_are_kept_sealed_and_removed_with_their_session() {
     store.put_session(&session).await.unwrap();
     store.put_extras(&session.id, &extras()).await.unwrap();
 
-    // Never in the clear on disk.
+    // Never in the logs, or in the clear on disk.
+    assert!(!format!("{:?}", extras()).contains("made-up-secret"));
     let raw: Vec<u8> = Connection::open(&path)
         .unwrap()
         .query_row("SELECT sealed FROM agent_session_extras", [], |row| {

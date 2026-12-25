@@ -344,6 +344,38 @@ pub struct SessionExtras {
     /// What a side chat's agent is told of the chat it was opened from. It goes
     /// with the instructions, and counts as delivered with them.
     pub context: Option<String>,
+    /// Replies whose words the agent may not have, oldest first: one that runs,
+    /// and those that were cut off.
+    pub replies: Vec<KeptReply>,
+}
+
+/// A reply as far as Labby has to give it back after a restart.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KeptReply {
+    /// The turn's id in the chat. The agent does not know it.
+    pub turn_id: String,
+    /// The end of the message it answers, to know the agent's copy of it by.
+    pub asked: String,
+    /// That message had attachments, which the agent's copy has as text too.
+    pub attached: bool,
+    /// How many earlier messages that the agent got could be taken for it.
+    pub nth: usize,
+    /// How many later ones could.
+    pub later: usize,
+    /// It was cut off before, and went on.
+    pub goes_on: bool,
+    /// When it started, as an ISO 8601 timestamp.
+    pub started_at: String,
+    /// How long it ran, in milliseconds. None while it runs, and after a kill,
+    /// which leaves no time to say so.
+    pub duration: Option<i64>,
+    /// The person stopped it, not Labby.
+    pub stopped: bool,
+    /// The texts it had by then, after its last tool call.
+    pub words: Vec<String>,
+    /// The ends of the texts above those.
+    pub above: Vec<String>,
 }
 
 impl SessionExtras {
@@ -365,6 +397,7 @@ impl SessionExtras {
             && self.chats.is_empty()
             && self.origin.is_none()
             && self.context.is_none()
+            && self.replies.is_empty()
     }
 }
 
@@ -389,6 +422,7 @@ impl fmt::Debug for SessionExtras {
             .field("own_directories", &self.own_directories)
             .field("first_closed", &self.first_closed)
             .field("context", &self.context.is_some())
+            .field("replies", &self.replies.len())
             .finish()
     }
 }

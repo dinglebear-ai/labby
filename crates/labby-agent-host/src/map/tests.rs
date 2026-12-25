@@ -17,11 +17,17 @@ use crate::host::{Connection, Host, Limits, MapContext, Mapper, Unset};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
 use crate::{
     AccountId, AccountLaunch, AccountResolver, OwnerId, ProviderEvent, ProviderKind,
-    ProviderRuntime, Result, SessionId, SessionRecord, SessionStore, StartSession, StartedSession,
+    ProviderRuntime, Result, SessionExtras, SessionId, SessionRecord, SessionStore, StartSession,
+    StartedSession,
 };
 
 #[derive(Default, Clone)]
-struct Store(Arc<Mutex<BTreeMap<SessionId, SessionRecord>>>);
+struct Store(
+    Arc<Mutex<BTreeMap<SessionId, SessionRecord>>>,
+    Arc<Mutex<BTreeMap<SessionId, SessionExtras>>>,
+    /// Whether the extras cannot be written.
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl SessionStore for Store {
     async fn put_session(&self, record: &SessionRecord) -> Result<()> {
@@ -42,8 +48,19 @@ impl SessionStore for Store {
             .cloned()
             .collect())
     }
+    async fn put_extras(&self, id: &SessionId, extras: &SessionExtras) -> Result<()> {
+        if self.2.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(std::io::Error::other("full").into());
+        }
+        self.1.lock().unwrap().insert(id.clone(), extras.clone());
+        Ok(())
+    }
+    async fn get_extras(&self, id: &SessionId) -> Result<SessionExtras> {
+        Ok(self.1.lock().unwrap().get(id).cloned().unwrap_or_default())
+    }
     async fn delete_session(&self, id: &SessionId) -> Result<()> {
         self.0.lock().unwrap().remove(id);
+        self.1.lock().unwrap().remove(id);
         Ok(())
     }
     async fn find_by_provider_session(
@@ -272,6 +289,7 @@ type TestHost = Host<Store, Adapter, Accounts, AcpMapper>;
 
 struct Fixture {
     host: TestHost,
+    store: Store,
     adapter: Adapter,
     mapper: AcpMapper,
     events: mpsc::Receiver<ProviderEvent>,
@@ -365,7 +383,7 @@ impl Fixture {
         let mapper = AcpMapper::new(tx);
         let host = Host::new(
             Limits::default(),
-            store,
+            store.clone(),
             adapter.clone(),
             Accounts,
             mapper.clone(),
@@ -373,6 +391,7 @@ impl Fixture {
         let conn = host.connect(OwnerId::new("alice"));
         let mut fixture = Self {
             host,
+            store,
             adapter,
             mapper,
             events,
