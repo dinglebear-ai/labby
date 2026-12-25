@@ -333,6 +333,7 @@ async fn a_question_with_no_way_to_approve_can_only_be_denied() {
     f.start_turn("t1").await;
     let plan = || vec![option("plan", "allow_plan")];
     asks(&f, 7, "npm test", plan()).await;
+    assert_eq!(shown(&f)["options"], Value::Null);
     for approval in [yes(None), yes(Some("plan"))] {
         assert!(answer(&mut f, approval).await.is_some());
     }
@@ -348,10 +349,10 @@ fn an_answer_is_what_the_person_said() {
     let outcome = |question, approved, picked| {
         super::super::prompt::outcome(question, &options, approved, picked)
     };
-    let option = |id: &str| Some(json!({"outcome": {"outcome": "selected", "optionId": id}}));
-    assert_eq!(outcome(1, true, Some("always")), option("always"));
-    assert_eq!(outcome(2, true, Some("2#always")), option("always"));
-    assert_eq!(outcome(1, true, None), option("once"));
+    let chose = |id: &str| Some(json!({"outcome": {"outcome": "selected", "optionId": id}}));
+    assert_eq!(outcome(1, true, Some("always")), chose("always"));
+    assert_eq!(outcome(2, true, Some("2#always")), chose("always"));
+    assert_eq!(outcome(1, true, None), chose("once"));
     for (question, picked) in [
         (1, Some("no")),
         (1, Some("other")),
@@ -367,6 +368,28 @@ fn an_answer_is_what_the_person_said() {
     }
     // Nothing keeps a person from saying no.
     for picked in [None, Some("no"), Some("other")] {
-        assert_eq!(outcome(2, false, picked), option("no"));
+        assert_eq!(outcome(2, false, picked), chose("no"));
     }
+    let lasting = option("never", "reject_always");
+    let refused = |options: &[Value]| super::super::prompt::outcome(1, options, false, None);
+    let both = [lasting.clone(), option("no", "reject_once")];
+    assert_eq!(refused(&both), chose("no"));
+    assert_eq!(refused(&[lasting]), chose("never"));
+}
+
+/// The agent has not reported the call before it asks about it.
+#[tokio::test]
+async fn a_question_shows_a_clients_tool_as_the_clients() {
+    let mut f = Fixture::new().await;
+    let tool = asks_for_lent(&mut f, &[]).await;
+    let mut question = command_question("c");
+    question["toolCall"]["_meta"] =
+        json!({"claudeCode": {"toolName": format!("mcp__client-tools__{tool}")}});
+    f.ask(7, "session/request_permission", question).await;
+    let call = shown(&f);
+    assert_eq!(call["status"], "pending-confirmation");
+    assert_eq!(
+        call["contributor"],
+        json!({"kind": "client", "clientId": "c1"})
+    );
 }
