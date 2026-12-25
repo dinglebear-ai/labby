@@ -128,6 +128,8 @@ pub(super) struct SessionEntry {
     /// The stored extras could not be read back. `extras` is then only what
     /// this run added, so it is never written over the stored copy.
     pub(super) extras_unread: bool,
+    /// This run of the agent has Labby's own MCP server.
+    pub(super) labby_given: bool,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,
     /// The agent is being told one.
@@ -1032,6 +1034,7 @@ impl Core {
                 record,
                 extras: SessionExtras::default(),
                 extras_unread: false,
+                labby_given: false,
                 renamed: None,
                 renaming: false,
                 agent_title: None,
