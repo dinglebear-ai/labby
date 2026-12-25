@@ -238,6 +238,8 @@ pub(crate) struct FirstPartyGenerationManager {
     /// Serializes rescans so a scan that read an older root set cannot
     /// publish after one that read the newer set.
     rescan: Mutex<()>,
+    /// See [`Self::stalled`].
+    stalled: Mutex<Option<RefreshRejection>>,
     limits: GenerationLimits,
     initial_seed: GenerationSeed,
     #[cfg(test)]
@@ -373,6 +375,7 @@ impl FirstPartyGenerationManager {
             root,
             source_roots: ArcSwap::from_pointee(Vec::new()),
             rescan: Mutex::new(()),
+            stalled: Mutex::new(None),
             limits,
             initial_seed,
             #[cfg(test)]
@@ -481,6 +484,22 @@ impl FirstPartyGenerationManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Why the latest scan published nothing, when it was refused for a reason
+    /// other than a git source: the live skills may then lag every directory.
+    pub(crate) fn stalled(&self) -> Option<RefreshRejection> {
+        self.stalled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_stalled(&self, rejection: Option<RefreshRejection>) {
+        *self
+            .stalled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = rejection;
+    }
+
     fn rescan_serialized(&self, required: Option<&str>) -> LocalRescanOutcome {
         // Sources that fit the scan but not beside the active Artifacts. Each
         // round adds at least one, so the loop ends. Scanning again lets a
@@ -495,7 +514,10 @@ impl FirstPartyGenerationManager {
             });
             let mut loaded = match scan_local_skills(&roots, self.limits) {
                 Ok(loaded) => loaded,
-                Err((rejection, _)) => return LocalRescanOutcome::Rejected(rejection),
+                Err((rejection, _)) => {
+                    self.set_stalled(Some(rejection.clone()));
+                    return LocalRescanOutcome::Rejected(rejection);
+                }
             };
             for (source, limit) in &refused {
                 loaded.refuse_source(source, limit.clone());
@@ -504,7 +526,13 @@ impl FirstPartyGenerationManager {
                 return LocalRescanOutcome::Rejected(limit.into());
             }
             match self.local.republish(loaded, &roots, self.limits) {
-                Republished::Done(outcome) => return outcome,
+                Republished::Done(outcome) => {
+                    self.set_stalled(match &outcome {
+                        LocalRescanOutcome::Rejected(rejection) => Some(rejection.clone()),
+                        _ => None,
+                    });
+                    return outcome;
+                }
                 Republished::Refuse(sources) => refused.extend(sources),
             }
         }
@@ -728,8 +756,10 @@ impl FirstPartyGenerationManager {
 
     /// Replace the git skill source checkouts scanned after the operator
     /// directory. Takes effect on the next rescan; returns whether the set
-    /// changed.
+    /// changed. Blocking: waits for a running rescan, which may put back the
+    /// roots it started from.
     pub(crate) fn set_source_roots(&self, roots: Vec<SkillRoot>) -> bool {
+        let _serial = self.serialize_rescans();
         if **self.source_roots.load() == roots {
             return false;
         }
@@ -935,6 +965,18 @@ impl LocalSkillPublication {
             skills: layer.providers.discover().len(),
             rejected: candidate.rejected.len(),
         };
+        for rejection in &layer.rejected {
+            if let Some(source) = &rejection.source
+                && loaded.refused.contains_key(source)
+                && !previous.rejected.contains(rejection)
+            {
+                tracing::warn!(
+                    source = %source,
+                    reason = %rejection.reason,
+                    "refused a git skill source"
+                );
+            }
+        }
         self.layer.store(Arc::new(layer));
         self.cell.store(candidate);
         Republished::Done(outcome)
@@ -1764,6 +1806,7 @@ mod tests {
             root: temp.path().to_path_buf(),
             source_roots: ArcSwap::from_pointee(Vec::new()),
             rescan: Mutex::new(()),
+            stalled: Mutex::new(None),
             limits: caps,
             initial_seed: GenerationSeed::default(),
             completed_build_epoch: AtomicU64::new(1),
@@ -1905,6 +1948,7 @@ mod tests {
             root: temp.path().to_path_buf(),
             source_roots: ArcSwap::from_pointee(Vec::new()),
             rescan: Mutex::new(()),
+            stalled: Mutex::new(None),
             limits: caps,
             initial_seed: GenerationSeed::default(),
             completed_build_epoch: AtomicU64::new(1),
@@ -2615,5 +2659,30 @@ mod tests {
         ));
         assert!(serves(&manager, "new-a") && !serves(&manager, "neighbour"));
         assert!(source_refused(&manager, "other"));
+    }
+    #[test]
+    fn a_scan_the_operator_skills_do_not_fit_is_reported_until_one_does() {
+        let operator = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        write_skill(checkout.path(), "theirs", "x");
+        write_skill(checkout.path(), "theirs-too", "x");
+        let manager = manager_with_room(operator.path(), 1);
+        manager.publish_source_update(vec![git_root(checkout.path(), "team")], "team");
+        assert_eq!(manager.stalled(), None, "only the source was refused");
+
+        write_skill(operator.path(), "mine", "x");
+        write_skill(operator.path(), "mine-too", "x");
+        manager.rescan_local_skills();
+        assert!(matches!(
+            manager.stalled(),
+            Some(RefreshRejection::Limit {
+                kind: "active_skills",
+                ..
+            })
+        ));
+        fs::remove_dir_all(operator.path().join("mine-too")).unwrap();
+        manager.rescan_local_skills();
+        assert_eq!(manager.stalled(), None);
+        assert!(serves(&manager, "mine"));
     }
 }

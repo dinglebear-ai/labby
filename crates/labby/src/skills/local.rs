@@ -78,12 +78,12 @@ pub(crate) fn source_rejection_key(source: &str) -> String {
 
 impl LocalSkillLoad {
     /// Record that a whole git skill source was refused for breaking `limit`.
+    /// Publication logs it, so a scan that is not published stays quiet.
     pub(crate) fn refuse_source(&mut self, source: &str, limit: LocalLoadLimit) {
         let reason = format!(
             "none of this source's skills are served: together with the skills admitted before it, it breaks the {} limit ({} allowed, at least {} needed)",
             limit.kind, limit.limit, limit.actual
         );
-        tracing::warn!(source = %source, reason = %reason, "refused a git skill source");
         self.rejections.push(LocalSkillRejection {
             skill: source_rejection_key(source),
             reason,
