@@ -122,6 +122,8 @@ Group=labby
 ExecStart=/usr/local/bin/labby serve
 ExecReload=/bin/kill -USR1 $MAINPID
 WorkingDirectory=/home/labby
+NotifyAccess=main
+FileDescriptorStoreMax=1
 WantedBy=multi-user.target
 ```
 
@@ -143,6 +145,30 @@ codes are `artifacts_unavailable`, `access_setup_pending`, and
 degraded deploys checks `status == "ready"`. For the cause, run
 `doctor system.checks` (`subsystem:<code>` findings) or `labby setup check`
 (`config` check).
+
+### Restarts
+
+A restart does not close the HTTP port. The unit has a file descriptor store
+(`FileDescriptorStoreMax=1`), and Labby leaves its listener there under the name
+`labby-http`. New connections wait in the kernel's queue until the next process
+takes them, so a reverse proxy sees a slow answer and not HTTP 502. The proxy's
+read timeout must be longer than a restart.
+
+On a stop signal Labby ends notification subscriptions at once and gives running
+calls up to 30 seconds. A call that is still running then is cut, and its
+outcome is unknown to the caller.
+
+- The store works only for `systemctl restart` and automatic restarts.
+  `systemctl stop` closes the port.
+- A unit written by an older Labby has no store. Run
+  `labby host service install -y` once; the restart after that one is the first
+  that keeps the port open.
+- A Labby from before this feature cannot take the kept port and fails to start
+  with `Address already in use`. After you put such a binary in place by hand,
+  use `systemctl stop labby.service` and `systemctl start labby.service`, not
+  `restart`.
+- macOS (launchd), and the Unix-socket transport, keep no port. There a restart
+  refuses connections until the new process listens.
 
 ## Post-Provision Checklist
 

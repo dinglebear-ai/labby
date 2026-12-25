@@ -18,7 +18,7 @@ Feature invariant status: clean.
 | labby | `product` | IntentionalException | false | false | - | `all`<br>`codemode-microsandbox`<br>`integrated-gateway`<br>`openapi-mcp` |
 | labby | `proxy-testkit` | IntentionalException | false | false | - | `labby-gateway/testkit`<br>`labby-auth/testkit` |
 | labby | `skills` | HelperInternal | true | true | - | `labby-gateway?/skills`<br>`dep:notify` |
-| labby | `systemd` | HelperInternal | false | true | - | `dep:sd-notify` |
+| labby | `systemd` | HelperInternal | false | true | - | `dep:sd-notify`<br>`dep:listenfd` |
 | labby | `web-ui` | HelperInternal | true | true | - | `dep:labby-web` |
 | labby-apis | `all` | AggregateDefault | false | false | labby/all |  |
 | labby-apis | `default` | AggregateDefault | false | false | labby/default |  |

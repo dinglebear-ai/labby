@@ -344,6 +344,9 @@ pub struct PeerRegistryState {
     /// The last Events list change and the upstream it named (`None` for a
     /// whole-pool swap), for the same ack-to-registration gap.
     recent_events_list_change: std::sync::Mutex<Option<(Instant, Option<String>)>>,
+    /// Cancelled when the server stops, so that subscriptions end at once and
+    /// the shutdown waits only for running calls.
+    pub(crate) stopping: tokio_util::sync::CancellationToken,
 }
 
 impl Deref for PeerRegistryState {

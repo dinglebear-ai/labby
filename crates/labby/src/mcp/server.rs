@@ -1152,7 +1152,11 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         super::agent_events::catch_up_events_list_change(&self.peers, &registered).await;
 
-        context.cancelled().await;
+        let stopping = &self.peers.stopping;
+        tokio::select! {
+            () = context.cancelled() => {}
+            () = stopping.cancelled() => {}
+        }
 
         let mut peers = self.peers.write().await;
         peers.retain(|registered| registered.registration_id != registration_id);
