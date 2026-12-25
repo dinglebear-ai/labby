@@ -1452,7 +1452,7 @@ test_macos_updates_without_gh_use_the_recorded_environment() {
     local release="$fixtures/releases/v2.0.0" plist digest gh_mode
     mkdir -p "$release" "$home/.local/bin" "$case_root/archive" "$case_root/$(dirname "$member")"
     printf '#!/bin/sh\necho installed\n' >"$home/.local/bin/labby"
-    printf '#!/bin/sh\necho release-v2\n' >"$case_root/archive/labby"
+    printf '#!/bin/sh\n[ "${1:-}" != --version ] || { echo "labby 2.0.0"; exit 0; }\necho release-v2\n' >"$case_root/archive/labby"
     chmod 755 "$home/.local/bin/labby" "$case_root/archive/labby"
     tar -czf "$release/$asset" -C "$case_root/archive" labby
     shasum -a 256 "$release/$asset" | awk -v name="$asset" '{print $1 "  " name}' >"$release/$asset.sha256"
