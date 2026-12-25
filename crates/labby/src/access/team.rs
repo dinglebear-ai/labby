@@ -1755,9 +1755,14 @@ mod tests {
             assert_eq!(after, before, "repeated {change}");
         }
 
-        // A removed member has no role left to match.
-        let result = change_member(&store, &owner, "team-a", "target", "role").await;
-        assert!(matches!(result, Err(AccessStoreError::TeamUnavailable)));
+        // A removed member has no role left to match and cannot be suspended.
+        for change in ["role", "suspend"] {
+            let result = change_member(&store, &owner, "team-a", "target", change).await;
+            assert!(
+                matches!(result, Err(AccessStoreError::TeamUnavailable)),
+                "{change}: {result:?}"
+            );
+        }
     }
 
     #[tokio::test]
