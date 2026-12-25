@@ -574,3 +574,33 @@ test('an approval stays away while its answer is on the way, whatever else chang
   await chat.settle()
   assert.deepEqual(chat.approvals(), ['ls', 'rm -rf new'])
 })
+
+test('a chat that another client closes while its session goes on ends its turn, and takes no message', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Clean up'), ...command('t1', 'ls'))
+  await chat.settle()
+  assert.deepEqual([chat.working(), chat.approvals()], [true, ['ls']])
+  chat.tellSession({ type: 'session/chatRemoved', chat: 'ahp-chat:/another' })
+  await chat.settle()
+  assert.ok(chat.working(), 'another chat of the session was closed')
+  chat.tellSession({ type: 'session/chatRemoved', chat: CHAT })
+  await chat.settle(600)
+  assert.deepEqual([chat.working(), chat.approvals()], [false, []])
+  assert.equal(chat.messages()[0], 'First', 'the transcript stays')
+  await chat.write('Go on')
+  await chat.submit()
+  await chat.settle()
+  assert.equal(chat.working(), false)
+  assert.match(chat.alert() ?? '', /closed somewhere else/)
+  assert.equal(chat.composer().value, 'Go on')
+})
+
+test('a session whose first chat is closed says so when it is opened', async (t) => {
+  const chat = await openChat(t)
+  await chat.toggle()
+  await chat.settle(50)
+  chat.known.defaultChat = undefined
+  await chat.toggle()
+  await chat.settle()
+  assert.match(chat.alert() ?? '', /closed somewhere else/)
+})

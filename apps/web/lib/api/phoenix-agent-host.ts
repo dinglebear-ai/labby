@@ -15,6 +15,7 @@ import { projectAgentHostChat, projectAgentHostWaits, type AgentHostChat, type A
 const ROOT = 'ahp-root://'
 // SessionStatus is a bit set; this is its in-progress bit.
 const IN_PROGRESS = 8
+const CLOSED = 'This chat was closed somewhere else'
 
 /** What the agent host connection needs from Microsoft's client; tests pass a stand-in. */
 export type AgentHostClient = Pick<AhpClient, 'initialize' | 'attachSubscription' | 'subscribe' | 'unsubscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
@@ -132,7 +133,7 @@ export class PhoenixAgentHost {
   private shutdowns = 0
   private readonly listeners = new Set<() => void>()
   private readonly rejected = new Map<string, string>()
-  // Sessions another client closed: nothing more is said on them.
+  // Sessions another client closed, or closed the first chat of: nothing more is said on them.
   private readonly removed = new Set<string>()
   private failure?: Error
   /** Per session: what this page last asked for, and why it did not take. */
@@ -234,7 +235,7 @@ export class PhoenixAgentHost {
   }
 
   private applyAction(envelope: ActionEnvelope) {
-    const action = envelope.action as StateAction & { turnId?: string; requestId?: string; toolCallId?: string }
+    const action = envelope.action as StateAction & { turnId?: string; requestId?: string; toolCallId?: string; chat?: string }
     if (envelope.rejectionReason) {
       if (action.type === 'chat/turnStarted' && action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
       if (action.type === 'chat/inputCompleted' && action.requestId) this.rejected.set(`${envelope.channel} ${action.requestId}`, envelope.rejectionReason)
@@ -248,6 +249,10 @@ export class PhoenixAgentHost {
       if (current) this.chats.set(envelope.channel, chatReducer(current, action as ChatAction))
     } else if (action.type === 'session/configChanged' && envelope.serverSeq <= (this.configSeq.get(envelope.channel) ?? -1)) {
       // The config read since then already has it.
+      return
+    } else if (action.type === 'session/chatRemoved' && action.chat === this.mirror.getSession(envelope.channel)?.defaultChat) {
+      // Phoenix shows only this chat of the session, so for the panel the session ends with it.
+      this.sessionClosed(envelope.channel)
       return
     } else {
       const before = this.mirror.getSession(envelope.channel)?._meta?.acpSession
@@ -404,12 +409,17 @@ export class PhoenixAgentHost {
   }
 
   private checkOpen(sessionId: string) {
-    if (this.removed.has(sessionId)) throw new Error('This chat was closed somewhere else')
+    if (this.removed.has(sessionId)) throw new Error(CLOSED)
   }
 
   private async chatOf(sessionId: string): Promise<string> {
     await this.subscribe(sessionId)
-    const chat = await this.waitFor(() => this.mirror.getSession(sessionId)?.defaultChat)
+    const chat = await this.waitFor(() => {
+      const state = this.mirror.getSession(sessionId)
+      // A session keeps its other chats when its first one is closed, and Phoenix opens only that one.
+      if (state && !state.defaultChat && String(state.lifecycle) === 'ready') throw new Error(CLOSED)
+      return state?.defaultChat
+    })
     await this.subscribe(chat)
     return chat
   }
