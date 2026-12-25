@@ -201,6 +201,7 @@ pub(crate) use checked_call_input::{
 };
 pub use completion::CompletionCatalogGeneration;
 pub(crate) use connect_stdio::connect_direct_stdio;
+pub(crate) use health::CatalogKnowledge;
 use helpers::DEFAULT_RELAY_TIMEOUT;
 pub(super) use helpers::DEFAULT_REQUEST_TIMEOUT;
 pub use helpers::{

@@ -739,6 +739,8 @@ per capability, so failed prompt/resource discovery need not hide working tools.
   bounded exponential backoff after failures.
 - A failed heartbeat removes the stale connection and starts a fresh MCP
   transport. This covers stdio child-process restarts and HTTP reconnects.
+- A heartbeat is skipped while all of the upstream's call slots are in use: the
+  calls themselves show whether it answers.
 - The heartbeat itself never holds the upstream's connect gate; only the
   reconnect does, and the prompt/resource cache refresh after a reconnect or a
   `gateway.mcp.restart` runs once the gate is released, so callers waiting to

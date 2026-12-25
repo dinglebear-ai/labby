@@ -8,9 +8,12 @@
 
 use std::time::Instant;
 
+use labby_runtime::gateway_config::UpstreamConfig;
+
 use super::super::types;
 use super::super::types::{UpstreamCapability, UpstreamEntry, UpstreamHealth};
 use super::UpstreamPool;
+use super::helpers::SUBJECT_CONN_IDLE_TTL;
 
 pub(super) fn record_failure_on_entry(
     upstream_name: &str,
@@ -74,6 +77,23 @@ pub(super) fn tool_circuit_is_cooling_down(entry: &UpstreamEntry) -> bool {
                 since.elapsed() < types::reprobe_interval_for_failures(consecutive_failures)
             })
 }
+
+/// What a catalog refresh knows about an upstream before checking it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CatalogKnowledge {
+    /// Never contacted, or not since it was last forgotten.
+    Unknown,
+    /// Its tools are cached and served.
+    Serving,
+    /// Its last contact failed.
+    Failed,
+    /// It keeps failing and is not due for another attempt yet.
+    CoolingDown,
+}
+
+/// Longest pause between catalog checks of a failing upstream, equal to the
+/// longest pause between automatic reconnects.
+const MAX_CATALOG_CHECK_PAUSE: std::time::Duration = std::time::Duration::from_mins(1);
 
 pub(super) fn record_success_on_entry(
     upstream_name: &str,
@@ -279,6 +299,59 @@ impl UpstreamPool {
             return since.elapsed() >= types::reprobe_interval_for_failures(consecutive_failures);
         }
         false
+    }
+
+    /// What is known about CONFIG's tools for SUBJECT, without contacting it.
+    pub(crate) async fn catalog_knowledge(
+        &self,
+        config: &UpstreamConfig,
+        subject: Option<&str>,
+    ) -> CatalogKnowledge {
+        if config.oauth.is_some()
+            && let Some(subject) = subject
+        {
+            if self
+                .has_cached_subject_tools_for_upstream(&config.name, subject)
+                .await
+            {
+                return CatalogKnowledge::Serving;
+            }
+            let failed = self
+                .subject_connect_errors
+                .read()
+                .await
+                .get(&(config.name.clone(), subject.to_owned()))
+                .is_some_and(|error| error.recorded_at.elapsed() < SUBJECT_CONN_IDLE_TTL);
+            return if failed {
+                CatalogKnowledge::Failed
+            } else {
+                CatalogKnowledge::Unknown
+            };
+        }
+        if self.has_healthy_tools_for_upstream(&config.name).await {
+            return CatalogKnowledge::Serving;
+        }
+        let catalog = self.catalog.read().await;
+        let Some(entry) = catalog.get(&config.name) else {
+            return CatalogKnowledge::Unknown;
+        };
+        let UpstreamHealth::Unhealthy {
+            consecutive_failures,
+        } = entry.health_for(UpstreamCapability::Tools)
+        else {
+            return CatalogKnowledge::Unknown;
+        };
+        let pause =
+            types::reprobe_interval_for_failures(consecutive_failures).min(MAX_CATALOG_CHECK_PAUSE);
+        let paused = entry.tool_health.is_open()
+            && entry
+                .unhealthy_since_for(UpstreamCapability::Tools)
+                .is_some_and(|since| since.elapsed() < pause);
+        if paused {
+            CatalogKnowledge::CoolingDown
+        } else {
+            CatalogKnowledge::Failed
+        }
     }
 
     /// Filter out upstream tools whose names collide with built-in service tools.
