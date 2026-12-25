@@ -210,6 +210,11 @@ const CODEX_OPTIONS: &[&str] = &[
     "tool_output_token_limit",
 ];
 
+/// Claude Code deletes chats that nobody used for `cleanupPeriodDays`, 30 when
+/// not set, as a session starts: also those from a terminal, and those the index
+/// still lists. 100 years is never, and no person's own longer period is cut.
+const CLAUDE_KEEPS_CHATS_DAYS: u32 = 36_500;
+
 /// What codex-acp reads its Codex configuration from, once per process.
 const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 
@@ -1846,6 +1851,10 @@ fn session_params(
         for (name, value) in session_env {
             env[name] = json!(value);
         }
+    }
+    if request.provider == ProviderKind::Claude {
+        let settings = options.entry("settings").or_insert_with(|| json!({}));
+        settings["cleanupPeriodDays"] = json!(CLAUDE_KEEPS_CHATS_DAYS);
     }
     if !options.is_empty() {
         let meta = json!({ "claudeCode": { "options": options } });

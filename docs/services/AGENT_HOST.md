@@ -150,6 +150,13 @@ so a command they run there can still reach `~/.claude` and `~/.codex`. Give
   done on the machine, with `claude auth login` or `codex login`.
 - The agent program refreshes the login in place, as it does for two terminals
   open at once.
+- Claude Code deletes chats that nobody used for `cleanupPeriodDays` when a
+  session starts, 30 days if the settings do not say. Labby starts its sessions
+  with 36500, over the settings on the machine, so they delete no chats. A
+  Claude started there by hand still does, chats of Labby too: to keep those,
+  set `cleanupPeriodDays` in the machine's own `~/.claude/settings.json`. So
+  does one that an agent under its own `[agent_host.<name>]` starts, such as
+  Happier: Labby can't tell that it is Claude.
 - Labby does not notice when somebody signs in again on the machine. After a
   limit, the time at which a pool says this login can be tried again can then be
   too late, by about 5 hours at most.
@@ -1098,9 +1105,11 @@ The host still asks clients:
 Codex uses a server of its own configuration before one of the same name that a
 host gives it. So that another `labby`, in the person's or a project's
 `config.toml`, is never taken for Labby's own, Codex gets Labby's server in such
-a session under a name that only that session has, `labby_` and 16 hex digits.
+a session under a name of its own, `labby_` and 16 hex digits, and another one
+each time the agent starts. So an agent that writes a server of that name into a
+project's configuration gains nothing by it.
 Clients see `labby` all the same, and instructions that name its tools as
-`mcp__labby__…` reach Codex with the right name. A `labby` of the configuration
+`mcp__labby__…` reach Codex as `mcp__labby_*__…`. A `labby` of the configuration
 is there beside it, and clients are asked about its calls. A server behind Labby
 can't send a question marked as Codex's own whether a tool may run: Labby takes
 the mark off.

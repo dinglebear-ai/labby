@@ -368,6 +368,10 @@ fn proxy_oauth_configuration_is_isolated_idempotent_and_service_free() {
         Some("https://node.example.ts.net:8443")
     );
     assert_eq!(vars.get("LABBY_TOKEN_ENCRYPTION_KEY").unwrap().len(), 64);
+    assert!(
+        !state.join("access.db").exists(),
+        "an OAuth server's owner signs in; setup must not make one"
+    );
     assert!(!home.join(".labby").exists(), "setup escaped LABBY_HOME");
     assert!(
         !home.join("Library").exists(),
@@ -381,6 +385,86 @@ fn proxy_oauth_configuration_is_isolated_idempotent_and_service_free() {
         before,
         "repeat setup changed durable OAuth state"
     );
+}
+
+/// Setup as the `access_setup_required` refusal advises it, plus `extra`.
+fn advised_setup(root: &std::path::Path, state: &std::path::Path, extra: &[&str]) -> Command {
+    let fixture = setup_command(root, state, false);
+    let mut command = Command::new(fixture.get_program());
+    command.env_clear();
+    for (key, value) in fixture.get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    command.args(["setup", "--role", "server", "--yes", "--json"]);
+    command.args(extra);
+    command
+}
+
+/// Setup without a deployment left a token-only server without an owner, so every owner
+/// feature answered `access_setup_required`, which advises this same setup.
+#[test]
+fn token_only_configuration_gives_the_server_its_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let state = root.join("state");
+    let run = |extra: &[&str]| {
+        let output = advised_setup(&root, &state, extra).output().unwrap();
+        assert!(output.status.success(), "{}", setup_failure(&output));
+    };
+    let owner = || -> String {
+        rusqlite::Connection::open(state.join("access.db"))
+            .unwrap()
+            .query_row(
+                "SELECT credential_id FROM principal_links WHERE link_id='bootstrap-owner-link'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    run(&["--dry-run"]);
+    assert!(!state.exists(), "dry run created durable state");
+    run(&["--config-only", "--auth", "bearer"]);
+    assert_eq!(owner(), "static-bearer:primary");
+    let env = std::fs::read(state.join(".env")).unwrap();
+    run(&[]);
+    assert_eq!(owner(), "static-bearer:primary");
+    assert_eq!(
+        std::fs::read(state.join(".env")).unwrap(),
+        env,
+        "repeat setup changed the token or settings"
+    );
+}
+
+/// The refusal cannot tell which sign-in a server has, so its advice must be safe for both.
+#[test]
+fn advised_setup_leaves_an_oauth_server_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let state = root.join("state");
+    let configured = setup(&root, &state, false);
+    assert!(
+        configured.status.success(),
+        "{}",
+        setup_failure(&configured)
+    );
+    let env = std::fs::read(state.join(".env")).unwrap();
+    let advised = advised_setup(&root, &state, &[]).output().unwrap();
+    assert!(advised.status.success(), "{}", setup_failure(&advised));
+    assert_eq!(std::fs::read(state.join(".env")).unwrap(), env);
+    assert!(!state.join("access.db").exists());
+
+    let unseen = root.join("unseen");
+    let refused = advised_setup(&root, &unseen, &["--auth", "bearer"])
+        .env("LABBY_AUTH_MODE", "oauth")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let why = setup_failure(&refused);
+    assert!(why.contains("LABBY_AUTH_MODE=oauth"), "{why}");
+    assert!(!unseen.exists(), "a refused setup created durable state");
 }
 
 #[test]

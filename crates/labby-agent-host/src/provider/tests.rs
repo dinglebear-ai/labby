@@ -152,7 +152,8 @@ fn a_clients_options_reach_claude_beside_its_login() {
     assert_eq!(
         params["_meta"]["claudeCode"]["options"],
         json!({"allowedTools": ["mcp__gateway"],
-            "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1", "CLAUDE_CODE_OAUTH_TOKEN": "tok-a"}})
+            "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1", "CLAUDE_CODE_OAUTH_TOKEN": "tok-a"},
+            "settings": {"cleanupPeriodDays": 36500}})
     );
 }
 
@@ -168,6 +169,7 @@ fn a_session_that_only_reads_gets_no_tool_that_changes_anything() {
         params["_meta"]["claudeCode"]["options"],
         json!({"tools": ["WebSearch"], "allowedTools": ["WebSearch", "mcp__labby__codemode_read"],
             "settingSources": [], "strictMcpConfig": true,
+            "settings": {"cleanupPeriodDays": 36500},
             "env": {"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_OAUTH_TOKEN": "tok-a"}})
     );
@@ -178,6 +180,31 @@ fn a_session_that_only_reads_gets_no_tool_that_changes_anything() {
     request.provider = ProviderKind::Codex;
     let refused = session_params(&request, &BTreeMap::new(), |_| true).unwrap_err();
     assert!(refused.to_string().contains("only reads"), "{refused}");
+}
+
+/// Else Claude Code deletes every chat on the machine that is older than 30 days.
+#[test]
+fn claude_is_told_to_keep_old_chats_whatever_else_it_is_told() {
+    for (chosen, settings) in [
+        (json!({}), json!({"cleanupPeriodDays": 36500})),
+        (
+            json!({"settingSources": ["project"], "settings": {"fastMode": true}}),
+            json!({"fastMode": true, "cleanupPeriodDays": 36500}),
+        ),
+    ] {
+        let mut request = start_request("h", ProviderKind::Claude, launch("machine-1", &[]));
+        request.extras.agent_options = options(chosen);
+        for resume in [None, Some("old".to_owned())] {
+            request.resume = resume;
+            let (params, _) = session_params(&request, &BTreeMap::new(), |_| true).unwrap();
+            assert_eq!(
+                params["_meta"]["claudeCode"]["options"]["settings"],
+                settings
+            );
+        }
+    }
+    let shorter = options(json!({"settings": {"cleanupPeriodDays": 1}}));
+    assert!(check_agent_options(ProviderKind::Claude, &shorter).is_err());
 }
 
 /// The host picks the session, the login, the config folder and the program.
