@@ -103,6 +103,9 @@ pub(super) struct SessionEntry {
     /// That history is being read, or about to be. Reading is no change to the
     /// session, so it keeps the time of its last one.
     pub(super) reading: bool,
+    /// The settings to go back to once that history is read: those from before,
+    /// with what clients changed since.
+    pub(super) kept_settings: Option<Map<String, Value>>,
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
@@ -821,6 +824,7 @@ impl Core {
                 detaching: false,
                 unread: false,
                 reading: false,
+                kept_settings: None,
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
@@ -1760,6 +1764,13 @@ impl Core {
                         | StateAction::SessionWorkingDirectoryRemoved(_)
                         | StateAction::SessionWorkingDirectoryReplaced(_)
                 );
+                if source == Source::Client
+                    && let StateAction::SessionConfigChanged(change) = action
+                    && let Some(entry) = self.sessions.get_mut(channel)
+                    && let Some(kept) = &mut entry.kept_settings
+                {
+                    kept.extend(change.config.clone());
+                }
                 if let StateAction::SessionTitleChanged(change) = action
                     && let Some(entry) = self.sessions.get_mut(channel)
                 {
