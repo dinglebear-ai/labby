@@ -84,3 +84,85 @@ test('manage mutation errors remain visible inside the active dialog', async () 
   await waitFor(() => assert.match(document.body.querySelector('[role="dialog"]')?.textContent || '', /That name is already used/))
   await view.unmount()
 })
+
+test('a search that could not be read never shows the files of the search before it', async () => {
+  document.body.replaceChildren()
+  const [{ StashPage }, { renderClient }] = await Promise.all([
+    import('./stash-page.tsx'),
+    import('@/lib/testing/dom-test-utils.tsx'),
+  ])
+  let failing = true
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 1, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: [], next_cursor: null })
+    if (url.searchParams.get('query') && failing) return Response.json({ message: 'search is failing' }, { status: 500 })
+    return Response.json({ files: url.searchParams.get('query') ? [] : [file('initial')], next_cursor: url.searchParams.get('query') ? null : 'next' })
+  }
+  const view = await renderClient(<StashPage />)
+  const text = () => view.container.textContent || ''
+  await waitFor(() => assert.match(text(), /initial\.txt/))
+  const search = view.container.querySelector('input[aria-label="Search the stash"]') as HTMLInputElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(search, 'report')
+    search.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: 'report' }) as unknown as Event)
+  })
+  await waitFor(() => assert.match(text(), /search is failing/))
+  assert.doesNotMatch(text(), /initial\.txt|No matches|Load more/)
+  assert.match(text(), /files could not be read/i)
+
+  failing = false
+  const retry = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Retry')!
+  await act(async () => { retry.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  await waitFor(() => assert.match(text(), /No matches on this page/))
+  await view.unmount()
+})
+
+test('a failed refresh keeps the files already listed', async () => {
+  document.body.replaceChildren()
+  const [{ StashPage }, { renderClient }] = await Promise.all([
+    import('./stash-page.tsx'),
+    import('@/lib/testing/dom-test-utils.tsx'),
+  ])
+  let pages = 0
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 1, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: [], next_cursor: null })
+    return pages++ ? Response.json({ message: 'page is failing' }, { status: 500 }) : Response.json({ files: [file('kept')], next_cursor: 'next' })
+  }
+  const view = await renderClient(<StashPage />)
+  const text = () => view.container.textContent || ''
+  await waitFor(() => assert.match(text(), /kept\.txt/))
+  const more = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Load more')!
+  await act(async () => { more.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  await waitFor(() => assert.match(text(), /page is failing/))
+  assert.match(text(), /kept\.txt/)
+  assert.doesNotMatch(text(), /could not be read/)
+  const retry = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Retry')!
+  await act(async () => { retry.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  await waitFor(() => { assert.equal(pages, 3); assert.match(text(), /page is failing/) })
+  assert.match(text(), /kept\.txt/)
+  await view.unmount()
+})
+
+test('the manage dialog says there are no grants only after reading them', async () => {
+  const [{ ManageDialog }, { renderClient }] = await Promise.all([
+    import('./stash-page.tsx'),
+    import('@/lib/testing/dom-test-utils.tsx'),
+  ])
+  const open = async (grants: () => Promise<Response>) => {
+    document.body.replaceChildren()
+    globalThis.fetch = async () => grants()
+    const view = await renderClient(<ManageDialog file={file('managed')} onClose={() => {}} onChanged={async () => {}} onError={() => {}} />)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    const text = document.body.querySelector('[role="dialog"]')?.textContent || ''
+    await view.unmount()
+    return text
+  }
+  assert.match(await open(async () => Response.json({ grants: [], next_cursor: null })), /No active grants/)
+  const failed = await open(async () => Response.json({ message: 'grants are failing' }, { status: 500 }))
+  assert.match(failed, /Grants could not be read/)
+  assert.doesNotMatch(failed, /No active grants/)
+  assert.doesNotMatch(await open(() => new Promise(() => {})), /No active grants/)
+})
