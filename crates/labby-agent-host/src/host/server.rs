@@ -24,7 +24,7 @@ use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
-    SessionExtras, SessionId, SessionRecord, SessionStore, StartSession,
+    SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
 };
 
 /// One client's socket, as the host sees it: send each text frame the client
@@ -406,7 +406,11 @@ where
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let idle = inner.dispatcher.lock().take_idle();
+                let idle = {
+                    let mut core = inner.dispatcher.lock();
+                    core.close_unwatched_terminals();
+                    core.take_idle()
+                };
                 for uri in idle {
                     tracing::info!(
                         surface = "agent_host",
@@ -639,6 +643,13 @@ where
                     .await
                     .map(|()| Value::Null);
             }
+            if method == "createTerminal" {
+                let workspace =
+                    |id: &str| workspace_of(inner.workspaces.get()?, &SessionId::new(id));
+                return super::terminal::create(&inner.dispatcher, conn, raw, workspace)
+                    .await
+                    .map(|()| Value::Null);
+            }
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
@@ -708,6 +719,11 @@ where
             .dispatcher
             .lock()
             .dispose_chat(conn, channel)
+            .map(|()| Value::Null),
+        "disposeTerminal" => inner
+            .dispatcher
+            .lock()
+            .dispose_terminal(conn, channel)
             .map(|()| Value::Null),
         "listSessions" => inner.dispatcher.lock().list_sessions(
             conn,
@@ -815,6 +831,8 @@ where
         .as_deref()
         .or_else(|| source.as_ref().map(|source| source.provider.as_str()));
     let (agent, provider) = pick_agent(&agents, named)?;
+    crate::provider::check_agent_options(provider, &extras.agent_options)
+        .map_err(|error| rpc_error(rpc_codes::INVALID_PARAMS, error.to_string()))?;
     let mut directories = p.working_directories.unwrap_or_default();
     let multiple = agent
         .capabilities
@@ -867,6 +885,9 @@ where
         if extras.system_prompt.is_none() {
             extras.system_prompt = source.extras.system_prompt;
             extras.instructions_delivered = source.extras.instructions_delivered;
+        }
+        if extras.agent_options.is_empty() {
+            extras.agent_options = source.extras.agent_options;
         }
         for (key, value) in source.extras.settings {
             config.entry(key).or_insert(value);
@@ -978,7 +999,8 @@ struct ClientAcp {
 
 /// What a client asks of the agent's ACP session under `createSession`'s
 /// `_meta.acp`: `sessionId` resumes that session instead of starting one, and
-/// `mcpServers` and `systemPrompt` go to the agent as ACP defines them.
+/// `mcpServers` and `systemPrompt` go to the agent as ACP defines them, and
+/// `agentOptions` as its adapter does.
 fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp, RpcError> {
     let invalid = |message: &str| rpc_error(rpc_codes::INVALID_PARAMS, message);
     let Some(acp) = meta.and_then(|meta| meta.get("acp")) else {
@@ -1032,12 +1054,18 @@ fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp
             ));
         }
     };
+    let agent_options = match acp.get("agentOptions") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(options)) => options.clone(),
+        Some(_) => return Err(invalid("_meta.acp.agentOptions must be an object")),
+    };
     Ok(ClientAcp {
         resume,
         fork,
         extras: SessionExtras {
             mcp_servers,
             system_prompt,
+            agent_options,
             ..SessionExtras::default()
         },
     })
@@ -1538,6 +1566,16 @@ async fn run_session<S, P, A, M>(
     }
 }
 
+/// The options a client gave a session's agent.
+fn agent_options<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    uri: &str,
+) -> serde_json::Map<String, Value> {
+    let core = inner.dispatcher.lock();
+    let entry = core.sessions.get(uri);
+    entry.map_or_else(Default::default, |entry| entry.extras.agent_options.clone())
+}
+
 /// Tell a session's agent the title a client gave it, one title at a time, so
 /// that the last one stays.
 async fn rename<S, P, A, M>(
@@ -1553,6 +1591,7 @@ async fn rename<S, P, A, M>(
     let mut due = Some(due);
     while let Some((inc, record, title)) = due {
         if let Some(agent_session) = &record.provider_session_id {
+            let options = agent_options(&inner, &uri);
             let result = async {
                 let account = inner
                     .accounts
@@ -1560,7 +1599,15 @@ async fn rename<S, P, A, M>(
                     .await?;
                 inner
                     .provider
-                    .set_title(record.provider, &account, agent_session, &title)
+                    .set_title(
+                        StoredSession {
+                            provider: record.provider,
+                            account: &account,
+                            options: &options,
+                            id: agent_session,
+                        },
+                        &title,
+                    )
                     .await
             }
             .await;
@@ -1662,7 +1709,12 @@ where
         // ACP: the agent ends the session's work itself.
         let deleted = inner
             .provider
-            .delete_session(record.provider, &account, &agent_session)
+            .delete_session(StoredSession {
+                provider: record.provider,
+                account: &account,
+                options: &agent_options(inner, uri),
+                id: &agent_session,
+            })
             .await
             .map_err(failed)?;
         if !deleted {
@@ -1711,7 +1763,15 @@ where
             .await?;
         inner
             .provider
-            .set_archived(record.provider, &account, &agent_session, archived)
+            .set_archived(
+                StoredSession {
+                    provider: record.provider,
+                    account: &account,
+                    options: &agent_options(inner, uri),
+                    id: &agent_session,
+                },
+                archived,
+            )
             .await
     }
     .await;

@@ -31,8 +31,10 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-uti
 tracing.workspace = true
 uuid.workspace = true
 
-# The terminal an agent program's login runs in, and its screen.
+# The terminal an agent program's login runs in, and its screen, and the
+# terminals that clients open.
 [target.'cfg(unix)'.dependencies]
+pty-process = { version = "0.5.4", features = ["async"] }
 rustix = { version = "1.1", features = ["fs", "process", "pty", "termios"] }
 vt100 = "0.18"
 # File access that cannot leave a session's folders, and file watching.
