@@ -190,6 +190,8 @@ Local host mutations are additionally constrained by the product's local-action 
 
 `setup repair` creates a missing `.env` with mode `0600`. On Unix, `setup check` and `setup repair` report the `env_file` check as an advisory failure when group or other users have any access to an existing `.env`; `message` gives its mode, and the exit status does not change. Repair creates only what is missing, so it does not change the mode of an existing file: run `chmod 600` on it. `labby serve` also restores `0600` on `.env` and its backups when it starts. `doctor system.checks` reports the same condition as `config:installation-root/.env:permissions`.
 
+Commands that use the installation read `.env` at startup. When it cannot be read, for example because a container bind mount left a directory in its place, the command exits with status 2 and an error that names the path.
+
 ### Access-store projection
 
 `setup check` and the check phase of `setup repair` include an `access_store` check derived from the same read-only health inspection as `doctor access.check`:
