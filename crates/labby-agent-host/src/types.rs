@@ -340,7 +340,8 @@ pub struct SessionExtras {
     /// The webhook conversation it goes on for: later events of it come here.
     pub conversation: Option<String>,
     /// The agent reads what others wrote, so it can look things up and change
-    /// nothing, whoever goes on with it. Stored as [`SessionRecord::read_only`].
+    /// nothing, whoever goes on with it. Stored as [`SessionRecord::read_only`],
+    /// and for the agent session itself: see [`SessionStore::only_reads`].
     #[serde(skip)]
     pub read_only: bool,
     /// The automation and run the session was started for.
@@ -789,6 +790,11 @@ pub trait SessionStore: Send + Sync {
         provider: ProviderKind,
         provider_session_id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>>> + Send;
+
+    /// Whether an agent session was ever stored as
+    /// [`SessionRecord::read_only`], also once its host session is gone.
+    /// Whatever the provider: two of them can run the same agent.
+    fn only_reads(&self, provider_session_id: &str) -> impl Future<Output = Result<bool>> + Send;
 
     /// Keep what a client added to a session, so a restarted host starts the
     /// agent with it again. A store that cannot keep it sealed keeps nothing.

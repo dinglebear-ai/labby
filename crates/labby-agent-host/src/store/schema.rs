@@ -81,6 +81,17 @@ const V5: &str = "
         UNIQUE(owner, automation, trigger_id));
 ";
 
+/// The agent sessions that only read, which outlive their rows. No version of
+/// its own: an older Labby works with the file as before, and what it adds
+/// is taken over from the rows.
+const READ_ONLY: &str = "
+    CREATE TABLE IF NOT EXISTS agent_read_only_sessions (
+        provider_session_id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
+    INSERT OR IGNORE INTO agent_read_only_sessions
+        SELECT provider_session_id FROM agent_sessions
+        WHERE read_only AND provider_session_id IS NOT NULL;
+";
+
 /// Create the schema in an empty file, bring an older file forward,
 /// accept a file at the current version, and refuse anything else rather than
 /// guess at it.
@@ -120,6 +131,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
              expected {APPLICATION_ID} and {SCHEMA_VERSION}"
         )));
     }
+    tx.execute_batch(READ_ONLY)?;
     tx.commit()?;
     Ok(())
 }

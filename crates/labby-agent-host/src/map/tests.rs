@@ -64,6 +64,9 @@ impl SessionStore for Store {
         self.1.lock().unwrap().remove(id);
         Ok(())
     }
+    async fn only_reads(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
     async fn find_by_provider_session(
         &self,
         provider: ProviderKind,

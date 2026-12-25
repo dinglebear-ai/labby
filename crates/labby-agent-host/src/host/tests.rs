@@ -27,6 +27,8 @@ struct Store(
     /// While set, each removal waits for a permit first, and each listing once
     /// it has read.
     Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
+    /// The agent sessions that only read.
+    Arc<Mutex<std::collections::HashSet<String>>>,
 );
 
 impl Store {
@@ -43,11 +45,18 @@ impl SessionStore for Store {
         if self.2.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(std::io::Error::other("index unwritable").into());
         }
+        if record.read_only {
+            let id = record.provider_session_id.clone();
+            self.5.lock().unwrap().extend(id);
+        }
         self.0
             .lock()
             .unwrap()
             .insert(record.id.clone(), record.clone());
         Ok(())
+    }
+    async fn only_reads(&self, id: &str) -> Result<bool> {
+        Ok(self.5.lock().unwrap().contains(id))
     }
     async fn get_session(&self, id: &SessionId) -> Result<Option<SessionRecord>> {
         Ok(self.0.lock().unwrap().get(id).cloned())
