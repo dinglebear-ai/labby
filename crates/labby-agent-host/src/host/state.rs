@@ -108,7 +108,7 @@ pub(super) struct SessionEntry {
     subs: HashSet<ConnId>,
     annotation_subs: HashSet<ConnId>,
     /// Who asked to hear how the start goes, and their token for it.
-    progress: Option<(ConnId, String)>,
+    progress: Option<(ClientKey, String)>,
     published: Value,
     /// Whether an adapter currently runs this session.
     pub(super) attached: bool,
@@ -129,6 +129,8 @@ pub(super) struct SessionEntry {
     /// The stored extras could not be read back. `extras` is then only what
     /// this run added, so it is never written over the stored copy.
     pub(super) extras_unread: bool,
+    /// A [`Job::PersistExtras`] waits that will keep what they are by then.
+    extras_queued: bool,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,
     /// The agent is being told one.
@@ -797,6 +799,7 @@ impl Core {
         created_at: String,
         modified_at: String,
         record: Option<SessionRecord>,
+        extras: SessionExtras,
     ) -> mpsc::UnboundedReceiver<Job> {
         let (jobs, receiver) = mpsc::unbounded_channel();
         let id = SessionId::new(session_id_of(uri).unwrap_or(uri));
@@ -857,7 +860,8 @@ impl Core {
                 detaching: false,
                 last_activity: Instant::now(),
                 record,
-                extras: SessionExtras::default(),
+                extras,
+                extras_queued: false,
                 extras_unread: false,
                 renamed: None,
                 renaming: false,
@@ -936,11 +940,16 @@ impl Core {
         if let Some(key) = resuming {
             self.resumed.insert(key, (uri.to_owned(), owner.clone()));
         }
-        let receiver =
-            self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
-        if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.extras = extras;
-        }
+        let receiver = self.insert_session(
+            uri,
+            owner,
+            provider,
+            state,
+            created_at,
+            modified_at,
+            None,
+            extras,
+        );
         self.enqueue(uri, job);
         Ok(receiver)
     }
@@ -990,10 +999,12 @@ impl Core {
                 created_at,
                 modified_at,
                 Some(record),
+                extras,
             );
             if let Some(entry) = self.sessions.get_mut(&uri) {
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
+                let extras = &entry.extras;
                 entry.state.config = extras.config.clone().map(|mut config| {
                     for (key, value) in &extras.settings {
                         if config.schema.properties.contains_key(key) {
@@ -1008,7 +1019,6 @@ impl Core {
                     .is_none()
                     .then(|| entry.state.title.clone())
                     .filter(|title| !title.is_empty());
-                entry.extras = extras;
             }
             // Its agent stopped with an earlier Labby, before it was told.
             self.settle_archive(&uri);
@@ -1062,8 +1072,16 @@ impl Core {
     pub(super) fn start_progress(&mut self, conn: ConnId, uri: &str, token: String) {
         let params =
             json!({"progressToken": token, "progress": 0, "message": "Starting the agent"});
+        let Some(asked) = self.client_key(conn).map(|key| (key, token)) else {
+            return;
+        };
+        // A token stands for one start at a time, and ends once.
+        let taken = |entry: &SessionEntry| entry.progress.as_ref() == Some(&asked);
+        if self.sessions.values().any(taken) {
+            return;
+        }
         if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.progress = Some((conn, token));
+            entry.progress = Some(asked);
             self.progress(conn, params);
         }
     }
@@ -1071,7 +1089,10 @@ impl Core {
     /// The start is over, whether or not it worked.
     fn end_progress(&mut self, uri: &str) {
         let entry = self.sessions.get_mut(uri);
-        if let Some((conn, token)) = entry.and_then(|entry| entry.progress.take()) {
+        if let Some((client, token)) = entry.and_then(|entry| entry.progress.take())
+            // The one it has now: it may have reconnected.
+            && let Some(conn) = self.clients.get(&client).and_then(|client| client.conn)
+        {
             let params = json!({"progressToken": token, "progress": 1, "total": 1});
             self.progress(conn, params);
         }
@@ -1579,7 +1600,10 @@ impl Core {
                 let uri = self.session_of(channel)?;
                 let entry = self.sessions.get(&uri)?;
                 (kind == Kind::Annotations)
-                    .then(|| annotations::refusal(&uri, entry, &parsed))
+                    .then(|| {
+                        let chat_of = |chat: &str| Some(self.chats.get(chat)?.session.as_str());
+                        annotations::refusal(&uri, entry, &parsed, chat_of)
+                    })
                     .flatten()
             })
         };
@@ -1641,6 +1665,25 @@ impl Core {
             kept,
             removed: turns[after..].to_vec(),
         })
+    }
+
+    /// What to keep of a session's extras now. `None` for one that never
+    /// started: without it in the index, they would wait for the next session
+    /// with its id.
+    pub(super) fn extras_to_keep(&mut self, uri: &str) -> Option<SessionExtras> {
+        let entry = self.sessions.get_mut(uri)?;
+        entry.extras_queued = false;
+        entry.record.is_some().then(|| entry.extras.clone())
+    }
+
+    /// A prompt carried the session's instructions: a restarted host does not
+    /// send them again.
+    pub(super) fn instructions_delivered(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && !std::mem::replace(&mut entry.extras.instructions_delivered, true)
+        {
+            self.enqueue(uri, Job::PersistExtras);
+        }
     }
 
     /// The session's instructions go out again with its next prompt, also after
@@ -1907,8 +1950,13 @@ impl Core {
         session_id_of(&uri).map(SessionId::new)
     }
 
-    pub(super) fn enqueue(&self, session: &str, job: Job) {
-        if let Some(entry) = self.sessions.get(session) {
+    pub(super) fn enqueue(&mut self, session: &str, job: Job) {
+        if let Some(entry) = self.sessions.get_mut(session) {
+            if matches!(job, Job::PersistExtras)
+                && std::mem::replace(&mut entry.extras_queued, true)
+            {
+                return;
+            }
             drop(entry.jobs.send(job));
         }
     }
@@ -2792,6 +2840,7 @@ impl Core {
                 at.clone(),
                 at,
                 None,
+                SessionExtras::default(),
             )),
             Kind::Chat => {
                 let parent = session_state(
@@ -2810,6 +2859,7 @@ impl Core {
                     at.clone(),
                     at,
                     None,
+                    SessionExtras::default(),
                 ));
                 self.chats.get_mut(channel).ok_or("no default chat")?.state = from_fixture(state)?;
             }

@@ -633,7 +633,7 @@ impl AcpMapper {
         P: ProviderRuntime + Clone + 'static,
     {
         let now = now_ms();
-        let blocks = prompt::to_acp_prompt(message, &annotations(context));
+        let blocks = prompt::to_acp_prompt(message, &annotations(context, message));
         let (actions, send) = self.with(context.session, |live| {
             live.chat = Some(chat.to_owned());
             live.cursors.reopen(turn_id);
@@ -1040,7 +1040,7 @@ impl AcpMapper {
         if sent {
             return;
         }
-        match prompt::to_acp_prompt(message, &annotations(context)) {
+        match prompt::to_acp_prompt(message, &annotations(context, message)) {
             Ok(blocks) => {
                 self.spawn_request(
                     context.provider,
@@ -2482,8 +2482,11 @@ fn set_instead(now: Option<&Value>) -> String {
     )
 }
 
-/// The session's comments on files, which a message can name.
-fn annotations<P>(context: &MapContext<'_, P>) -> prompt::Annotations {
+/// The session's comments on files, if the message names any.
+fn annotations<P>(context: &MapContext<'_, P>, message: &Value) -> prompt::Annotations {
+    if !prompt::names_annotations(message) {
+        return prompt::Annotations::default();
+    }
     let session = context.dispatcher.session_uri(context.session);
     context.dispatcher.annotations(&session)
 }

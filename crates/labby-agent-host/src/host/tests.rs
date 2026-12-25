@@ -2496,4 +2496,23 @@ async fn a_client_that_asks_hears_how_a_start_goes() {
     // Nobody else hears of it, nor does a client that did not ask.
     ready_session(&mut phone, "ahp-session:/s4").await;
     assert_eq!(frames(&phone), [Value::Null; 0]);
+    // A token used twice at once stands for the first start only, and a client
+    // that reconnected meanwhile still hears of its end.
+    let gate = provider.hold_starts();
+    alice.call("createSession", create("ahp-session:/s5")).await;
+    let mut twice = create("ahp-session:/s6");
+    twice["progressToken"] = json!("ahp-session:/s5");
+    alice.call("createSession", twice).await;
+    assert_eq!(frames(&alice).len(), 7);
+    let mut again = Client::new(&host, "alice");
+    let back = json!({"channel": "ahp-root://", "clientId": "c1", "lastSeenServerSeq": 0,
+        "subscriptions": ["ahp-session:/s6"]});
+    again.call("reconnect", back).await;
+    gate.add_permits(8);
+    again.wait(|m| action_of(m, "session/ready")).await;
+    again.wait(|m| m["method"] == "root/progress").await;
+    again.call("ping", json!({"channel": "ahp-root://"})).await;
+    let ended = frames(&again);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["progressToken"], "ahp-session:/s5");
 }

@@ -23,6 +23,11 @@ fn set(note: Value) -> Value {
     json!({"type": "annotations/set", "annotation": note})
 }
 
+fn range((line, at): (i64, i64), (last, end): (i64, i64)) -> Value {
+    json!({"type": "annotations/updated", "annotationId": "n1", "range": {
+        "start": {"line": line, "character": at}, "end": {"line": last, "character": end}}})
+}
+
 /// Dispatch on the annotations channel and return why it was rejected, or
 /// null.
 async fn act(client: &mut Client, seq: i64, action: Value) -> Value {
@@ -113,6 +118,25 @@ async fn a_comment_that_breaks_a_rule_is_rejected_with_the_reason() {
             json!({"type": "annotations/entryRemoved", "annotationId": "n1", "entryId": "e1"}),
             "remove the annotation instead",
         ),
+        (
+            set({
+                let mut resolved = note("n2", &["e1"]);
+                resolved["resolved"] = json!(true);
+                resolved
+            }),
+            "not resolved yet",
+        ),
+        (
+            set({
+                let mut elsewhere = note("n2", &["e1"]);
+                elsewhere["origin"]["chat"] = json!("ahp-chat:/none");
+                elsewhere
+            }),
+            "a chat this session does not have",
+        ),
+        (range((-1, 0), (2, 0)), "negative"),
+        (range((1, 0), (1, -2)), "negative"),
+        (range((3, 4), (3, 3)), "ends before it starts"),
         (turn("t1"), "does not apply"),
     ];
     for (at, (action, why)) in bad.into_iter().enumerate() {
@@ -125,10 +149,10 @@ async fn a_comment_that_breaks_a_rule_is_rejected_with_the_reason() {
     assert_eq!(notes(&mut alice).await, json!([note("n1", &["e1"])]));
     // What the protocol calls a no-op is taken, and one of two entries can go.
     let no_op = json!({"type": "annotations/entryRemoved", "annotationId": "n1", "entryId": "no"});
-    assert_eq!(act(&mut alice, 20, no_op).await, Value::Null);
-    act(&mut alice, 21, set(note("n1", &["e1", "e2"]))).await;
+    assert_eq!(act(&mut alice, 40, no_op).await, Value::Null);
+    act(&mut alice, 41, set(note("n1", &["e1", "e2"]))).await;
     let one = json!({"type": "annotations/entryRemoved", "annotationId": "n1", "entryId": "e1"});
-    assert_eq!(act(&mut alice, 22, one).await, Value::Null);
+    assert_eq!(act(&mut alice, 42, one).await, Value::Null);
     assert_eq!(notes(&mut alice).await, json!([note("n1", &["e2"])]));
 }
 
@@ -141,7 +165,19 @@ async fn comments_have_a_limit_and_can_still_be_removed_at_it() {
     large["entries"][0]["text"] = json!("x".repeat(600 << 10));
     assert_eq!(act(&mut alice, 1, set(large.clone())).await, Value::Null);
     large["id"] = json!("n2");
-    let reason = act(&mut alice, 2, set(large)).await;
+    let reason = act(&mut alice, 2, set(large.clone())).await;
+    assert!(reason.as_str().unwrap().contains("1 MiB"), "{reason}");
+    // One can be replaced by a shorter one, and changed near the limit.
+    large["id"] = json!("n1");
+    large["entries"][0]["text"] = json!("x".repeat(500 << 10));
+    assert_eq!(act(&mut alice, 4, set(large.clone())).await, Value::Null);
+    large["id"] = json!("n2");
+    large["entries"][0]["text"] = json!("x".repeat((524 << 10) - 500));
+    assert_eq!(act(&mut alice, 5, set(large)).await, Value::Null);
+    assert_eq!(act(&mut alice, 6, range((0, 0), (1, 0))).await, Value::Null);
+    let more = json!({"type": "annotations/entrySet", "annotationId": "n1",
+        "entry": {"id": "e2", "text": "y".repeat(1000)}});
+    let reason = act(&mut alice, 7, more).await;
     assert!(reason.as_str().unwrap().contains("1 MiB"), "{reason}");
     let gone = json!({"type": "annotations/removed", "annotationId": "n1"});
     assert_eq!(act(&mut alice, 3, gone).await, Value::Null);
@@ -237,4 +273,80 @@ async fn a_client_catches_up_on_comments_when_it_reconnects() {
     let missed = &answer["result"]["actions"];
     assert_eq!(missed.as_array().unwrap().len(), 1, "{answer}");
     assert_eq!(missed[0]["action"]["annotation"]["id"], "n2");
+}
+
+#[tokio::test]
+async fn a_comment_with_very_many_entries_is_checked_at_once() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = alice(&host).await;
+    let ids: Vec<String> = (0..15_000).map(|n| n.to_string()).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let started = std::time::Instant::now();
+    assert_eq!(act(&mut alice, 1, set(note("n1", &ids))).await, Value::Null);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+}
+
+#[tokio::test]
+async fn comments_on_a_session_that_never_started_are_not_kept() {
+    let (host, store, provider, _) = host(Limits::default());
+    provider.fail_next_resume("gone");
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let mut create = json!({"channel": SESSION, "provider": "claude", "progressToken": "t",
+        "workingDirectories": ["file:///tmp/work"]});
+    create["_meta"] = json!({"acp": {"sessionId": "gone"}});
+    alice.call("createSession", create).await;
+    alice.wait(|m| m["params"]["total"] == 1).await;
+    assert_eq!(
+        act(&mut alice, 1, set(note("n1", &["e1"]))).await,
+        Value::Null
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(store.1.lock().unwrap().is_empty());
+
+    // Nor does a new session take over what an older Labby left there.
+    let extras = SessionExtras {
+        archived: true,
+        ..SessionExtras::default()
+    };
+    store.1.lock().unwrap().insert(SessionId::new("s2"), extras);
+    ready_session(&mut alice, "ahp-session:/s2").await;
+    let left = store.1.lock().unwrap()[&SessionId::new("s2")].clone();
+    assert!(!left.archived);
+}
+
+#[tokio::test]
+async fn a_restored_session_counts_its_comments_from_the_start() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = alice(&host).await;
+    act(&mut alice, 1, set(note("n1", &["e1"]))).await;
+    while store
+        .1
+        .lock()
+        .unwrap()
+        .values()
+        .all(|e| e.annotations.is_empty())
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (limits, sink) = (Limits::default(), Recorder::default());
+    let restarted = Host::new(limits, store.clone(), provider.clone(), Accounts, sink);
+    let mut again = Client::new(&restarted, "alice");
+    again.initialize("c2").await;
+    let gone = json!({"type": "annotations/removed", "annotationId": "n1"});
+    assert_eq!(act(&mut again, 1, gone).await, Value::Null);
+    let told = |m: &Value| {
+        m["method"] == "root/sessionSummaryChanged"
+            && m["params"]["changes"]["annotations"]["annotationCount"] == 0
+    };
+    again.wait(told).await;
+    // What could not be read is not written over.
+    {
+        let dispatcher = restarted.dispatcher();
+        let mut core = dispatcher.lock();
+        core.sessions.get_mut(SESSION).unwrap().extras_unread = true;
+    }
+    let reason = act(&mut again, 2, set(note("n2", &["e1"]))).await;
+    assert!(reason.as_str().unwrap().contains("could not be read"));
 }

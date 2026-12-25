@@ -381,7 +381,7 @@ where
                 if matches!(&event, ProviderEvent::Notification { method, .. }
                     if method == crate::provider::INSTRUCTIONS_IN_PROMPT_METHOD)
                 {
-                    instructions_delivered(&inner, &uri, &session).await;
+                    inner.dispatcher.lock().instructions_delivered(&uri);
                 }
                 let context = MapContext {
                     provider: &inner.provider,
@@ -1131,32 +1131,6 @@ where
     }
 }
 
-/// A prompt carried a session's instructions: keep that, so a restarted host
-/// does not send them again.
-async fn instructions_delivered<S, P, A, M>(
-    inner: &Arc<Inner<S, P, A, M>>,
-    uri: &str,
-    session: &SessionId,
-) where
-    S: SessionStore + 'static,
-    P: ProviderRuntime + 'static,
-    A: AccountResolver + 'static,
-    M: Mapper<P>,
-{
-    let extras = {
-        let mut core = inner.dispatcher.lock();
-        let Some(entry) = core.sessions.get_mut(uri) else {
-            return;
-        };
-        if entry.extras.instructions_delivered {
-            return;
-        }
-        entry.extras.instructions_delivered = true;
-        entry.extras.clone()
-    };
-    keep_extras(inner, session, &extras).await;
-}
-
 /// Write a session's extras beside the index. A failure costs only a
 /// restart's copy, so it is logged and reaches clients, never fatal. A stored
 /// copy that could not be read back is left as it is.
@@ -1250,7 +1224,7 @@ where
                             surface = "agent_host",
                             action = "restore",
                             kind = error.kind(),
-                            "could not read a session's MCP servers, instructions and settings"
+                            "could not read a session's MCP servers, instructions, settings and annotations"
                         );
                         unreadable.push(record.id.clone());
                         SessionExtras::default()
@@ -1279,7 +1253,7 @@ where
             crate::map::pass_through(
                 &inner.dispatcher,
                 session,
-                json!({"method": "restore", "error": "this session's MCP servers, instructions and settings, such as its mode, could not be read back, so it starts without them and with the agent's own settings. The saved copy is kept: restart Labby to read it again. Until then, settings changed here are not saved. If this comes back after a restart, start a new session"}),
+                json!({"method": "restore", "error": "this session's MCP servers, instructions, comments on files and settings, such as its mode, could not be read back, so it starts without them and with the agent's own settings. The saved copy is kept: restart Labby to read it again. Until then, settings changed here are not saved and comments are refused. If this comes back after a restart, start a new session"}),
             );
         }
     }
@@ -1388,10 +1362,7 @@ async fn run_session<S, P, A, M>(
                 }
             }
             Job::PersistExtras => {
-                let extras = {
-                    let core = inner.dispatcher.lock();
-                    core.sessions.get(&uri).map(|entry| entry.extras.clone())
-                };
+                let extras = inner.dispatcher.lock().extras_to_keep(&uri);
                 if let Some(extras) = extras {
                     keep_extras(&inner, &session, &extras).await;
                 }
@@ -2058,7 +2029,9 @@ where
         inner.dispatcher.lock().agent_archived(uri, false);
         keep_extras(inner, &id, &extras).await;
     }
-    let kept = (!extras.is_empty()).then(|| extras.clone());
+    // Also none for a new session: an earlier one with its id may have left
+    // some.
+    let kept = (!extras.is_empty() || created_at.is_none()).then(|| extras.clone());
     // The folder this start makes. Without an index row nothing else would
     // remove it after a restart, so a failed start does.
     let new_folder = (created_at.is_none() && directories.is_empty())
