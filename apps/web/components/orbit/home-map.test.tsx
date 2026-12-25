@@ -78,3 +78,8 @@ test('text without spaces wraps inside the Home cards', () => {
   const css = readFileSync(new URL('../../app/globals.css', import.meta.url), 'utf8')
   assert.match(css, /\.orbit-map-note-text \{[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/)
 })
+
+test('a long reason cannot stretch a Home card past eight lines', () => {
+  const css = readFileSync(new URL('../../app/globals.css', import.meta.url), 'utf8')
+  assert.match(css, /\.orbit-map-note-text span \{[^}]*display: -webkit-box;[^}]*-webkit-line-clamp: 8; overflow: hidden;/)
+})

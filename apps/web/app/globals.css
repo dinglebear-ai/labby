@@ -2157,7 +2157,7 @@ html:not(.light) .orbit-sheet {
 .orbit-map-note-dot.pink { background: #f9a8c4; box-shadow: 0 0 8px #f9a8c4; }
 .orbit-map-note-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
 .orbit-map-note-text b { font-size: 13px; }
-.orbit-map-note-text span { font-size: 12px; color: var(--aurora-text-muted); }
+.orbit-map-note-text span { font-size: 12px; color: var(--aurora-text-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
 
 /* ── Orbit page pattern ─────────────────────────────────────────────────────
    Inside the sheet, every page reads as the prototype's page: an eyebrow, a
