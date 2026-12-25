@@ -311,8 +311,10 @@ async fn failed_reload_rolls_back_disk_live_state_and_restart_truth() {
         manager.current_config().await.upstream.is_empty(),
         "live config must remain on the previous revision"
     );
-    assert!(
-        path.with_file_name("config.toml.bak").exists(),
+    let backups = numbered_backups(dir.path());
+    assert_eq!(
+        backups.len(),
+        1,
         "the pre-commit durable revision must be backed up"
     );
     let restarted = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
@@ -321,6 +323,61 @@ async fn failed_reload_rolls_back_disk_live_state_and_restart_truth() {
         .await
         .expect("restart reload");
     assert!(restarted.current_config().await.upstream.is_empty());
+}
+
+fn numbered_backups(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut backups: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("config.toml.bak."))
+        .collect();
+    backups.sort();
+    backups
+}
+
+#[tokio::test]
+async fn gateway_edits_keep_the_operator_file_and_numbered_backups() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let original = "# operator notes\n\n[code_mode]\nenabled = false # sized later\n";
+    std::fs::write(&path, original).unwrap();
+    let old_single_copy = path.with_file_name("config.toml.bak");
+    std::fs::write(&old_single_copy, "earlier release").unwrap();
+    for index in 0..10 {
+        let older = path.with_file_name(format!("config.toml.bak.0{index}"));
+        std::fs::write(older, "older edit").unwrap();
+    }
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager.reload_with_origin(None, None).await.unwrap();
+
+    let mut first = fixture_stdio_upstream("first");
+    first.enabled = false;
+    manager.add(first, None, None, None).await.expect("add");
+    let added = std::fs::read_to_string(&path).unwrap();
+    assert!(added.starts_with(original), "{added}");
+    assert!(!added.contains("task_after_ms"), "{added}");
+    manager.remove("first", None, None).await.expect("remove");
+
+    let backups = numbered_backups(dir.path());
+    assert_eq!(backups.len(), 10, "the oldest copies make room");
+    assert_eq!(std::fs::read_to_string(&backups[8]).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(&backups[9]).unwrap(), added);
+    #[cfg(unix)]
+    for backup in &backups[8..] {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(backup).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .starts_with(original)
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(old_single_copy).unwrap(),
+        "earlier release"
+    );
 }
 
 #[tokio::test]

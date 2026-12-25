@@ -7,9 +7,9 @@
 //!
 //! [`LabConfigStore`] is injected into `GatewayManager` at construction. It
 //! holds the live `Arc<RwLock<LabConfig>>`, writes the gateway-owned sections
-//! back into it on `persist`, and renders the full `LabConfig` through the
-//! verbatim `toml_edit` merge path (`write_locked`) that preserves
-//! foreign top-level keys byte-for-byte. Env writes go through the host's
+//! back into it on `persist`, and edits the changed settings into the existing
+//! `config.toml` (`write_locked`), which preserves everything else in the file
+//! byte-for-byte. Env writes go through the host's
 //! canonical [`crate::config::env_merge`] backup-first / atomic merge
 //! primitive (via [`crate::config::write_service_creds`]) and refresh any
 //! cached service clients.
@@ -331,9 +331,8 @@ pub(crate) fn test_gateway_manager(
         ))
 }
 
-/// Host-owned `config.toml` render path: serialize the full [`LabConfig`] and
-/// merge it into the existing document so foreign top-level keys (sections
-/// `LabConfig` does not model) survive byte-for-byte.
+/// Host-owned `config.toml` render path: edit only the gateway settings that
+/// changed, so comments, unset defaults and every other section survive.
 mod host_config {
     use std::path::Path;
 
@@ -395,26 +394,27 @@ mod host_config {
         write_locked(&lock, cfg)
     }
 
-    /// Render `cfg` into the existing document (preserving foreign keys) and
+    /// Edit `cfg`'s changed gateway settings into the existing document and
     /// atomically replace the locked file.
     pub(super) fn write_locked(lock: &HostConfigLock, cfg: &LabConfig) -> Result<(), ToolError> {
         cfg.validate().map_err(|_| ToolError::Sdk {
             sdk_kind: "invalid_configuration".into(),
             message: "invalid gateway configuration".into(),
         })?;
-        let serialized =
-            toml::to_string(cfg).map_err(|_| host_error(HostWriteError::InvalidDocument))?;
-        let desired: toml_edit::DocumentMut = serialized
-            .parse()
-            .map_err(|_| host_error(HostWriteError::InvalidDocument))?;
-        let mut document = lock.read().map_err(host_error)?;
-        for key in GATEWAY_KEYS {
-            document.as_table_mut().remove(key);
-            if let Some(item) = desired.get(key) {
-                document[key] = item.clone();
-            }
-        }
-        lock.write(&document.to_string()).map_err(host_error)
+        let raw = lock.read_raw().map_err(host_error)?;
+        let rendered = labby_gateway::gateway::config_render::render_owned_config(
+            &raw,
+            cfg,
+            GATEWAY_KEYS,
+            &["config_version"],
+            |raw| {
+                let mut cfg: LabConfig = toml::from_str(raw)?;
+                cfg.normalize_protected_mcp_routes()?;
+                Ok(cfg)
+            },
+        )
+        .map_err(|_| host_error(HostWriteError::InvalidDocument))?;
+        lock.write(&rendered).map_err(host_error)
     }
 }
 
@@ -575,6 +575,36 @@ url = \"https://alpha.example.com/mcp\"
             rendered.contains("foo = 1"),
             "foreign section value must survive, got:\n{rendered}"
         );
+    }
+
+    #[test]
+    fn persist_writes_only_the_changed_gateway_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let initial = "\
+# Operator header.
+
+# Why alpha is off.
+[[upstream]]
+name = \"alpha\"
+enabled = false # until Monday
+url = \"https://alpha.example.com/mcp\"
+
+[code_mode]
+enabled = false # sized later
+";
+        std::fs::write(&path, initial).expect("write initial config");
+        let loaded = load_gateway_config(&path).expect("load config");
+        let store = LabConfigStore::new(Arc::new(RwLock::new(loaded.clone())), path.clone());
+
+        let mut gw = loaded.to_gateway_config();
+        gw.upstream[0].enabled = true;
+        store.persist(&gw).expect("persist gateway mutation");
+
+        let expected = initial
+            .replace("enabled = false # until", "enabled = true # until")
+            .replace("# Why alpha", "config_version = 1\n# Why alpha");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
     }
 
     #[test]

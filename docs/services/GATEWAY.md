@@ -1520,4 +1520,4 @@ peer must not be able to grow this list, or any one field in it, unbounded.
   for authenticated, contract-checked upstream execution; it is not a generic
   URL-selectable upstream proxy.
 - Runtime counts depend on current discovery state; an unreachable upstream can remain configured while reporting zero discovered items.
-- Gateway mutations replace gateway-owned TOML sections using `toml_edit` and preserve supported foreign top-level tables. Formatting or comments inside replaced owned sections may change. Unknown owned fields and foreign top-level scalars are rejected; see [configuration ownership](../runtime/CONFIG.md).
+- Gateway mutations write only the values that changed, using `toml_edit`. The file header, comments, unset defaults, ignored unknown keys and foreign top-level tables stay as written; a section that cannot be edited in place is rewritten without its comments. Each mutation first saves a numbered `config.toml.bak.*` recovery copy. Foreign top-level scalars are rejected; see [configuration ownership](../runtime/CONFIG.md).

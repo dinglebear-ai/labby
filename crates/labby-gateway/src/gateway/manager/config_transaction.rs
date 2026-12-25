@@ -623,22 +623,22 @@ impl GatewayManager {
 
     async fn backup_config_before_commit(&self, revision: &str) -> Result<(), ToolError> {
         let source = self.path.clone();
-        let backup = config_backup_path(&source);
-        let backup_for_log = backup.clone();
-        tokio::task::spawn_blocking(move || write_config_backup(&source, &backup))
+        let backup = tokio::task::spawn_blocking(move || write_config_backup(&source))
             .await
             .map_err(|error| {
                 ToolError::internal_message(format!("gateway config backup task failed: {error}"))
             })??;
-        tracing::info!(
-            surface = "dispatch",
-            service = "gateway",
-            action = "gateway.config.commit",
-            event = "backup.finish",
-            persisted_revision = revision,
-            backup_path = %backup_for_log.display(),
-            "gateway config backup completed"
-        );
+        if let Some(backup) = backup {
+            tracing::info!(
+                surface = "dispatch",
+                service = "gateway",
+                action = "gateway.config.commit",
+                event = "backup.finish",
+                persisted_revision = revision,
+                backup_path = %backup.display(),
+                "gateway config backup completed"
+            );
+        }
         Ok(())
     }
 }
@@ -674,55 +674,42 @@ pub(crate) mod test_gates {
     }
 }
 
-fn write_config_backup(
-    source: &std::path::Path,
-    backup: &std::path::Path,
-) -> Result<(), ToolError> {
+/// Save the current file as a numbered recovery copy and apply the shared
+/// retention. Returns `None` when there is no file to copy yet.
+fn write_config_backup(source: &std::path::Path) -> Result<Option<std::path::PathBuf>, ToolError> {
+    use labby_runtime::config_backup::{
+        CONFIG_BACKUP_RETENTION, create_config_backup, prune_config_backups,
+    };
+
+    let failed = |error: std::io::Error| {
+        ToolError::internal_message(format!(
+            "failed to back up gateway config {}: {error}",
+            source.display()
+        ))
+    };
     let contents = match std::fs::read(source) {
         Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(ToolError::internal_message(format!(
-                "failed to back up gateway config {} to {}: {error}",
-                source.display(),
-                backup.display()
-            )));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
     };
-    use std::io::Write as _;
-    let parent = backup.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
-        ToolError::internal_message(format!(
-            "failed to create gateway config backup in {}: {error}",
-            parent.display()
-        ))
-    })?;
-    crate::gateway::config::set_file_permissions_600(temporary.path()).map_err(|error| {
-        ToolError::internal_message(format!(
-            "failed to restrict gateway config backup {} before writing: {error}",
-            backup.display()
-        ))
-    })?;
-    temporary.write_all(&contents).map_err(|error| {
-        ToolError::internal_message(format!(
-            "failed to write gateway config backup {}: {error}",
-            backup.display()
-        ))
-    })?;
-    temporary.as_file().sync_all().map_err(|error| {
-        ToolError::internal_message(format!(
-            "failed to sync gateway config backup {}: {error}",
-            backup.display()
-        ))
-    })?;
-    temporary.persist(backup).map_err(|error| {
-        ToolError::internal_message(format!(
-            "failed to persist gateway config backup {}: {}",
-            backup.display(),
-            error.error
-        ))
-    })?;
-    Ok(())
+    let backup = create_config_backup(
+        source,
+        &contents,
+        crate::gateway::config::set_file_permissions_600,
+    )
+    .map_err(failed)?;
+    // The recovery copy exists, so leftover old copies must not stop the edit.
+    if let Err(error) = prune_config_backups(source, CONFIG_BACKUP_RETENTION) {
+        tracing::warn!(
+            surface = "dispatch",
+            service = "gateway",
+            action = "gateway.config.commit",
+            event = "backup.prune_failed",
+            error = %error,
+            "old config backups could not be removed"
+        );
+    }
+    Ok(Some(backup))
 }
 
 fn config_revision(config: &GatewayConfig) -> Result<String, ToolError> {
@@ -836,14 +823,38 @@ fn open_config_mutation_lock(path: &std::path::Path) -> Result<std::fs::File, To
     })
 }
 
-fn config_backup_path(path: &std::path::Path) -> std::path::PathBuf {
-    let mut backup = path.to_path_buf();
-    let name = path
-        .file_name()
-        .map(|name| format!("{}.bak", name.to_string_lossy()))
-        .unwrap_or_else(|| "config.toml.bak".to_string());
-    backup.set_file_name(name);
-    backup
+#[cfg(test)]
+mod config_backup_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_config_needs_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("config.toml");
+        assert!(write_config_backup(&source).unwrap().is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn old_copies_that_cannot_be_removed_do_not_block_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("config.toml");
+        std::fs::write(&source, "a = 1\n").unwrap();
+        for index in 0..11 {
+            std::fs::create_dir(dir.path().join(format!("config.toml.bak.{index:02}"))).unwrap();
+        }
+        let backup = write_config_backup(&source).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "a = 1\n");
+    }
+
+    #[test]
+    fn an_unreadable_config_stops_the_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("config.toml");
+        std::fs::create_dir(&source).unwrap();
+        let error = write_config_backup(&source).unwrap_err();
+        assert!(error.to_string().contains("failed to back up"), "{error}");
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -854,7 +865,6 @@ mod windows_acl_tests {
     fn backup_from_permissive_parent_has_private_acl_and_no_temp_residue() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("config.toml");
-        let backup = config_backup_path(&source);
         std::fs::write(&source, "secret = 'value'\n").unwrap();
         let loosen = std::process::Command::new("icacls.exe")
             .arg(dir.path())
@@ -863,7 +873,7 @@ mod windows_acl_tests {
             .unwrap();
         assert!(loosen.success());
 
-        write_config_backup(&source, &backup).unwrap();
+        let backup = write_config_backup(&source).unwrap().unwrap();
         crate::gateway::config::tests::assert_private_windows_acl(&backup);
         let leftovers = std::fs::read_dir(dir.path())
             .unwrap()
@@ -871,13 +881,6 @@ mod windows_acl_tests {
             .filter(|entry| entry.path() != source && entry.path() != backup)
             .count();
         assert_eq!(leftovers, 0, "backup temp file leaked");
-
-        std::fs::remove_file(&backup).unwrap();
-        std::fs::create_dir(&backup).unwrap();
-        let before = std::fs::read_dir(dir.path()).unwrap().count();
-        assert!(write_config_backup(&source, &backup).is_err());
-        let after = std::fs::read_dir(dir.path()).unwrap().count();
-        assert_eq!(after, before, "failed backup leaked a secret temp file");
     }
 }
 

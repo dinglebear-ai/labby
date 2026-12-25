@@ -40,13 +40,12 @@ pub(crate) fn parse_gateway_config(raw: &str, path: &Path) -> Result<GatewayConf
 }
 
 // Gateway-owned top-level keys. This is the labby-gateway FS-store render path
-// used by tests and any caller that persists a bare `GatewayConfig`. It strips
-// and rewrites ONLY the gateway-owned sections, preserving every other key
-// (including all non-gateway `LabConfig` sections) byte-for-byte.
+// used by tests and any caller that persists a bare `GatewayConfig`. It edits
+// ONLY the gateway-owned sections, preserving every other key (including all
+// non-gateway `LabConfig` sections) byte-for-byte.
 //
-// The PRODUCTION host store (`lab`'s `config_store`) keeps the full `LabConfig`
-// key list and the verbatim `render_gateway_config` toml_edit logic, so the
-// host preserves the exact foreign-key + non-gateway-section behavior.
+// The PRODUCTION host store (`lab`'s `config_store`) has its own key list and
+// shares the edit itself through `config_render::render_owned_config`.
 pub(crate) const KNOWN_LAB_CONFIG_KEYS: &[&str] = &[
     "code_mode",
     "mcp_apps",
@@ -55,6 +54,7 @@ pub(crate) const KNOWN_LAB_CONFIG_KEYS: &[&str] = &[
     "upstream",
     "upstream_import_tombstones",
     "upstream_pending",
+    "loadouts",
     "protected_mcp_routes",
     "gateway",
 ];
@@ -156,32 +156,22 @@ pub fn write_gateway_config(path: &Path, cfg: &GatewayConfig) -> Result<(), Tool
 }
 
 fn render_gateway_config(path: &Path, cfg: &GatewayConfig) -> Result<String, ToolError> {
-    let serialized = toml::to_string(cfg).map_err(|e| ToolError::Sdk {
-        sdk_kind: "internal_error".to_string(),
-        message: format!("failed to serialize gateway config: {e}"),
-    })?;
-    let desired = serialized
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| ToolError::Sdk {
+    let raw = std::fs::read_to_string(path).unwrap_or_default();
+    let parse = |raw: &str| {
+        let mut cfg = toml::from_str::<GatewayConfig>(raw)?;
+        cfg.normalize_protected_mcp_routes()?;
+        Ok(cfg)
+    };
+    let render = |raw| {
+        super::config_render::render_owned_config(raw, cfg, KNOWN_LAB_CONFIG_KEYS, &[], parse)
+    };
+    // A file that cannot be parsed has nothing to edit in place.
+    render(&raw)
+        .or_else(|_| render(""))
+        .map_err(|error| ToolError::Sdk {
             sdk_kind: "internal_error".to_string(),
-            message: format!("failed to parse serialized gateway config: {e}"),
-        })?;
-
-    let Ok(existing_raw) = std::fs::read_to_string(path) else {
-        return Ok(serialized);
-    };
-    let Ok(mut existing) = existing_raw.parse::<toml_edit::DocumentMut>() else {
-        return Ok(serialized);
-    };
-
-    for key in KNOWN_LAB_CONFIG_KEYS {
-        existing.as_table_mut().remove(key);
-    }
-    for (key, item) in desired.as_table() {
-        existing[key] = item.clone();
-    }
-
-    Ok(existing.to_string())
+            message: format!("failed to render gateway config: {error}"),
+        })
 }
 
 pub fn insert_upstream(cfg: &mut GatewayConfig, upstream: UpstreamConfig) -> Result<(), ToolError> {

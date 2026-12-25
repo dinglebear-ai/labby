@@ -39,7 +39,7 @@ pub use secret_files::heal_env_file_permissions;
 
 #[cfg(test)]
 use std::sync::atomic::AtomicU8;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{
     collections::HashMap,
@@ -290,6 +290,11 @@ pub(crate) fn resolved_catalog_notification_timeout() -> Duration {
 
 use anyhow::{Context, Result};
 use labby_auth::config as auth_config;
+use labby_runtime::config_backup::{
+    CONFIG_BACKUP_MAX_AGE, CONFIG_BACKUP_MAX_BYTES, CONFIG_BACKUP_RETENTION, ConfigBackupCandidate,
+    ConfigBackupRetention, create_config_backup, prune_config_backups,
+    select_config_backups_to_prune,
+};
 use serde::{Deserialize, Serialize, Serializer};
 
 pub const WEB_UI_AUTH_DISABLED_ENV: &str = "LABBY_WEB_UI_AUTH_DISABLED";
@@ -315,35 +320,6 @@ const DEFAULT_UPSTREAM_RELAY_TIMEOUT_MS: u64 = 300_000;
 /// compilation, connection-pool checkout, response serialization — so the inner
 /// deadline is always the one that fires on a slow upstream.
 const HTTP_REQUEST_TIMEOUT_MARGIN: Duration = Duration::from_secs(30);
-const CONFIG_BACKUP_RETENTION: usize = 10;
-const CONFIG_BACKUP_MAX_AGE: Duration = Duration::from_hours(30 * 24);
-const CONFIG_BACKUP_MAX_BYTES: u64 = 64 * 1024 * 1024;
-
-#[derive(Clone, Debug)]
-struct ConfigBackupCandidate {
-    path: PathBuf,
-    modified: std::time::SystemTime,
-    bytes: u64,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ConfigBackupRetention {
-    max_count: usize,
-    max_age: Duration,
-    max_bytes: u64,
-}
-
-#[cfg(test)]
-impl ConfigBackupCandidate {
-    fn fixture(path: &str, bytes: u64, modified: std::time::SystemTime) -> Self {
-        Self {
-            path: PathBuf::from(path),
-            modified,
-            bytes,
-        }
-    }
-}
-
 #[cfg(test)]
 static TEST_CONFIG_TOML_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
@@ -2632,8 +2608,6 @@ impl ExpectedConfigScalar {
     }
 }
 
-static CONFIG_BACKUP_COUNTER: AtomicU32 = AtomicU32::new(0);
-
 fn inline_table_to_table(inline: &toml_edit::InlineTable) -> toml_edit::Table {
     let mut table = toml_edit::Table::new();
     for (key, value) in inline {
@@ -2759,7 +2733,11 @@ pub fn patch_config_scalars_checked(
     }
 
     let backup_path = if path.exists() {
-        Some(backup_config_file(path, &raw)?)
+        Some(create_config_backup(
+            path,
+            raw.as_bytes(),
+            secret_files::restrict_secret_file_permissions,
+        )?)
     } else {
         None
     };
@@ -2775,7 +2753,7 @@ pub fn patch_config_scalars_checked(
         }
         sync_config_parent(parent)
             .with_context(|| format!("parent sync failed for {}", path.display()))?;
-        if prune_config_backups(parent, path)? > 0 {
+        if prune_config_backups(path, CONFIG_BACKUP_RETENTION)? > 0 {
             sync_config_parent(parent)
                 .with_context(|| format!("backup-prune sync failed for {}", path.display()))?;
         }
@@ -2801,132 +2779,6 @@ fn sync_config_parent(parent: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn sync_config_parent(_parent: &Path) -> std::io::Result<()> {
     Ok(())
-}
-
-fn prune_config_backups(parent: &Path, target: &Path) -> Result<usize> {
-    let Some(target_name) = target.file_name().and_then(|name| name.to_str()) else {
-        return Ok(0);
-    };
-    let prefix = format!("{target_name}.bak.");
-    let backups = std::fs::read_dir(parent)
-        .with_context(|| format!("read config backup directory {}", parent.display()))?
-        .map(|entry| {
-            entry.with_context(|| format!("read config backup entry in {}", parent.display()))
-        })
-        .filter_map(|entry| match entry {
-            Ok(entry) if entry.file_name().to_string_lossy().starts_with(&prefix) => {
-                Some(Ok(entry))
-            }
-            Ok(_) => None,
-            Err(error) => Some(Err(error)),
-        })
-        .map(|entry| {
-            let entry = entry?;
-            let path = entry.path();
-            let metadata = entry
-                .metadata()
-                .with_context(|| format!("inspect config backup {}", path.display()))?;
-            let modified = metadata
-                .modified()
-                .with_context(|| format!("inspect config backup {}", path.display()))?;
-            Ok(ConfigBackupCandidate {
-                path,
-                modified,
-                bytes: metadata.len(),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let removals = select_config_backups_to_prune(
-        backups,
-        std::time::SystemTime::now(),
-        ConfigBackupRetention {
-            max_count: CONFIG_BACKUP_RETENTION,
-            max_age: CONFIG_BACKUP_MAX_AGE,
-            max_bytes: CONFIG_BACKUP_MAX_BYTES,
-        },
-    );
-    for backup in &removals {
-        std::fs::remove_file(backup)
-            .with_context(|| format!("remove old config backup {}", backup.display()))?;
-    }
-    Ok(removals.len())
-}
-
-fn select_config_backups_to_prune(
-    mut backups: Vec<ConfigBackupCandidate>,
-    now: std::time::SystemTime,
-    retention: ConfigBackupRetention,
-) -> Vec<PathBuf> {
-    backups.sort_by(|left, right| {
-        left.modified
-            .cmp(&right.modified)
-            .then_with(|| left.path.cmp(&right.path))
-    });
-    let Some(newest) = backups.last().map(|candidate| candidate.path.clone()) else {
-        return Vec::new();
-    };
-    let mut retained_count = backups.len();
-    let mut retained_bytes = backups.iter().fold(0_u64, |total, candidate| {
-        total.saturating_add(candidate.bytes)
-    });
-    let mut removals = Vec::new();
-    for candidate in backups {
-        if candidate.path == newest {
-            continue;
-        }
-        let expired = now
-            .duration_since(candidate.modified)
-            .is_ok_and(|age| age > retention.max_age);
-        let over_count = retained_count > retention.max_count.max(1);
-        let over_bytes = retained_bytes > retention.max_bytes;
-        if expired || over_count || over_bytes {
-            retained_count = retained_count.saturating_sub(1);
-            retained_bytes = retained_bytes.saturating_sub(candidate.bytes);
-            removals.push(candidate.path);
-        }
-    }
-    removals
-}
-
-fn backup_config_file(path: &Path, raw: &str) -> Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    let pid = std::process::id();
-    for _ in 0..10 {
-        let counter = CONFIG_BACKUP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let backup = path.with_extension(format!("toml.bak.{nanos}.{pid}.{counter}"));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&backup) {
-            Ok(mut file) => {
-                if let Err(error) = secret_files::restrict_secret_file_permissions(&backup) {
-                    drop(file);
-                    drop(std::fs::remove_file(&backup));
-                    return Err(error).with_context(|| {
-                        format!("restrict backup {} before writing", backup.display())
-                    });
-                }
-                file.write_all(raw.as_bytes())
-                    .with_context(|| format!("write backup {}", backup.display()))?;
-                file.sync_all()
-                    .with_context(|| format!("sync backup {}", backup.display()))?;
-                return Ok(backup);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(
-                    anyhow::Error::new(e).context(format!("create backup {}", backup.display()))
-                );
-            }
-        }
-    }
-    anyhow::bail!("failed to create unique backup for {}", path.display())
 }
 
 pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_json::Value {
@@ -3729,51 +3581,6 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
                 .is_some_and(|warning| warning.contains("configuration was committed"))
         );
         assert!(outcome.backup_path.is_some());
-    }
-
-    #[test]
-    fn backup_retention_enforces_age_and_bytes_without_pruning_newest() {
-        let now = std::time::UNIX_EPOCH + Duration::from_secs(10_000);
-        let candidates = vec![
-            ConfigBackupCandidate::fixture("old", 100, now - Duration::from_secs(5_000)),
-            ConfigBackupCandidate::fixture("large", 900, now - Duration::from_secs(20)),
-            ConfigBackupCandidate::fixture("newest", 900, now - Duration::from_secs(10)),
-        ];
-
-        let pruned = select_config_backups_to_prune(
-            candidates,
-            now,
-            ConfigBackupRetention {
-                max_count: 10,
-                max_age: Duration::from_secs(1_000),
-                max_bytes: 500,
-            },
-        );
-
-        assert_eq!(pruned, vec![PathBuf::from("old"), PathBuf::from("large")]);
-    }
-
-    #[test]
-    fn backup_retention_is_deterministic_for_equal_timestamps() {
-        let now = std::time::UNIX_EPOCH + Duration::from_secs(10_000);
-        let modified = now - Duration::from_secs(10);
-        let candidates = vec![
-            ConfigBackupCandidate::fixture("c", 1, modified),
-            ConfigBackupCandidate::fixture("a", 1, modified),
-            ConfigBackupCandidate::fixture("b", 1, modified),
-        ];
-
-        let pruned = select_config_backups_to_prune(
-            candidates,
-            now,
-            ConfigBackupRetention {
-                max_count: 2,
-                max_age: Duration::MAX,
-                max_bytes: u64::MAX,
-            },
-        );
-
-        assert_eq!(pruned, vec![PathBuf::from("a")]);
     }
 
     /// Auth resolution needs an absolute installation root. Supply it explicitly
