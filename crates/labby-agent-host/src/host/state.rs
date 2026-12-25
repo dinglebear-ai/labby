@@ -21,7 +21,7 @@ use ahp_types::actions::StateAction;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
     AgentInfo, ChatInteractivity, ChatState, ResponsePart, RootState, SessionLifecycle,
-    SessionState, SessionSummary, ToolCallState,
+    SessionState, SessionSummary, ToolCallState, Turn,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -32,10 +32,11 @@ mod terminals;
 use terminals::TerminalEntry;
 
 use super::dispatchable::{
-    self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
+    self, Cuts, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of,
+    type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
-use super::{Job, Limits, Rewind, Unset};
+use super::{GoBack, Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 mod watches;
@@ -103,6 +104,14 @@ pub(super) struct SessionEntry {
     pub(super) exits: u64,
     /// The reaper queued a detach that has not run yet.
     detaching: bool,
+    /// Restored from the index, with its history still only at the agent.
+    pub(super) unread: bool,
+    /// That history is being read, or about to be. Reading is no change to the
+    /// session, so it keeps the time of its last one.
+    pub(super) reading: bool,
+    /// The settings to go back to once that history is read: those from before,
+    /// with what clients changed since.
+    pub(super) kept_settings: Option<Map<String, Value>>,
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
@@ -120,8 +129,12 @@ pub(super) struct SessionEntry {
     agent_title: Option<String>,
     /// Its agent is going back to where a client cut the history.
     rewinding: bool,
-    /// A client has its agents delete it, so no chat comes or goes.
+    /// The agent's session has history from before that the chat does not show.
+    partial: bool,
+    /// Its agent is deleting it for a client, so no chat comes or goes.
     deleting: bool,
+    /// Where its agent can go back to.
+    cuts: Cuts,
     /// Settings a restarted agent could not go back to. The next message is
     /// held back to show them.
     lost: BTreeMap<String, Lost>,
@@ -167,11 +180,39 @@ struct ChatEntry {
     session: String,
     state: ChatState,
     subs: HashSet<ConnId>,
+    /// The subscribers that asked for only the newest turns.
+    views: HashMap<ConnId, View>,
     /// For a subagent's chat, whether the agent lets a client stop its turn.
     cancellable: bool,
     /// A client stopped its last turn. What is queued then waits until a client
     /// goes on, whatever else ends a turn here.
     held: bool,
+}
+
+/// What a subscriber has of a chat's turns when it asked for the newest ones.
+/// The chat's state always has them all.
+struct View {
+    /// How many turns to send at a time.
+    page: usize,
+    /// The newest turn it does not have, whose id is its `turnsNextCursor`.
+    /// It has none of those above either. `None` when it has them all.
+    hidden: Option<String>,
+}
+
+impl View {
+    /// How many of `turns` the subscriber does not have.
+    fn hides(&self, turns: &[Turn]) -> usize {
+        let hidden = self.hidden.as_ref();
+        hidden
+            .and_then(|id| turns.iter().position(|turn| turn.id == *id))
+            .map_or(0, |at| at + 1)
+    }
+
+    /// Hide the first `count` of `turns`.
+    fn hide(&mut self, turns: &[Turn], count: usize) {
+        let newest = count.checked_sub(1).and_then(|at| turns.get(at));
+        self.hidden = newest.map(|turn| turn.id.clone());
+    }
 }
 
 /// What a subagent's chat shows beside its turns.
@@ -189,6 +230,8 @@ pub(crate) struct WorkerChat {
 struct SubInfo {
     inc: u64,
     floor: u64,
+    /// The number of turns it asked for, if not for all.
+    turns: Option<usize>,
 }
 
 struct ClientRecord {
@@ -231,12 +274,15 @@ pub(super) struct Core {
     /// each. `resume_is_free` reads the index outside this lock, and a
     /// disposed session's adapter runs until its dispose job ends, so each
     /// stays until its start fails or its dispose finishes.
-    resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
+    pub(super) resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
     /// Adapters being stopped; they keep their running slot until stopped.
     stopping: usize,
     /// Bumped on every disposal, so a restore can tell its listing is stale.
     pub(super) disposals: u64,
 }
+
+/// How many turns a client gets at a time that first asked for none.
+const TURNS_PAGE: usize = 50;
 
 /// Most settings kept for a session's next start.
 const MAX_KEPT_SETTINGS: usize = 256;
@@ -376,9 +422,16 @@ impl Core {
 
     fn drop_subscriptions(&mut self, conn: ConnId, subs: &HashSet<String>) {
         for uri in subs {
-            if let Some(set) = self.subscribers_mut(uri) {
-                set.remove(&conn);
-            }
+            self.drop_subscriber(conn, uri);
+        }
+    }
+
+    fn drop_subscriber(&mut self, conn: ConnId, uri: &str) {
+        if let Some(set) = self.subscribers_mut(uri) {
+            set.remove(&conn);
+        }
+        if let Some(chat) = self.chats.get_mut(uri) {
+            chat.views.remove(&conn);
         }
         self.release_watches(Some(conn));
     }
@@ -540,7 +593,7 @@ impl Core {
         self.end_presence_except(&key.0, client_id, &initial);
         let snapshots: Vec<Value> = initial
             .into_iter()
-            .filter_map(|uri| self.subscribe(conn, &uri))
+            .filter_map(|uri| self.subscribe(conn, &uri, None))
             .collect();
         Ok(json!({
             "protocolVersion": version,
@@ -592,7 +645,8 @@ impl Core {
                 continue;
             };
             match old.get(uri) {
-                Some(info) if info.inc == inc => {
+                // Pages are not kept for replay.
+                Some(info) if info.inc == inc && info.turns.is_none() => {
                     let floor = last.max(info.floor);
                     replay &= self.ring.covers(floor) && !self.missed_terminals(&key.0, uri, floor);
                     floors.insert(uri.clone(), floor);
@@ -606,6 +660,7 @@ impl Core {
         let result = if replay {
             for uri in floors.keys() {
                 self.add_subscriber(conn, uri);
+                self.read_unread(uri);
                 if let (Some(record), Some(info)) = (self.clients.get_mut(&key), old.get(uri)) {
                     record.subs.insert(uri.clone(), *info);
                 }
@@ -620,7 +675,10 @@ impl Core {
         } else {
             let snapshots: Vec<Value> = subs
                 .iter()
-                .filter_map(|uri| self.subscribe(conn, uri))
+                .filter_map(|uri| {
+                    let turns = old.get(uri).and_then(|info| info.turns);
+                    self.subscribe(conn, uri, turns)
+                })
                 .collect();
             json!({"type": "snapshot", "snapshots": snapshots})
         };
@@ -655,14 +713,36 @@ impl Core {
     }
 
     /// Subscribe `conn` to `uri` and return the snapshot, or `None` when the
-    /// channel does not exist for this connection.
-    pub(super) fn subscribe(&mut self, conn: ConnId, uri: &str) -> Option<Value> {
+    /// channel does not exist for this connection. That of a chat has only the
+    /// newest `turns`, if given.
+    pub(super) fn subscribe(
+        &mut self,
+        conn: ConnId,
+        uri: &str,
+        turns: Option<usize>,
+    ) -> Option<Value> {
         let inc = self.visible_inc(conn, uri)?;
         self.add_subscriber(conn, uri);
         let state = match kind_of(uri)? {
             Kind::Root => to_value(&self.root_for(&self.owner_of(conn)?)),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
-            Kind::Chat => to_value(&self.chats.get(uri)?.state),
+            Kind::Chat => {
+                let chat = self.chats.get_mut(uri)?;
+                chat.views.remove(&conn);
+                match turns {
+                    None => to_value(&chat.state),
+                    Some(page) => {
+                        let hidden = chat.state.turns.len().saturating_sub(page);
+                        let mut view = View { page, hidden: None };
+                        view.hide(&chat.state.turns, hidden);
+                        let mut shown = chat.state.clone();
+                        shown.turns.drain(..hidden);
+                        shown.turns_next_cursor.clone_from(&view.hidden);
+                        chat.views.insert(conn, view);
+                        to_value(&shown)
+                    }
+                }
+            }
             Kind::Watch => {
                 // Its actions are not kept for replay, so the client's record
                 // leaves it out and a reconnect takes a snapshot.
@@ -678,9 +758,109 @@ impl Core {
         if let Some(key) = self.client_key(conn)
             && let Some(record) = self.clients.get_mut(&key)
         {
-            record.subs.insert(uri.to_owned(), SubInfo { inc, floor });
+            record.subs.insert(
+                uri.to_owned(),
+                SubInfo {
+                    inc,
+                    floor,
+                    // Another channel has no turns to ask for.
+                    turns: turns.filter(|_| kind_of(uri) == Some(Kind::Chat)),
+                },
+            );
         }
+        self.read_unread(uri);
         Some(json!({"resource": uri, "state": state, "fromSeq": floor}))
+    }
+
+    /// Send `conn` the next older page of a chat it has the newest turns of.
+    pub(super) fn fetch_turns(
+        &mut self,
+        conn: ConnId,
+        uri: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), RpcError> {
+        self.visible_inc(conn, uri).ok_or_else(|| not_found(uri))?;
+        let unknown = || rpc_error(rpc_codes::INVALID_PARAMS, "unknown cursor");
+        let view = self.chats.get(uri).and_then(|chat| {
+            let view = chat.views.get(&conn)?;
+            Some((view, view.hides(&chat.state.turns)))
+        });
+        let Some((view, hidden)) = view else {
+            // It has them all.
+            return cursor.map_or(Ok(()), |_| Err(unknown()));
+        };
+        if cursor.is_some() && cursor != view.hidden.as_deref() {
+            return Err(unknown());
+        }
+        let page = if view.page == 0 {
+            TURNS_PAGE
+        } else {
+            view.page
+        };
+        if hidden > 0 {
+            self.show_turns(conn, uri, hidden.saturating_sub(page));
+        }
+        Ok(())
+    }
+
+    /// Send `conn` the turns of a chat that it does not have, but for the first
+    /// `hidden`.
+    fn show_turns(&mut self, conn: ConnId, uri: &str, hidden: usize) {
+        let Some(chat) = self.chats.get_mut(uri) else {
+            return;
+        };
+        let turns = &chat.state.turns;
+        let Some(view) = chat.views.get_mut(&conn) else {
+            return;
+        };
+        let shown = turns.get(hidden..view.hides(turns)).unwrap_or_default();
+        let shown = shown.to_vec();
+        view.hide(turns, hidden);
+        let loaded = json!({
+            "type": "chat/turnsLoaded",
+            "turns": shown,
+            "turnsNextCursor": view.hidden,
+        });
+        // Only this subscriber misses them, so it is not kept for replay.
+        self.seq += 1;
+        let envelope =
+            json!({"channel": uri, "action": to_value(&action(loaded)), "serverSeq": self.seq});
+        self.send(conn, notification("action", envelope));
+    }
+
+    /// Before an action that names a turn: send it to the subscribers that do
+    /// not have it, with those below it. Their state could not follow.
+    fn show_named(&mut self, uri: &str, action: &Value) {
+        let Some(chat) = self.chats.get(uri).filter(|chat| !chat.views.is_empty()) else {
+            return;
+        };
+        let turns = &chat.state.turns;
+        let named = action["turnId"].as_str();
+        let Some(at) = named.and_then(|id| turns.iter().position(|turn| turn.id == id)) else {
+            return;
+        };
+        let views = chat.views.iter();
+        let missing = views.filter(|(_, view)| at < view.hides(turns));
+        let missing: Vec<ConnId> = missing.map(|(conn, _)| *conn).collect();
+        for conn in missing {
+            self.show_turns(conn, uri, at);
+        }
+    }
+
+    /// A client opened `uri`. Have the history read if that is a chat whose
+    /// history is still only at its agent. Listing or following sessions
+    /// starts nothing, since only a chat's channel shows messages.
+    fn read_unread(&mut self, uri: &str) {
+        let Some(session) = self.chats.get(uri).map(|chat| chat.session.clone()) else {
+            return;
+        };
+        if let Some(entry) = self.sessions.get_mut(&session)
+            && entry.unread
+            && !entry.reading
+        {
+            entry.reading = true;
+            self.enqueue(&session, Job::ReadHistory(None));
+        }
     }
 
     fn client_key(&self, conn: ConnId) -> Option<ClientKey> {
@@ -696,9 +876,7 @@ impl Core {
             return;
         }
         let client_id = entry.client_id.clone();
-        if let Some(set) = self.subscribers_mut(uri) {
-            set.remove(&conn);
-        }
+        self.drop_subscriber(conn, uri);
         if let Some(key) = self.client_key(conn)
             && let Some(record) = self.clients.get_mut(&key)
         {
@@ -789,6 +967,7 @@ impl Core {
                     session: uri.to_owned(),
                     state: chat(chat_uri),
                     subs: HashSet::new(),
+                    views: HashMap::new(),
                     cancellable: false,
                     held: false,
                 },
@@ -810,6 +989,9 @@ impl Core {
                 reopens: true,
                 exits: 0,
                 detaching: false,
+                unread: false,
+                reading: false,
+                kept_settings: None,
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
@@ -818,7 +1000,9 @@ impl Core {
                 renaming: false,
                 agent_title: None,
                 rewinding: false,
+                partial: false,
                 deleting: false,
+                cuts: Cuts::default(),
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
@@ -981,6 +1165,11 @@ impl Core {
                 self.dress_chat(&uri, &extras);
             }
             if let Some(entry) = self.sessions.get_mut(&uri) {
+                entry.unread = entry
+                    .record
+                    .as_ref()
+                    .is_some_and(|record| record.provider_session_id.is_some());
+                entry.partial = entry.unread;
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
                 entry.state.config = extras.config.clone().map(|mut config| {
@@ -1153,9 +1342,14 @@ impl Core {
             ));
         }
         entries.push(uri.to_owned());
-        if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.deleting = true;
+        if entries.iter().any(|uri| self.sessions[uri].rewinding) {
+            // It may go on in another session of its agent.
+            return Err(rpc_error(
+                ahp_codes::CONFLICT,
+                "the agent is still going back in the session to delete",
+            ));
         }
+        self.set_deleting(uri, true);
         Ok(entries
             .into_iter()
             .map(|uri| {
@@ -1166,10 +1360,47 @@ impl Core {
             .collect())
     }
 
-    /// An agent did not delete the session: it goes on.
-    pub(super) fn keep_undeleted(&mut self, uri: &str) {
+    /// A client's delete goes to the agents, or came back. A cut meanwhile would
+    /// go on in a session that the delete does not reach.
+    pub(super) fn set_deleting(&mut self, uri: &str, deleting: bool) {
+        for (key, entry) in &mut self.sessions {
+            if key == uri || entry.parent.as_deref() == Some(uri) {
+                entry.deleting = deleting;
+            }
+        }
+    }
+
+    /// The session goes on in another one of its agent, which has to hear the
+    /// title that shows, or its own takes that one's place.
+    pub(super) fn title_again(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && !entry.state.title.is_empty()
+        {
+            entry.renamed = Some(entry.state.title.clone());
+        }
+    }
+
+    /// Have the session start in a new one of its agent.
+    pub(super) fn start_anew(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && let Some(record) = &mut entry.record
+        {
+            record.provider_session_id = None;
+        }
+    }
+
+    /// Whether a stored session has no session of its agent, after a cut of all
+    /// of it.
+    pub(super) fn starts_anew(&self, uri: &str) -> bool {
+        let entry = self.sessions.get(uri).filter(|entry| !entry.attached);
+        let record = entry.and_then(|entry| entry.record.as_ref());
+        record.is_some_and(|record| record.provider_session_id.is_none())
+    }
+
+    /// Whether the chat lacks history that the agent's session has.
+    pub(super) fn set_partial(&mut self, uri: &str, partial: bool) {
         if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.deleting = false;
+            entry.partial = partial;
         }
     }
 
@@ -1247,6 +1478,10 @@ impl Core {
             *replaced = None;
             self.enqueue(uri, Job::PersistExtras(None));
         }
+    }
+
+    pub(super) fn is_rewinding(&self, uri: &str) -> bool {
+        self.sessions.get(uri).is_some_and(|entry| entry.rewinding)
     }
 
     /// Whether a client's title for the session is on its way to the agent, or
@@ -1475,7 +1710,9 @@ impl Core {
                 agent: agent.map(|entry| &entry.state),
                 chat,
                 cancellable: self.chats.get(channel).is_some_and(|c| c.cancellable),
-                rewinding: agent.is_some_and(|entry| entry.rewinding),
+                rewinding: agent.is_some_and(|entry| entry.rewinding || entry.deleting),
+                partial: agent.is_some_and(|entry| entry.partial),
+                cuts: agent.map(|entry| &entry.cuts),
             };
             dispatchable::validate(kind, &env, &parsed)
                 .or_else(|| self.folder_refusal(channel, &parsed))
@@ -1524,18 +1761,28 @@ impl Core {
             return None;
         };
         let chat = self.chats.get(channel)?;
-        let session = &self.sessions.get(&chat.session)?.state;
         let kept = cut.turn_id.clone();
-        let cursor = dispatchable::rewind_point(session, channel, kept.as_deref())?;
+        let cursor = self.sessions.get(&chat.session)?.cuts.get(&kept);
+        let how = match cursor {
+            Some(cursor) if dispatchable::takes(cursor, "rewind") => GoBack::Rewind,
+            Some(_) => GoBack::Fork,
+            None => GoBack::New,
+        };
         let turns = &chat.state.turns;
         let after = match &kept {
             None => 0,
             Some(kept) => turns.iter().position(|turn| turn.id == *kept)? + 1,
         };
+        // A copy of all of it is no way back.
+        if how != GoBack::Rewind && turns.len() == after {
+            return None;
+        }
+        let cursor = cursor.unwrap_or(&Value::Null);
         Some(Rewind {
             chat: channel.to_owned(),
-            cursor_id: cursor.get("cursorId")?.as_str()?.to_owned(),
-            anchor: cursor.get("anchor").cloned().unwrap_or_default(),
+            how,
+            cursor_id: cursor["cursorId"].as_str().unwrap_or_default().to_owned(),
+            anchor: cursor["anchor"].clone(),
             kept,
             removed: turns[after..].to_vec(),
         })
@@ -1548,6 +1795,12 @@ impl Core {
             && std::mem::take(&mut entry.extras.instructions_delivered)
         {
             self.enqueue(uri, Job::PersistExtras(None));
+        }
+    }
+
+    pub(super) fn set_cuts(&mut self, uri: &str, cuts: Cuts) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.cuts = cuts;
         }
     }
 
@@ -1623,6 +1876,8 @@ impl Core {
         if dispatchable::scope_of(&action_type) != Some(kind) {
             return Err(format!("{action_type} does not apply to this channel"));
         }
+        let raw = to_value(&action);
+        self.show_named(channel, &raw);
         let outcome = match kind {
             Kind::Root => apply_action_to_root(&mut self.root, &action),
             Kind::Session => apply_action_to_session(
@@ -1657,8 +1912,7 @@ impl Core {
         }
         self.seq += 1;
         let seq = self.seq;
-        let mut envelope =
-            json!({"channel": channel, "action": to_value(&action), "serverSeq": seq});
+        let mut envelope = json!({"channel": channel, "action": raw, "serverSeq": seq});
         if let Some(origin) = origin {
             envelope["origin"] = origin;
         }
@@ -1671,8 +1925,38 @@ impl Core {
             StateAction::TerminalInput(_) => Vec::new(),
             _ => self.subscribers(channel),
         };
+        let mut views = HashMap::new();
+        let shown = self.chats.get_mut(channel).map(|chat| &mut chat.views);
+        if let (StateAction::ChatTruncated(cut), Some(shown)) = (&action, shown)
+            && cut.turn_id.is_none()
+        {
+            for view in shown.values_mut() {
+                view.hidden = None;
+            }
+        }
+        if let (StateAction::ChatTurnsLoaded(loaded), Some(chat)) =
+            (&action, self.chats.get_mut(channel))
+        {
+            for (conn, view) in &mut chat.views {
+                // Only the end of a history that is read, unless turns of it
+                // are waiting already.
+                let hidden = loaded.turns.len().saturating_sub(view.page);
+                let mut newest = loaded.clone();
+                if view.hidden.is_some() {
+                    newest.turns.clear();
+                } else {
+                    view.hide(&loaded.turns, hidden);
+                    newest.turns.drain(..hidden);
+                }
+                newest.turns_next_cursor.clone_from(&view.hidden);
+                let mut envelope = envelope.clone();
+                envelope["action"] = to_value(&StateAction::ChatTurnsLoaded(newest));
+                views.insert(*conn, notification("action", envelope));
+            }
+        }
         for conn in &subscribers {
-            self.send(*conn, message.clone());
+            let message = views.remove(conn).unwrap_or_else(|| message.clone());
+            self.send(*conn, message);
         }
         if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
             self.send(from, message);
@@ -1728,6 +2012,13 @@ impl Core {
                         | StateAction::SessionWorkingDirectoryRemoved(_)
                         | StateAction::SessionWorkingDirectoryReplaced(_)
                 );
+                if source == Source::Client
+                    && let StateAction::SessionConfigChanged(change) = action
+                    && let Some(entry) = self.sessions.get_mut(channel)
+                    && let Some(kept) = &mut entry.kept_settings
+                {
+                    kept.extend(change.config.clone());
+                }
                 if let StateAction::SessionTitleChanged(change) = action
                     && let Some(entry) = self.sessions.get_mut(channel)
                 {
@@ -1747,6 +2038,12 @@ impl Core {
                     }
                 }
                 if indexed && self.sessions[channel].record.is_some() {
+                    if let Some(entry) = self.sessions.get_mut(channel)
+                        && (!entry.reading || source == Source::Client)
+                        && let Some(record) = entry.record.as_mut()
+                    {
+                        record.updated_at = jiff::Timestamp::now();
+                    }
                     self.enqueue(channel, Job::Persist);
                 }
                 if let StateAction::SessionIsArchivedChanged(change) = action
@@ -2186,13 +2483,13 @@ impl Core {
             .flatten()
             .filter_map(|dir| dispatchable::uri_path(dir))
             .collect();
-        record.updated_at = jiff::Timestamp::now();
         Some(record.clone())
     }
 
     pub(super) fn set_attached(&mut self, uri: &str, record: Option<SessionRecord>, reopens: bool) {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.attached = true;
+            entry.unread = false;
             entry.reopens = reopens;
             entry.last_activity = Instant::now();
             if record.is_some() {
@@ -2238,18 +2535,24 @@ impl Core {
         worker: WorkerChat,
         add: bool,
     ) {
-        if !self.sessions.contains_key(session) {
+        let Some(owner) = self.sessions.get(session) else {
             return;
-        }
+        };
+        let since = if owner.reading {
+            owner.modified_at().to_owned()
+        } else {
+            now()
+        };
         let added = add && !self.chats.contains_key(uri);
         if added {
-            let mut state = empty_chat(uri, &now());
+            let mut state = empty_chat(uri, &since);
             state.provider = self.foreign_provider(session);
             let entry = ChatEntry {
                 inc: self.next_inc(),
                 session: session.to_owned(),
                 state,
                 subs: HashSet::new(),
+                views: HashMap::new(),
                 cancellable: false,
                 held: false,
             };
@@ -2568,6 +2871,45 @@ impl Core {
         self.settle_archive(uri);
     }
 
+    /// The agent was stopped: end what it was doing by itself, which it can say
+    /// no more of. A client's turn waits for the next start.
+    pub(super) fn end_own_work(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let chats: Vec<String> = entry
+            .state
+            .chats
+            .iter()
+            .map(|c| c.resource.clone())
+            .collect();
+        for chat_uri in chats {
+            let Some(chat) = self.chats.get(&chat_uri).map(|chat| &chat.state) else {
+                continue;
+            };
+            let worker = chat.interactivity == Some(ChatInteractivity::ReadOnly);
+            let own = chat.active_turn.as_ref().filter(|turn| {
+                worker || turn.message.origin.kind == ahp_types::state::MessageKind::Agent
+            });
+            let ended = own.map(|turn| {
+                json!({
+                    "type": "chat/turnComplete",
+                    "turnId": turn.id,
+                    "duration": elapsed_ms(&turn.started_at),
+                })
+            });
+            let work = chat.background_work.iter().flatten();
+            let removed = work.filter_map(|work| {
+                let id = to_value(work)["id"].as_str()?.to_owned();
+                Some(json!({"type": "chat/backgroundWorkRemoved", "id": id}))
+            });
+            let actions: Vec<Value> = removed.chain(ended).collect();
+            for ending in actions {
+                self.commit_internal(&chat_uri, action(ending));
+            }
+        }
+    }
+
     /// The agent no longer runs for the session: end what its chats show it
     /// doing, but not the turn of the chat `except`, which waits for the next
     /// start.
@@ -2706,7 +3048,10 @@ fn has_instructions(chat: &ChatState, cursor: &Value, instructed: Option<&str>) 
         return false;
     };
     let anchor = &cursor["anchor"];
-    let before = anchor["type"] == "user_message" && anchor["position"] == "before";
+    let cut = &cursor["truncate"];
+    // A cut there does not keep the turn.
+    let before = (anchor["type"] == "user_message" && anchor["position"] == "before")
+        || (cut.is_object() && cut["turnId"] != cursor["turnId"]);
     turn > carrier || (turn == carrier && !before)
 }
 
@@ -2971,6 +3316,23 @@ mod tests {
         assert!(!cleared);
         let (_, cleared) = diff(&json!({"a": 1, "b": 2}), &json!({"a": 1}));
         assert!(cleared);
+    }
+
+    #[test]
+    fn a_cursor_above_the_first_prompt_has_no_instructions() {
+        let turn = |id: &str| {
+            json!({"id": id, "responseParts": [], "state": "complete",
+                "message": {"text": id, "origin": {"kind": "user"}}})
+        };
+        let mut chat = empty_chat("ahp-chat:/c", "2026-12-25T00:00:00Z");
+        chat.turns = serde_json::from_value(json!([turn("t1"), turn("t2")])).unwrap();
+        // Behind the last thing said before `t2`, and so above it.
+        let above = json!({"turnId": "t2", "truncate": {"turnId": "t1"},
+            "anchor": {"type": "agent_message", "messageId": "m1", "position": "after"}});
+        let below = json!({"turnId": "t2", "truncate": {"turnId": "t2"}});
+        assert!(!has_instructions(&chat, &above, Some("t2")));
+        assert!(has_instructions(&chat, &above, Some("t1")));
+        assert!(has_instructions(&chat, &below, Some("t2")));
     }
 
     #[test]

@@ -170,8 +170,7 @@ async fn a_replay_names_the_cursors_anew_and_a_failed_one_keeps_them() {
     assert_eq!(session_meta(&f, "acpCursors")[0]["turnId"], json!(turn));
 }
 
-/// `createChat` forks at a turn, so a cursor says which one a copy ends at,
-/// also from an agent that cannot go back.
+/// `createChat` forks at a turn, so a cursor says which one a copy ends at.
 #[tokio::test]
 async fn a_cursor_names_the_last_turn_of_a_copy_made_there() {
     let f = Fixture::restored().await;
@@ -203,7 +202,6 @@ async fn a_cursor_names_the_last_turn_of_a_copy_made_there() {
         "{listed}"
     );
     assert!(listed[2].get("fork").is_none(), "{listed}");
-    assert!(listed[0].get("truncate").is_none(), "{listed}");
 }
 
 /// The agent's own record has what the host put ahead of a side chat's first

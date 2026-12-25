@@ -89,8 +89,11 @@ def handle(message):
     if request_id is None:
         return  # A notification: never answered.
     if method in profile.get("on", {}):
-        # {"updates": [...], "result": {...}} or {"error": {...}}, for any method.
+        # {"updates": [...], "result": {...}} or {"error": {...}}, for any method,
+        # or a list with one for each call.
         script = profile["on"][method]
+        if isinstance(script, list):
+            script = script.pop(0)
         for update in script.get("updates", []):
             send({"jsonrpc": "2.0", "method": "session/update",
                   "params": {"sessionId": params.get("sessionId"), "update": update}})

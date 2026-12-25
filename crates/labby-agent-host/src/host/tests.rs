@@ -193,11 +193,15 @@ impl ProviderRuntime for Provider {
             return Err(crate::AgentHostError::HeldElsewhere);
         }
         // A resumed agent session keeps its id, as the adapters do.
+        let new = format!("acp-{}", request.session_id);
+        let own = request.fork.as_ref();
+        let own = own.is_some_and(|fork| fork.provider_session_id == new);
         Ok(StartedSession {
-            provider_session_id: request
-                .resume
-                .clone()
-                .unwrap_or_else(|| format!("acp-{}", request.session_id)),
+            provider_session_id: match request.resume.clone() {
+                Some(resumed) => resumed,
+                None if own => format!("{new}-copy"),
+                None => new,
+            },
             result: modes_result(&request.session_id, &request.cwd),
             reopens: !request.session_id.as_str().starts_with("once"),
         })
@@ -364,8 +368,9 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     async fn provider_event(&self, _: MapContext<'_, P>, event: ProviderEvent) {
         self.0.lock().unwrap().push(format!("event {event:?}"));
     }
-    async fn caught_up(&self, _: &SessionId) {
+    async fn caught_up(&self, _: &SessionId) -> bool {
         self.0.lock().unwrap().push("caught up".to_owned());
+        true
     }
     fn confirmed(&self, _: &SessionId) -> serde_json::Map<String, Value> {
         serde_json::Map::new()
@@ -730,13 +735,311 @@ async fn stored_sessions_are_restored_and_resumed() {
         .as_str()
         .unwrap()
         .to_owned();
+    // Following the session alone starts nothing. Opening its chat runs the
+    // agent for as long as reading the history takes.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(provider.calls(), Vec::<String>::new());
     alice.call("subscribe", json!({"channel": chat})).await;
+    let start = r#"start old /srv/repo Some("acp-old") work"#;
+    provider_saw(&provider, "close old").await;
+    assert_eq!(provider.calls(), [start, "close old"]);
+    // It is read once, and it is no change to the session.
+    alice.call("subscribe", json!({"channel": chat})).await;
+    eventually_stored(&store, "old", now).await;
+    assert_eq!(provider.calls(), [start, "close old"]);
     alice.dispatch(&chat, 1, turn("t1")).await;
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
-    assert_eq!(
-        provider.calls(),
-        vec![r#"start old /srv/repo Some("acp-old") work"#]
+    assert_eq!(provider.calls(), [start, "close old", start]);
+    assert!(store.0.lock().unwrap()[&SessionId::new("old")].updated_at > now);
+}
+
+/// Wait until the index says session ID last changed at `at`, and check that it
+/// stays so.
+async fn eventually_stored(store: &Store, id: &str, at: jiff::Timestamp) {
+    let stored = || store.0.lock().unwrap()[&SessionId::new(id)].updated_at;
+    for _ in 0..200 {
+        if stored() == at {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(stored(), at);
+}
+
+/// A host that restarted, and the chat of its one session, which ran before.
+async fn restarted_with_a_chat(id: &str) -> (TestHost, Provider, Client, String) {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let session = format!("ahp-session:/{id}");
+    ready_session(&mut alice, &session).await;
+    let host = Host::new(
+        Limits::default(),
+        store,
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
     );
+    provider.0.lock().unwrap().clear();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c2").await;
+    let snapshot = alice.call("subscribe", json!({"channel": session})).await;
+    let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
+    let chat = chat.as_str().unwrap().to_owned();
+    (host, provider, alice, chat)
+}
+
+#[tokio::test]
+async fn a_message_sent_while_history_loads_goes_out_after_it() {
+    let (_host, provider, mut alice, chat) = restarted_with_a_chat("s1").await;
+    let gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, r#"start s1 /tmp/work Some("acp-s1") default"#).await;
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    alice.wait(|m| action_of(m, "chat/turnStarted")).await;
+    gate.add_permits(5);
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    let mut calls = provider.calls();
+    calls.retain(|call| !call.starts_with("extras"));
+    let start = r#"start s1 /tmp/work Some("acp-s1") default"#;
+    assert_eq!(calls, [start, "close s1", start]);
+}
+
+/// What the agent starts by itself while it is being stopped has nobody left to
+/// end it.
+#[tokio::test]
+async fn work_the_agent_starts_while_it_stops_ends_with_it() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("slow1").await;
+    alice.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, "close slow1").await;
+    let dispatcher = host.dispatcher();
+    // A title it gives then is no change to a chat someone only looks at.
+    let row = || {
+        let core = dispatcher.lock();
+        let record = core.sessions["ahp-session:/slow1"].record.clone();
+        record.unwrap()
+    };
+    let before = row().updated_at;
+    let titled = json!({"type": "session/titleChanged", "title": "Late"});
+    dispatcher
+        .dispatch(
+            "ahp-session:/slow1",
+            serde_json::from_value(titled).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(row().updated_at, before);
+    let mut own = turn("own");
+    own["message"]["origin"]["kind"] = json!("agent");
+    dispatcher
+        .dispatch(&chat, serde_json::from_value(own).unwrap())
+        .unwrap();
+    let work = json!({"type": "chat/backgroundWorkSet", "work": {
+        "kind": "subagent", "id": "sub-1", "label": "Slow", "startedAt": "2026-12-22T00:00:00Z",
+    }});
+    dispatcher
+        .dispatch(&chat, serde_json::from_value(work).unwrap())
+        .unwrap();
+    assert!(dispatcher.chat_state(&chat).unwrap().active_turn.is_some());
+    provider_saw(&provider, "closed slow1").await;
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    let shown = dispatcher.chat_state(&chat).unwrap();
+    assert!(shown.background_work.iter().flatten().next().is_none());
+}
+
+/// What an agent says of its settings and subagents while its history is read
+/// is not what the session goes on with, and no news in it.
+#[tokio::test]
+async fn reading_a_chat_keeps_its_settings_and_its_place_in_the_list() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("modes1").await;
+    let session = "ahp-session:/modes1";
+    let dispatcher = host.dispatcher();
+    let mode = || {
+        let config = dispatcher.session_state(session).unwrap().config.unwrap();
+        config.values["mode"].clone()
+    };
+    assert_eq!(mode(), "ask");
+    let listed = json!({"channel": "ahp-root://"});
+    let before = alice.call("listSessions", listed.clone()).await;
+    let gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let changed = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    dispatcher
+        .dispatch(session, serde_json::from_value(changed).unwrap())
+        .unwrap();
+    assert_eq!(mode(), "code");
+    let shown = crate::host::WorkerChat {
+        title: "Earlier".to_owned(),
+        origin: None,
+        working_directories: None,
+        cancellable: false,
+    };
+    dispatcher.set_worker_chat(session, "ahp-chat:/sub-1", shown, true);
+    gate.add_permits(5);
+    // The recorder's agent has no history, and the client hears so.
+    let told = alice
+        .wait(|m| {
+            action_of(m, "session/metaChanged")
+                && m["params"]["action"]["_meta"]["acp"]["method"] == "session/load"
+        })
+        .await;
+    let why = &told["params"]["action"]["_meta"]["acp"]["error"];
+    assert_eq!(why, "the agent gave no earlier messages");
+    assert_eq!(mode(), "ask");
+    let after = alice.call("listSessions", listed).await;
+    let changed_at = |list: &Value| list["result"]["items"][0]["modifiedAt"].clone();
+    assert!(changed_at(&before).is_string());
+    assert_eq!(changed_at(&after), changed_at(&before));
+}
+
+/// A setting a client changes meanwhile does not jump back once it is read.
+#[tokio::test]
+async fn a_setting_changed_while_a_chat_is_read_stays_changed() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("modes1").await;
+    let session = "ahp-session:/modes1";
+    let gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": session})).await;
+    alice.call("subscribe", json!({"channel": chat})).await;
+    for _ in 0..200 {
+        let core = host.dispatcher();
+        if core.lock().sessions[session].kept_settings.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let changed = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(session, 1, changed).await;
+    gate.add_permits(5);
+    alice
+        .wait(|m| {
+            action_of(m, "session/metaChanged")
+                && m["params"]["action"]["_meta"]["acp"]["method"] == "session/load"
+        })
+        .await;
+    let shown = alice
+        .seen
+        .iter()
+        .filter(|m| action_of(m, "session/configChanged"))
+        .map(|m| m["params"]["action"]["config"]["mode"].clone())
+        .collect::<Vec<_>>();
+    assert!(
+        !shown.is_empty() && shown.iter().all(|mode| mode == "code"),
+        "{shown:?}"
+    );
+}
+
+/// A client that comes back is not sent a new snapshot, and still sees a chat
+/// that could not be read before.
+#[tokio::test]
+async fn reconnecting_to_an_unread_chat_reads_it() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("s1").await;
+    provider.fail_next_resume("acp-s1");
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let failed = |m: &Value| {
+        action_of(m, "session/metaChanged")
+            && m["params"]["action"]["_meta"]["acp"]["method"] == "session/load"
+    };
+    let told = alice.wait(failed).await;
+    let seen = told["params"]["serverSeq"].as_i64().unwrap();
+    drop(alice);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    provider.0.lock().unwrap().clear();
+    let mut again = Client::new(&host, "alice");
+    let replay = again
+        .call(
+            "reconnect",
+            json!({
+                "channel": "ahp-root://",
+                "clientId": "c2",
+                "lastSeenServerSeq": seen,
+                "subscriptions": [chat],
+            }),
+        )
+        .await;
+    assert_eq!(replay["result"]["type"], "replay", "{replay}");
+    provider_saw(&provider, "close s1").await;
+}
+
+#[tokio::test]
+async fn opening_many_chats_leaves_room_for_a_message() {
+    let store = Store::default();
+    let now = jiff::Timestamp::now();
+    let ids = ["r1", "r2", "r3", "r4", "r5"];
+    for id in ids {
+        let record = SessionRecord {
+            id: SessionId::new(id),
+            owner: OwnerId::new("alice"),
+            provider: ProviderKind::Claude,
+            account: None,
+            provider_session_id: Some(format!("acp-{id}")),
+            working_directories: vec!["/srv/repo".into()],
+            title: None,
+            created_at: now,
+            updated_at: now,
+        };
+        store.0.lock().unwrap().insert(SessionId::new(id), record);
+    }
+    let limits = Limits {
+        max_running_sessions: 3,
+        ..Limits::default()
+    };
+    let provider = Provider::default();
+    let host = Host::new(
+        limits,
+        store,
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let gate = provider.hold_starts();
+    let mut chats = Vec::new();
+    for id in ids {
+        let channel = format!("ahp-session:/{id}");
+        let snapshot = alice.call("subscribe", json!({"channel": channel})).await;
+        let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
+        let chat = chat.as_str().unwrap().to_owned();
+        // Twice, as two windows do: it is read once.
+        for _ in 0..2 {
+            alice.call("subscribe", json!({"channel": chat})).await;
+        }
+        chats.push(chat);
+    }
+    let starts = || {
+        let calls = provider.calls();
+        calls
+            .iter()
+            .filter(|call| call.starts_with("start"))
+            .count()
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(starts(), 2, "{:?}", provider.calls());
+    // Its history waits for a permit; its message does not.
+    alice.dispatch(&chats[4], 1, turn("t1")).await;
+    provider_saw(&provider, r#"start r5 /srv/repo Some("acp-r5") default"#).await;
+    gate.add_permits(20);
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    for id in &ids[..4] {
+        provider_saw(&provider, &format!("close {id}")).await;
+    }
+    assert_eq!(starts(), 5, "{:?}", provider.calls());
+}
+
+#[tokio::test]
+async fn history_that_does_not_load_says_why_and_is_asked_for_again() {
+    let (_host, provider, mut alice, chat) = restarted_with_a_chat("s1").await;
+    provider.fail_next_resume("acp-s1");
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice
+        .wait(|m| {
+            let text = m.to_string();
+            text.contains("session/load") && text.contains("adapter refused")
+        })
+        .await;
+    assert!(!provider.calls().contains(&"close s1".to_owned()));
+    alice.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, "close s1").await;
 }
 
 #[tokio::test]
@@ -1399,6 +1702,7 @@ async fn a_session_keeps_its_own_folder_across_a_restart() {
         .unwrap()
         .to_owned();
     again.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, "close s1").await;
     provider.fail_next_resume("acp-s1");
     again.dispatch(&chat, 1, turn("t1")).await;
     again.wait(|m| action_of(m, "chat/error")).await;
@@ -1442,6 +1746,89 @@ async fn a_failed_start_removes_the_folder_it_made() {
         store.2.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+/// An agent can nest folders without end; deleting them must not end Labby.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_session_folder_nested_very_deep_is_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let (host, ..) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude"}),
+        )
+        .await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let folder = root.path().join("7331");
+    let mut dir =
+        cap_std::fs::Dir::open_ambient_dir(&folder, cap_std::ambient_authority()).unwrap();
+    for _ in 0..20_000 {
+        dir.create_dir("d").unwrap();
+        dir = dir.open_dir("d").unwrap();
+    }
+    drop(dir);
+    let gone = json!({"channel": "ahp-session:/s1", "_meta": {"acp": {"wait": true}}});
+    alice.call("disposeSession", gone).await;
+    let gone = emptied(root.path()).await;
+    // Not left to the temporary folder's own cleanup, which recurses.
+    std::process::Command::new("rm")
+        .args(["-rf", "--"])
+        .arg(root.path())
+        .status()
+        .unwrap();
+    assert!(gone, "the folder is still there");
+}
+
+/// Whether nothing is left in `folder` in time.
+async fn emptied(folder: &std::path::Path) -> bool {
+    for _ in 0..1000 {
+        if std::fs::read_dir(folder).unwrap().count() == 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// What a session still had running can keep its folder from being deleted at
+/// first. A closed folder stands in for that here.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_folder_that_could_not_be_deleted_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let (host, ..) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude"}),
+        )
+        .await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let folder = root.path().join("7331");
+    let closed = folder.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::write(closed.join("file"), "kept").unwrap();
+    let mode = |bits| std::fs::Permissions::from_mode(bits);
+    std::fs::set_permissions(&closed, mode(0o500)).unwrap();
+    let gone = json!({"channel": "ahp-session:/s1", "_meta": {"acp": {"wait": true}}});
+    alice.call("disposeSession", gone).await;
+    while folder.exists() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let aside = std::fs::read_dir(root.path()).unwrap().next();
+    let closed = aside.unwrap().unwrap().path().join("closed");
+    std::fs::set_permissions(&closed, mode(0o700)).unwrap();
+    assert!(emptied(root.path()).await);
 }
 
 /// A link put in place of a session's folder goes, and what it names stays.
@@ -1857,7 +2244,11 @@ async fn wait_ready(client: &mut Client, uri: &str) -> bool {
         _ => {}
     }
     let ended = client
-        .wait(|m| action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        .wait(|m| {
+            // An earlier session's word can still be waiting here.
+            m["params"]["channel"] == uri
+                && (action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        })
         .await;
     action_of(&ended, "session/ready")
 }
@@ -2264,7 +2655,8 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
     }
     assert!(kept(&store).unwrap().instructions_delivered);
 
-    // A new host over the same store starts the agent with them again.
+    // A new host over the same store starts the agent with them again, to
+    // read the history and for the message.
     let restarted = Host::new(
         Limits::default(),
         store.clone(),
@@ -2282,6 +2674,7 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
         .unwrap()
         .to_owned();
     again.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, "close s1").await;
     again.dispatch(&chat, 1, turn("t1")).await;
     again.wait(|m| action_of(m, "chat/turnComplete")).await;
     let calls = provider.calls();
@@ -2290,11 +2683,11 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
             .iter()
             .filter(|c| *c == "extras s1 1 servers, prompt true")
             .count(),
-        2,
+        3,
         "{calls:?}"
     );
     let options = r#"options s1 {"allowedTools":["Read"]}"#;
-    assert_eq!(calls.iter().filter(|c| *c == options).count(), 2);
+    assert_eq!(calls.iter().filter(|c| *c == options).count(), 3);
 
     // Disposal removes them.
     again
@@ -2545,8 +2938,10 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 mod archive;
 mod authenticate;
 mod chats;
+mod going_back;
 mod manage;
 mod move_chat;
+mod paging;
 #[cfg(unix)]
 mod resources;
 mod settings_search;

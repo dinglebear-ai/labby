@@ -689,7 +689,8 @@ async fn a_side_chat_opened_before_a_restart_still_knows_its_source() {
     alice.initialize("c1").await;
     ask(&mut alice, "ahp-chat:/copy", 1, "v1", "go on").await;
     assert_eq!(last_agent(&rig.provider), agent);
-    assert_eq!(count(&rig.provider, "context "), before + 1);
+    // Once to read what was said, and once to go on.
+    assert_eq!(count(&rig.provider, "context "), before + 2);
 }
 
 #[tokio::test]
@@ -1124,4 +1125,20 @@ async fn a_stored_chat_never_joins_another_owners_session() {
     alice.initialize("c1").await;
     assert_eq!(catalog(&mut bob, "ahp-session:/bobs").await.len(), 1);
     assert_eq!(listed(&mut alice).await.len(), 2);
+}
+
+/// The agent is asked for the chat that a client opens, not for its session's.
+#[tokio::test]
+async fn the_old_messages_of_an_added_chat_are_read_from_its_own_agent() {
+    let mut rig = rig(Limits::default()).await;
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let agent = last_agent(&rig.provider);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let again = restarted(&rig);
+    let mut alice = Client::new(&again, "alice");
+    alice.initialize("c1").await;
+    state(&mut alice, "ahp-chat:/two").await;
+    let start = format!("start {agent} /tmp/work Some(\"acp-{agent}\") default");
+    provider_saw(&rig.provider, &start).await;
+    assert_eq!(count(&rig.provider, "start s1 "), 1);
 }
