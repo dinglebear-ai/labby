@@ -12,15 +12,21 @@ use std::collections::HashMap;
 
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
-    ChatInputRequest, ChatInteractivity, ChatState, PendingMessage, PendingMessageKind,
-    ResponsePart, RootState, SessionLifecycle, SessionState, ToolCallContributor, ToolCallState,
-    TurnState,
+    ChatInputRequest, ChatInteractivity, ChatState, ConfirmationOptionKind, Customization, Message,
+    PendingMessage, PendingMessageKind, ResponsePart, RootState, SessionActiveClient,
+    SessionLifecycle, SessionState, ToolCallContributor, ToolCallState, TurnState,
 };
 
 use serde_json::Value;
 
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
+const AUTOMATION_PREFIX: &str = "ahp-automation:/";
+const AUTOMATION_RUN_PREFIX: &str = "ahp-automation-run:/";
+
+/// The channel of an owner's automations.
+pub(super) const AUTOMATIONS_URI: &str = "ahp-automations://";
+const ANNOTATIONS_PREFIX: &str = "ahp-annotations:/";
 const WATCH_PREFIX: &str = "ahp-resource-watch:/";
 const TERMINAL_PREFIX: &str = "ahp-terminal:/";
 const CHANGESET_PREFIX: &str = "ahp-changeset:/";
@@ -60,6 +66,15 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "chat/inputAnswerChanged",
     "chat/inputCompleted",
     "chat/truncated",
+    "automation/createRequested",
+    "automation/updateRequested",
+    "automation/removed",
+    "automationRun/cancelRequested",
+    "annotations/set",
+    "annotations/updated",
+    "annotations/removed",
+    "annotations/entrySet",
+    "annotations/entryRemoved",
     "terminal/input",
     "terminal/resized",
     "terminal/claimed",
@@ -74,6 +89,12 @@ pub(super) enum Kind {
     Root,
     Session,
     Chat,
+    Automations,
+    AutomationRun,
+    /// The comments on files in a session.
+    Annotations,
+    /// OpenTelemetry data about the owner's sessions.
+    Telemetry,
     /// A file watch, which only the host sends actions on.
     Watch,
     Terminal,
@@ -86,6 +107,10 @@ impl Kind {
             Self::Root => "root",
             Self::Session => "session",
             Self::Chat => "chat",
+            Self::Automations => "automation",
+            Self::AutomationRun => "automation run",
+            Self::Annotations => "annotations",
+            Self::Telemetry => "telemetry",
             Self::Watch => "resource watch",
             Self::Terminal => "terminal",
             Self::Changeset => "changeset",
@@ -101,6 +126,17 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if uri.strip_prefix(CHAT_PREFIX).is_some_and(valid_id) {
         Some(Kind::Chat)
+    } else if uri == AUTOMATIONS_URI {
+        Some(Kind::Automations)
+    } else if uri
+        .strip_prefix(AUTOMATION_RUN_PREFIX)
+        .is_some_and(valid_id)
+    {
+        Some(Kind::AutomationRun)
+    } else if uri.strip_prefix(ANNOTATIONS_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Annotations)
+    } else if super::state::is_telemetry(uri) {
+        Some(Kind::Telemetry)
     } else if uri.strip_prefix(WATCH_PREFIX).is_some_and(valid_id) {
         Some(Kind::Watch)
     } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
@@ -110,6 +146,33 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
     } else {
         None
     }
+}
+
+/// The identifier part of an automation's URI, which is not a channel.
+pub(super) fn automation_id_of(uri: &str) -> Option<&str> {
+    uri.strip_prefix(AUTOMATION_PREFIX)
+        .filter(|id| valid_id(id))
+}
+
+/// A fresh automation run URI.
+pub(super) fn new_run_uri() -> String {
+    format!("{AUTOMATION_RUN_PREFIX}{}", uuid::Uuid::new_v4())
+}
+
+/// The annotations channel of a session.
+pub(crate) fn annotations_uri(session: &str) -> String {
+    let id = session_id_of(session).unwrap_or_default();
+    format!("{ANNOTATIONS_PREFIX}{id}")
+}
+
+/// The session URI whose annotations channel this is.
+pub(super) fn session_of_annotations(uri: &str) -> Option<String> {
+    uri.strip_prefix(ANNOTATIONS_PREFIX).map(session_uri)
+}
+
+/// The id in a chat URI.
+pub(super) fn chat_id_of(uri: &str) -> Option<&str> {
+    uri.strip_prefix(CHAT_PREFIX)
 }
 
 /// The identifier part of a session URI.
@@ -211,6 +274,12 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if action_type.starts_with("chat/") {
         Some(Kind::Chat)
+    } else if action_type.starts_with("automation/") {
+        Some(Kind::Automations)
+    } else if action_type.starts_with("automationRun/") {
+        Some(Kind::AutomationRun)
+    } else if action_type.starts_with("annotations/") {
+        Some(Kind::Annotations)
     } else if action_type.starts_with("terminal/") {
         Some(Kind::Terminal)
     } else if action_type.starts_with("changeset/") {
@@ -234,6 +303,8 @@ pub(super) struct Env<'a> {
     pub(super) cancellable: bool,
     /// The session's agent is still going back to an earlier point.
     pub(super) rewinding: bool,
+    /// Why the session's agent cannot be stopped and started again now.
+    pub(super) reopen_refusal: Option<&'static str>,
     /// The chat lacks history that its agent has.
     pub(super) partial: bool,
     pub(super) cuts: Option<&'a Cuts>,
@@ -248,24 +319,16 @@ pub(crate) fn takes(cursor: &Value, method: &str) -> bool {
     cursor["capabilities"][method].is_object()
 }
 
-/// `None` when the host should accept the action, otherwise the reason it
-/// rejects it.
-pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Option<String> {
+/// Why a client cannot send this action to this kind of channel at all.
+pub(super) fn misplaced(kind: Kind, action: &StateAction) -> Option<String> {
     if let StateAction::Unknown(raw) = action {
-        // An answer that lacks its value ends up here too.
-        return env
-            .chat
-            .filter(|_| kind == Kind::Chat)
-            .and_then(|chat| input_refusal(chat, raw))
-            .or_else(|| {
-                let known = raw["type"]
-                    .as_str()
-                    .filter(|t| CLIENT_DISPATCHABLE.contains(t));
-                Some(known.map_or_else(
-                    || "unknown action type".to_owned(),
-                    |known| format!("a field of {known} is missing or of the wrong type"),
-                ))
-            });
+        let known = raw["type"]
+            .as_str()
+            .filter(|known| CLIENT_DISPATCHABLE.contains(known));
+        return Some(known.map_or_else(
+            || "unknown action type".to_owned(),
+            |known| format!("a field of {known} is missing or of the wrong type"),
+        ));
     }
     let action_type = type_of(action);
     if !CLIENT_DISPATCHABLE.contains(&action_type.as_str()) {
@@ -277,12 +340,33 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
             kind.as_str()
         ));
     }
+    None
+}
+
+/// `None` when the host should accept the action, otherwise the reason it
+/// rejects it.
+pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Option<String> {
+    // An answer that lacks its value is no known action, but is told why.
+    if let (Kind::Chat, StateAction::Unknown(raw), Some(chat)) = (kind, action, env.chat)
+        && let Some(reason) = input_refusal(chat, raw)
+    {
+        return Some(reason);
+    }
+    if let Some(reason) = misplaced(kind, action) {
+        return Some(reason);
+    }
     match kind {
         Kind::Root => validate_root(env, action),
         Kind::Session => env
             .session
             .and_then(|session| validate_session(env, session, action)),
         Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
+        // `server/automations.rs` checks these.
+        Kind::Automations | Kind::AutomationRun => None,
+        // `Core` has them.
+        Kind::Annotations => None,
+        // No action applies to it.
+        Kind::Telemetry => None,
         // No client action has this scope.
         Kind::Watch => None,
         // The host checks the rest against its clients and the shell.
@@ -321,6 +405,38 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
         StateAction::SessionActiveClientRemoved(removed) if removed.client_id != env.client_id => {
             Some("a client can only remove its own active-client entry".to_owned())
         }
+        StateAction::SessionActiveClientSet(set) => client_offer_refusal(&set.active_client),
+        StateAction::SessionWorkingDirectorySet(set) => {
+            folder_refusal(env, session, &set.directory)
+        }
+        StateAction::SessionWorkingDirectoryReplaced(replace) => {
+            match folder_index(session, &replace.directory) {
+                None => Some(NO_SUCH_FOLDER.to_owned()),
+                Some(0) => Some(PRIMARY_STAYS.to_owned()),
+                Some(_) => folder_refusal(env, session, &replace.replacement),
+            }
+        }
+        StateAction::SessionWorkingDirectoryRemoved(removed) => {
+            match folder_index(session, &removed.directory) {
+                None => Some(NO_SUCH_FOLDER.to_owned()),
+                Some(0) => Some(PRIMARY_STAYS.to_owned()),
+                Some(_) => env.reopen_refusal.map(str::to_owned),
+            }
+        }
+        StateAction::SessionMcpServerStartRequested(start) => {
+            server_refusal(env, session, &start.id)
+        }
+        StateAction::SessionMcpServerStopRequested(stop) => server_refusal(env, session, &stop.id),
+        StateAction::SessionMcpServerBackgroundRequested(_) => {
+            Some("no MCP server holds up this session's messages".to_owned())
+        }
+        StateAction::SessionCustomizationToggled(toggle) => {
+            Some(if lists_server(session, &toggle.id) {
+                "an MCP server is turned on and off with session/mcpServerStartRequested and session/mcpServerStopRequested".to_owned()
+            } else {
+                format!("the session has no customization {:?}", toggle.id)
+            })
+        }
         StateAction::SessionConfigChanged(change) => {
             // Until its agent has run, it only shows what another one offered.
             if session.lifecycle != SessionLifecycle::Ready {
@@ -348,6 +464,113 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
         }
         _ => None,
     }
+}
+
+/// ACP has an agent keep the folder its session started in.
+const PRIMARY_STAYS: &str =
+    "the agent keeps the folder its session started in; start or fork a session to work in another";
+
+const NO_SUCH_FOLDER: &str =
+    "the session lists no such working directory; name one from its workingDirectories";
+
+fn folder_index(session: &SessionState, directory: &str) -> Option<usize> {
+    let mut folders = session.working_directories.iter().flatten();
+    folders.position(|folder| folder == directory)
+}
+
+/// Why the session's agent cannot get this folder too.
+fn folder_refusal(env: &Env<'_>, session: &SessionState, directory: &str) -> Option<String> {
+    let path = uri_path(directory);
+    let mut listed = session.working_directories.iter().flatten();
+    if let Some(same) =
+        listed.find(|one| *one == directory || (path.is_some() && uri_path(one) == path))
+    {
+        // It has the folder already. Under another spelling it would be listed twice.
+        return (same != directory).then(|| format!("the session lists this folder as {same}"));
+    }
+    let agent = env.root.agents.iter();
+    let takes_more = agent
+        .filter(|agent| agent.provider == session.provider)
+        .filter_map(|agent| agent.capabilities.as_ref())
+        .any(|can| can.multiple_working_directories.is_some());
+    if !takes_more {
+        return Some("the agent works in one folder only, as far as this host knows; start a session in the other folder instead".to_owned());
+    }
+    if session
+        .working_directories
+        .iter()
+        .flatten()
+        .next()
+        .is_none()
+    {
+        return Some("the session runs in a private folder and takes no other".to_owned());
+    }
+    if path.is_none() {
+        return Some("a working directory must be a local file: URI".to_owned());
+    }
+    env.reopen_refusal.map(str::to_owned)
+}
+
+const SERVER_PREFIX: &str = "mcp:";
+
+/// The customization id of an MCP server, by its name.
+pub(super) fn server_id(name: &str) -> String {
+    format!("{SERVER_PREFIX}{name}")
+}
+
+/// The name of the MCP server with this customization id.
+pub(super) fn server_name(id: &str) -> Option<&str> {
+    id.strip_prefix(SERVER_PREFIX)
+}
+
+pub(super) fn lists_server(session: &SessionState, id: &str) -> bool {
+    let mut listed = session.customizations.iter().flatten();
+    listed.any(|one| matches!(one, Customization::McpServer(server) if server.id == id))
+}
+
+fn server_refusal(env: &Env<'_>, session: &SessionState, id: &str) -> Option<String> {
+    if !lists_server(session, id) {
+        return Some(format!("the session lists no MCP server {id:?}"));
+    }
+    env.reopen_refusal.map(str::to_owned)
+}
+
+/// Why a client cannot bring what it offers to a session: nothing would hand
+/// it to the agent.
+pub(super) fn client_offer_refusal(client: &SessionActiveClient) -> Option<String> {
+    if !client.tools.is_empty() {
+        return Some("this host cannot give a client's tools to the agent; offer them as an MCP server in createSession's _meta.acp.mcpServers".to_owned());
+    }
+    (client.customizations.iter().flatten().next().is_some())
+        .then(|| "this host cannot give a client's customizations to the agent".to_owned())
+}
+
+/// Why a message cannot go out as it says: the agent answers with the model it
+/// is set to, whatever a message names.
+pub(super) fn message_refusal(session: Option<&SessionState>, message: &Message) -> Option<String> {
+    if message.agent.is_some() {
+        return Some("this host cannot pick a custom agent for a message".to_owned());
+    }
+    let model = message.model.as_ref()?;
+    let offered = session.and_then(|session| session.meta.as_ref()?.get("acpSession"));
+    let key = offered.and_then(crate::map::config::model_option);
+    let config = session.and_then(|session| session.config.as_ref());
+    let current = config.and_then(|config| config.values.get(key.unwrap_or("model")));
+    let Some(current) = current else {
+        if offered.is_none() {
+            // No agent has run since this host started, so which setting is the
+            // model is not known. This is asked again once one does.
+            return None;
+        }
+        return Some("the agent has no model setting, so a message cannot name a model".to_owned());
+    };
+    let plain = model.config.iter().flatten().next().is_none();
+    (!plain || current.as_str() != Some(model.id.as_str())).then(|| {
+        format!(
+            "the agent is not set to model {:?} with these settings; change them with session/configChanged first",
+            model.id
+        )
+    })
 }
 
 /// Whether a turn can start at this time: an RFC 3339 timestamp that any turn's
@@ -422,7 +645,7 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             {
                 return Some(format!("no pending message {id}"));
             }
-            None
+            message_refusal(env.agent, &start.message)
         }
         StateAction::ChatTurnCancelled(cancel) => (active.map(|turn| turn.id.as_str())
             != Some(cancel.turn_id.as_str()))
@@ -432,11 +655,35 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                 return Some("a turn is already in progress".to_owned());
             }
             let resumable = resumable_turn(chat) == Some(resume.turn_id.as_str());
-            (!resumable).then(|| format!("turn {} is not a resumable errored turn", resume.turn_id))
+            if !resumable {
+                return Some(format!(
+                    "turn {} is not a resumable errored turn",
+                    resume.turn_id
+                ));
+            }
+            let again = chat.turns.iter().find(|turn| turn.id == resume.turn_id);
+            again.and_then(|turn| message_refusal(env.agent, &turn.message))
         }
         StateAction::ChatToolCallConfirmed(confirm) => {
             match tool_call(chat, &confirm.turn_id, &confirm.tool_call_id) {
-                Some(ToolCallState::PendingConfirmation(_)) => None,
+                Some(ToolCallState::PendingConfirmation(_)) if confirm.edited_tool_input.is_some() => {
+                    // Approving would run what the person had changed.
+                    Some("the agent takes no edited tool input; deny the call and say what to change in a message".to_owned())
+                }
+                Some(ToolCallState::PendingConfirmation(_)) if confirm.user_suggestion.is_some() => {
+                    Some("the agent takes no suggestion with an answer; send it as a message".to_owned())
+                }
+                Some(ToolCallState::PendingConfirmation(call)) => {
+                    let wanted = if confirm.approved {
+                        ConfirmationOptionKind::Approve
+                    } else {
+                        ConfirmationOptionKind::Deny
+                    };
+                    let picked = confirm.selected_option_id.as_ref()?;
+                    let mut offered = call.options.iter().flatten();
+                    (!offered.any(|option| option.id == *picked && option.kind == wanted))
+                        .then(|| format!("the agent offers no such answer {picked:?}"))
+                }
                 Some(_) => Some("tool call not pending confirmation".to_owned()),
                 None => Some("tool call not found in the active turn".to_owned()),
             }
@@ -464,10 +711,10 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                     .to_owned(),
             )
         }
-        StateAction::ChatPendingMessageSet(set) => set
-            .id
-            .is_empty()
-            .then(|| "pending message id is required".to_owned()),
+        StateAction::ChatPendingMessageSet(set) if set.id.is_empty() => {
+            Some("pending message id is required".to_owned())
+        }
+        StateAction::ChatPendingMessageSet(set) => message_refusal(env.agent, &set.message),
         StateAction::ChatPendingMessageRemoved(removed) => {
             pending(chat, &removed.id, Some(&removed.kind))
                 .is_none()
@@ -833,6 +1080,7 @@ mod tests {
             chat: None,
             cancellable: false,
             rewinding: false,
+            reopen_refusal: None,
             partial: false,
             cuts: None,
         };
@@ -879,6 +1127,7 @@ mod tests {
             chat: Some(&chat),
             cancellable: false,
             rewinding: false,
+            reopen_refusal: None,
             partial: false,
             cuts: None,
         };
@@ -930,6 +1179,7 @@ mod tests {
             chat: Some(&chat),
             cancellable: false,
             rewinding: false,
+            reopen_refusal: None,
             partial: false,
             cuts: None,
         };

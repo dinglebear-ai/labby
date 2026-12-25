@@ -67,29 +67,44 @@ pub(super) struct StormBreaker {
 }
 
 impl StormBreaker {
-    /// Record a creation, or refuse it when the window is full.
-    pub(super) fn admit(&self, limits: &Limits) -> Result<(), String> {
+    /// Record a creation for a run that can wait, or say there is no room.
+    /// `spare` leaves half of the window to people.
+    pub(super) fn admit_quietly(&self, limits: &Limits, spare: bool) -> bool {
+        let most = limits.storm_max_creations;
+        let most = if spare { (most / 2).max(1) } else { most };
+        self.record(limits, most).is_ok()
+    }
+
+    /// Record a creation unless the window has `most`; `Err` says how many.
+    fn record(&self, limits: &Limits, most: usize) -> Result<(), usize> {
         let mut recent = self
             .recent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         recent.retain(|at| now.duration_since(*at) < limits.storm_window);
-        if recent.len() >= limits.storm_max_creations {
-            tracing::error!(
-                surface = "agent_host",
-                action = "session.create",
-                creations_in_window = recent.len(),
-                "agent session creation storm, refusing new sessions"
-            );
-            return Err(format!(
-                "{} sessions were created in the last {}s; wait before creating more",
-                recent.len(),
-                limits.storm_window.as_secs()
-            ));
+        if recent.len() >= most {
+            return Err(recent.len());
         }
         recent.push_back(now);
         Ok(())
+    }
+
+    /// Record a creation, or refuse it when the window is full.
+    pub(super) fn admit(&self, limits: &Limits) -> Result<(), String> {
+        self.record(limits, limits.storm_max_creations)
+            .map_err(|recent| {
+                tracing::error!(
+                    surface = "agent_host",
+                    action = "session.create",
+                    creations_in_window = recent,
+                    "agent session creation storm, refusing new sessions"
+                );
+                format!(
+                    "{recent} sessions were created in the last {}s; wait before creating more",
+                    limits.storm_window.as_secs()
+                )
+            })
     }
 }
 
