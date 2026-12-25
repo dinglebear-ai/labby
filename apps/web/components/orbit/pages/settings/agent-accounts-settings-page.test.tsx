@@ -320,3 +320,24 @@ test('a new login does not show the old one\u2019s plan use, and only what chang
     assert.equal(reads(claude.id), 2)
   } finally { await page.unmount() }
 })
+
+test('the machine’s own login is added by name, without a token or a sign-in', async () => {
+  const machine = { ...codex, id: 'machine-1', label: 'this mac', machine_login: true }
+  let listed: unknown[] = []
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json(listed)
+    listed = [machine]
+    return Response.json({ account: machine })
+  })
+  try {
+    await page.click('Use the machine’s login')
+    assert.equal(page.token(), null)
+    await page.type('agent-account-label', 'this mac')
+    await page.submit()
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.add')?.params, { provider: 'claude', label: 'this mac', machine_login: true })
+    assert.match(page.container.textContent ?? '', /the machine’s own login/)
+    assert.equal(page.button('Sign in to Codex this mac again'), undefined)
+    await page.click('Remove Codex this mac')
+    assert.match(document.body.textContent ?? '', /machine itself stays signed in/)
+  } finally { await page.unmount() }
+})

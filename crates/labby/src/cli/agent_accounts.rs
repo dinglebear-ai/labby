@@ -95,6 +95,11 @@ pub struct AddArgs {
     /// piped to standard input. Codex: prints the command to run on the server.
     #[arg(long)]
     pub no_browser: bool,
+    /// Use the login the server's machine already has (`~/.claude`,
+    /// `~/.codex`) instead of a new one. Its config.toml must name you under
+    /// `[agent_host]` `machine_login_owners`.
+    #[arg(long, conflicts_with = "no_browser")]
+    pub machine_login: bool,
 }
 
 #[derive(Debug, Args)]
@@ -132,7 +137,7 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
             let action = "agent_host.accounts.list".to_owned();
             return run_action_command(SERVICE, action, json!({}), format, listed).await;
         }
-        AccountCommand::Add(args) if !args.no_browser => {
+        AccountCommand::Add(args) if !args.no_browser && !args.machine_login => {
             let params = json!({ "provider": args.provider.as_str(), "label": args.label });
             return sign_in(live, args.provider.as_str(), params, format).await;
         }
@@ -144,7 +149,9 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
         }
         AccountCommand::Add(args) => {
             let mut params = json!({ "provider": args.provider.as_str(), "label": args.label });
-            if args.provider == AccountProvider::Claude {
+            if args.machine_login {
+                params["machine_login"] = Value::Bool(true);
+            } else if args.provider == AccountProvider::Claude {
                 params["token"] = Value::String(read_token(live.server_url())?);
             }
             ("add", params, false)
@@ -153,10 +160,15 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
             let account = find_account(&accounts, &args.account)?;
             if !args.yes && interactive_allowed() {
                 eprintln!(
-                    "Remove the {} account `{}` from {}, with its stored login.",
+                    "Remove the {} account `{}` from {}{}.",
                     account["provider"].as_str().unwrap_or_default(),
                     account["label"].as_str().unwrap_or_default(),
                     live.server_url(),
+                    if account["machine_login"] == true {
+                        ". That machine stays signed in"
+                    } else {
+                        ", with its stored login"
+                    },
                 );
             }
             ("remove", json!({ "account_id": account["id"] }), args.yes)
@@ -658,5 +670,22 @@ mod tests {
     fn a_token_is_refused_as_an_account_name() {
         assert!(refuse_token_as_name(" sk-ant-made-up").is_err());
         assert!(refuse_token_as_name("work").is_ok());
+    }
+
+    #[test]
+    fn the_machines_login_is_asked_for_by_flag() {
+        let add = ["labby", "auth", "account", "add", "codex", "here"];
+        let cli = Cli::parse_from(add.into_iter().chain(["--machine-login"]));
+        assert!(matches!(
+            cli.command.into_operation(),
+            Command::AgentAccounts(AccountArgs {
+                command: AccountCommand::Add(AddArgs {
+                    machine_login: true,
+                    ..
+                })
+            })
+        ));
+        let both = add.into_iter().chain(["--machine-login", "--no-browser"]);
+        assert!(Cli::try_parse_from(both).is_err());
     }
 }

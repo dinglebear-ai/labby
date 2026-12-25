@@ -24,7 +24,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::{Account, Accounts, codex, store, valid_label};
+use super::{Account, Accounts, codex, refuse_machine_login, store, valid_label};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 use terminal::Terminal;
 
@@ -367,6 +367,7 @@ impl Accounts {
             }
             SignInFor::Existing(id) => {
                 let account = self.owned(owner, &id).await?.account;
+                refuse_machine_login(&account)?;
                 (account.provider, Target::Existing(account))
             }
         };

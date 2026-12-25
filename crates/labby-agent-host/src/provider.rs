@@ -14,7 +14,9 @@
 //!   `ANTHROPIC_API_KEY`) goes per session in
 //!   `_meta.claudeCode.options.env`, which the adapter applies to the Claude
 //!   Code process it starts for that session. Any other account variable,
-//!   such as `CLAUDE_CONFIG_DIR`, selects the process.
+//!   such as `CLAUDE_CONFIG_DIR`, selects the process. The machine's own login
+//!   has a process to itself, so what that one says of who is signed in reaches
+//!   no session of another account.
 //!
 //! A process stops when its last session closes.
 //!
@@ -261,7 +263,7 @@ impl ProviderHealth {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ProcessKey {
     provider: ProviderKind,
-    /// Set for Codex: one process per account.
+    /// Set for Codex and for the machine's own login: one process per account.
     account: Option<AccountId>,
     /// Environment the process starts with, sorted.
     env: Vec<(String, String)>,
@@ -1469,7 +1471,9 @@ fn split_account(
             env.push((name.clone(), value.expose().to_owned()));
         }
     }
-    let account = (provider == ProviderKind::Codex).then(|| account.account_id.clone());
+    let own_process =
+        provider == ProviderKind::Codex || crate::accounts::is_machine_login(&account.account_id);
+    let account = own_process.then(|| account.account_id.clone());
     (
         ProcessKey {
             provider,

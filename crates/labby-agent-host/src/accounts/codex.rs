@@ -148,28 +148,33 @@ pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
             ),
         );
     }
-    let child = command(program, home)
-        .args(["login", "status"])
-        .stdout(Stdio::null())
-        .status();
+    let mut command = command(program, home);
+    command.args(["login", "status"]);
+    let refused = format!(
+        "Codex reports this login is not valid; sign in again, or run `{}` on Labby's host",
+        login()
+    );
+    signed_in(command, program, &refused).await
+}
+
+/// `(ready, message)` from a `command` of `program` that succeeds when it is
+/// signed in; `refused` is what to say when it is not.
+pub(super) async fn signed_in(
+    mut command: tokio::process::Command,
+    program: &Path,
+    refused: &str,
+) -> (bool, String) {
+    let child = command.stdout(Stdio::null()).status();
+    let program = program.to_string_lossy();
     match tokio::time::timeout(STATUS_TIMEOUT, child).await {
         Ok(Ok(status)) if status.success() => (true, "signed in".into()),
-        Ok(Ok(_)) => (
-            false,
-            format!(
-                "Codex reports this login is not valid; sign in again, or run `{}` on Labby's host",
-                login()
-            ),
-        ),
+        Ok(Ok(_)) => (false, refused.to_owned()),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => (
             false,
-            format!(
-                "`{}` is not installed or not on PATH",
-                program.to_string_lossy()
-            ),
+            format!("`{program}` is not installed or not on PATH"),
         ),
-        Ok(Err(_)) => (false, "could not run `codex login status`".into()),
-        Err(_) => (false, "`codex login status` did not answer in time".into()),
+        Ok(Err(_)) => (false, format!("could not run `{program}`")),
+        Err(_) => (false, format!("`{program}` did not answer in time")),
     }
 }
 
