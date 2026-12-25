@@ -268,6 +268,7 @@ export function OrbitTable<Row>({
                 // The browser opens a link in a new tab or window.
                 if (onLink && (modified || event.shiftKey)) return
                 event.preventDefault()
+                if (event.repeat) return // A held key is still the first press.
                 if (selecting && selectedKey !== rowKey(row)) selectRow(row)
                 else openRow(row)
               }

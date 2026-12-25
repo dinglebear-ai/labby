@@ -139,6 +139,20 @@ test('on a linked row Enter inspects first and opens second', async () => {
   await view.unmount()
 })
 
+test('a held Enter only inspects the row', async () => {
+  for (const linked of [false, true]) {
+    const { view, row, link, opened, followed } = await mount(true, { linked })
+    const stop = linked ? link('a') : row('a')
+    await fire(stop, 'keydown', { key: 'Enter' })
+    await fire(stop, 'keydown', { key: 'Enter', repeat: true })
+    assert.equal(row('a').getAttribute('aria-selected'), 'true')
+    assert.deepEqual([...opened, ...followed], [], linked ? 'linked' : 'unlinked')
+    await fire(stop, 'keydown', { key: 'Enter' })
+    assert.equal([...opened, ...followed].length, 1)
+    await view.unmount()
+  }
+})
+
 test('Enter with a modifier is left to the browser, which opens the link in a new tab', async () => {
   const { view, row, link } = await mount(true, { linked: true })
   for (const modifier of ['ctrlKey', 'metaKey', 'shiftKey']) {
