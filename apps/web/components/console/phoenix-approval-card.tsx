@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Button } from '@/components/ui/button'
-import type { PhoenixPendingApproval } from '@/lib/api/phoenix-agent-host-projection'
+import type { PhoenixAsker, PhoenixPendingApproval } from '@/lib/api/phoenix-agent-host-projection'
 
 type Field = { label: string; value: string }
 
@@ -56,13 +56,23 @@ function read(sent: Array<string | undefined>) {
   }
 }
 
+/** Which other chat of the session asks. Its name is an agent's text too. */
+export function PhoenixAskedBy({ asker }: { asker?: PhoenixAsker }) {
+  if (!asker) return null
+  const name = asker.name && <strong className="text-aurora-text-primary">{visible(asker.name)}</strong>
+  return <span data-phoenix-asker className="phoenix-meta wrap-anywhere">
+    {asker.subagent ? name ? <>Asked by the subagent {name}</> : 'Asked by a subagent' : name ? <>Asked in the chat {name}</> : 'Asked by another chat of this session'}
+  </span>
+}
+
 /** A tool call that waits for the operator, with everything it was given. All of it is the agent's text, so none of it is read as markup. */
 export function PhoenixApprovalCard({ approval, onAnswer }: { approval: PhoenixPendingApproval; onAnswer: (optionId: string) => void }) {
-  const { title, detail, input, edits, options } = approval
+  const { asker, title, detail, input, edits, options } = approval
   const { shown, hidden, characters, rows } = useMemo(() => read([input, edits]), [input, edits])
-  const marked = hidden || [title, detail ?? '', ...options.map((option) => option.label)].some((text) => visible(text) !== text)
+  const marked = hidden || [title, detail ?? '', asker?.name ?? '', ...options.map((option) => option.label)].some((text) => visible(text) !== text)
   return <section aria-label="Approval request" data-phoenix-approval="pending" className="phoenix-approval">
     <span className="phoenix-eyebrow">APPROVAL NEEDED</span>
+    <PhoenixAskedBy asker={asker}/>
     <span className="phoenix-approval-action whitespace-pre-wrap">{visible(title)}</span>
     {detail && detail !== title ? <span className="phoenix-meta whitespace-pre-wrap wrap-anywhere">{visible(detail)}</span> : null}
     {shown.length > 0

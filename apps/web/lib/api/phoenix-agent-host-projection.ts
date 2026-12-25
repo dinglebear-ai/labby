@@ -18,6 +18,7 @@ type ToolCall = {
   options?: Array<{ id: string; label: string; kind: string }>
   [key: string]: unknown
 }
+type InputRequest = { id: string; message?: string; url?: string; questions?: PhoenixQuestion[]; answers?: PhoenixAnswers }
 type TurnLike = {
   id: string
   startedAt?: string
@@ -35,8 +36,20 @@ export type AgentHostChat = {
   _meta?: Record<string, unknown>
 }
 
+/** What Phoenix reads of an AHP session: its chats, and what each of them waits for. */
+export type AgentHostSession = {
+  defaultChat?: string
+  chats?: Array<{ resource: string; title?: string; interactivity?: string }>
+  inputNeeded?: Array<{ kind: string; chat: string; turnId?: string; toolCall?: ToolCall; request?: InputRequest }>
+}
+
+/** Another chat of the session, such as a subagent's, that asks and gets the answer. */
+export type PhoenixAsker = { chat: string; name?: string; subagent?: boolean }
+
 /** A tool call that waits for the operator's approval. */
 export type PhoenixPendingApproval = {
+  /** Missing when the open chat itself asks. */
+  asker?: PhoenixAsker
   turnId: string
   toolCallId: string
   title: string
@@ -50,6 +63,8 @@ export type PhoenixPendingApproval = {
 
 /** A question the agent asked that waits for an answer, or a link it wants opened. */
 export type PhoenixPendingInput = {
+  /** Missing when the open chat itself asks. */
+  asker?: PhoenixAsker
   requestId: string
   /** What is asked as a whole. Empty when the questions say it all. */
   message: string
@@ -150,6 +165,30 @@ function userText(turn: TurnLike): string {
   return labels.length ? `Attached: ${labels.join(', ')}` : ''
 }
 
+function pendingApproval(turnId: string, call: ToolCall): PhoenixPendingApproval {
+  return {
+    turnId,
+    toolCallId: call.toolCallId,
+    title: text(call.confirmationTitle) ?? text(call.invocationMessage) ?? call.displayName ?? call.toolName,
+    detail: text(call.invocationMessage),
+    // Input that is no text names where the host keeps it.
+    input: typeof call.toolInput === 'string' || !call.toolInput ? call.toolInput as string | undefined : JSON.stringify({ toolInput: call.toolInput }),
+    edits: call.edits?.items ? JSON.stringify({ edits: call.edits.items }) : undefined,
+    options: (call.options ?? [])
+      .filter((option) => option.kind === 'approve' || option.kind === 'deny')
+      .map((option) => ({ id: option.id, label: option.label, kind: option.kind as 'approve' | 'deny' })),
+  }
+}
+
+function inputText(request: InputRequest): string {
+  return request.message ?? request.questions?.map((question) => question.message).filter(Boolean).join('\n') ?? (request.url ? 'The agent asks you to open a link' : 'The agent asked a question')
+}
+
+function pendingInput(request: InputRequest): PhoenixPendingInput {
+  const questions = request.questions?.length ? { message: request.message ?? '', questions: request.questions, ...(request.answers ? { answers: request.answers } : {}) } : { message: inputText(request) }
+  return { requestId: request.id, ...questions, ...(request.url ? { link: agentLink(request.url) } : {}) }
+}
+
 function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
   const started = Date.parse(turn.startedAt ?? '')
   const timed = Number.isFinite(started)
@@ -190,27 +229,12 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
         push('error', { message: text(error.message) ?? text(call.pastTenseMessage) ?? `${call.displayName || call.toolName} failed` })
       }
       if (call.status === 'pending-confirmation' && !finished) {
-        view.approvals.push({
-          turnId: turn.id,
-          toolCallId: call.toolCallId,
-          title: text(call.confirmationTitle) ?? text(call.invocationMessage) ?? call.displayName ?? call.toolName,
-          detail: text(call.invocationMessage),
-          // Input that is no text names where the host keeps it.
-          input: typeof call.toolInput === 'string' || !call.toolInput ? call.toolInput as string | undefined : JSON.stringify({ toolInput: call.toolInput }),
-          edits: call.edits?.items ? JSON.stringify({ edits: call.edits.items }) : undefined,
-          options: (call.options ?? [])
-            .filter((option) => option.kind === 'approve' || option.kind === 'deny')
-            .map((option) => ({ id: option.id, label: option.label, kind: option.kind as 'approve' | 'deny' })),
-        })
+        view.approvals.push(pendingApproval(turn.id, call))
       }
     } else if (part.kind === 'inputRequest') {
-      const request = part.request as { id: string; message?: string; url?: string; questions?: PhoenixQuestion[]; answers?: PhoenixAnswers }
-      const message = request.message ?? request.questions?.map((question) => question.message).filter(Boolean).join('\n') ?? (request.url ? 'The agent asks you to open a link' : 'The agent asked a question')
-      push('item/completed', { item: { type: 'inputRequest', id: request.id, text: message } })
-      if (part.response === undefined && !finished) {
-        const questions = request.questions?.length ? { message: request.message ?? '', questions: request.questions, ...(request.answers ? { answers: request.answers } : {}) } : { message }
-        view.inputs.push({ requestId: request.id, ...questions, ...(request.url ? { link: agentLink(request.url) } : {}) })
-      }
+      const request = part.request as InputRequest
+      push('item/completed', { item: { type: 'inputRequest', id: request.id, text: inputText(request) } })
+      if (part.response === undefined && !finished) view.inputs.push(pendingInput(request))
     } else if (part.kind === 'error') {
       push('error', { message: errorText(part) })
     } else if (part.kind === 'systemNotification') {
@@ -251,4 +275,38 @@ export function projectAgentHostChat(chat: AgentHostChat | undefined): PhoenixCh
     view.error = failure ? errorText(failure) : 'The agent turn failed'
   }
   return view
+}
+
+/** What the agent host calls a subagent that has no title. */
+const UNTITLED = 'Subagent'
+
+function askerOf(session: AgentHostSession, chat: string): PhoenixAsker {
+  const summary = session.chats?.find((each) => each.resource === chat)
+  const name = summary?.title?.trim()
+  // The host makes the chats of subagents, and only those, read-only.
+  const subagent = summary?.interactivity !== undefined && summary.interactivity !== 'full'
+  return { chat, ...(name && !(subagent && name === UNTITLED) ? { name } : {}), ...(subagent ? { subagent } : {}) }
+}
+
+/**
+ * What the whole session waits for: what its default chat does, as `own` has
+ * it, and what the session lists for its other chats, in the order it came.
+ */
+export function projectAgentHostWaits(session: AgentHostSession, own: Pick<PhoenixChatView, 'approvals' | 'inputs'>): Pick<PhoenixChatView, 'approvals' | 'inputs'> {
+  const needed = session.inputNeeded ?? []
+  const approvals = [...own.approvals]
+  const inputs = [...own.inputs]
+  const places = new Map<string, number>()
+  needed.forEach(({ kind, chat, turnId, toolCall, request }, place) => {
+    places.set(`${chat} ${toolCall?.toolCallId ?? request?.id}`, place)
+    if (chat === session.defaultChat) return
+    if (kind === 'toolConfirmation' && turnId && toolCall?.status === 'pending-confirmation') approvals.push({ asker: askerOf(session, chat), ...pendingApproval(turnId, toolCall) })
+    else if (kind === 'chatInput' && request) inputs.push({ asker: askerOf(session, chat), ...pendingInput(request) })
+  })
+  // The chat can tell of its own a moment before the session lists it.
+  const placeOf = (asker: PhoenixAsker | undefined, id: string) => places.get(`${asker?.chat ?? session.defaultChat} ${id}`) ?? needed.length
+  return {
+    approvals: approvals.sort((left, right) => placeOf(left.asker, left.toolCallId) - placeOf(right.asker, right.toolCallId)),
+    inputs: inputs.sort((left, right) => placeOf(left.asker, left.requestId) - placeOf(right.asker, right.requestId)),
+  }
 }
