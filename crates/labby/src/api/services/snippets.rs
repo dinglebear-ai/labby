@@ -29,7 +29,7 @@ pub(crate) fn descriptors() -> Vec<crate::api::route_registry::RouteDescriptor> 
     ]
 }
 
-async fn handle(
+pub(super) async fn handle(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
@@ -221,6 +221,45 @@ mod tests {
                 "action `{action}` should require lab:admin scope"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn creating_needs_execute_scope_and_replacing_needs_admin() {
+        let mut runs = read_only_auth_context();
+        runs.scopes = vec!["lab".to_string()];
+        let body = "async () => ({ ok: true })";
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::dispatch::helpers::TestLabHomeGuard::set(home.path().to_path_buf());
+        let create = json!({"name": "fixture", "body": body, "confirm": true});
+        for (auth, params, needs) in [
+            (read_only_auth_context(), create.clone(), "lab"),
+            (
+                runs.clone(),
+                json!({"name": "fixture", "body": body, "shadow_builtin": true, "confirm": true}),
+                "lab:admin",
+            ),
+            (
+                runs.clone(),
+                json!({"name": "fixture", "body": body, "force": true, "confirm": true}),
+                "lab:admin",
+            ),
+        ] {
+            let request = json!({"action": "snippets.create", "params": params});
+            let response = post_snippets(app_with_auth(auth), request).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "needs {needs}");
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let refused: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(
+                refused.to_string().contains(&format!("[\"{needs}\"]")),
+                "{refused}"
+            );
+        }
+        assert!(!home.path().join("snippets").exists());
+        let request = json!({"action": "snippets.create", "params": create});
+        let response = post_snippets(app_with_auth(runs), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
