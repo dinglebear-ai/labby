@@ -299,7 +299,7 @@ fn used(accounts: &Accounts, account: &AccountId, status: &str) {
         "status": status, "rateLimitType": "five_hour", "utilization": 0.5,
         "resetsAt": jiff::Timestamp::now().as_second() + 3600,
     }}}});
-    accounts.note_update(account, std::time::Instant::now(), &report);
+    accounts.note_update(account, Instant::now(), &report);
 }
 
 #[tokio::test]
@@ -352,4 +352,34 @@ async fn a_pool_that_switches_goes_on_to_the_next_account_with_some_left() {
     // Another change leaves the switch as it is.
     let changed = accounts.update_pool(&jake, &pool.id, active(a)).await;
     assert!(changed.unwrap().switch_at_limit);
+}
+
+/// A refusal does not always come with a limit that shows it.
+#[tokio::test]
+async fn a_chat_does_not_go_back_to_an_account_that_just_refused() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let a = claude(&accounts, &jake, "a").await;
+    let b = claude(&accounts, &jake, "b").await;
+    let c = claude(&accounts, &jake, "c").await;
+    let pool = accounts
+        .create_pool(&jake, "main", vec![a.clone(), b.clone(), c.clone()])
+        .await
+        .unwrap();
+    accounts
+        .update_pool(&jake, &pool.id, switching())
+        .await
+        .unwrap();
+    // Used up for one model, so b is taken only when no other is left.
+    let report = serde_json::json!({"error": {"data": {"rateLimit": {
+        "status": "rejected", "rateLimitType": "seven_day_opus", "utilization": 1.0,
+        "resetsAt": jiff::Timestamp::now().as_second() + 3600,
+    }}}});
+    accounts.note_update(&b, Instant::now(), &report);
+    used(&accounts, &a, "allowed");
+    used(&accounts, &c, "allowed");
+    for (from, to) in [(&a, Some(&c)), (&c, Some(&b)), (&b, None), (&a, None)] {
+        let limit = accounts.after_limit(&jake, from).await.unwrap().unwrap();
+        assert_eq!(limit.next.as_ref().map(|(id, _)| id), to);
+    }
 }

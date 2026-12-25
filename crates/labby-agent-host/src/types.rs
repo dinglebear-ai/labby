@@ -733,7 +733,7 @@ pub trait AccountResolver: Send + Sync {
 
     /// Let the agent find `session`, its own id for a stopped session, when it
     /// starts under `to` instead of `from`.
-    fn move_session(
+    fn copy_session(
         &self,
         _from: &AccountLaunch,
         _to: &AccountId,
@@ -773,13 +773,13 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         (**self).after_limit(owner, account)
     }
 
-    fn move_session(
+    fn copy_session(
         &self,
         from: &AccountLaunch,
         to: &AccountId,
         session: &str,
     ) -> impl Future<Output = Result<()>> + Send {
-        (**self).move_session(from, to, session)
+        (**self).copy_session(from, to, session)
     }
 }
 

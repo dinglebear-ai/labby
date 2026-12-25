@@ -30,7 +30,7 @@ use tokio::sync::OnceCell;
 
 use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
-use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
+use crate::dispatch::helpers::{action_schema, help_payload, optional_bool, optional_str, require_str, to_json};
 
 pub mod mcp_tokens;
 
@@ -424,7 +424,7 @@ pub async fn dispatch(
                 label: optional_str(&params, "label")?.map(str::to_owned),
                 accounts: account_ids(&params)?,
                 active: optional_str(&params, "active")?.map(AccountId::new),
-                switch_at_limit: switch_at_limit(&params)?,
+                switch_at_limit: optional_bool(&params, "switch_at_limit")?,
             };
             to_json(
                 accounts
@@ -440,17 +440,6 @@ pub async fn dispatch(
                 .map_err(tool_error)?,
         ),
         unknown => Err(unknown_action(unknown)),
-    }
-}
-
-fn switch_at_limit(params: &Value) -> Result<Option<bool>, ToolError> {
-    match params.get("switch_at_limit") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Bool(switch)) => Ok(Some(*switch)),
-        Some(_) => Err(ToolError::InvalidParam {
-            message: "`switch_at_limit` must be true or false".into(),
-            param: "switch_at_limit".into(),
-        }),
     }
 }
 

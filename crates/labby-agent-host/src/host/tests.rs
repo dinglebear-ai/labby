@@ -334,6 +334,13 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     fn confirmed(&self, _: &SessionId) -> serde_json::Map<String, Value> {
         serde_json::Map::new()
     }
+    fn is_working(&self, _: &SessionId) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "working")
+    }
 }
 
 type TestHost = Host<Store, Provider, Accounts, Recorder>;

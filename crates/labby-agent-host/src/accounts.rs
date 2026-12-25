@@ -21,7 +21,7 @@ mod sign_in;
 mod store;
 mod usage;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -146,6 +146,8 @@ pub struct Accounts {
     sealer: Arc<dyn SecretSealer>,
     sign_ins: sign_in::SignIns,
     claude_reports: usage::ClaudeReports,
+    /// When an account last refused a turn at a limit.
+    refused: Arc<Mutex<HashMap<AccountId, Instant>>>,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -187,6 +189,7 @@ impl Accounts {
             sealer,
             sign_ins: sign_in::SignIns::default(),
             claude_reports: usage::ClaudeReports::default(),
+            refused: Arc::default(),
         })
     }
 
@@ -377,7 +380,10 @@ impl Accounts {
         };
         Ok(AccountUsage {
             account_id: account.clone(),
-            limit_reached: hidden || windows.iter().any(|window| window.limit_reached),
+            limit_reached: hidden
+                || windows
+                    .iter()
+                    .any(|window| window.limit_reached && !window.one_model),
             windows,
             message,
         })
@@ -511,7 +517,7 @@ impl AccountResolver for Accounts {
         self.next_in_pool(owner, account).await
     }
 
-    async fn move_session(
+    async fn copy_session(
         &self,
         from: &AccountLaunch,
         to: &AccountId,
@@ -523,8 +529,13 @@ impl AccountResolver for Accounts {
         };
         let from = PathBuf::from(home.expose());
         let to = codex::home(&self.codex_root, to)?;
+        if !to.is_dir() {
+            return Err(AgentHostError::NotFound(
+                "the next account's Codex home".into(),
+            ));
+        }
         let session = session.to_owned();
-        tokio::task::spawn_blocking(move || codex::move_session(&from, &to, &session))
+        tokio::task::spawn_blocking(move || codex::copy_session(&from, &to, &session))
             .await
             .map_err(join_error)?
     }

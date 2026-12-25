@@ -105,7 +105,7 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive) |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
-| `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether one of its limits is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
+| `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
 | `agent_host.pools.list` | none | lists the caller's [pools](#pools), each with `id`, `provider`, `label`, `accounts`, `active` and `switch_at_limit` |
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
@@ -159,16 +159,20 @@ That is off until its owner turns it on for the pool, in Settings or with
 provider refuses a turn because the account's plan is used up:
 
 - the pool's next account that is signed in and has some left becomes the
-  active one. One whose use is not known is taken only when no other is known
-  to have some left;
+  active one, so new sessions use it too. One whose use is not known, or that is
+  used up for one model only, is taken when no other has some left for sure. An
+  account that refused is left alone for an hour;
 - the chat goes on under that account with its history, and a notice in it says
   so. The refused message is not sent again, since part of its work may be done;
-- with no account left, the chat stays where it is and the notice says that.
+- with no account left, or when the move fails, the chat stays where it is and
+  the notice says that. An agent that began other work by itself meanwhile is
+  not stopped: the next refusal moves the chat.
 
 It moves every chat under an account of the pool, also one that was started
 under the account itself. Each move is a normal session under the other login:
 nothing hides it from the provider. Codex keeps a session's file in its
-account's `CODEX_HOME`, so the file moves along. Codex can refuse to go on with a
+account's `CODEX_HOME`, so Labby copies that file to the next account's. The
+files of its subagents stay behind. Codex can refuse to go on with a
 session of another login; the turn then fails with what it says, and a new
 session is the way on.
 

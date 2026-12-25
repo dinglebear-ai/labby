@@ -486,3 +486,32 @@ fn provider_names_round_trip_and_refuse_bad_names() {
         assert!(ProviderKind::from_name(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn a_codex_session_is_copied_and_only_its_newest_copy_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    let day = "sessions/2026/12/25";
+    let id = "01a2abf9-7ca2-70d2-a50c-aa72af722c66";
+    let name = format!("rollout-2026-12-25T06-53-04-{id}.jsonl");
+    for home in [&a, &b] {
+        std::fs::create_dir_all(home.join(day)).unwrap();
+    }
+    std::fs::write(a.join(day).join(&name), "new").unwrap();
+    std::fs::write(a.join(day).join("rollout-other.jsonl"), "other").unwrap();
+    // From when it ran under b before, compressed since.
+    std::fs::write(b.join(day).join(format!("{name}.zst")), "old").unwrap();
+    codex::copy_session(&a, &b, id).unwrap();
+    let files: Vec<_> = std::fs::read_dir(b.join(day))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files, [name.clone()]);
+    assert_eq!(std::fs::read(b.join(day).join(&name)).unwrap(), b"new");
+    assert!(a.join(day).join(&name).exists());
+
+    let unknown = uuid::Uuid::new_v4().to_string();
+    let missing = codex::copy_session(&a, &b, &unknown);
+    assert!(matches!(missing, Err(AgentHostError::NotFound(_))));
+    assert!(codex::copy_session(&a, &b, "../x").is_err());
+}

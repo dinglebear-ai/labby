@@ -47,14 +47,29 @@ async fn pooled(
     Pool,
     Client,
 ) {
-    let (store, provider) = (Store::default(), Provider::default());
+    let (host, store, provider, pool, alice, _) = recorded(active, "s1").await;
+    (host, store, provider, pool, alice)
+}
+
+async fn recorded(
+    active: Option<&'static str>,
+    session: &str,
+) -> (
+    Host<Store, Provider, Pool, Recorder>,
+    Store,
+    Provider,
+    Pool,
+    Client,
+    Recorder,
+) {
+    let (store, provider, recorder) = (Store::default(), Provider::default(), Recorder::default());
     let pool = Pool(Arc::new(Mutex::new(active)), Arc::default());
     let host = Host::new(
         Limits::default(),
         store.clone(),
         provider.clone(),
         pool.clone(),
-        Recorder::default(),
+        recorder.clone(),
     );
     let mut alice = Client {
         conn: host.connect(OwnerId::new("alice")),
@@ -63,14 +78,14 @@ async fn pooled(
     };
     alice.initialize("c1").await;
     let params = json!({
-        "channel": "ahp-session:/s1",
+        "channel": format!("ahp-session:/{session}"),
         "provider": "claude",
         "workingDirectories": ["file:///tmp/work"],
         "config": {"account": "pool"},
     });
     let created = alice.call("createSession", params).await;
     assert!(created.get("error").is_none(), "{created}");
-    (host, store, provider, pool, alice)
+    (host, store, provider, pool, alice, recorder)
 }
 
 #[tokio::test]
@@ -178,4 +193,65 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
     let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
     alice.dispatch(chat.as_str().unwrap(), 1, turn("t1")).await;
     provider_saw(&provider, "start s1 /tmp/work Some(\"acp-s1\") personal").await;
+}
+
+fn quota(session: &str, of: Option<&str>) -> ProviderEvent {
+    ProviderEvent::Notification {
+        session_id: SessionId::new(session),
+        method: crate::provider::AGENT_STATE_METHOD.into(),
+        params: json!({"sessionId": of, "error": {"code": -32003}}),
+    }
+}
+
+/// `spoil` breaks one step of the move; the session then goes on where it was.
+async fn stays(session: &str, spoil: impl Fn(&Store, &Recorder), of: Option<&str>) -> String {
+    let (host, store, provider, pool, mut alice, recorder) = recorded(Some("work"), session).await;
+    let uri = format!("ahp-session:/{session}");
+    assert!(wait_ready(&mut alice, &uri).await);
+    *pool.1.lock().unwrap() = true;
+    spoil(&store, &recorder);
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    events.send(quota(session, of)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let closed = provider.calls().contains(&format!("close {session}"));
+    store.2.store(false, std::sync::atomic::Ordering::SeqCst);
+    let snapshot = alice.call("subscribe", json!({"channel": uri})).await;
+    let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
+    if closed {
+        alice.dispatch(chat.as_str().unwrap(), 1, turn("t1")).await;
+        let again = format!("start {session} /tmp/work Some(\"acp-{session}\") work");
+        provider_saw(&provider, &again).await;
+    }
+    let seen = recorder.0.lock().unwrap();
+    let said = seen.iter().filter(|event| event.contains("notice"));
+    format!("{closed} {}", said.cloned().collect::<String>())
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_move_goes_on_under_its_account() {
+    let unwritable = |store: &Store, _: &Recorder| {
+        store.2.store(true, std::sync::atomic::Ordering::SeqCst);
+    };
+    let nothing = |_: &Store, _: &Recorder| {};
+    for said in [
+        stays("s1", unwritable, None).await,
+        // Its agent does not say that it closed.
+        stays("stuck1", nothing, None).await,
+    ] {
+        assert!(
+            said.starts_with("true") && said.contains("could not move to Personal"),
+            "{said}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_agent_at_work_is_not_stopped_at_a_limit() {
+    let working = |_: &Store, recorder: &Recorder| {
+        recorder.0.lock().unwrap().push("working".into());
+    };
+    assert_eq!(stays("s1", working, None).await, "false ");
+    // Nor when a subagent of its was refused.
+    assert_eq!(stays("s1", |_, _| {}, Some("child")).await, "false ");
 }

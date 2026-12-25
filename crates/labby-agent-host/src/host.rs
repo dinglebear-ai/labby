@@ -69,12 +69,9 @@ enum Job {
     EndHold,
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
-    /// A turn was refused at a limit of `account`: move the session to the next
-    /// account of its pool, once `turn` is over.
-    AtLimit {
-        account: AccountId,
-        turn: Option<String>,
-    },
+    /// A turn was refused at a limit of this account: move the session to the
+    /// next account of its pool.
+    AtLimit(AccountId),
     /// Write the session's title and working directories to the index.
     Persist,
     /// Write the session's extras beside the index.
@@ -224,6 +221,11 @@ pub trait Mapper<P>: Send + Sync + 'static {
         result: serde_json::Value,
     ) -> serde_json::Value {
         result
+    }
+
+    /// Whether the session's agent is on a turn now.
+    fn is_working(&self, _session: &SessionId) -> bool {
+        false
     }
 
     /// The session config values the agent last confirmed, without a client's

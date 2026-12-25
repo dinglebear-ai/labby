@@ -1,12 +1,19 @@
 //! Pools: an owner's accounts of one provider under one name. A session that
-//! asks for a pool runs under the account its owner picked in it, and stays on
-//! that account.
+//! asks for a pool runs under the account its owner picked in it. It stays on
+//! that account, unless the pool moves chats on at a limit.
+
+use std::sync::PoisonError;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
 
 use super::{Accounts, store, valid_label};
 use crate::{AccountId, AgentHostError, LimitReached, OwnerId, ProviderKind, Result};
+
+/// How long an account that refused a turn is left alone. What a provider says
+/// of its limits does not always show why it refused.
+const REFUSED_FOR: Duration = Duration::from_hours(1);
 
 /// Created beside the accounts without a new schema version: a Labby from
 /// before pools refuses a version it does not know, but leaves tables alone.
@@ -193,6 +200,12 @@ impl Accounts {
             let found = labels.iter().find(|account| &account.id == id);
             found.map_or_else(|| id.to_string(), |account| account.label.clone())
         };
+        let refused = {
+            let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+            refused.retain(|_, at| at.elapsed() < REFUSED_FOR);
+            refused.insert(account.clone(), Instant::now());
+            refused.clone()
+        };
         // The active one first, where another chat may have gone already, then
         // the ones after `account`, round to it.
         let at = pool.accounts.iter().position(|id| id == account);
@@ -200,21 +213,26 @@ impl Accounts {
         let mut others: Vec<_> = after
             .iter()
             .chain(before)
-            .filter(|id| *id != account)
+            .filter(|id| !refused.contains_key(*id))
             .collect();
         others.sort_by_key(|id| pool.active.as_ref() != Some(*id));
         let mut next = None;
         for id in others {
-            let ready = self.check(owner, id).await.is_ok_and(|health| health.ready);
+            if !self.check(owner, id).await.is_ok_and(|health| health.ready) {
+                continue;
+            }
             let usage = match self.usage(owner, id).await {
-                Ok(usage) if ready && !usage.limit_reached => usage,
+                Ok(usage) if !usage.limit_reached => usage,
                 _ => continue,
             };
-            if !usage.windows.is_empty() {
+            let some_left = !usage.windows.is_empty()
+                && !usage.windows.iter().any(|window| window.limit_reached);
+            if some_left || pool.active.as_ref() == Some(id) {
                 next = Some(id);
                 break;
             }
-            // Its use is not known, so only when no other has some left for sure.
+            // Its use is not known, or used up for one model, so only when no
+            // other has some left for sure.
             next = next.or(Some(id));
         }
         if let Some(id) = next.filter(|id| pool.active.as_ref() != Some(*id)) {

@@ -66,9 +66,10 @@ pub(super) fn home(root: &Path, id: &AccountId) -> Result<PathBuf> {
     Ok(root.join(id.as_str()))
 }
 
-/// Move the file Codex keeps `session` in from one home to another, where
-/// Codex then finds it by its name.
-pub(super) fn move_session(from: &Path, to: &Path, session: &str) -> Result<()> {
+/// Copy the file Codex keeps `session` in from one home to another, where Codex
+/// then finds it by its name. The first one stays, so the session can still go
+/// on there when the rest of the move fails.
+pub(super) fn copy_session(from: &Path, to: &Path, session: &str) -> Result<()> {
     let id = uuid::Uuid::parse_str(session)
         .map_err(|_| AgentHostError::InvalidRequest("the Codex session id is malformed".into()))?;
     let names = ["jsonl", "jsonl.zst"].map(|kind| format!("-{id}.{kind}"));
@@ -82,17 +83,21 @@ pub(super) fn move_session(from: &Path, to: &Path, session: &str) -> Result<()> 
                 folders.push(path);
                 continue;
             }
-            let name = entry.file_name();
-            if !names
-                .iter()
-                .any(|end| name.to_string_lossy().ends_with(end))
-            {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !names.iter().any(|end| name.ends_with(end)) {
                 continue;
             }
             let day = path.strip_prefix(from).ok().and_then(Path::parent);
             let day = to.join(day.unwrap_or(Path::new("sessions")));
             std::fs::create_dir_all(&day)?;
-            std::fs::rename(&path, day.join(name))?;
+            // Codex compresses old ones: an earlier copy can have the other name.
+            let plain = name.trim_end_matches(".zst");
+            for old in [plain.to_owned(), format!("{plain}.zst")] {
+                if day.join(&old).exists() {
+                    std::fs::remove_file(day.join(old))?;
+                }
+            }
+            std::fs::copy(&path, day.join(name))?;
             return Ok(());
         }
     }

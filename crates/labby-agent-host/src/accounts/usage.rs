@@ -45,7 +45,7 @@ pub struct AccountUsage {
     pub account_id: AccountId,
     /// Its limits. Empty when they are not known: `message` then says why.
     pub windows: Vec<UsageWindow>,
-    /// Whether one of its limits is used up.
+    /// Whether a limit of the whole account is used up.
     pub limit_reached: bool,
     /// What the windows do not say.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,6 +62,8 @@ pub struct UsageWindow {
     /// Whether it is used up. Work can still go on where the provider sells
     /// more on top of the plan.
     pub limit_reached: bool,
+    /// Whether it counts for one model only.
+    pub one_model: bool,
     /// When it starts over.
     pub resets_at: Option<jiff::Timestamp>,
     /// When the provider said this.
@@ -147,6 +149,7 @@ impl ClaudeReports {
                 name: (*name).to_owned(),
                 used_percent: window.utilization.and_then(|used| percent(used * 100.0)),
                 limit_reached,
+                one_model: matches!(*kind, "seven_day_opus" | "seven_day_sonnet"),
                 resets_at: Some(resets_at),
                 read_at,
             };
@@ -201,7 +204,7 @@ impl ClaudeReports {
 }
 
 /// Ask Codex about the account whose home is `home`. Also says whether Codex
-/// refuses work for a limit that no window shows.
+/// refuses all work for a limit that no window shows.
 pub(super) async fn codex(program: &Path, home: &Path) -> (Reading, bool) {
     if !home.join(super::codex::LOGIN_FILE).is_file() {
         return unknown("not signed in");
@@ -323,6 +326,7 @@ fn codex_reading(answer: &Value) -> (Reading, bool) {
                 name: named(window_name(window["windowDurationMins"].as_u64())),
                 used_percent: percent(used),
                 limit_reached: used >= 100.0,
+                one_model: limit.is_some(),
                 resets_at: window["resetsAt"].as_f64().and_then(unix_seconds),
                 read_at,
             });
@@ -336,6 +340,7 @@ fn codex_reading(answer: &Value) -> (Reading, bool) {
                 name: named("Spending limit".to_owned()),
                 used_percent: percent(100.0 - left),
                 limit_reached: spent || left <= 0.0,
+                one_model: limit.is_some(),
                 resets_at: spending["resetsAt"].as_f64().and_then(unix_seconds),
                 read_at,
             });
@@ -354,11 +359,11 @@ fn codex_reading(answer: &Value) -> (Reading, bool) {
             }
         }
     }
-    if account_refused && !account_shown {
+    let hidden = account_refused && !account_shown;
+    if hidden {
         blocked.insert(0, "Codex says this account has reached a limit".to_owned());
     }
-    let hidden = !blocked.is_empty();
-    let message = if hidden {
+    let message = if !blocked.is_empty() {
         Some(blocked.join("; "))
     } else if windows.is_empty() {
         Some("Codex named no limits for this account".to_owned())

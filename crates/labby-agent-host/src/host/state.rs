@@ -2091,11 +2091,14 @@ impl Core {
         Some((entry.record.as_ref()?.account.clone()?, entry.began))
     }
 
-    /// The turn the session's own chat is on.
-    pub(super) fn active_turn(&self, uri: &str) -> Option<String> {
-        let chat = self.sessions.get(uri)?.state.default_chat.as_ref()?;
-        let turn = self.chats.get(chat)?.state.active_turn.as_ref()?;
-        Some(turn.id.clone())
+    /// Whether an update with these `params` is of a subagent's session.
+    pub(super) fn of_subagent(&self, uri: &str, params: &Value) -> bool {
+        let own = self
+            .sessions
+            .get(uri)
+            .and_then(|entry| entry.record.as_ref()?.provider_session_id.as_deref());
+        let of = params["sessionId"].as_str();
+        own.is_some() && of.is_some() && own != of
     }
 
     /// The session's index row with its title and working directories as the

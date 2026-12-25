@@ -227,7 +227,15 @@ fn codex_windows_are_named_by_their_length_and_model() {
         message.as_deref(),
         Some("Codex says the limit for Small is reached")
     );
-    assert!(hidden);
+    // Work with other models goes on.
+    assert!(!hidden);
+    assert_eq!(
+        windows
+            .iter()
+            .map(|window| window.one_model)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
 }
 
 #[test]
