@@ -246,10 +246,17 @@ export function SnippetsPageContent() {
   const [saving, setSaving] = React.useState(false)
   const [removeConfirmKey, setRemoveConfirmKey] = React.useState<string | null>(null)
   const [removing, setRemoving] = React.useState(false)
+  const [discardDraft, setDiscardDraft] = React.useState<'create' | 'edit' | null>(null)
+  const createDraft = JSON.stringify([createName, createDescription, createBody, createInputJson, workflowPlan])
+  const createDraftRef = React.useRef(createDraft)
+  createDraftRef.current = createDraft
+  // The builder's starting content: empty, or the workflow opened for editing.
+  const openedCreateDraftRef = React.useRef(createDraft)
+  React.useEffect(() => { if (createOpen) openedCreateDraftRef.current = createDraftRef.current }, [createOpen])
 
   React.useEffect(() => {
     setToolSchemas({});setInputValues({});setFixtureJson({});setExecutionPreview(undefined)
-    setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEditDigest(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('')
+    setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEditDigest(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('');setDiscardDraft(null)
   }, [authorityEpoch])
 
   const reload = React.useCallback(async () => {
@@ -399,6 +406,23 @@ export function SnippetsPageContent() {
     setCreateDescription('')
     setCreateBody('async () => {\n  return { ok: true }\n}')
     setCreateError(null)
+  }
+
+  const closeDraft = (kind: 'create' | 'edit') => {
+    setDiscardDraft(null)
+    if (kind === 'edit') { setEditOpen(false); return }
+    setCreateOpen(false)
+    resetCreate()
+  }
+
+  /** Cancel, Escape, the close button and an outside click. A save in progress is waited for. */
+  const requestCloseDraft = (kind: 'create' | 'edit') => {
+    if (kind === 'create' ? creating : saving) return
+    const changed = kind === 'create'
+      ? createDraft !== openedCreateDraftRef.current
+      : editBody !== (selectedDetail?.body ?? '') || editDescription !== (selectedDetail?.description ?? '')
+    if (changed) setDiscardDraft(kind)
+    else closeDraft(kind)
   }
 
   const applyBuilderDraft = () => {
@@ -1040,7 +1064,7 @@ export function SnippetsPageContent() {
           </div>
           </section>
       </div>
-      <Dialog open={createOpen} onOpenChange={(open) => { setCreateOpen(open); if (!open) resetCreate() }}>
+      <Dialog open={createOpen} onOpenChange={(open) => { if (open) setCreateOpen(true); else requestCloseDraft('create') }}>
         <DialogContent className="max-w-3xl">
           <DialogHeader className="shrink-0">
             <DialogTitle className="flex items-center gap-2"><WandSparkles className="size-5 text-cyan-400" /> Build a snippet</DialogTitle>
@@ -1097,13 +1121,13 @@ export function SnippetsPageContent() {
             {createError ? <p className="text-sm text-aurora-error">{createError}</p> : null}
           </div>
           <DialogFooter className="shrink-0">
-            {createStep > 0 ? <Button variant="outline" onClick={() => setCreateStep((step) => step - 1)} disabled={creating}><ChevronLeft className="size-4" /> Back</Button> : <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>}
+            {createStep > 0 ? <Button variant="outline" onClick={() => setCreateStep((step) => step - 1)} disabled={creating}><ChevronLeft className="size-4" /> Back</Button> : <Button variant="outline" onClick={() => requestCloseDraft('create')}>Cancel</Button>}
             <div className="flex-1" />
             {createStep === 0 ? <Button onClick={() => setCreateStep(1)}>Use this pattern <ChevronRight className="size-4" /></Button> : createStep === 1 ? <Button onClick={applyBuilderDraft} disabled={!createName.trim()}>{createIntent === 'custom' ? 'Review code' : 'Build draft'} <ChevronRight className="size-4" /></Button> : <><Button variant="outline" onClick={() => void createSnippet(false)} disabled={creating}>{creating ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />} Validate and save</Button><Button onClick={() => void createSnippet(true)} disabled={creating}>{creating ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />} Save and run</Button></>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <Dialog open={editOpen} onOpenChange={setEditOpen}>
+      <Dialog open={editOpen} onOpenChange={(open) => { if (open) setEditOpen(true); else requestCloseDraft('edit') }}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>Edit {selected?.name ?? 'snippet'}</DialogTitle>
@@ -1134,7 +1158,7 @@ export function SnippetsPageContent() {
             {editError ? <p className="text-sm text-destructive">{editError}</p> : null}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditOpen(false)} disabled={saving}>
+            <Button variant="outline" onClick={() => requestCloseDraft('edit')} disabled={saving}>
               Cancel
             </Button>
             <Button onClick={() => void saveSnippet()} disabled={saving}>
@@ -1145,6 +1169,15 @@ export function SnippetsPageContent() {
         </DialogContent>
       </Dialog>
       {executionPreview?.epoch === authorityEpoch ? <ExecutionPreview key={`${authorityEpoch}:${executionPreview.executionId??executionPreview.name}`} name={executionPreview.name} executionId={executionPreview.executionId} initialParams={executionPreview.params} onClose={()=>setExecutionPreview(undefined)} onRun={run=>{void runAction('Execute',run)}} /> : null}
+      <ActionConfirmationDialog
+        open={discardDraft !== null}
+        title="Discard changes?"
+        description="Your changes to this snippet have not been saved."
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        onOpenChange={(open) => { if (!open) setDiscardDraft(null) }}
+        onConfirm={() => { if (discardDraft) closeDraft(discardDraft) }}
+      />
       <ActionConfirmationDialog
         open={removeConfirmKey !== null}
         title="Remove snippet?"
