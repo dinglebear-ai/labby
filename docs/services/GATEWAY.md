@@ -1,7 +1,7 @@
 ---
 title: "Gateway Management"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Gateway Management
@@ -971,7 +971,7 @@ Fields:
 | `public_host` | Public host, with an optional port (for example `mcp.example.com` or `mac.example.ts.net:5300`). Do not include a scheme, path, or user info. `:443` is folded into the bare host. The route's OAuth `resource` is `https://<public_host><public_path>`, port included, and Labby issues tokens only for that exact URL. Request routing: a route with a port matches only requests for that port; a route without one keeps matching its host on any port. |
 | `public_path` | Public MCP path prefix. Must include a service segment and cannot use Labby-reserved paths like `/.well-known/*` or `/v1/*`. |
 | `upstream` | Optional named Gateway upstream to publish at this path. If the upstream uses OAuth, Labby uses the shared Gateway upstream OAuth credential when proxying. Mutually exclusive with `backend_url`; when set, `backend_url` is intentionally empty. |
-| `backend_url` | Full backend Streamable HTTP MCP endpoint URL, for example `http://node.internal.example:3100/mcp`. Origin-only URLs are accepted as legacy input and default to `/mcp`. Mutually exclusive with `upstream`. |
+| `backend_url` | Full backend Streamable HTTP MCP endpoint URL, for example `http://node.internal.example:3100/mcp`. Origin-only URLs are accepted as legacy input and default to `/mcp`. Loopback, link-local, multicast and unspecified addresses are refused, also as `localhost.`, `*.localhost` or an IPv4-mapped IPv6 address; publish a local server through `upstream`. Mutually exclusive with `upstream`. |
 | `backend_mcp_path` | Deprecated compatibility field for older configs. New routes should put the path in `backend_url`. |
 | `scopes` | OAuth scopes advertised and enforced for this route. Defaults to `mcp:read` and `mcp:write`. |
 | `health_path` | Optional backend health path used by route test actions. |

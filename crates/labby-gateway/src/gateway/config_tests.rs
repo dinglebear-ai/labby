@@ -1433,6 +1433,13 @@ fn insert_protected_route_rejects_unsafe_backend_targets() {
         "http://localhost:3100",
         "http://127.0.0.1:3100",
         "http://169.254.169.254",
+        "http://localhost.:3100",
+        "http://service.localhost:3100",
+        "http://127.0.0.1.:3100",
+        "http://[::1]:3100",
+        "http://[::ffff:127.0.0.1]:3100",
+        "http://[::ffff:169.254.169.254]/mcp",
+        "http://[::ffff:0.0.0.0]:3100",
         "http://100.64.0.10:3100/mcp?token=secret",
     ] {
         let mut cfg = GatewayConfig::default();
@@ -1441,6 +1448,14 @@ fn insert_protected_route_rejects_unsafe_backend_targets() {
         let err =
             insert_protected_mcp_route(&mut cfg, route).expect_err("backend should be rejected");
         assert_eq!(err.kind(), "invalid_param", "{backend}");
+    }
+    for backend in [
+        "http://[::ffff:100.64.0.10]:3100",
+        "http://backend.lan.:3100",
+    ] {
+        let mut route = sample_protected_route("good");
+        route.backend_url = backend.to_string();
+        insert_protected_mcp_route(&mut GatewayConfig::default(), route).expect(backend);
     }
 }
 

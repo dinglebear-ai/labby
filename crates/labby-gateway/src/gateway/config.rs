@@ -1196,8 +1196,13 @@ fn validate_backend_target(origin: &str) -> Result<(), ToolError> {
         message: format!("invalid backend_url: {e}"),
         param: "backend_url".to_string(),
     })?;
-    let host = parsed.host_str().unwrap_or_default();
-    if host.eq_ignore_ascii_case("localhost") {
+    // A trailing dot only marks the name as fully qualified.
+    let host = parsed
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
         return Err(ToolError::InvalidParam {
             message: "backend_url must not target localhost".to_string(),
             param: "backend_url".to_string(),
@@ -1205,7 +1210,8 @@ fn validate_backend_target(origin: &str) -> Result<(), ToolError> {
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        let blocked = match ip {
+        // `::ffff:a.b.c.d` reaches the IPv4 address it embeds.
+        let blocked = match ip.to_canonical() {
             std::net::IpAddr::V4(v4) => {
                 v4.is_loopback()
                     || v4.is_unspecified()

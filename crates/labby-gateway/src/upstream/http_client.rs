@@ -138,9 +138,10 @@ pub struct BodyCappedHttpClient {
 
 /// Keep transport credentials and POST bodies on the configured origin.
 ///
+/// Shared by pooled upstream connections and the protected-route proxy.
 /// Operator-configured local upstreams remain valid. This policy prevents
 /// redirects from changing that authority; it does not pin DNS resolution.
-pub(super) fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+pub fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
     const MAX_REDIRECTS: usize = 10;
     reqwest::redirect::Policy::custom(|attempt| {
         let preserves_body = matches!(

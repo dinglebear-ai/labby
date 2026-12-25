@@ -215,8 +215,8 @@ async fn upstream_card(state: &AppState, route: &ProtectedMcpRouteConfig) -> Opt
 }
 
 /// Card fetches are triggered by unauthenticated requests, so they never
-/// follow a backend redirect to another destination. The shared protected
-/// MCP client follows redirects for proxied MCP traffic.
+/// follow a backend redirect. The shared protected MCP client follows
+/// same-origin 307 and 308 redirects for proxied MCP traffic.
 static CARD_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     // See api/state.rs::build_protected_mcp_http_client for why this call is
     // needed under "rustls-no-provider" -- idempotent, safe to ignore Err.
