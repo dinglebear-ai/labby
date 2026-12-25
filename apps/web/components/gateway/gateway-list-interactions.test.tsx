@@ -339,6 +339,41 @@ test('the scan panel lists every config it counts', async () => {
   } finally { await view.cleanup() }
 })
 
+test('slash goes to the visible search field and leaves dialogs and browser shortcuts alone', async () => {
+  const view = await mountList(defaultResponse)
+  const { act } = await import('react')
+  const press = async (target: EventTarget, init: Record<string, unknown> = {}) => {
+    const event = new view.window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true, ...init })
+    await act(async () => { target.dispatchEvent(event as unknown as Event); await new Promise(resolve => setTimeout(resolve, 10)) })
+    return event.defaultPrevented
+  }
+  try {
+    await view.wait(() => assert.match(view.container.textContent ?? '', /restricted/))
+    for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) assert.equal(await press(document.body, { [modifier]: true }), false, modifier)
+    assert.equal(await press(document.body, { shiftKey: true }), true, 'a layout where slash needs Shift')
+    assert.equal(document.activeElement?.getAttribute('aria-label'), 'Filter servers')
+    assert.equal(await press(document.activeElement!), false, 'typed into the field')
+
+    await view.click('Add server')
+    await view.wait(() => assert.ok(document.querySelector('[role="dialog"] button')))
+    const button = document.querySelector<HTMLElement>('[role="dialog"] button')!
+    await act(async () => { button.focus() })
+    assert.equal(await press(button), false)
+    assert.equal(document.querySelector('[role="dialog"]')?.contains(document.activeElement), true, 'focus stays in the dialog')
+  } finally { await view.cleanup() }
+
+  const tools = await mountList(defaultResponse)
+  try {
+    await tools.wait(() => assert.match(tools.container.textContent ?? '', /restricted/))
+    await tools.click('Gateway actions, search and filters')
+    await tools.click('Tools inventory')
+    await tools.wait(() => assert.ok(tools.container.querySelector('[aria-label="Search tools"]')))
+    const event = new tools.window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+    await act(async () => { document.body.dispatchEvent(event as unknown as Event); await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(document.activeElement?.getAttribute('aria-label'), 'Search tools')
+  } finally { await tools.cleanup() }
+})
+
 test('Reload all is unavailable while only disabled servers are in view', async () => {
   const view = await mountList((action) => action === 'gateway.list' ? [{ ...summary, enabled: false, connected: false }] : defaultResponse(action))
   try {

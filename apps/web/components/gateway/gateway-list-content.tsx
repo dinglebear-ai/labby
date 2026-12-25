@@ -49,6 +49,7 @@ import { TestResultPanel } from './test-result-panel'
 import { CleanupResultPanel } from './cleanup-result-panel'
 import { gatewayActionTone } from './gateway-theme'
 import { CodeModeHeaderToggle } from './code-mode-toggle'
+import { isEditableTarget, isInsideOverlay } from '@/components/console/orbit-shortcuts'
 import { gatewayBatchActions } from './gateway-batch-actions'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
@@ -750,13 +751,18 @@ export function GatewayListView({
   const [layout, setLayout] = useState<GatewayLayout>('table')
   const [showToolbar, setShowToolbar] = useState(false)
   useEffect(() => {
-    const revealSearch = () => { setShowToolbar(true); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-gateway-page] .orbit-search input')?.focus()) }
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === '/' && !(event.target instanceof HTMLElement && (event.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)))) { event.preventDefault(); revealSearch() }
+      if (event.key !== '/' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+      if (isEditableTarget(event.target) || isInsideOverlay(event.target)) return
+      event.preventDefault()
+      setShowToolbar(true)
+      // The tools view holds a narrow and a wide search field; only the one on screen takes focus.
+      const field = showToolsView ? 'input[name^="gateway-tools-search"]' : '.orbit-search input'
+      requestAnimationFrame(() => document.querySelectorAll<HTMLInputElement>(`[data-gateway-page] ${field}`).forEach((input) => input.focus()))
     }
     window.addEventListener('keydown', keydown)
     return () => { window.removeEventListener('keydown', keydown) }
-  }, [])
+  }, [showToolsView])
 
   useEffect(() => {
     try {
