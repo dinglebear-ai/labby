@@ -253,13 +253,16 @@ fragments, including canonical instruction files. The regression suites in
 these boundaries. Add a fixture whenever changing a checker, not just a prose
 rule describing its intended behavior.
 
-The full `just docs-check` recipe also checks code-generated freshness and
-shipped skill CLI examples. In the [CLI](../surfaces/CLI.md) and
-[upstream](../services/UPSTREAM.md) references it compares every `labby ...`
-command in a shell fence or inline code with the generated CLI help: command words
-and options must exist, while operand values, operand counts, and missing arguments
-are not judged. The CLI resource-group table must name exactly the public top-level
-commands. In canonical documentation, every `README.md`, and the rest of `docs/`
+The full `just docs-check` recipe also checks code-generated freshness.
+The product docs checker compares `labby ...` commands with the generated CLI
+help in `bash`, `sh`, `shell`, and `console` fences in the shipped
+`using-labby` skill and its Markdown references. It also checks shell fences
+and inline commands in the [CLI](../surfaces/CLI.md) and
+[upstream](../services/UPSTREAM.md) references. Command words and options must
+exist, and commands that take no operands reject extra words. For commands
+that accept operands, the checker leaves their values and counts to the CLI.
+The CLI resource-group table must name exactly the public top-level commands.
+In canonical documentation, every `README.md`, and the rest of `docs/`
 except plans and protected or archived trees, each `just NAME` command in a shell
 fence or inline code must name a recipe or alias of the [Justfile](../../Justfile);
 recipe arguments and calls that begin with an option are not judged. Finish with

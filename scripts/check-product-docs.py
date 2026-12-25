@@ -443,7 +443,11 @@ def cli_argument_error(arguments: list[str], commands: dict[tuple[str, ...], str
 
 
 def documented_cli_invocations(
-    text: str, program: str = "labby"
+    text: str,
+    program: str = "labby",
+    *,
+    include_inline: bool = True,
+    shell_errors: list[tuple[int, str]] | None = None,
 ) -> list[tuple[int, list[str]]]:
     """Collect a program's arguments from shell fences and inline code, by line."""
     found: list[tuple[int, list[str]]] = []
@@ -455,9 +459,11 @@ def documented_cli_invocations(
         source = re.sub(r"(?<=\w)#", r"\#", source)
         lexer = shlex.shlex(source, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        shell_error = None
         try:
             tokens = [*lexer, ";"]
-        except ValueError:
+        except ValueError as error:
+            shell_error = str(error)
             tokens = [*source.split(), ";"]
         start = 0
         for index, token in enumerate(tokens):
@@ -465,7 +471,10 @@ def documented_cli_invocations(
                 while re.fullmatch(prefix, tokens[start]):
                     start += 1
                 if tokens[start] == program:
-                    found.append((line, tokens[start + 1 : index]))
+                    if shell_error is not None and shell_errors is not None:
+                        shell_errors.append((line, shell_error))
+                    else:
+                        found.append((line, tokens[start + 1 : index]))
                 start = index + 1
 
     def blank(match: re.Match[str]) -> str:
@@ -482,6 +491,9 @@ def documented_cli_invocations(
         for command in re.findall(r"(?:[^\n]*\\\n)*[^\n]*\n", match["body"]):
             collect(line, command.replace("\\\n", " ").strip().removeprefix("$ "))
             line += command.count("\n")
+    if not include_inline:
+        return found
+
     prose = fence.sub(blank, text)
     for match in re.finditer(rf"`((?:{prefix}\s+)*{program}\s[^`]+)`", prose):
         source = re.sub(r"<[^<>]+>", "VALUE", match[1])
@@ -543,49 +555,19 @@ def validate_documented_just_recipes(failures: list[str]) -> None:
 
 
 def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
-    """Reject single-line Labby examples that use flags absent from Clap help."""
-    commands: dict[tuple[str, ...], set[str]] = {}
-    for command_path, body in generated_cli_help().items():
-        commands[command_path] = set(
-            re.findall(
-                r"(?m)^[ \t]+(?:-[A-Za-z0-9], )?(--[a-z0-9][a-z0-9-]*)(?:\.\.\.)?(?:\s|$)",
-                body,
-            )
-        ) | set(re.findall(r"(?m)^\s+(-[A-Za-z0-9])(?:,|\s|$)", body))
-
+    """Check shell examples in the using-labby skill against generated Clap help."""
+    commands = generated_cli_help()
     skill_root = ROOT / "plugins/labby/.apm/skills/using-labby"
     for path in sorted(skill_root.rglob("*.md")):
-        in_bash = False
-        for line_number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            stripped = raw_line.strip()
-            if stripped == "```bash":
-                in_bash = True
-                continue
-            if stripped == "```" and in_bash:
-                in_bash = False
-                continue
-            if not in_bash or not stripped.startswith("labby ") or stripped.endswith("\\"):
-                continue
-            try:
-                tokens = shlex.split(stripped)
-            except ValueError as error:
-                failures.append(f"{rel(path)}:{line_number}: invalid shell example: {error}")
-                continue
-            command = max(
-                (candidate for candidate in commands if tokens[: len(candidate)] == list(candidate)),
-                key=len,
-                default=None,
-            )
-            if command is None:
-                failures.append(f"{rel(path)}:{line_number}: unknown Labby CLI command")
-                continue
-            allowed = commands[command]
-            for token in tokens[len(command) :]:
-                option = token.split("=", 1)[0]
-                if option.startswith("-") and option not in allowed:
-                    failures.append(
-                        f"{rel(path)}:{line_number}: {option} is not accepted by {' '.join(command)}"
-                    )
+        shell_errors: list[tuple[int, str]] = []
+        examples = documented_cli_invocations(
+            path.read_text(encoding="utf-8"), include_inline=False, shell_errors=shell_errors
+        )
+        for line, error in shell_errors:
+            failures.append(f"{rel(path)}:{line}: invalid shell example: {error}")
+        for line, arguments in examples:
+            if error := cli_argument_error(arguments, commands):
+                failures.append(f"{rel(path)}:{line}: {error}")
 
 
 def main() -> int:
