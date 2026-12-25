@@ -20,6 +20,8 @@ use crate::map::CURSORS_KEY;
 
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
+const WATCH_PREFIX: &str = "ahp-resource-watch:/";
+const TERMINAL_PREFIX: &str = "ahp-terminal:/";
 
 /// Client-dispatchable action types on the channels this host serves.
 const CLIENT_DISPATCHABLE: &[&str] = &[
@@ -56,6 +58,11 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "chat/inputAnswerChanged",
     "chat/inputCompleted",
     "chat/truncated",
+    "terminal/input",
+    "terminal/resized",
+    "terminal/claimed",
+    "terminal/titleChanged",
+    "terminal/cleared",
 ];
 
 /// The kind of channel a URI names.
@@ -64,6 +71,9 @@ pub(super) enum Kind {
     Root,
     Session,
     Chat,
+    /// A file watch, which only the host sends actions on.
+    Watch,
+    Terminal,
 }
 
 impl Kind {
@@ -72,6 +82,8 @@ impl Kind {
             Self::Root => "root",
             Self::Session => "session",
             Self::Chat => "chat",
+            Self::Watch => "resource watch",
+            Self::Terminal => "terminal",
         }
     }
 }
@@ -84,6 +96,10 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if uri.strip_prefix(CHAT_PREFIX).is_some_and(valid_id) {
         Some(Kind::Chat)
+    } else if uri.strip_prefix(WATCH_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Watch)
+    } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Terminal)
     } else {
         None
     }
@@ -102,6 +118,12 @@ pub(super) fn session_uri(id: &str) -> String {
 /// A fresh chat URI.
 pub(crate) fn new_chat_uri() -> String {
     format!("{CHAT_PREFIX}{}", uuid::Uuid::new_v4())
+}
+
+/// A fresh file watch URI.
+#[cfg(unix)]
+pub(super) fn new_watch_uri() -> String {
+    format!("{WATCH_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
 /// A local path as a `file://` URI, percent-encoding what a URI path cannot
@@ -172,6 +194,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if action_type.starts_with("chat/") {
         Some(Kind::Chat)
+    } else if action_type.starts_with("terminal/") {
+        Some(Kind::Terminal)
     } else {
         None
     }
@@ -228,6 +252,10 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
             .session
             .and_then(|session| validate_session(env, session, action)),
         Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
+        // No client action has this scope.
+        Kind::Watch => None,
+        // The host checks the rest against its clients and the shell.
+        Kind::Terminal => None,
     }
 }
 
@@ -553,7 +581,8 @@ mod tests {
         assert_eq!(kind_of("ahp-chat:/abc"), Some(Kind::Chat));
         assert_eq!(kind_of("ahp-session:/"), None);
         assert_eq!(kind_of("ahp-session:/a b"), None);
-        assert_eq!(kind_of("ahp-terminal:/x"), None);
+        assert_eq!(kind_of("ahp-terminal:/x"), Some(Kind::Terminal));
+        assert_eq!(kind_of("ahp-canvas:/x"), None);
         assert_eq!(session_id_of("ahp-session:/abc"), Some("abc"));
     }
 
