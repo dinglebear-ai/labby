@@ -66,11 +66,13 @@ Download the reviewed installer snapshot over canonical HTTPS, then run it local
 
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fSLo labby-install.sh \
-  https://raw.githubusercontent.com/dinglebear-ai/labby/5ee609bb255bebfbd9eef4d805998ac1e084b878/scripts/install.sh
+  https://raw.githubusercontent.com/dinglebear-ai/labby/a8da5f2042a1b8828d9f16605d4887d327080015/scripts/install.sh
 sh labby-install.sh
 ```
 
 This initial script is trusted through canonical HTTPS delivery and the explicitly reviewed commit snapshot above; the download does not follow a mutable branch. Its reviewed, embedded SHA-256 pins authenticate the verifier bootstrap; the installer never downloads a replacement checksum to decide which verifier to trust. It uses an installed GitHub CLI **2.102.0 or newer**, or downloads and verifies pinned 2.102.0 into a private temporary directory. It does not change your PATH or install that helper globally. Required system tools are `curl`, `tar`, and `sha256sum` or `shasum`; macOS bootstrap also uses `unzip`.
+
+Prebuilt Linux binaries need glibc 2.39 or newer (Ubuntu 24.04, Debian 13 or later). On an older system, [build from source](#build-from-source).
 
 Labby release archives still require checksum and provenance verification against the exact repository, release workflow, immutable tag and hosted-runner policy. Releases with `<archive>.sigstore.jsonl` bundles need no GitHub account: verification runs without tokens and with an empty credential store. Older releases without bundles require your own GitHub authentication; the installer stops before downloading their archive if authentication is unavailable. No privileged credential is supplied or shared. Installing a binary does not establish complete onboarding; the subsequent product-owned setup checks remain required.
 
@@ -196,15 +198,19 @@ Release qualification can install an already-downloaded candidate without
 network or source fallback by setting `LABBY_INSTALL_LOCAL_BINARY` and its exact
 lowercase `LABBY_INSTALL_LOCAL_SHA256`. The installer copies that input once to
 private staging, verifies the staged bytes, and activates those same bytes. It
-also rehashes every existing cached artifact before reuse. Before changing the
+also rehashes every existing cached artifact before reuse. Every install, update,
+and rollback first runs the staged binary with `--version`; a release binary must
+report its own tag. If that check or any write fails, the installer exits with an
+error and keeps the installed version and its rollback copy. Before changing the
 binary or either receipt, the installer writes a recovery journal beneath
 `.labby-install/`; a later invocation restores the complete pre-install
 snapshot when it finds an interrupted activation. If restoration fails, the
 installer stops and retains the journal for diagnosis.
 All Unix installer entry points share a process-level transaction lock and
-flush journal boundaries before advancing them. Successful activation retains
+flush journal boundaries before advancing them. A lock whose owner is gone is
+reclaimed; otherwise the message names the lock directory. Successful activation retains
 only the current artifact and the immediately previous artifact required for
-offline rollback. An installer stopped by Ctrl-C, a hangup or `SIGTERM` removes
+offline rollback. Reinstalling the active version keeps that previous artifact. An installer stopped by Ctrl-C, a hangup or `SIGTERM` removes
 its own temporary files and staging first; no other directory is touched.
 
 ### Automatic updates on macOS

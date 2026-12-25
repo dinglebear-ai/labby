@@ -32,8 +32,11 @@ function Test-LabbyRunningOnWindows { return $runningOnWindows }
 function Resolve-LabbyReleaseVersion {
     param([string]$Repo, [string]$RequestedVersion, [string]$AssetName)
     if ($RequestedVersion -ne 'latest') { return $RequestedVersion }
-    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=20" -TimeoutSec 300
+    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=100" -TimeoutSec 300
+    # Only stable releases: development prereleases carry the same assets.
     $release = $releases | Where-Object {
+        -not $_.draft -and -not $_.prerelease -and
+        $_.tag_name -match '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -and
         @($_.assets | ForEach-Object { $_.name }) -contains $AssetName
     } | Select-Object -First 1
     if (-not $release -or -not $release.tag_name) {
