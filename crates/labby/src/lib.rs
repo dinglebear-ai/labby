@@ -76,6 +76,7 @@ mod self_update;
 #[cfg(feature = "skills")]
 pub(crate) mod skills;
 mod stdio_sandbox;
+pub(crate) mod storage_health;
 #[cfg(test)]
 pub mod test_support;
 #[doc(hidden)]

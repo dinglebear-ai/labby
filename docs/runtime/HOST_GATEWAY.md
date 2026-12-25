@@ -1,7 +1,7 @@
 ---
 title: "Labby Gateway Runtime"
 created: "2026-07-30"
-updated: "2026-07-30"
+updated: "2026-12-25"
 ---
 
 # Labby Gateway Runtime
@@ -140,10 +140,11 @@ masking failed service restarts.
 readiness predicates pass. After that it returns 200 with `status: "ready"`
 only when nothing is degraded. It returns 200 with `status: "degraded"` and a
 `degraded` list of stable codes when an optional subsystem is unavailable. The
-codes are `artifacts_unavailable`, `access_setup_pending`, and
-`access_blocked`. `curl -f` accepts a degraded process. A gate that must refuse
+codes include `artifacts_unavailable`, `access_setup_pending`, `access_blocked`,
+`browser_sessions_unavailable`, `agent_notifications_unavailable`,
+`log_file_unavailable`, and `state_storage_unwritable`. `curl -f` accepts a degraded process. A gate that must refuse
 degraded deploys checks `status == "ready"`. For the cause, run
-`doctor system.checks` (`subsystem:<code>` findings) or `labby setup check`
+`doctor system.checks` (`capability:<code>` findings) or `labby setup check`
 (`config` check).
 
 ### Restarts

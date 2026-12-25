@@ -38,6 +38,8 @@ const VERIFIED_IDENTITY_ORPHAN_GRACE_SECS: i64 = 600;
 /// Increment this whenever a migration step is added to `run_migrations`.
 use crate::util::{ensure_restrictive_permissions, now_unix, set_restrictive_permissions};
 
+/// Newest auth database schema this build can open.
+pub const SCHEMA_VERSION: i64 = migrations::SCHEMA_VERSION;
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 const SQLITE_POOL_SIZE: usize = 4;
 // Bound admitted operations, including active workers and async waiters.

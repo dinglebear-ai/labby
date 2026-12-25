@@ -19,7 +19,7 @@ const MAX_PER_RECIPIENT: i64 = 32;
 const MAX_INBOXES: i64 = 2_000;
 const MAX_BATCH: usize = 3;
 const INBOX_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
-const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 const MAX_CONVERSATION_INBOXES_PER_ACTOR: i64 = 32;
 const MESSAGE_INBOX_SCOPE: &str = "message_session";
 pub(super) const MESSAGE_RETENTION_MS: i64 = 86_400_000;
@@ -398,7 +398,7 @@ impl NoticeStore {
         let directory = root.join("agent-notifications");
         crate::installation::secure_file::create_private_dir(&directory)
             .map_err(|error| filesystem_failure("create_directory", &error))?;
-        let path = directory.join("inbox.sqlite3");
+        let path = inbox_path(root);
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) => {
                 if metadata.len() > 16 * 1024 * 1024
@@ -698,6 +698,11 @@ impl NoticeStore {
         })
         .await
     }
+}
+
+/// The durable inbox of the installation at `root`.
+pub(crate) fn inbox_path(root: &Path) -> std::path::PathBuf {
+    root.join("agent-notifications").join("inbox.sqlite3")
 }
 
 /// A location check, not a credential. Salt the canonical root with the

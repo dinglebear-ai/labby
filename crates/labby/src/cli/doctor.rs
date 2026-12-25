@@ -378,6 +378,7 @@ async fn run_system(format: OutputFormat) -> Result<ExitCode> {
         ("config:", "Config files"),
         ("rust:", "Toolchain"),
         ("disk:", "Disk"),
+        ("state:", "State files"),
     ];
 
     let mut last_group = "";

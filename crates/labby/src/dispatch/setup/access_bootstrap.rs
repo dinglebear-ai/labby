@@ -623,8 +623,12 @@ fn read_identity_with_sharing_retry(
     unreachable!("the final attempt always returns")
 }
 
+pub(crate) fn installation_id_path(paths: &InstallationPaths) -> std::path::PathBuf {
+    paths.root().join(INSTALLATION_ID_FILE)
+}
+
 pub(crate) fn existing_installation_id(paths: &InstallationPaths) -> std::io::Result<String> {
-    let path = paths.root().join(INSTALLATION_ID_FILE);
+    let path = installation_id_path(paths);
     #[cfg(windows)]
     let bytes = read_identity_with_sharing_retry(|| read_private(&path))?;
     #[cfg(not(windows))]

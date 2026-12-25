@@ -521,8 +521,24 @@ async fn run_server(
     // a recovery error, not cause a new identity to be invented before refusal.
     let installation_id =
         crate::dispatch::setup::access_bootstrap::installation_id(&installation_paths)
-            .context("load durable Labby installation identity")?;
+            .with_context(|| {
+                format!(
+                    "load durable Labby installation identity from {}",
+                    crate::dispatch::setup::access_bootstrap::installation_id_path(
+                        &installation_paths
+                    )
+                    .display()
+                )
+            })?;
     let capability_health = crate::runtime_health::SubsystemHealth::process();
+    let mut state_directories = vec![installation_paths.root().to_path_buf()];
+    if registry.service("stash").is_some() {
+        state_directories.extend(crate::config::file_stash_root_path(config).ok());
+    }
+    tokio::spawn(crate::storage_health::watch(
+        state_directories,
+        Arc::clone(&capability_health),
+    ));
     for problem in crate::composition::config_check::runtime_guard_problems(config, Some(&host)) {
         if !problem.fatal {
             capability_health.record_degraded(problem.code, problem.message.clone());
@@ -885,7 +901,12 @@ async fn run_server(
                     .expect("OAuth mode initializes a resource registry"),
             )
             .await
-            .context("initialize labby-auth OAuth state")?,
+            .with_context(|| {
+                format!(
+                    "initialize labby-auth OAuth state with the auth store {}",
+                    auth_config.sqlite_path.display()
+                )
+            })?,
         )
     } else {
         None
@@ -972,6 +993,15 @@ async fn run_server(
                         subsystem = "agent_notifications",
                         kind = error.kind(),
                         "durable agent inbox unavailable; notification operations disabled, no memory fallback"
+                    );
+                    capability_health.record_degraded(
+                        crate::runtime_health::AGENT_NOTIFICATIONS_UNAVAILABLE,
+                        format!(
+                            "agent notifications are off because the durable inbox {} cannot be opened: {}",
+                            crate::dispatch::codemode_notices::inbox_path(installation_paths.root())
+                                .display(),
+                            error.kind()
+                        ),
                     );
                     crate::dispatch::codemode_notices::NoticeStore::disabled()
                 }

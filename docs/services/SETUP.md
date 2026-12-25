@@ -1,7 +1,7 @@
 ---
 title: "Setup Service"
 created: "2026-08-18"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Setup Service
@@ -182,6 +182,10 @@ Local host mutations are additionally constrained by the product's local-action 
 ### Config validation
 
 `setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
+
+### Startup files
+
+`setup check` and the check phase of `setup repair` include a `state_files` check: the read-only `state:<file>` findings of `doctor system.checks`. It is blocking when `labby serve` would refuse to start or never become ready, and advisory when one feature would be off.
 
 ### Access-store projection
 
