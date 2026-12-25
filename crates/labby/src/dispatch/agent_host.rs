@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use labby_agent_host::accounts::{Accounts, SecretSealer, SignInFor};
-use labby_agent_host::host::{Connector, Host, Limits};
+use labby_agent_host::host::{Connector, Dispatcher, Host, Limits};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
@@ -365,12 +365,13 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
 /// Provider events the host has not read yet; adapters wait when it is full.
 const PROVIDER_EVENT_BUFFER: usize = 256;
 
-/// The installation's agent host, its agents' Labby MCP tokens, and the
-/// runtime that owns its adapters.
+/// The installation's agent host, its agents' Labby MCP tokens, the runtime
+/// that owns its adapters, and the handle that closes its terminals.
 type InstallationHost = (
     Connector,
     Option<Arc<mcp_tokens::AgentMcpTokens>>,
     Arc<AcpProviderRuntime>,
+    Dispatcher,
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
@@ -441,19 +442,19 @@ pub async fn installation_host(
         // Both tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens, runtime))
+        Ok((host.connector(), tokens, runtime, host.dispatcher()))
     })
     .await
-    .map(|(connector, tokens, _)| (connector.clone(), tokens.clone()))
+    .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
 }
 
-/// Stop the installation host's adapters and the tools they started, if the
-/// host was started. Serve calls this on shutdown: each adapter runs in its
+/// Stop the installation host's adapters, its terminals and what either
+/// started, if the host was started. Serve calls this on shutdown: each adapter runs in its
 /// own process group, so the signal that stops Labby does not reach it. Each
 /// adapter gets the runtime's shutdown grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
-    if let Some((_, _, runtime)) = HOST.get() {
-        runtime.shutdown().await;
+    if let Some((_, _, runtime, dispatcher)) = HOST.get() {
+        tokio::join!(runtime.shutdown(), dispatcher.close_terminals());
     }
 }
 

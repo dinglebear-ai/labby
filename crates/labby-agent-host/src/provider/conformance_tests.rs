@@ -1204,8 +1204,9 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
     create_folderless(&mut agent, json!({})).await;
     agent.runtime.shutdown().await;
 
-    let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    let mut agent = connect_over(dir.path(), store.clone(), custom, "helper").await;
     let before = listed(&mut agent).await;
+    let stored = rows(&store).await;
     open_chat(&mut agent).await;
     let (dispatcher, chat) = (agent.dispatcher.clone(), agent.chat.clone());
     let turns = || dispatcher.chat_state(&chat).unwrap().turns;
@@ -1229,6 +1230,17 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
     let after = listed(&mut agent).await;
     assert_eq!(after["title"], "Sky talk");
     assert_eq!(after["modifiedAt"], before["modifiedAt"]);
+    let mut now = rows(&store).await;
+    for _ in 0..200 {
+        if now[0].title.is_some() {
+            break;
+        }
+        // The index hears of the title behind the read.
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        now = rows(&store).await;
+    }
+    assert_eq!(now[0].title.as_deref(), Some("Sky talk"));
+    assert_eq!(now[0].updated_at, stored[0].updated_at);
 
     // A message goes on from there, and shows the earlier ones once.
     let started = json!({
@@ -1240,6 +1252,11 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
     assert_eq!(turns().len(), 2);
     assert_eq!((asked("session/load"), asked("session/prompt")), (2, 1));
     agent.runtime.shutdown().await;
+}
+
+/// The index rows of the one owner.
+async fn rows(store: &SqliteSessionStore) -> Vec<crate::SessionRecord> {
+    store.list_sessions(&OwnerId::new("jake")).await.unwrap()
 }
 
 /// The one session as the host lists it.
