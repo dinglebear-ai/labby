@@ -1284,3 +1284,58 @@ async fn a_reply_that_starts_while_labby_stops_says_so_too() {
     let turn = format!("{:?}", f.chat_state().turns[0]);
     assert!(turn.contains("hostStopped"), "{turn}");
 }
+
+/// One message of a replay, as an agent names it.
+fn said(kind: &str, id: &str, text: &str) -> Value {
+    json!({"sessionUpdate": kind, "messageId": id, "content": {"type": "text", "text": text}})
+}
+
+/// Codex leaves out what a stopped reply had written.
+#[tokio::test]
+async fn a_replayed_message_with_no_answer_is_not_joined_to_the_next() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(said("user_message_chunk", "m1", "count ")).await;
+    f.update(said("user_message_chunk", "m1", "to 400")).await;
+    f.update(said("user_message_chunk", "m2", "say mango"))
+        .await;
+    f.update(said("agent_message_chunk", "m3", "mango")).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let turns = f.chat_state().turns;
+    let asked: Vec<_> = turns
+        .iter()
+        .map(|turn| turn.message.text.as_str())
+        .collect();
+    assert_eq!(asked, ["count to 400", "say mango"]);
+    let parts: Vec<_> = turns.iter().map(|turn| turn.response_parts.len()).collect();
+    assert_eq!(parts, [0, 1]);
+}
+
+/// Claude notes a stop as a message of the person, alone or above the next one.
+#[tokio::test]
+async fn a_replayed_reply_that_the_person_stopped_shows_as_stopped() {
+    for next in ["m3", "m4"] {
+        let f = Fixture::new().await;
+        f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+        f.update(said("user_message_chunk", "m1", "count")).await;
+        f.update(said("agent_message_chunk", "m2", "one two")).await;
+        let stopped = "[Request interrupted by user]";
+        f.update(said("user_message_chunk", "m3", stopped)).await;
+        f.update(said("user_message_chunk", next, "say mango"))
+            .await;
+        f.update(said("agent_message_chunk", "m5", "mango")).await;
+        f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+        let turns = f.chat_state().turns;
+        let shown: Vec<_> = turns
+            .iter()
+            .map(|turn| (turn.message.text.as_str(), turn.state))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("count", TurnState::Cancelled),
+                ("say mango", TurnState::Complete)
+            ]
+        );
+    }
+}
