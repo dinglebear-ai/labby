@@ -839,31 +839,51 @@ describes its `config`, in which fields of the event are named by JSON pointer:
 | `eventId` | the field that tells one event from another, when the request's own id does not |
 | `mostPerHour` | most runs in an hour |
 | `readOnly` | on unless it is `false`: see below |
+| `calls` | tools Labby calls when an event came and when its answer is ready: see below |
 
 To connect a sender, create the automation, call `agent_host.webhooks.open`, and
 give the sender the address and key it returns. The key is sealed at rest and
-shown only then. Opening the webhook again makes a new key, ends the old one and
-keeps the address. A sender that fixes the key itself cannot be used.
+shown only then. Opening the webhook again makes a new key, which cuts off a
+sender that has the old one, and keeps the address. Removing the trigger ends
+both. A sender that fixes the key itself cannot be used.
 
 - **Checks come first**, and cost no agent: the address, the size, the
   signature, the age (5 minutes, `standard` only), then `only`, `never` and
-  `matches`. GitHub signs no time, so an old request can be sent again; it is
-  dropped while the run it made is still in the automation's history.
+  `matches`. An event makes one run, however often it comes. GitHub signs no
+  time and no id, so its requests are told apart by their body: a second event
+  with the same bytes is taken for the first, unless `eventId` names a field
+  that differs.
 - **Answers.** 202 once the event is stored, also for a repeated one; 204 for
-  an event the filters leave out; 400, 401, 404, 408 and 413 for one that cannot
+  an event the filters leave out, or while the automation is off; 400, 401, 404, 408 and 413 for one that cannot
   be used; 429 and 503 with `Retry-After` for one to send again later.
 - **A conversation** has one session and one run at a time, in the order the
   events came, also after a restart. A new session starts when its last one was
-  deleted, archived, or failed to start. Its agent stops after 5 minutes with
-  nothing to do, and the next event reattaches it.
+  deleted, archived, or failed and its agent is gone. Its agent stops after 5
+  minutes with nothing to do, and the next event reattaches it. A session keeps
+  the agent, folder and account it began with when the automation changes.
+- **Changes hold for events that wait.** Those of an automation that is turned
+  off, of a webhook that is removed, or of one that is limited to reading only
+  after they came, fail as `webhookChanged`. An event is stored as it came,
+  unsealed, until its run starts, and then stands in the session's history.
 - **Sessions only read.** Others can write what an event says, so a webhook's
-  sessions, their forks and their chats get web search and Labby's tools that
-  declare that they change nothing, and no files, shell, plugins or settings of
-  the host's user. Only Claude can be kept to this; an automation for another
+  sessions, their forks and their chats get web search and Labby's
+  `codemode_read`, which calls only tools that declare that they change nothing.
+  Another tool of Labby's asks you first, unless the session's mode approves
+  everything. They get no files, shell, plugins, other MCP servers or settings of
+  the host's user, and `@file` in an event attaches nothing. Only Claude can be kept to this; an automation for another
   agent is refused until `readOnly` is `false`. Turn it off only where `only`
   leaves events that you alone write.
 - **What they read can still reach the sender** where an answer goes back to
   them, so ask for a draft when others write the events.
+- **Labby can make two tool calls itself**, with your access, so that the session
+  needs no tool that writes: `calls.received` once an event is stored, such as a
+  reaction, and `calls.answered` with what the agent said last. Each is
+  `{"tool": "upstream::tool", "arguments": {}}`. You write the tool and its
+  arguments; `{"$event": "/data/chatId"}` in them stands for a short text or
+  number of the event, and `{"$answer": true}` for the answer. Neither can choose
+  the tool or add an argument. A call is made once and never again, since a
+  repeat could post twice. One that fails, takes over 30 seconds or is cut off by
+  a restart is lost, and the log says which (`webhook.call`).
 
 ## Contract
 

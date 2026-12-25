@@ -351,6 +351,7 @@ impl Fixture {
                 title: None,
                 created_at: now,
                 updated_at: now,
+                read_only: false,
             },
         );
         let mut fixture = Self::build(store).await;

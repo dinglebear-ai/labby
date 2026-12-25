@@ -193,6 +193,9 @@ pub struct SessionRecord {
     pub created_at: jiff::Timestamp,
     /// Last change.
     pub updated_at: jiff::Timestamp,
+    /// Its agent can look things up and change nothing. Kept with the session
+    /// itself, so that no session comes back without it.
+    pub read_only: bool,
 }
 
 /// A secret string whose `Debug` output is redacted. Never log or persist
@@ -331,7 +334,8 @@ pub struct SessionExtras {
     /// The webhook conversation it goes on for: later events of it come here.
     pub conversation: Option<String>,
     /// The agent reads what others wrote, so it can look things up and change
-    /// nothing, whoever goes on with it.
+    /// nothing, whoever goes on with it. Stored as [`SessionRecord::read_only`].
+    #[serde(skip)]
     pub read_only: bool,
     /// The automation and run the session was started for.
     pub automation: Option<ahp_types::state::AutomationSessionOrigin>,
@@ -366,7 +370,6 @@ impl SessionExtras {
             && !self.agent_archived
             && self.replaced_title.is_none()
             && self.conversation.is_none()
-            && !self.read_only
             && self.automation.is_none()
             && self.parent.is_none()
             && self.chat.is_none()

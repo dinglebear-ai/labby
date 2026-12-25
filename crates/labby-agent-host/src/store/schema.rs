@@ -67,10 +67,11 @@ const V4: &str = "
         UNIQUE(owner, automation, trigger_id, scheduled_for));
 ";
 
-/// The event a run was made of, until the run starts, and the address and
-/// sealed key of each webhook trigger that has them.
+/// The event a run was made of, until the run starts, the address and sealed
+/// key of each webhook trigger that has them, and whether a session only reads.
 const V5: &str = "
     ALTER TABLE agent_automation_runs ADD COLUMN event TEXT;
+    ALTER TABLE agent_sessions ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE agent_webhooks (
         address TEXT PRIMARY KEY NOT NULL,
         owner TEXT NOT NULL,

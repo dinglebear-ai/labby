@@ -13,11 +13,13 @@ pub(crate) mod webhook;
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use ahp_types::state::{
     AutomationDefinition, AutomationDefinitionPatch, AutomationDisableCondition,
-    AutomationMisfirePolicy, AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState,
-    AutomationSchedule, AutomationTrigger, AutomationTriggeredRunOrigin, MessageKind,
+    AutomationEventTrigger, AutomationMisfirePolicy, AutomationRunLifecycle, AutomationRunOrigin,
+    AutomationRunState, AutomationSchedule, AutomationTrigger, AutomationTriggeredRunOrigin,
+    MessageKind,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -92,7 +94,7 @@ pub(crate) struct RunRecord {
     pub(crate) request_id: Option<String>,
     pub(crate) state: AutomationRunState,
     /// The event it was made of, until it starts.
-    pub(crate) event: Option<webhook::Event>,
+    pub(crate) event: Option<Arc<webhook::Event>>,
     /// What to call with its answer. Not stored: a run that a restart cuts off
     /// has none.
     pub(crate) answered: Option<webhook::Call>,
@@ -120,6 +122,17 @@ pub(crate) const fn is_over(lifecycle: &AutomationRunLifecycle) -> bool {
 
 fn schedule_of(schedule: &AutomationSchedule) -> Result<Cron, String> {
     Cron::parse(&schedule.expression, &schedule.time_zone)
+}
+
+/// The webhook triggers of a definition.
+pub(crate) fn webhooks_of(
+    definition: &AutomationDefinition,
+) -> impl Iterator<Item = &AutomationEventTrigger> {
+    let triggers = definition.triggers.iter();
+    triggers.filter_map(|trigger| match trigger {
+        AutomationTrigger::Event(trigger) if trigger.r#type == webhook::WEBHOOK => Some(trigger),
+        _ => None,
+    })
 }
 
 fn after_runs(definition: &AutomationDefinition) -> Option<i64> {
@@ -315,13 +328,15 @@ impl AutomationRecord {
     }
 
     fn disable_if_met(&mut self, now: Timestamp) {
-        let used_up = after_runs(&self.definition)
-            .zip(self.run_count)
-            .is_some_and(|(max, count)| count >= max);
-        let over = after_date(&self.definition).is_some_and(|date| now > date);
-        if used_up || over {
+        if self.is_used_up(now) {
             self.definition.enabled = false;
         }
+    }
+
+    fn is_used_up(&self, now: Timestamp) -> bool {
+        let runs = after_runs(&self.definition).zip(self.run_count);
+        runs.is_some_and(|(max, count)| count >= max)
+            || after_date(&self.definition).is_some_and(|date| now > date)
     }
 
     /// The earliest occurrence that still waits, which can be in the past.
@@ -359,15 +374,14 @@ impl AutomationRecord {
         }
     }
 
-    /// The webhook trigger with this id, and what it asks for.
-    pub(crate) fn webhook(&self, id: &str) -> Option<webhook::Config> {
-        let mut triggers = self.definition.triggers.iter();
-        triggers.find_map(|trigger| match trigger {
-            AutomationTrigger::Event(trigger) if trigger.id == id => {
-                webhook::Config::parse(trigger.config.as_ref()).ok()
-            }
-            _ => None,
-        })
+    /// The webhook triggers.
+    pub(crate) fn webhooks(&self) -> impl Iterator<Item = &AutomationEventTrigger> {
+        webhooks_of(&self.definition)
+    }
+
+    /// Whether the owner switched it off, rather than that it is used up.
+    pub(crate) fn is_switched_off(&self, now: Timestamp) -> bool {
+        !self.definition.enabled && !self.is_used_up(now)
     }
 
     /// Count a run made of an event, unless the automation takes none now.

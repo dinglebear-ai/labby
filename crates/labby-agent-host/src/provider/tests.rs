@@ -155,10 +155,15 @@ fn a_session_that_only_reads_gets_no_tool_that_changes_anything() {
     let (params, _) = session_params(&request, &login, |_| true).unwrap();
     assert_eq!(
         params["_meta"]["claudeCode"]["options"],
-        json!({"tools": ["WebSearch"], "allowedTools": ["WebSearch", "mcp__labby"],
+        json!({"tools": ["WebSearch"], "allowedTools": ["WebSearch", "mcp__labby__codemode_read"],
             "settingSources": [], "strictMcpConfig": true,
-            "env": {"CLAUDE_CODE_OAUTH_TOKEN": "tok-a"}})
+            "env": {"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_OAUTH_TOKEN": "tok-a"}})
     );
+    request.extras.mcp_servers = vec![json!({"name": "files", "command": "files", "args": []})];
+    let refused = session_params(&request, &login, |_| true).unwrap_err();
+    assert!(refused.to_string().contains("no MCP servers"), "{refused}");
+    request.extras.mcp_servers.clear();
     request.provider = ProviderKind::Codex;
     let refused = session_params(&request, &BTreeMap::new(), |_| true).unwrap_err();
     assert!(refused.to_string().contains("only reads"), "{refused}");

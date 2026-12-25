@@ -1546,7 +1546,8 @@ where
 }
 
 /// Add the owner's stored sessions that this process does not hold yet.
-async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, owner: Option<OwnerId>)
+/// Returns whether the index could be read.
+async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, owner: Option<OwnerId>) -> bool
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -1554,7 +1555,7 @@ where
     M: Mapper<P>,
 {
     let Some(owner) = owner else {
-        return;
+        return true;
     };
     // A disposal during the read makes the listing stale: read it again.
     let mut queues = Vec::new();
@@ -1570,7 +1571,7 @@ where
                     kind = error.kind(),
                     "could not read the session index"
                 );
-                return;
+                return false;
             }
         };
         let held: Vec<bool> = {
@@ -1632,6 +1633,7 @@ where
     for (uri, jobs) in queues {
         tokio::spawn(run_session(Arc::downgrade(inner), uri, jobs));
     }
+    true
 }
 
 /// Run one session's jobs in order until the session is removed.
@@ -2731,6 +2733,7 @@ where
         inner.dispatcher.lock().agent_archived(uri, false);
         keep_extras(inner, &id, &extras).await;
     }
+    let read_only = extras.read_only;
     let kept = (!extras.is_empty()).then(|| extras.clone());
     // The folder this start makes. Without an index row nothing else would
     // remove it after a restart, so a failed start does.
@@ -2777,6 +2780,7 @@ where
         title,
         created_at: created_at.unwrap_or(now),
         updated_at: updated_at.unwrap_or(now),
+        read_only,
     };
     let stored = inner.store.put_session(&record).await;
     if stored.is_ok()

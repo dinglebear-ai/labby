@@ -7,8 +7,7 @@
 use std::collections::BTreeMap;
 
 use ahp_types::state::{
-    AutomationEventTrigger, AutomationTrigger, AutomationTriggerDefinition,
-    AutomationTriggerEventDefinition,
+    AutomationEventTrigger, AutomationTriggerDefinition, AutomationTriggerEventDefinition,
 };
 
 use base64::Engine as _;
@@ -78,7 +77,9 @@ impl Field {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Config {
-    signature: Scheme,
+    /// [`judge`] reads it alone, before the rest.
+    #[serde(rename = "signature")]
+    _signature: Scheme,
     /// Each field must have one of its values.
     #[serde(default)]
     only: BTreeMap<String, Vec<Value>>,
@@ -98,7 +99,7 @@ pub(crate) struct Config {
     event_id: Option<String>,
     /// Most runs in an hour. The sender is told to try again later.
     #[serde(default = "per_hour")]
-    pub(crate) most_per_hour: usize,
+    most_per_hour: usize,
     /// Its sessions can look things up and change nothing. On unless the owner
     /// turns it off, since others can write what an event says.
     #[serde(default = "yes")]
@@ -238,10 +239,7 @@ const fn per_hour() -> usize {
 }
 
 /// Whether a trigger's sessions only read.
-pub(crate) fn only_reads(trigger: &AutomationTrigger) -> bool {
-    let AutomationTrigger::Event(trigger) = trigger else {
-        return false;
-    };
+pub(crate) fn only_reads(trigger: &AutomationEventTrigger) -> bool {
     let config = trigger.config.as_ref();
     let read_only = config.and_then(|config| config.get("readOnly"));
     trigger.r#type == WEBHOOK && read_only != Some(&Value::Bool(false))
@@ -452,6 +450,8 @@ pub(crate) struct Event {
     pub(crate) conversation: Option<String>,
     /// Its session changes nothing.
     pub(crate) read_only: bool,
+    #[serde(skip)]
+    pub(crate) most_per_hour: usize,
     /// What to call now, which is not stored: it is not made up for later.
     #[serde(skip)]
     pub(crate) received: Option<Call>,
@@ -472,18 +472,26 @@ pub(crate) enum Verdict {
     Unreadable(&'static str),
 }
 
-/// Judge a request to a trigger.
+/// Judge a request to a trigger. The signature comes first: before it, nobody
+/// has the host read the event or compile a pattern.
 pub(crate) fn judge(
-    config: &Config,
+    trigger: &AutomationEventTrigger,
     key: &SecretValue,
     signed: &Signed<'_>,
     body: &[u8],
     now: Timestamp,
 ) -> Verdict {
-    let key = key_bytes(config.signature, key.expose());
-    let genuine = key.and_then(|key| verify(config.signature, &key, signed, body, now));
+    let config = trigger.config.as_ref();
+    let scheme = config.and_then(|config| Scheme::deserialize(config.get("signature")?).ok());
+    let genuine = scheme.and_then(|scheme| {
+        let key = key_bytes(scheme, key.expose())?;
+        verify(scheme, &key, signed, body, now)
+    });
     let Some(id) = genuine else {
         return Verdict::Forged;
+    };
+    let Ok(config) = Config::parse(config) else {
+        return Verdict::Unreadable("the trigger's config is not one this Labby can use");
     };
     let Ok(event) = serde_json::from_slice::<Value>(body) else {
         return Verdict::Unreadable("the body is not JSON");
@@ -526,8 +534,10 @@ pub(crate) fn judge(
             return Verdict::Unreadable("a field of the trigger's `conversation` is not there");
         };
         let parts = serde_json::to_vec(&parts).unwrap_or_default();
-        // A session that may change things never goes on with an event that may not.
-        Some(hash([parts.as_slice(), &[u8::from(config.read_only)]]))
+        // Another trigger has another sender. And a session that may change
+        // things never goes on with an event that may not.
+        let reads = [u8::from(config.read_only)];
+        Some(hash([trigger.id.as_bytes(), parts.as_slice(), &reads]))
     };
     let about = |call: &Option<Call>| match call {
         None => Some(None),
@@ -542,6 +552,7 @@ pub(crate) fn judge(
         id,
         conversation,
         read_only: config.read_only,
+        most_per_hour: config.most_per_hour,
         received,
         answered,
         body: event,
@@ -549,6 +560,12 @@ pub(crate) fn judge(
 }
 
 impl Event {
+    /// The run's request id, by which a repeated event finds it.
+    pub(crate) fn request_id(&self, trigger: &str) -> String {
+        let own = hash([trigger.as_bytes(), self.id.as_bytes()]);
+        format!("webhook:{own}")
+    }
+
     /// The automation's message with the event behind it. JSON has no line
     /// breaks inside its texts, so nothing in the event ends the block early.
     pub(crate) fn told(&self, message: &str) -> String {

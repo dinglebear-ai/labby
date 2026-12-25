@@ -5,6 +5,7 @@
 //! address nobody opened is refused before the body is read, and each request
 //! has a size, a time and one of a few places.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -13,15 +14,47 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use labby_agent_host::host::{Receipt, SignedWebhook, Webhooks};
-use tokio::sync::Semaphore;
 
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 
 /// The event becomes part of a message to an agent, so more would not fit it.
 const MAX_BODY_BYTES: usize = 256 << 10;
 const BODY_TIME: Duration = Duration::from_secs(10);
-/// Requests read or stored at once.
-static PLACES: Semaphore = Semaphore::const_new(16);
+/// Requests read or stored at once, and those to one address, so that who knows
+/// one cannot keep the others' senders out.
+const MOST: usize = 16;
+const MOST_TO_ONE: usize = 4;
+static PLACES: Places = Places(Mutex::new(Vec::new()));
+
+/// The addresses of the requests being taken.
+struct Places(Mutex<Vec<String>>);
+
+struct Place<'a>(&'a Places, &'a str);
+
+impl Places {
+    fn taken(&self) -> MutexGuard<'_, Vec<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take<'a>(&'a self, address: &'a str) -> Option<Place<'a>> {
+        let mut taken = self.taken();
+        let same = taken.iter().filter(|other| *other == address).count();
+        if taken.len() >= MOST || same >= MOST_TO_ONE {
+            return None;
+        }
+        taken.push(address.to_owned());
+        Some(Place(self, address))
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut taken = self.0.taken();
+        if let Some(at) = taken.iter().position(|address| address == self.1) {
+            taken.swap_remove(at);
+        }
+    }
+}
 
 pub fn public_routes() -> RouteGroup {
     RouteGroup::empty().route(
@@ -59,16 +92,16 @@ async fn receive(Path(address): Path<String>, headers: HeaderMap, body: Body) ->
 
 async fn take(
     webhooks: &dyn Webhooks,
-    places: &Semaphore,
+    places: &Places,
     address: &str,
     headers: &HeaderMap,
     body: Body,
 ) -> Response {
-    let Ok(_place) = places.try_acquire() else {
+    let Some(_place) = places.take(address) else {
         return again(StatusCode::TOO_MANY_REQUESTS, "too many requests at once");
     };
-    if !webhooks.knows(address).await {
-        return answer(StatusCode::NOT_FOUND, "no webhook has this address");
+    if let Err(receipt) = webhooks.knows(address).await {
+        return told(receipt);
     }
     let read = tokio::time::timeout(BODY_TIME, axum::body::to_bytes(body, MAX_BODY_BYTES)).await;
     let body = match read {
@@ -92,7 +125,11 @@ async fn take(
         timestamp: text("webhook-timestamp"),
         signature: text("webhook-signature").or_else(|| text("x-hub-signature-256")),
     };
-    match webhooks.receive(address, signed, &body).await {
+    told(webhooks.receive(address, signed, &body).await)
+}
+
+fn told(receipt: Receipt) -> Response {
+    match receipt {
         Receipt::Accepted => StatusCode::ACCEPTED.into_response(),
         Receipt::Ignored => StatusCode::NO_CONTENT.into_response(),
         Receipt::Unknown => answer(StatusCode::NOT_FOUND, "no webhook has this address"),
@@ -104,7 +141,7 @@ async fn take(
         Receipt::Busy => again(StatusCode::TOO_MANY_REQUESTS, "too many events lately"),
         Receipt::Unavailable => again(
             StatusCode::SERVICE_UNAVAILABLE,
-            "the event could not be stored",
+            "the event could not be taken",
         ),
     }
 }
@@ -122,7 +159,6 @@ fn again(status: StatusCode, why: &'static str) -> Response {
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::Mutex;
 
     use labby_agent_host::OwnerId;
     use labby_agent_host::host::OpenedWebhook;
@@ -138,8 +174,14 @@ mod tests {
     type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
     impl Webhooks for Stand {
-        fn knows<'a>(&'a self, address: &'a str) -> Answer<'a, bool> {
-            Box::pin(async move { address == "a" })
+        fn knows<'a>(&'a self, address: &'a str) -> Answer<'a, Result<(), Receipt>> {
+            Box::pin(async move {
+                match address {
+                    "a" => Ok(()),
+                    "unread" => Err(Receipt::Unavailable),
+                    _ => Err(Receipt::Unknown),
+                }
+            })
         }
 
         fn receive<'a>(
@@ -168,7 +210,7 @@ mod tests {
             header::HeaderName::from_static(header),
             header::HeaderValue::from_static("s"),
         )]);
-        take(stand, &Semaphore::new(1), address, &headers, body).await
+        take(stand, &Places(Mutex::default()), address, &headers, body).await
     }
 
     fn stand(answer: Receipt) -> Stand {
@@ -204,6 +246,10 @@ mod tests {
         }));
         let sent = send(&stand, "b", "webhook-signature", unread).await;
         assert_eq!(sent.status(), StatusCode::NOT_FOUND);
+        // One that could not be looked up may be sent again.
+        let sent = send(&stand, "unread", "webhook-signature", Body::empty()).await;
+        assert_eq!(sent.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(sent.headers().contains_key(header::RETRY_AFTER));
         let much = Body::from(vec![b' '; MAX_BODY_BYTES + 1]);
         let sent = send(&stand, "a", "webhook-signature", much).await;
         assert_eq!(sent.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -216,11 +262,29 @@ mod tests {
 
     #[tokio::test]
     async fn only_so_many_requests_are_taken_at_once() {
-        let full = Semaphore::new(0);
+        let places = Places(Mutex::default());
         let stand = stand(Receipt::Accepted);
-        let sent = take(&stand, &full, "a", &HeaderMap::new(), Body::empty()).await;
-        assert_eq!(sent.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert!(stand.got.lock().unwrap().is_empty());
+        let ask = async |address: &str| {
+            let sent = take(
+                &stand,
+                &places,
+                address,
+                &HeaderMap::new(),
+                Body::from("{}"),
+            )
+            .await;
+            sent.status().as_u16()
+        };
+        let mut held: Vec<_> = (0..MOST_TO_ONE).filter_map(|_| places.take("a")).collect();
+        assert_eq!((held.len(), ask("a").await), (MOST_TO_ONE, 429));
+        assert_eq!(ask("b").await, 404, "another address has its own places");
+        held.pop();
+        assert_eq!(ask("a").await, 202);
+        let others: Vec<String> = (0..MOST).map(|n| n.to_string()).collect();
+        held.extend(others.iter().map_while(|other| places.take(other)));
+        assert_eq!((held.len(), ask("b").await), (MOST, 429));
+        drop(held);
+        assert!(places.taken().is_empty());
     }
 
     /// A slow sender does not keep its place.

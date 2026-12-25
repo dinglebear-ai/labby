@@ -212,7 +212,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         name: "agent_host.webhooks.open",
         description: "Give a webhook trigger of an automation its address and a new signing key, shown only now. A key it had before stops working; the address stays",
-        destructive: false,
+        // A sender that uses the key before is cut off.
+        destructive: true,
         requires_admin: true,
         params: &[
             ParamSpec {

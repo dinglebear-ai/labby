@@ -150,7 +150,22 @@ impl SqliteSessionStore {
 
     pub(crate) async fn put_automation(&self, record: &AutomationRecord) -> Result<()> {
         let record = record.clone();
-        self.run(move |db| put(db, &record)).await
+        self.transact(move |tx| {
+            put(tx, &record)?;
+            // A webhook that is gone does not come back with its old key.
+            let ids: Vec<&str> = record.webhooks().map(|kept| kept.id.as_str()).collect();
+            tx.execute(
+                "DELETE FROM agent_webhooks WHERE owner = ?1 AND automation = ?2
+                 AND trigger_id NOT IN (SELECT value FROM json_each(?3))",
+                params![
+                    record.owner.as_str(),
+                    record.resource,
+                    serde_json::to_string(&ids)?
+                ],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
     /// Remove an automation and its runs.

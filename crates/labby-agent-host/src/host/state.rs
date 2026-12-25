@@ -1215,6 +1215,7 @@ impl Core {
         // A session comes before its other chats.
         records.sort_by_key(|(_, extras)| extras.parent.is_some());
         for (record, mut extras) in records {
+            extras.read_only = record.read_only;
             let uri = dispatchable::session_uri(record.id.as_str());
             if self.sessions.contains_key(&uri)
                 || self.disposing.contains(&uri)

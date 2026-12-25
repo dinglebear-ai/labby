@@ -36,7 +36,7 @@ use crate::{
 const EXTRAS_AAD: &str = "labby-agent-host/session-extras/v1:";
 
 const COLUMNS: &str = "id, owner, provider, account, provider_session_id, \
-                       working_directories, title, created_at, updated_at";
+                       working_directories, title, created_at, updated_at, read_only";
 
 /// [`SessionStore`] over one SQLite file. Clones share the connection.
 #[derive(Clone)]
@@ -104,7 +104,7 @@ impl SessionStore for SqliteSessionStore {
         let updated = timestamp_ns(record.updated_at)?;
         self.run(move |db| {
             db.execute(
-                &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+                &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
                 params![
                     record.id.as_str(),
                     record.owner.as_str(),
@@ -115,6 +115,7 @@ impl SessionStore for SqliteSessionStore {
                     record.title,
                     created,
                     updated,
+                    record.read_only,
                 ],
             )?;
             Ok(())
@@ -249,6 +250,7 @@ struct RawRecord {
     title: Option<String>,
     created_at: i64,
     updated_at: i64,
+    read_only: bool,
 }
 
 fn raw_row(row: &Row<'_>) -> rusqlite::Result<RawRecord> {
@@ -262,6 +264,7 @@ fn raw_row(row: &Row<'_>) -> rusqlite::Result<RawRecord> {
         title: row.get(6)?,
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
+        read_only: row.get(9)?,
     })
 }
 
@@ -280,6 +283,7 @@ impl RawRecord {
             title: self.title,
             created_at: timestamp_from_ns(self.created_at)?,
             updated_at: timestamp_from_ns(self.updated_at)?,
+            read_only: self.read_only,
         })
     }
 }

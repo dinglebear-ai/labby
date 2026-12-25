@@ -6,6 +6,8 @@ use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 
 use super::*;
+use crate::host::automations::{AutomationRecord, RunRecord};
+use crate::host::state::Core;
 use crate::host::{OpenedWebhook, Receipt, SignedWebhook, Webhooks as _};
 use crate::store::TagSealer;
 
@@ -80,7 +82,7 @@ async fn an_event_makes_one_run_and_its_conversation_goes_on() {
     let mut alice = rig.client("alice").await;
     create(&mut alice, 1, A, hooked("Answer it.")).await;
     let to = rig.open("alice").await.unwrap();
-    assert!(rig.host.knows(&to.address).await);
+    assert_eq!(rig.host.knows(&to.address).await, Ok(()));
 
     assert_eq!(rig.deliver(&to, &event("1", "x")).await, Receipt::Accepted);
     let entry = rig.entry("alice", runs(1, "completed")).await;
@@ -259,7 +261,7 @@ async fn only_the_owner_opens_a_webhook_and_only_its_newest_key_counts() {
         address: "nowhere".into(),
         key: new.key.clone(),
     };
-    assert!(!rig.host.knows("nowhere").await);
+    assert_eq!(rig.host.knows("nowhere").await, Err(Receipt::Unknown));
     assert_eq!(
         rig.deliver(&nowhere, &event("1", "x")).await,
         Receipt::Unknown
@@ -271,7 +273,7 @@ async fn only_the_owner_opens_a_webhook_and_only_its_newest_key_counts() {
     let remove = json!({"type": "automation/removed", "resource": A});
     alice.dispatch(CATALOGUE, 2, remove).await;
     alice.wait(|m| action_of(m, "automation/removed")).await;
-    assert!(!rig.host.knows(&new.address).await);
+    assert_eq!(rig.host.knows(&new.address).await, Err(Receipt::Unknown));
     assert_eq!(rig.deliver(&new, &event("3", "x")).await, Receipt::Unknown);
     // Nor does one made anew under its name take the old sender's events.
     create(&mut alice, 3, A, hooked("go")).await;
@@ -485,4 +487,162 @@ async fn labby_makes_the_calls_the_owner_wrote_once_for_each_event() {
         assert!(matches!(receipt, Receipt::Unreadable(_)), "{receipt:?}");
     }
     assert_eq!(made(2).await.len(), 2);
+}
+
+/// What the owner changes holds for events that came before and still wait.
+#[tokio::test]
+async fn events_that_wait_follow_what_the_owner_changes() {
+    let mut writes = hooked("go");
+    writes["triggers"][0]["config"]["readOnly"] = json!(false);
+    let schedule = definition("go")["triggers"].clone();
+    for (changes, runs_on) in [
+        (json!({"enabled": false}), false),
+        (json!({"triggers": schedule}), false),
+        (json!({"triggers": hooked("go")["triggers"]}), false),
+        (json!({"title": "Renamed"}), true),
+        // Its own limit is met by this very run.
+        (
+            json!({"disableConditions": [{"kind": "afterRuns", "max": 1}]}),
+            true,
+        ),
+    ] {
+        let full = Limits {
+            max_running_sessions: 0,
+            ..Limits::default()
+        };
+        let rig = rig_on(store(), full).await;
+        let mut alice = rig.client("alice").await;
+        let limited = changes.get("disableConditions").is_some();
+        let mut definition = writes.clone();
+        if limited {
+            definition["disableConditions"] = changes["disableConditions"].clone();
+        }
+        create(&mut alice, 1, A, definition).await;
+        let to = rig.open("alice").await.unwrap();
+        assert_eq!(rig.deliver(&to, &event("1", "x")).await, Receipt::Accepted);
+        rig.entry("alice", runs(1, "pending")).await;
+        if !limited {
+            update(&mut alice, 2, changes.clone()).await;
+        }
+        let later = rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default()).await;
+        let status = if runs_on { "completed" } else { "failed" };
+        let entry = later.entry("alice", runs(1, status)).await;
+        assert_eq!(later.starts(), usize::from(runs_on), "{changes}: {entry}");
+        if !runs_on {
+            let error = &entry["runs"][0]["lifecycle"]["error"];
+            assert_eq!(error["errorType"], "webhookChanged", "{entry}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_webhook_that_was_removed_does_not_come_back_with_its_key() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    update(&mut alice, 2, json!({"title": "Renamed"})).await;
+    assert_eq!(rig.host.knows(&to.address).await, Ok(()));
+    let schedule = definition("go")["triggers"].clone();
+    update(&mut alice, 3, json!({"triggers": schedule})).await;
+    let triggers = hooked("go")["triggers"].clone();
+    update(&mut alice, 4, json!({"triggers": triggers})).await;
+    assert_eq!(rig.host.knows(&to.address).await, Err(Receipt::Unknown));
+    assert_eq!(rig.deliver(&to, &event("1", "x")).await, Receipt::Unknown);
+}
+
+/// A session whose stored settings are lost still changes nothing.
+#[tokio::test]
+async fn a_session_that_reads_never_comes_back_as_one_that_writes() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let session = entry["runs"][0]["primarySession"].clone();
+    rig.sessions.1.lock().unwrap().clear();
+
+    let later = rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default()).await;
+    let tokens = Arc::new(Tokens::default());
+    later.host.set_mcp_tokens(tokens.clone());
+    let mut alice = later.client("alice").await;
+    alice
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    let state = alice.call("subscribe", json!({"channel": session})).await;
+    let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+    let chat = chat.as_str().unwrap().to_owned();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let turn = json!({"type": "chat/turnStarted", "turnId": "mine", "startedAt": "2026-01-01T00:00:00Z",
+        "message": {"text": "go", "origin": {"kind": "user"}}});
+    alice.dispatch(&chat, 1, turn).await;
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    let calls = tokens.calls.lock().unwrap().clone();
+    let issued: Vec<_> = calls
+        .iter()
+        .filter(|call| call.starts_with("issue"))
+        .collect();
+    assert!(issued[0].ends_with(" to read"), "{calls:?}");
+}
+
+/// Else every later event would fail as the first one did.
+#[tokio::test]
+async fn a_conversation_whose_agent_cannot_come_back_starts_anew() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let first = entry["runs"][0]["primarySession"].clone();
+    let id = first
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let agent = rig.sessions.0.lock().unwrap()[&SessionId::new(id)].clone();
+
+    let later = rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default()).await;
+    later
+        .provider
+        .fail_next_resume(&agent.provider_session_id.unwrap());
+    later.deliver(&to, &event("2", "x")).await;
+    later.entry("alice", runs(2, "failed")).await;
+    later.deliver(&to, &event("3", "x")).await;
+    let entry = later.entry("alice", runs(3, "completed")).await;
+    assert_ne!(entry["runs"][0]["primarySession"], first);
+}
+
+fn ended_run(trigger: &str, at: Timestamp) -> RunRecord {
+    let origin = json!({"kind": "trigger", "triggerId": trigger});
+    RunRecord {
+        owner: OwnerId::new("alice"),
+        request_id: None,
+        state: serde_json::from_value(json!({
+            "resource": crate::host::dispatchable::new_run_uri(), "automation": A,
+            "origin": origin, "sessions": [],
+            "lifecycle": {"status": "cancelled", "createdAt": at, "completedAt": at},
+        }))
+        .unwrap(),
+        event: None,
+        answered: None,
+    }
+}
+
+/// The hour's runs are counted in the history, which other triggers fill too.
+#[test]
+fn runs_that_were_forgotten_count_as_made() {
+    let (owner, now) = (OwnerId::new("alice"), Timestamp::now());
+    let definition = serde_json::from_value(hooked("go")).unwrap();
+    let record = AutomationRecord::create(owner.clone(), A.to_owned(), definition, now).unwrap();
+    let mut core = Core::new(Limits::default(), Vec::new());
+    core.start_automations(vec![record], Vec::new(), mpsc::unbounded_channel().0);
+    for made in 0..100 {
+        assert_eq!(core.event_runs(&owner, A, "w", now), (0, 0), "{made}");
+        core.add_run(ended_run("other", now), None);
+    }
+    assert_eq!(core.event_runs(&owner, A, "w", now), (100, 0));
 }

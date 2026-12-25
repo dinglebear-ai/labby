@@ -17,7 +17,7 @@ use jiff::Timestamp;
 
 use super::*;
 use crate::host::automations::webhook::{self, WEBHOOK};
-use crate::host::automations::{Admission, AutomationRecord, OwnerGate, RunRecord};
+use crate::host::automations::{Admission, AutomationRecord, OwnerGate, RunRecord, webhooks_of};
 use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
 use crate::host::state::{Conversation, RunEnd, Signal};
 use crate::store::SqliteSessionStore;
@@ -209,7 +209,7 @@ fn plan(agents: &[AgentInfo], definition: &AutomationDefinition) -> Result<Plan,
     {
         return Err("working directories must be local file: URIs".to_owned());
     }
-    if provider != ProviderKind::Claude && definition.triggers.iter().any(webhook::only_reads) {
+    if provider != ProviderKind::Claude && webhooks_of(definition).any(webhook::only_reads) {
         return Err(format!(
             "the {} agent cannot be kept to reading; choose Claude, or set the webhook's `readOnly` to false if you alone write what its events say",
             provider.as_str()
@@ -394,6 +394,25 @@ async fn claim<S, P, A, M>(
     Ok(())
 }
 
+/// Why the event of a run that waits is not to be answered any more: what the
+/// owner changed since holds for it too.
+fn withdrawn<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, run: &RunRecord) -> Option<&'static str> {
+    let event = run.event.as_ref()?;
+    let id = &run.trigger()?.trigger_id;
+    let core = inner.dispatcher.lock();
+    let record = core.automation(&run.owner, &run.state.automation)?;
+    if record.is_switched_off(Timestamp::now()) {
+        return Some("the automation was turned off after its event came");
+    }
+    match record.webhooks().find(|trigger| trigger.id == *id) {
+        None => Some("its webhook was removed after its event came"),
+        Some(trigger) if webhook::only_reads(trigger) && !event.read_only => {
+            Some("its webhook was limited to reading after its event came")
+        }
+        Some(_) => None,
+    }
+}
+
 /// Start a run's session, or record why it cannot. It goes on waiting when
 /// there is no room for it now.
 async fn start<S, P, A, M>(
@@ -407,6 +426,22 @@ async fn start<S, P, A, M>(
     M: Mapper<P>,
 {
     let triggered = run.trigger().is_some();
+    if let Some(why) = withdrawn(inner, &run) {
+        let end = RunEnd::Failed(error_info("webhookChanged", why));
+        drop(settle(inner, automations, &run.state.resource, end).await);
+        return;
+    }
+    let has_room = |running: bool| {
+        let starting = inner.starting.load(Ordering::SeqCst);
+        running || inner.dispatcher.lock().has_room(starting, triggered)
+    };
+    let no_room = || {
+        automations.waits(
+            &run,
+            "too many agents are running",
+            "it starts when one stops; scheduled runs use at most half of the places",
+        );
+    };
     let conversation = run.event.as_ref().and_then(|e| e.conversation.clone());
     let mut known = None;
     if let Some(conversation) = &conversation {
@@ -417,7 +452,18 @@ async fn start<S, P, A, M>(
         let mut found = find();
         if matches!(found, Conversation::New) {
             // Its session may not have been read back since Labby started.
-            restore(inner, Some(run.owner.clone())).await;
+            if !has_room(false) {
+                no_room();
+                return;
+            }
+            if !restore(inner, Some(run.owner.clone())).await {
+                automations.waits(
+                    &run,
+                    "its conversation's session could not be looked up",
+                    "Labby tries again every few seconds; check that it can read its session index",
+                );
+                return;
+            }
             found = find();
         }
         match found {
@@ -434,13 +480,8 @@ async fn start<S, P, A, M>(
         }
     }
     let running = known.as_ref().is_some_and(|(_, running)| *running);
-    let starting = inner.starting.load(Ordering::SeqCst);
-    if !running && !inner.dispatcher.lock().has_room(starting, triggered) {
-        automations.waits(
-            &run,
-            "too many agents are running",
-            "it starts when one stops; scheduled runs use at most half of the places",
-        );
+    if !has_room(running) {
+        no_room();
         return;
     }
     let refused = match automations.gate.admits(&run.owner).await {
@@ -527,7 +568,8 @@ async fn start<S, P, A, M>(
         automation = last_part(&run.state.automation),
         run = last_part(&uri),
         session = last_part(&session),
-        provider = plan.provider.as_str(),
+        // A conversation keeps the agent it began with.
+        provider = (!continued).then(|| plan.provider.as_str()),
         continued,
         "a run starts"
     );
@@ -549,7 +591,7 @@ async fn start<S, P, A, M>(
     let jobs = inner.dispatcher.lock().create_run_session(
         &run,
         &session,
-        event.as_ref(),
+        event.as_deref(),
         plan.provider,
         plan.directories,
         &message,

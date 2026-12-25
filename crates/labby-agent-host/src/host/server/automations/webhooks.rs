@@ -52,7 +52,8 @@ type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// A host's webhooks, for surfaces that should not name its type parameters.
 pub trait Webhooks: Send + Sync {
     /// Whether there is a webhook at `address`, to ask before a body is read.
-    fn knows<'a>(&'a self, address: &'a str) -> Answer<'a, bool>;
+    /// `Err` is the answer to give at once.
+    fn knows<'a>(&'a self, address: &'a str) -> Answer<'a, Result<(), Receipt>>;
 
     /// Take a request to `address`.
     fn receive<'a>(
@@ -79,12 +80,10 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    fn knows<'a>(&'a self, address: &'a str) -> Answer<'a, bool> {
+    fn knows<'a>(&'a self, address: &'a str) -> Answer<'a, Result<(), Receipt>> {
         Box::pin(async {
-            match self.inner.automations.get() {
-                Some(automations) => find(automations, address).await.is_ok_and(|w| w.is_some()),
-                None => false,
-            }
+            let automations = self.inner.automations.get().ok_or(Receipt::Unavailable)?;
+            find(automations, address).await.map(drop)
         })
     }
 
@@ -107,19 +106,21 @@ where
     }
 }
 
-async fn find(automations: &Automations, address: &str) -> crate::Result<Option<Webhook>> {
+async fn find(automations: &Automations, address: &str) -> Result<Webhook, Receipt> {
     if address.len() > MAX_ADDRESS {
-        return Ok(None);
+        return Err(Receipt::Unknown);
     }
     let found = automations.store.webhook(address).await;
-    found.inspect_err(|error| {
+    let found = found.map_err(|error| {
         tracing::error!(
             surface = "agent_host",
             action = "webhook.find",
             kind = error.kind(),
             "a webhook's key could not be read, so its events are refused; if this goes on, open the webhook again and give its sender the new key"
         );
-    })
+        Receipt::Unavailable
+    })?;
+    found.ok_or(Receipt::Unknown)
 }
 
 async fn open<S, P, A, M>(
@@ -136,7 +137,7 @@ async fn open<S, P, A, M>(
     let record = inner.dispatcher.lock().automation(owner, automation);
     let record = record
         .ok_or_else(|| crate::AgentHostError::NotFound(format!("automation {automation}")))?;
-    if record.webhook(trigger).is_none() {
+    if !record.webhooks().any(|webhook| webhook.id == trigger) {
         return Err(crate::AgentHostError::NotFound(format!(
             "webhook trigger {trigger:?} in {automation}"
         )));
@@ -172,18 +173,17 @@ async fn receive<S, P, A, M>(
         return Receipt::Unavailable;
     };
     let webhook = match find(automations, address).await {
-        Ok(Some(webhook)) => webhook,
-        Ok(None) => return Receipt::Unknown,
-        Err(_) => return Receipt::Unavailable,
+        Ok(webhook) => webhook,
+        Err(receipt) => return receipt,
     };
     let (owner, automation) = (&webhook.owner, &webhook.automation);
     let trigger = &webhook.trigger_id;
-    let config = {
-        let core = inner.dispatcher.lock();
-        let record = core.automation(owner, automation);
-        record.and_then(|record| record.webhook(trigger))
+    let asked_by = || {
+        let record = inner.dispatcher.lock().automation(owner, automation)?;
+        let trigger = record.webhooks().find(|asks| asks.id == *trigger).cloned();
+        trigger.map(|trigger| (record, trigger))
     };
-    let Some(config) = config else {
+    let Some((_, asks)) = asked_by() else {
         return Receipt::Unknown;
     };
     let refused = |outcome: &str, why: &str| {
@@ -198,7 +198,7 @@ async fn receive<S, P, A, M>(
         );
     };
     let now = Timestamp::now();
-    let mut event = match judge(&config, &webhook.key, &signed, body, now) {
+    let mut event = match judge(&asks, &webhook.key, &signed, body, now) {
         Verdict::Run(event) => event,
         Verdict::Skip(why) => {
             refused("ignored", why);
@@ -216,8 +216,20 @@ async fn receive<S, P, A, M>(
             return Receipt::Unreadable(why);
         }
     };
-    let request_id = format!("webhook:{trigger}:{}", event.id);
+    let request_id = event.request_id(trigger);
     let _changing = automations.changes.lock().await;
+    // The owner may have changed the trigger, the key or both since. The sender
+    // tries again, and is judged by what holds then.
+    let still = find(automations, address).await;
+    let Some((mut record, _)) =
+        asked_by().filter(|(_, now)| *now == asks && still.is_ok_and(|now| now.key == webhook.key))
+    else {
+        refused(
+            "changed",
+            "its webhook was changed at that moment; it is asked for again",
+        );
+        return Receipt::Unavailable;
+    };
     let known = automations
         .store
         .requested_run(owner, automation, &request_id);
@@ -237,16 +249,11 @@ async fn receive<S, P, A, M>(
         }
         Err(error) => return unavailable(automation, &error),
     }
-    let (record, lately, active) = {
+    let (lately, active) = {
         let core = inner.dispatcher.lock();
-        let (lately, active) = core.event_runs(owner, automation, trigger, now);
-        (core.automation(owner, automation), lately, active)
+        core.event_runs(owner, automation, trigger, now)
     };
-    // It may have been removed or changed since.
-    let Some(mut record) = record.filter(|record| record.webhook(trigger).is_some()) else {
-        return Receipt::Unknown;
-    };
-    if lately >= config.most_per_hour || active >= MOST_ACTIVE {
+    if lately >= event.most_per_hour || active >= MOST_ACTIVE {
         tracing::warn!(
             surface = "agent_host",
             action = "webhook.receive",
@@ -279,7 +286,7 @@ async fn receive<S, P, A, M>(
         now,
     );
     let received = event.received.take();
-    run.event = Some(*event);
+    run.event = Some(Arc::new(*event));
     // Answered only once it is stored: the sender does not send it again.
     if let Err(error) = automations.store.claim_run(&run, Some(&record)).await {
         return unavailable(automation, &error);

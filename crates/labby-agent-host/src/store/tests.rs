@@ -11,6 +11,7 @@ fn record(id: &str, owner: &str, updated_s: i64) -> SessionRecord {
         title: Some("Example session".into()),
         created_at: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
         updated_at: jiff::Timestamp::from_second(1_700_000_000 + updated_s).unwrap(),
+        read_only: false,
     }
 }
 
@@ -19,6 +20,7 @@ async fn put_get_round_trips_every_field() {
     let store = SqliteSessionStore::memory().unwrap();
     let mut session = record("s1", "owner-a", 0);
     session.updated_at = jiff::Timestamp::now();
+    session.read_only = true;
     store.put_session(&session).await.unwrap();
     assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
     assert_eq!(
@@ -134,7 +136,7 @@ fn unreadable_rows_surface_as_errors() {
         .lock()
         .unwrap()
         .execute(
-            "INSERT INTO agent_sessions VALUES ('bad','a','codex',NULL,NULL,'not json',NULL,0,0)",
+            "INSERT INTO agent_sessions VALUES ('bad','a','codex',NULL,NULL,'not json',NULL,0,0,0)",
             [],
         )
         .unwrap();
@@ -200,7 +202,7 @@ impl SecretSealer for TagSealer {
 
 fn extras() -> SessionExtras {
     SessionExtras {
-        read_only: true,
+        read_only: false,
         config: serde_json::from_value(serde_json::json!({
             "schema": {"type": "object", "properties": {"mode": {"type": "string", "title": "Mode", "enum": ["plan"], "sessionMutable": true}}},
             "values": {"mode": "plan"},

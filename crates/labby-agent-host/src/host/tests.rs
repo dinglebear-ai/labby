@@ -746,6 +746,7 @@ async fn stored_sessions_are_restored_and_resumed() {
             title: Some("Earlier".into()),
             created_at: now,
             updated_at: now,
+            read_only: false,
         },
     );
     let mut alice = Client::new(&host, "alice");
@@ -1030,6 +1031,7 @@ async fn opening_many_chats_leaves_room_for_a_message() {
             title: None,
             created_at: now,
             updated_at: now,
+            read_only: false,
         };
         store.0.lock().unwrap().insert(SessionId::new(id), record);
     }
@@ -1122,6 +1124,7 @@ async fn restored_sessions_sort_by_their_last_change() {
                 title: None,
                 created_at,
                 updated_at: updated.parse().unwrap(),
+                read_only: false,
             },
         );
     }
@@ -1940,6 +1943,7 @@ async fn a_stored_id_of_another_owner_cannot_be_taken() {
             title: None,
             created_at: now,
             updated_at: now,
+            read_only: false,
         },
     );
     let mut alice = Client::new(&host, "alice");
