@@ -22,6 +22,7 @@ const WATCHDOG_TIMER_NAME: &str = "labby-watchdog.timer";
 const WATCHDOG_ESCALATION_NAME: &str = "labby-watchdog-escalation.service";
 const SERVICE_INSTALLATION_ROOT: &str = "/home/labby/.labby";
 const SYSTEM_UNIT_DIR: &str = "/etc/systemd/system";
+const EARLIER_WATCHDOG_RECORD_DIR: &str = "/home/labby/.labby/watchdog";
 const SERVICE_DROPIN_DIR: &str = "/etc/systemd/system/labby.service.d";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1199,6 +1200,7 @@ async fn install_commit(
     stdout.push_str(&enable.stdout);
     stderr.push_str(&enable.stderr);
     host_checkpoint("enable")?;
+    adopt_earlier_watchdog_record().await?;
     let watchdog_requested =
         std::env::var_os("LABBY_HOST_WATCHDOG").as_deref() == Some(std::ffi::OsStr::new("1"));
     if write_watchdog_units(
@@ -1836,6 +1838,7 @@ pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     let kept_unfinished = prepare_host_service_mutation().await?;
     let address = preflight_port_available("restart").await?;
     let path = unit_path();
+    adopt_earlier_watchdog_record().await?;
     // A changed listen address in config.toml takes effect with this restart.
     if write_watchdog_units(&unit_dir(), Path::new(SERVICE_INSTALLATION_ROOT), false)? {
         run_systemctl(&["daemon-reload"]).await?;
@@ -1975,6 +1978,26 @@ WantedBy=multi-user.target
 "
 }
 
+/// Hand over the escalation record that an earlier release kept, owned by root,
+/// inside the service's state directory.
+async fn adopt_earlier_watchdog_record() -> Result<(), ToolError> {
+    #[cfg(unix)]
+    {
+        let record = Path::new(EARLIER_WATCHDOG_RECORD_DIR);
+        if is_root_owned_directory(record) {
+            // -P and -h: never follow a link out of the directory.
+            run_command("chown", &["-RPh", "labby:labby", path_to_str(record)?]).await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn is_root_owned_directory(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir() && metadata.uid() == 0)
+}
+
 /// Write the watchdog units that are missing or out of date, and report whether
 /// any changed. Without `requested`, only a watchdog that is installed already
 /// is brought up to date.
@@ -2045,13 +2068,15 @@ EnvironmentFile=-/home/labby/.labby/.env
 ExecStart=/bin/sh -c 'host="$${LABBY_MCP_HTTP_HOST:-@HOST@}"; case "$host" in 0.0.0.0|::|"[::]") host=127.0.0.1;; "["*) ;; *:*) host="[$host]";; esac; url="http://$host:$${LABBY_MCP_HTTP_PORT:-@PORT@}/ready"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; sleep 5; systemctl restart labby.service || exit 1; for delay in 1 2 4 8; do sleep "$delay"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; done; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager >&2; exit 1'
 "#;
 
+/// The escalation runs as root, so its record stays out of the service's state
+/// directory: export and restore read all of that as the service account.
 fn watchdog_escalation_text() -> &'static str {
     r#"[Unit]
 Description=Persist and escalate repeated Labby watchdog recovery failure
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'install -d -m 0700 /home/labby/.labby/watchdog; { date -u; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager; journalctl -u labby.service -n 100 --no-pager; } >>/home/labby/.labby/watchdog/recovery-failures.log; systemd-cat -t labby-watchdog-escalation echo "Labby recovery exhausted; notification owner must alert on this tag"'
+ExecStart=/bin/sh -c 'install -d -m 0700 /var/lib/labby/watchdog; { date -u; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager; journalctl -u labby.service -n 100 --no-pager; } >>/var/lib/labby/watchdog/recovery-failures.log; systemd-cat -t labby-watchdog-escalation echo "Labby recovery exhausted; notification owner must alert on this tag"'
 "#
 }
 
@@ -3732,6 +3757,10 @@ mod tests {
         assert!(service.contains("Result,NRestarts,ActiveState"));
         assert!(service.contains("OnFailure=labby-watchdog-escalation.service"));
         assert!(watchdog_escalation_text().contains("recovery-failures.log"));
+        assert!(
+            !watchdog_escalation_text().contains(SERVICE_INSTALLATION_ROOT),
+            "a root-owned record inside the state directory breaks export and restore"
+        );
         assert!(watchdog_escalation_text().contains("systemd-cat -t labby-watchdog-escalation"));
         let timer = watchdog_timer_text();
         assert!(timer.contains("OnUnitActiveSec=30s"));

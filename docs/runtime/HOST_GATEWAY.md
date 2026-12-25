@@ -111,7 +111,7 @@ synchronously requests a restart, and probes completion with bounded 1, 2, 4,
 and 8 second backoff. Restart rejection, start-limit exhaustion, or continued
 unreadiness triggers `labby-watchdog-escalation.service`, which appends service
 state and the last 100 journal lines to
-`/home/labby/.labby/watchdog/recovery-failures.log` and emits the
+`/var/lib/labby/watchdog/recovery-failures.log` and emits the
 `labby-watchdog-escalation` journal tag. The deployment's external notification
 owner must alert on that tag. The main unit's five-crash start limit prevents an
 unbounded restart loop.
