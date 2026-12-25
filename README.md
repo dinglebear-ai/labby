@@ -199,7 +199,8 @@ installer stops and retains the journal for diagnosis.
 All Unix installer entry points share a process-level transaction lock and
 flush journal boundaries before advancing them. Successful activation retains
 only the current artifact and the immediately previous artifact required for
-offline rollback.
+offline rollback. An installer stopped by Ctrl-C, a hangup or `SIGTERM` removes
+its own temporary files and staging first; no other directory is touched.
 
 ### Automatic updates on macOS
 

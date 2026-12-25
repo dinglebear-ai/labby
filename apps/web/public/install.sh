@@ -72,6 +72,8 @@ UNCOMMITTED_ARTIFACT_DIR=""
 TRANSACTION_LOCK_HELD=0
 
 cleanup() {
+    # Another Ctrl-C must not cut the removal short.
+    trap '' HUP INT PIPE TERM
     [ -z "$TMP_ROOT" ] || rm -rf "$TMP_ROOT" || :
     if [ "$TRANSACTION_LOCK_HELD" = 1 ]; then
         # Staging that never reached the prepared state changed nothing live.
@@ -82,14 +84,11 @@ cleanup() {
 }
 # Some shells (dash) skip the EXIT trap when a signal ends them.
 stop_on_signal() {
-    trap - EXIT "$1"
+    trap - EXIT
     cleanup
+    trap - "$1"
     kill -s "$1" "$$"
 }
-trap cleanup EXIT
-trap 'stop_on_signal HUP' HUP
-trap 'stop_on_signal INT' INT
-trap 'stop_on_signal TERM' TERM
 
 make_tmp_dir() {
     # Every directory lives under one root, so cleanup never splits a path.
@@ -186,10 +185,11 @@ print_banner() {
 durability_barrier() { sync || fail "cannot durably flush installer transaction"; }
 
 release_transaction_lock() {
-    [ "$TRANSACTION_LOCK_HELD" = 1 ] || return 0
-    TRANSACTION_LOCK_HELD=0
-    [ "$(cat "$TRANSACTION_LOCK/pid" 2>/dev/null || true)" = "$$" ] || return 0
-    rm -rf "$TRANSACTION_LOCK"
+    [ "$TRANSACTION_LOCK_HELD" != 0 ] || return 0
+    # From here on the staging may be another installer's. Cleanup only finishes
+    # an interrupted removal of our own lock.
+    TRANSACTION_LOCK_HELD=released
+    [ "$(cat "$TRANSACTION_LOCK/pid" 2>/dev/null || true)" != "$$" ] || rm -rf "$TRANSACTION_LOCK"
 }
 
 acquire_transaction_lock() {
@@ -854,4 +854,10 @@ Install a Rust toolchain (https://rustup.rs) and re-run, or build from a clone:
     run_first_run_setup
 }
 
+# Everything that cleanup calls is defined by now.
+trap cleanup EXIT
+trap 'stop_on_signal HUP' HUP
+trap 'stop_on_signal INT' INT
+trap 'stop_on_signal PIPE' PIPE
+trap 'stop_on_signal TERM' TERM
 main "$@"

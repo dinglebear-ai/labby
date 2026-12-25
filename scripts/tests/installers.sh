@@ -1465,6 +1465,7 @@ test_every_staging_step_stops_before_activation() {
         assert_upgraded_home_unchanged "a failed '$pattern'"
     done <<'EOF'
 mktemp -d|0|cannot create a private temporary directory
+mktemp -d */*|0|cannot create a private temporary directory
 mkdir -p */artifacts|0|cannot create
 chmod 700 */.labby-install */artifacts|0|cannot protect
 sha256sum *.tar.gz|1|cannot read lab-
@@ -1744,37 +1745,81 @@ test_temporary_directory_path_may_contain_spaces() {
     [ -z "$(ls -A "$case_root/My Files/tmp")" ] || fail "cleanup left temporary files behind"
 }
 
-test_interrupted_download_leaves_no_files() {
-    local case_root fixtures fake_bin home metadata signal
-    prepare_upgraded_home interrupted
+interrupt_installer() {
+    # Run the installer in its own process group and send it signal $1 when it
+    # reaches each of the named steps: download, cleanup, release.
+    python3 - "${fixture_installer:-$repo_root/scripts/install.sh}" "$case_root" "$fake_bin" "$home" "$fixtures" "$@" <<'PYTHON'
+import os, pathlib, signal, subprocess, sys, time
+installer, root, tools, home, fixtures, name, *steps = sys.argv[1:]
+number = getattr(signal, "SIG" + name)
+env = {"HOME": home, "PATH": f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": root + "/tmp",
+       "LABBY_TEST_FIXTURES": fixtures, "LABBY_INSTALL_DIR": home + "/bin", "LABBY_INSTALL_REPO": "example/labby",
+       "LABBY_INSTALL_NO_SETUP": "1", "LABBY_INSTALL_VERSION": "v1.0.0", "LABBY_TEST_STEPS": root + "/steps"}
+process = subprocess.Popen(["/bin/sh", installer], env=env, start_new_session=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, preexec_fn=lambda: signal.signal(number, signal.SIG_DFL))
+for step in steps:
+    deadline = time.monotonic() + 20
+    while not pathlib.Path(root, "steps", step).exists():
+        assert time.monotonic() < deadline, f"{name}: the installer never reached {step}"
+        time.sleep(0.02)
+    os.killpg(process.pid, number)
+assert process.wait(timeout=20) == -number, f"{name}: installer ended with {process.returncode}"
+PYTHON
+}
+
+prepare_interrupted_home() {
+    prepare_upgraded_home "$1"
     mv "$fake_bin/curl" "$fake_bin/curl-fixture"
     cat >"$fake_bin/curl" <<'EOF'
 #!/bin/sh
 "${0%/*}/curl-fixture" "$@" || exit
-case "$*" in *.tar.gz) : >"$LABBY_TEST_HOLD"; sleep 1 ;; esac
+case "$*" in *.tar.gz) : >"$LABBY_TEST_STEPS/download"; sleep 1 ;; esac
 EOF
-    chmod 755 "$fake_bin/curl"
-    mkdir "$case_root/tmp"
-    for signal in INT TERM HUP; do
-        rm -f "$case_root/hold"
-        python3 - "$signal" "$case_root/hold" "${fixture_installer:-$repo_root/scripts/install.sh}" "$case_root" "$fake_bin" "$home" "$fixtures" <<'PYTHON'
-import os, pathlib, signal, subprocess, sys, time
-name, hold, installer, root, tools, home, fixtures = sys.argv[1:]
-number = getattr(signal, "SIG" + name)
-env = {"HOME": home, "PATH": f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": root + "/tmp",
-       "LABBY_TEST_FIXTURES": fixtures, "LABBY_INSTALL_DIR": home + "/bin", "LABBY_INSTALL_REPO": "example/labby",
-       "LABBY_INSTALL_NO_SETUP": "1", "LABBY_INSTALL_VERSION": "v1.0.0", "LABBY_TEST_HOLD": hold}
-process = subprocess.Popen(["/bin/sh", installer], env=env, start_new_session=True, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, preexec_fn=lambda: signal.signal(number, signal.SIG_DFL))
-deadline = time.monotonic() + 20
-while not pathlib.Path(hold).exists() and time.monotonic() < deadline:
-    time.sleep(0.02)
-os.killpg(process.pid, number)
-assert process.wait(timeout=20) == -number, f"{name}: installer ended with {process.returncode}"
-PYTHON
+    cat >"$fake_bin/rm" <<'EOF'
+#!/bin/sh
+case "$*" in
+    *"$TMPDIR"/*) echo started >>"$LABBY_TEST_STEPS/cleanup"; sleep 0.2 ;;
+    *transaction-lock)
+        if [ -e "$LABBY_TEST_STEPS/next-installer" ]; then
+            /bin/rm "$@"
+            mkdir "$2" "${2%/*}/activation-journal"
+            echo 1 >"$2/pid"
+        fi
+        : >"$LABBY_TEST_STEPS/release"; sleep 0.2 ;;
+esac
+exec /bin/rm "$@"
+EOF
+    chmod 755 "$fake_bin/curl" "$fake_bin/rm"
+    mkdir "$case_root/tmp" "$case_root/steps"
+}
+
+test_interrupted_download_leaves_no_files() {
+    local case_root fixtures fake_bin home metadata signal
+    prepare_interrupted_home interrupted-download
+    for signal in HUP INT PIPE TERM; do
+        rm -f "$case_root/steps"/*
+        # The second signal arrives while the first one is still cleaning up.
+        interrupt_installer "$signal" download cleanup
+        [ "$(cat "$case_root/steps/cleanup")" = started ] || fail "a second $signal interrupted the cleanup"
         [ -z "$(ls -A "$case_root/tmp")" ] || fail "$signal left downloaded files behind"
         assert_upgraded_home_unchanged "$signal"
     done
+}
+
+test_interrupted_lock_release_leaves_no_lock() {
+    local case_root fixtures fake_bin home metadata
+    prepare_interrupted_home interrupted-release
+    interrupt_installer TERM release
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "an interrupted lock release undid the installation"
+    [ -z "$(ls -A "$case_root/tmp")" ] || fail "an interrupted lock release left temporary files behind"
+    [ ! -e "$metadata/transaction-lock" ] || fail "an interrupted lock release left the lock behind"
+
+    # Another installer may take the lock the moment it is gone.
+    : >"$case_root/steps/next-installer"
+    rm -f "$case_root/steps/release"
+    interrupt_installer TERM release
+    [ -d "$metadata/activation-journal" ] || fail "an interrupted lock release removed another installer's staging"
+    [ "$(cat "$metadata/transaction-lock/pid")" = 1 ] || fail "an interrupted lock release removed another installer's lock"
 }
 
 # Run one test by name while working on it.
@@ -1800,6 +1845,7 @@ test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
 test_temporary_directory_path_may_contain_spaces
 test_interrupted_download_leaves_no_files
+test_interrupted_lock_release_leaves_no_lock
 
 test_installers_share_a_process_level_transaction_lock
 test_artifact_retention_keeps_only_current_and_rollback
