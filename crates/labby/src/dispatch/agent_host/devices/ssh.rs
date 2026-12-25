@@ -293,7 +293,7 @@ fn refusal(host: &str, errors: &str) -> ToolError {
         failed(
             HOST_KEY_CHANGED,
             format!(
-                "`{host}` has another host key than before: it was reinstalled, or something else answers in its place. If you know why, remove its old key from this Labby's known hosts"
+                "`{host}` has another host key than before: it was reinstalled, or something else answers in its place. If you know why, remove its old key where this Labby runs, from `agent-host/device_known_hosts` in Labby's home or from `~/.ssh/known_hosts`"
             ),
         )
     } else if errors.contains("Host key verification failed") {

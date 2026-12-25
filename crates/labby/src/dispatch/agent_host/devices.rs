@@ -642,6 +642,10 @@ impl Devices {
             .header(axum::http::header::CONTENT_TYPE, "application/json")
             .body(Full::new(Bytes::from(body)));
         let (status, body) = self.http(&device.ssh, &place, request).await?;
+        // Said of this Labby's sign-in there, not of the caller's here.
+        if matches!(status.as_u16(), 401 | 403) {
+            return Err(refused(name, status));
+        }
         let body = serde_json::from_slice(&body).map_err(|_| refused(name, status))?;
         Ok((status, body))
     }
