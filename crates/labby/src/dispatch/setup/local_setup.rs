@@ -145,6 +145,7 @@ fn check_config(candidates: &[PathBuf]) -> SetupCheck {
     let mut problems = crate::composition::config_check::check_config_candidates(candidates);
     problems
         .extend(crate::composition::config_check::check_runtime_guard_candidates(candidates, None));
+    problems.extend(crate::composition::config_check::auth_problem(candidates));
     let has_fatal = problems.iter().any(|problem| problem.fatal);
     SetupCheck {
         name: "config",
@@ -213,7 +214,19 @@ fn check_lab_home(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCh
         ));
     }
     if path.is_dir() {
-        return Ok(ok_check("lab_home", path, None));
+        return Ok(
+            match crate::composition::config_check::installation_root_problem(path) {
+                None => ok_check("lab_home", path, None),
+                Some(problem) => {
+                    let severity = if problem.fatal {
+                        SetupSeverity::Blocking
+                    } else {
+                        SetupSeverity::Advisory
+                    };
+                    failed_check("lab_home", path, severity, &problem.message)
+                }
+            },
+        );
     }
     if mode == Mode::Repair {
         create_lab_home(path).map_err(|error| io_error("lab_home", path, error))?;
