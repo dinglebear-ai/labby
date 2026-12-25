@@ -48,6 +48,15 @@ pub(crate) fn mode_option(result: &Value) -> Option<&str> {
         .find_map(option_id)
 }
 
+/// The config option that sets the agent's model, by its id or its category.
+pub(crate) fn model_option(result: &Value) -> Option<&str> {
+    let is_model = |option: &&Value| {
+        option.get("category").and_then(Value::as_str) == Some("model")
+            || option_id(option) == Some("model")
+    };
+    options(result).iter().filter(is_model).find_map(option_id)
+}
+
 /// Put a mode the agent changed to while starting into its session result.
 pub(crate) fn set_mode(result: &mut Value, mode: Value) {
     let Some(key) = mode_option(result).map(str::to_owned) else {

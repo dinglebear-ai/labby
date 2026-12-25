@@ -96,6 +96,9 @@ pub(crate) const QUOTA_STATUS_METHOD: &str = "quota/status";
 /// Notification method saying which message (`messageId`) the agent took the
 /// prompt of a turn (`turnId`) as. Only ACP v2 tells.
 pub(crate) const PROMPT_TAKEN_METHOD: &str = "_labby/prompt_taken";
+/// The error of a prompt that was refused for the account's limits, which it
+/// names. Only from an ACP v1 agent: v2 has it in [`AGENT_STATE_METHOD`].
+pub(crate) const RATE_LIMITED_METHOD: &str = "_labby/rate_limited";
 /// Tells the mapper which of `fork`, `delete` and `title` the agent offers.
 pub(crate) const OFFERS_METHOD: &str = "_labby/offers";
 
@@ -213,6 +216,9 @@ const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
 const DELETE_CAPABILITY: &str = "/sessionCapabilities/delete";
 const FORK_CAPABILITY: &str = "/sessionCapabilities/fork";
 const TITLE_CAPABILITY: &str = "/sessionCapabilities/title";
+
+/// Where an agent says that it takes more folders than its working directory.
+const DIRECTORIES_CAPABILITY: &str = "/sessionCapabilities/additionalDirectories";
 
 /// How long an agent may take to archive, rename or delete a session.
 const MANAGE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1161,10 +1167,14 @@ impl ProviderRuntime for AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
+        let mut mcp_servers = Vec::new();
         let opened = match session_params(&request, &session_env, |pointer| {
             process.advertises(pointer)
         }) {
             Ok((params, pending)) => {
+                let given = params.get("mcpServers").and_then(Value::as_array);
+                let names = given.into_iter().flatten();
+                mcp_servers.extend(names.filter_map(|one| Some(one["name"].as_str()?.to_owned())));
                 // Only a prompt that carried them counts as delivery, not a
                 // resume: an agent session resumed from outside never had them.
                 if let Some(text) = pending {
@@ -1221,6 +1231,8 @@ impl ProviderRuntime for AcpProviderRuntime {
                     result,
                     reopens: process.advertises("/loadSession")
                         || process.advertises("/sessionCapabilities/resume"),
+                    takes_directories: process.advertises(DIRECTORIES_CAPABILITY),
+                    mcp_servers,
                 });
             }
         }
@@ -1587,7 +1599,7 @@ async fn create(
 }
 
 /// Whether an agent's error is ACP's "resource not found".
-fn is_unknown_session(error: &str) -> bool {
+pub(crate) fn is_unknown_session(error: &str) -> bool {
     serde_json::from_str::<Value>(error).is_ok_and(|error| error["code"] == -32002)
 }
 
@@ -1726,6 +1738,17 @@ fn session_params(
         "cwd".to_owned(),
         Value::String(request.cwd.to_string_lossy().into_owned()),
     );
+    if !request.additional_directories.is_empty() {
+        if !advertises(DIRECTORIES_CAPABILITY) {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "the {} agent works in one folder only; remove the others from the session",
+                request.provider.as_str()
+            )));
+        }
+        let folders = request.additional_directories.iter();
+        let folders: Vec<_> = folders.map(|folder| folder.to_string_lossy()).collect();
+        params.insert("additionalDirectories".to_owned(), json!(folders));
+    }
     let servers: Vec<McpServer> = if advertises("/mcpCapabilities/http") {
         request.mcp_servers.iter().map(mcp_server).collect()
     } else {
@@ -1916,7 +1939,11 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[cfg(all(test, unix))]
+mod client_action_tests;
+#[cfg(all(test, unix))]
 mod conformance_tests;
+#[cfg(all(test, unix))]
+mod limit_tests;
 #[cfg(test)]
 mod rewind_tests;
 #[cfg(all(test, unix))]

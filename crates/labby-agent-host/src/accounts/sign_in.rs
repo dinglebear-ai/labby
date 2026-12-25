@@ -559,6 +559,7 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
             .map_err(super::join_error)??;
     }
     let Some(label) = label else {
+        let id_kept = id.clone();
         let kept = accounts
             .blocking(move |connection| match sealed {
                 Some(sealed) => store::reseal(connection, &owner, &id, &sealed),
@@ -571,6 +572,13 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
             // Removed just now, so the login must not stay either.
             tokio::fs::remove_dir_all(&home).await.ok();
         }
+        // It can be another person's plan now.
+        accounts.claude_reports.forget(&id_kept);
+        accounts
+            .refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id_kept);
         return kept;
     };
     let row = store::NewAccount {

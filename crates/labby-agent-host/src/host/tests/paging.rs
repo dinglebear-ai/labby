@@ -93,7 +93,7 @@ fn ids(from: usize, to: usize) -> Vec<String> {
     (from..=to).map(|n| format!("t{n}")).collect()
 }
 
-async fn chat_of(count: usize) -> (TestHost, String, Client) {
+pub(super) async fn chat_of(count: usize) -> (TestHost, String, Client) {
     let (host, _, _, _) = host(Limits::default());
     let mut alice = Client::new(&host, "alice");
     alice.initialize("c1").await;

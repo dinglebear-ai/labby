@@ -2,6 +2,7 @@
 //! `auth.json` there itself; Labby only makes the folder and asks
 //! `codex login status` whether it is signed in.
 
+use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -64,6 +65,88 @@ pub(super) fn home(root: &Path, id: &AccountId) -> Result<PathBuf> {
     uuid::Uuid::parse_str(id.as_str())
         .map_err(|_| AgentHostError::InvalidRequest(format!("account id `{id}` is malformed")))?;
     Ok(root.join(id.as_str()))
+}
+
+/// Copy the file Codex keeps `session` in from one home to another, where Codex
+/// then finds it by its name. A fork's file goes on from its original's, so that
+/// one comes along. The first ones stay: the session can still go on there when
+/// the rest of the move fails, and forks there can need them.
+pub(super) fn copy_session(from: &Path, to: &Path, session: &str) -> Result<()> {
+    let mut wanted = Some(session.to_owned());
+    let mut files = Vec::new();
+    while let Some(id) = wanted {
+        let file = rollout(from, &id)?
+            .filter(|file| files.iter().all(|(_, known)| known != file))
+            .ok_or_else(|| AgentHostError::NotFound("the chat's Codex session".into()))?;
+        wanted = original(&file)?;
+        files.push((id, file));
+    }
+    for (index, (id, file)) in files.iter().enumerate().rev() {
+        let old = rollout(to, id)?;
+        // Codex only adds to a file, so the longer one of an original has all.
+        if index > 0
+            && let Some(old) = &old
+            && (is_compressed(old) || old.metadata()?.len() >= file.metadata()?.len())
+        {
+            continue;
+        }
+        let target = to.join(file.strip_prefix(from).unwrap_or(file));
+        if let Some(folder) = target.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let part = target.with_extension("part");
+        std::fs::copy(file, &part)?;
+        if let Some(old) = old {
+            std::fs::remove_file(old)?;
+        }
+        std::fs::rename(part, target)?;
+    }
+    Ok(())
+}
+
+/// The file of a session: `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, with
+/// `.zst` when Codex compressed it.
+fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
+    let id = uuid::Uuid::parse_str(session)
+        .map_err(|_| AgentHostError::InvalidRequest("the Codex session id is malformed".into()))?;
+    let names = ["jsonl", "jsonl.zst"].map(|kind| format!("-{id}.{kind}"));
+    let mut folders = vec![home.join("archived_sessions"), home.join("sessions")];
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            } else if names.iter().any(|end| name.ends_with(end)) {
+                return Ok(Some(entry.path()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn is_compressed(file: &Path) -> bool {
+    file.extension().is_some_and(|kind| kind == "zst")
+}
+
+/// The session whose file the one in `file` goes on from, if it is a fork.
+fn original(file: &Path) -> Result<Option<String>> {
+    if is_compressed(file) {
+        // It cannot be read here, and Codex would not open half a history.
+        return Err(AgentHostError::InvalidRequest(
+            "Codex has compressed a part of this chat".into(),
+        ));
+    }
+    let mut first = String::new();
+    std::io::BufReader::new(std::fs::File::open(file)?).read_line(&mut first)?;
+    let meta: serde_json::Value = serde_json::from_str(&first)
+        .map_err(|_| AgentHostError::InvalidRequest("the chat's Codex session is odd".into()))?;
+    let base = &meta["payload"]["history_base"]["thread_id"];
+    Ok(base.as_str().map(str::to_owned))
 }
 
 pub(super) fn prepare_home(home: &Path) -> Result<()> {
@@ -130,6 +213,25 @@ pub(super) fn remove_left_behind(root: &Path) {
     }
 }
 
+/// `program` for the account whose home is `home`, told nothing else of
+/// Labby's and with nobody to talk to.
+pub(super) fn command(program: &Path, home: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    command
+        // Labby's environment can hold secrets, or a key that changes the answer.
+        .env_clear()
+        .envs(crate::provider::inherited_env(std::env::vars()))
+        .envs(super::network_env())
+        .env(super::CODEX_HOME_ENV, home)
+        // Codex reads `.codex/config.toml` in its working folder as project
+        // config, so it runs in its own home, not wherever Labby runs.
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
 /// `(ready, message)` for the account whose home is `home`.
 pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
     let login = || CodexLogin::new(program, home.to_path_buf()).command;
@@ -142,19 +244,9 @@ pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
             ),
         );
     }
-    let child = tokio::process::Command::new(program)
+    let child = command(program, home)
         .args(["login", "status"])
-        // Labby's environment can hold secrets, or a key that changes the answer.
-        .env_clear()
-        .envs(crate::provider::inherited_env(std::env::vars()))
-        .env(super::CODEX_HOME_ENV, home)
-        // Codex reads `.codex/config.toml` in its working folder as project
-        // config, so it runs in its own home, not wherever Labby runs.
-        .current_dir(home)
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
         .status();
     match tokio::time::timeout(STATUS_TIMEOUT, child).await {
         Ok(Ok(status)) if status.success() => (true, "signed in".into()),

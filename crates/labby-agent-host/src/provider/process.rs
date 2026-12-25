@@ -1118,6 +1118,18 @@ async fn read_stdout(
                     };
                     send(&events, taken).await;
                 }
+                if let (Follow::Prompt(session_id, _), Err(error)) = (&pending.follow, &outcome)
+                    && (error.pointer("/data/rateLimit").is_some()
+                        || crate::accounts::refused_at_limit(&json!({"error": error})))
+                {
+                    let limit = error.pointer("/data/rateLimit");
+                    let limited = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: super::RATE_LIMITED_METHOD.to_owned(),
+                        params: json!({"error": {"code": error["code"], "data": {"rateLimit": limit}}}),
+                    };
+                    send(&events, limited).await;
+                }
                 // Not when another owner's session has joined it meanwhile.
                 if let (Follow::Tell(session_id, method), Ok(result)) = (&pending.follow, &outcome)
                     && process.has_single_owner()

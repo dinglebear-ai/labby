@@ -1497,6 +1497,8 @@ async fn a_finished_reply_is_not_shown_as_cut_off() {
 async fn what_the_agent_wrote_down_is_not_shown_twice() {
     for (has, shows) in [
         ("once", "once upon"),
+        ("once upon", "once upon"),
+        // It went on without Labby, so it may be whole.
         ("once upon a time", "once upon a time"),
     ] {
         let f = telling().await;
@@ -1505,7 +1507,7 @@ async fn what_the_agent_wrote_down_is_not_shown_twice() {
         replay(&f, &[("hi", has)]).await;
         let (texts, ended) = last_turn(&f);
         assert_eq!(texts, [shows]);
-        assert!(ended.is_some());
+        assert_eq!(ended.is_some(), shows == "once upon");
     }
 }
 
@@ -2123,4 +2125,42 @@ async fn a_write_that_fails_is_told_once_and_done_later() {
     full.store(false, std::sync::atomic::Ordering::Relaxed);
     dispatcher.end_sessions().await;
     assert!(marked(&f).is_none());
+}
+
+/// The agent finished its reply while Labby stopped, so it has more of it than
+/// Labby showed. Going on with it would do the work twice.
+#[tokio::test]
+async fn a_reply_the_agent_finished_while_labby_stopped_cannot_go_on() {
+    let f = telling().await;
+    f.host.dispatcher().end_sessions().await;
+    let f = restarted(&f).await;
+    replay(&f, &[("hi", "once upon a time. The end.")]).await;
+    assert_eq!(last_turn(&f).1, None);
+}
+
+/// A reply can end with a tool call that did its work, and no words below it.
+#[tokio::test]
+async fn a_reply_that_ends_with_a_done_call_cannot_go_on() {
+    for (stops, status, goes_on) in [
+        (false, "completed", false),
+        (true, "completed", false),
+        (false, "failed", true),
+    ] {
+        let f = telling().await;
+        if stops {
+            f.host.dispatcher().end_sessions().await;
+        }
+        let f = restarted(&f).await;
+        f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+        f.update(text_chunk("user_message_chunk", "hi")).await;
+        f.update(text_chunk("agent_message_chunk", "once upon"))
+            .await;
+        f.update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Deploy",
+            "kind": "execute", "status": status}),
+        )
+        .await;
+        f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+        assert_eq!(last_turn(&f).1.is_some(), goes_on, "{stops} {status}");
+    }
 }

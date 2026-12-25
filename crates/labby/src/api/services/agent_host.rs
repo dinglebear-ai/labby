@@ -9,7 +9,8 @@
 //!
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
-//! Codex accounts, and pick defaults), bound to the caller as owner.
+//! Codex accounts, pick defaults, and group them in pools) and the caller's own
+//! sign-in to a linked Labby, bound to the caller as owner.
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use std::net::SocketAddr;
@@ -21,6 +22,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use futures::stream::SplitSink;
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
 use labby_agent_host::host::Connection;
@@ -34,12 +36,12 @@ use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::state::AppState;
+use crate::dispatch::agent_host::peers::Links;
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
 use crate::dispatch::error::ToolError;
 
 const MAX_MESSAGE_BYTES: usize = 4 << 20;
 
-#[cfg(feature = "gateway")]
 mod peers;
 
 pub fn routes(_state: AppState) -> RouteGroup {
@@ -69,7 +71,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes or checks the caller's Claude and Codex accounts",
+                "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use",
             ),
         RouteDescriptor::new(
             "GET",
@@ -80,7 +82,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         )
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
-        .side_effects("AHP WebSocket relayed to a linked Labby's agent host with the link's token"),
+        .side_effects("AHP WebSocket relayed to a linked Labby's agent host as the caller"),
     ]
 }
 
@@ -136,6 +138,7 @@ async fn handle_action(
         peer.map(|Extension(ConnectInfo(address))| address),
     );
     let identity = identity.map(|Extension(identity)| identity);
+    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     handle_action_with_meta(
         accounts::SERVICE,
@@ -147,6 +150,7 @@ async fn handle_action(
             let context = AgentHostDispatchContext {
                 owner,
                 accounts: accounts::installation_accounts().await?,
+                links,
             };
             accounts::dispatch(&context, &action, params).await
         },
@@ -203,16 +207,17 @@ async fn upgrade(
         .on_upgrade(move |socket| pump(socket, connection)))
 }
 
-/// A linked Labby's agent host, relayed with the link's token (`peers.rs`).
-/// The caller needs `lab:admin` here as for this host's own socket.
+/// A linked Labby's agent host, relayed as the caller (`peers.rs`). The
+/// caller needs `lab:admin` here as for this host's own socket.
 async fn peer_upgrade(
     State(state): State<AppState>,
     Path(upstream): Path<String>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
+    identity: Option<Extension<VerifiedIdentity>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    require_admin(auth)?;
+    let auth = require_admin(auth)?;
     if !same_origin(&headers) {
         return Err(ApiError::new(ToolError::Forbidden {
             message: "the agent host accepts browser connections only from this host's origin"
@@ -220,33 +225,17 @@ async fn peer_upgrade(
             required_scopes: Vec::new(),
         }));
     }
-    #[cfg(feature = "gateway")]
-    {
-        let manager = state.gateway_manager.clone().ok_or_else(|| {
-            ApiError::new(ToolError::Sdk {
-                sdk_kind: "gateway_unavailable".to_string(),
-                message: "this Labby has no gateway, so it links no other Labby".to_string(),
-            })
-        })?;
-        let request = peers::peer_request(&manager, &upstream)
-            .await
-            .map_err(ApiError::new)?;
-        let peer = peers::open_peer(&upstream, request)
-            .await
-            .map_err(ApiError::new)?;
-        Ok(upgrade
-            .max_message_size(MAX_MESSAGE_BYTES)
-            .max_frame_size(MAX_MESSAGE_BYTES)
-            .on_upgrade(move |socket| peers::relay(socket, peer)))
-    }
-    #[cfg(not(feature = "gateway"))]
-    {
-        let _ = (state, upstream, upgrade);
-        Err(ApiError::new(ToolError::Sdk {
-            sdk_kind: "gateway_unavailable".to_string(),
-            message: "this Labby has no gateway, so it links no other Labby".to_string(),
-        }))
-    }
+    let identity = identity.map(|Extension(identity)| identity);
+    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref())
+        .map_err(ApiError::new)?;
+    let (request, sign_in) = links.request(&upstream).await.map_err(ApiError::new)?;
+    let peer = peers::open_peer(&upstream, request)
+        .await
+        .map_err(ApiError::new)?;
+    Ok(upgrade
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| peers::relay(socket, peer, sign_in)))
 }
 
 /// Copy text frames both ways until either side closes.
@@ -263,14 +252,7 @@ async fn pump(socket: WebSocket, connection: Connection) {
                 break;
             }
         }
-        if let Some(why) = dropped.get() {
-            let frame = CloseFrame {
-                code: close_code::AGAIN,
-                reason: why.as_str().into(),
-            };
-            drop(sink.send(Message::Close(Some(frame))).await);
-        }
-        drop(sink.close().await);
+        end(sink, dropped.get()).await;
     };
     let reader = async move {
         while let Some(Ok(message)) = source.next().await {
@@ -289,6 +271,18 @@ async fn pump(socket: WebSocket, connection: Connection) {
         () = writer => {}
         () = reader => {}
     }
+}
+
+/// Close a client's socket, with why the host dropped the client if it did.
+async fn end(mut sink: SplitSink<WebSocket, Message>, dropped: Option<&String>) {
+    if let Some(why) = dropped {
+        let frame = CloseFrame {
+            code: close_code::AGAIN,
+            reason: why.as_str().into(),
+        };
+        drop(sink.send(Message::Close(Some(frame))).await);
+    }
+    drop(sink.close().await);
 }
 
 #[cfg(test)]
@@ -458,16 +452,8 @@ mod tests {
             "/",
             get(|upgrade: WebSocketUpgrade| async {
                 upgrade.on_upgrade(|socket| async {
-                    let (inbound, _kept) = tokio::sync::mpsc::channel(1);
-                    let (_, outbound) = tokio::sync::mpsc::channel(1);
-                    let dropped = std::sync::Arc::new(std::sync::OnceLock::new());
-                    dropped.set("this client fell behind".to_owned()).unwrap();
-                    let connection = Connection {
-                        inbound,
-                        outbound,
-                        dropped,
-                    };
-                    pump(socket, connection).await;
+                    let why = "this client fell behind".to_owned();
+                    end(socket.split().0, Some(&why)).await;
                 })
             }),
         );
@@ -512,7 +498,7 @@ mod tests {
             "/",
             get(move |upgrade: WebSocketUpgrade| async move {
                 let (peer, _) = tokio_tungstenite::connect_async(linked).await.unwrap();
-                upgrade.on_upgrade(|socket| peers::relay(socket, peer))
+                upgrade.on_upgrade(|socket| peers::relay(socket, peer, None))
             }),
         );
         let (mut socket, _) = tokio_tungstenite::connect_async(serve(relay).await)

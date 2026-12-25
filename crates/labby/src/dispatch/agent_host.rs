@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use labby_agent_host::accounts::{Accounts, SecretSealer, SignInFor};
+use labby_agent_host::accounts::{Accounts, PoolChange, SecretSealer, SignInFor};
 use labby_agent_host::host::{Connector, Dispatcher, Host};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
@@ -30,9 +30,12 @@ use tokio::sync::OnceCell;
 
 use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
-use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
+use crate::dispatch::helpers::{
+    action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
+};
 
 pub mod mcp_tokens;
+pub mod peers;
 
 /// Service name.
 pub const SERVICE: &str = "agent_host";
@@ -51,7 +54,21 @@ const SIGN_IN_ID: ParamSpec = ParamSpec {
     description: "Sign-in id from agent_host.accounts.sign_in",
 };
 
-/// Action catalog for the agent host's accounts.
+const POOL_ID: ParamSpec = ParamSpec {
+    name: "pool_id",
+    ty: "string",
+    required: true,
+    description: "Pool id from agent_host.pools.list",
+};
+
+const LINKED_LABBY: ParamSpec = ParamSpec {
+    name: "upstream",
+    ty: "string",
+    required: true,
+    description: "Name of the linked Labby in gateway.list",
+};
+
+/// Action catalog for the agent host's accounts and linked Labbys.
 pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         name: "help",
@@ -200,6 +217,15 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.accounts.usage",
+        description: "Show how much of its plan an account has used and when each limit resets. Codex is asked now; Claude reports only while a chat runs, so its limits are the last ones reported",
+        destructive: false,
+        requires_admin: true,
+        params: &[ACCOUNT_ID],
+        returns: "AccountUsage",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.accounts.login",
         description: "Return the `codex login --device-auth` command that signs a Codex account in again",
         destructive: false,
@@ -208,15 +234,111 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "CodexLogin",
         output_schema: None,
     },
+    ActionSpec {
+        name: "agent_host.pools.list",
+        description: "List your account pools with their accounts and the active one",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "Pool[]",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.create",
+        description: "Group accounts of one provider in a pool. A session that asks for the pool's id as its account runs under the active one, at first the first",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: true,
+                description: "Your name for the pool, unique per provider",
+            },
+            ParamSpec {
+                name: "account_ids",
+                ty: "string[]",
+                required: true,
+                description: "Its accounts, in order; an account is in one pool at most",
+            },
+        ],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.update",
+        description: "Rename a pool, change its accounts, pick its active one, or have its chats move on at a limit. Otherwise sessions that already run stay on their account",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            POOL_ID,
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: false,
+                description: "A new name",
+            },
+            ParamSpec {
+                name: "account_ids",
+                ty: "string[]",
+                required: false,
+                description: "All of its accounts, in order",
+            },
+            ParamSpec {
+                name: "active",
+                ty: "string",
+                required: false,
+                description: "The id of the account in it that new sessions run under",
+            },
+            ParamSpec {
+                name: "switch_at_limit",
+                ty: "boolean",
+                required: false,
+                description: "Whether a chat whose account reaches its limit moves to another account of the pool that has some left, which becomes the active one. Off in a new pool",
+            },
+        ],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.remove",
+        description: "Remove a pool. Its accounts stay",
+        destructive: false,
+        requires_admin: true,
+        params: &[POOL_ID],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.peers.sign_in",
+        description: "Start your own sign-in to a linked Labby and return the link to approve it on, in a browser signed in to this Labby as you. Its agent host then opens your sessions there",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "BeginAuthorization",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.peers.sign_out",
+        description: "Forget your own sign-in to a linked Labby. Your sessions there stay",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "{ signed_out }",
+        output_schema: None,
+    },
 ];
 
-/// What a bound surface supplies: the verified owner and the account store.
+/// What a bound surface supplies: the verified owner, the account store and
+/// the linked Labbys the owner can reach, or why they cannot reach any.
 #[derive(Clone, Debug)]
 pub struct AgentHostDispatchContext {
     /// The verified principal acting.
     pub owner: OwnerId,
     /// The installation's accounts.
     pub accounts: Arc<Accounts>,
+    /// The caller's way to linked Labbys.
+    pub links: Result<peers::Links, ToolError>,
 }
 
 /// Dispatch an account action for a bound owner.
@@ -302,14 +424,78 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.accounts.usage" => to_json(
+            accounts
+                .usage(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
         "agent_host.accounts.login" => to_json(
             accounts
                 .codex_login(owner, &account_id(&params)?)
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.pools.list" => to_json(accounts.pools(owner).await.map_err(tool_error)?),
+        "agent_host.pools.create" => {
+            let label = require_str(&params, "label")?;
+            let ids = account_ids(&params)?.ok_or_else(|| ToolError::MissingParam {
+                message: "a pool needs the ids of its accounts".into(),
+                param: "account_ids".into(),
+            })?;
+            to_json(
+                accounts
+                    .create_pool(owner, label, ids)
+                    .await
+                    .map_err(tool_error)?,
+            )
+        }
+        "agent_host.pools.update" => {
+            let change = PoolChange {
+                label: optional_str(&params, "label")?.map(str::to_owned),
+                accounts: account_ids(&params)?,
+                active: optional_str(&params, "active")?.map(AccountId::new),
+                switch_at_limit: optional_bool(&params, "switch_at_limit")?,
+            };
+            to_json(
+                accounts
+                    .update_pool(owner, &pool_id(&params)?, change)
+                    .await
+                    .map_err(tool_error)?,
+            )
+        }
+        "agent_host.pools.remove" => to_json(
+            accounts
+                .remove_pool(owner, &pool_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
+        "agent_host.peers.sign_in" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_in(name).await
+        }
+        "agent_host.peers.sign_out" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_out(name).await
+        }
         unknown => Err(unknown_action(unknown)),
     }
+}
+
+fn pool_id(params: &Value) -> Result<AccountId, ToolError> {
+    require_str(params, "pool_id").map(AccountId::new)
+}
+
+fn account_ids(params: &Value) -> Result<Option<Vec<AccountId>>, ToolError> {
+    let Some(ids) = params.get("account_ids") else {
+        return Ok(None);
+    };
+    serde_json::from_value(ids.clone())
+        .map(Some)
+        .map_err(|_| ToolError::InvalidParam {
+            message: "parameter `account_ids` must be a list of account ids".into(),
+            param: "account_ids".into(),
+        })
 }
 
 /// Which account a sign-in is for: an existing one, or a new one's provider
@@ -669,6 +855,7 @@ mod tests {
         AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
+            links: peers::Links::new(None, "user-test", None),
         }
     }
 
@@ -719,6 +906,14 @@ mod tests {
                 "agent_host.accounts.set_default",
                 json!({ "account_id": claude_id }),
             ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": claude_id }),
+            ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": codex_id }),
+            ),
         ] {
             outputs.push(dispatch(&context, action, params).await.unwrap());
         }
@@ -726,6 +921,10 @@ mod tests {
         assert_eq!(outputs[3].as_array().unwrap().len(), 1);
         assert_eq!(outputs[4]["ready"], true);
         assert_eq!(outputs[5]["ready"], false);
+        for usage in &outputs[8..10] {
+            assert_eq!(usage["windows"], json!([]));
+            assert!(usage["message"].is_string());
+        }
 
         let removed = dispatch(
             &context,
@@ -738,6 +937,52 @@ mod tests {
         for output in &outputs {
             assert!(!output.to_string().contains(NOT_A_REAL_TOKEN));
         }
+    }
+
+    #[tokio::test]
+    async fn pools_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let mut ids = Vec::new();
+        for label in ["home", "work"] {
+            let params = json!({ "provider": "codex", "label": label });
+            let added = dispatch(&context, "agent_host.accounts.add", params).await;
+            ids.push(added.unwrap()["account"]["id"].clone());
+        }
+        let call = |action: &'static str, params: Value| dispatch(&context, action, params);
+        for (params, param) in [
+            (json!({ "account_ids": ids }), "label"),
+            (json!({ "label": "main" }), "account_ids"),
+        ] {
+            let error = call("agent_host.pools.create", params).await.unwrap_err();
+            assert_eq!(error.kind(), "missing_param", "{param}");
+        }
+        let params = json!({ "label": "main", "account_ids": "home" });
+        let error = call("agent_host.pools.create", params).await.unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+
+        let params = json!({ "label": "main", "account_ids": ids });
+        let pool = call("agent_host.pools.create", params).await.unwrap();
+        assert_eq!((&pool["accounts"], &pool["active"]), (&json!(ids), &ids[0]));
+        let params = json!({ "pool_id": pool["id"], "active": ids[1], "label": "all" });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!((&pool["label"], &pool["active"]), (&json!("all"), &ids[1]));
+        let params = json!({ "pool_id": pool["id"], "account_ids": [ids[0]] });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!(pool["accounts"], json!([ids[0]]));
+        assert_eq!(pool["switch_at_limit"], json!(false));
+        let params = json!({ "pool_id": pool["id"], "switch_at_limit": "yes" });
+        let error = call("agent_host.pools.update", params).await.unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+        let params = json!({ "pool_id": pool["id"], "switch_at_limit": true });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!(pool["switch_at_limit"], json!(true));
+        let listed = call("agent_host.pools.list", json!({})).await.unwrap();
+        assert_eq!(listed, json!([pool]));
+        let params = json!({ "pool_id": pool["id"] });
+        call("agent_host.pools.remove", params).await.unwrap();
+        let listed = call("agent_host.pools.list", json!({})).await.unwrap();
+        assert_eq!(listed, json!([]));
     }
 
     #[tokio::test]
@@ -830,6 +1075,7 @@ mod tests {
         let other = AgentHostDispatchContext {
             owner: OwnerId::new("user-other"),
             accounts: Arc::clone(&context.accounts),
+            links: context.links.clone(),
         };
         let error = dispatch(
             &other,

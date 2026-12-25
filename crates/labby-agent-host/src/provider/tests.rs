@@ -30,6 +30,7 @@ fn start_request(session: &str, provider: ProviderKind, account: AccountLaunch) 
         provider,
         account,
         cwd: PathBuf::from("/tmp"),
+        additional_directories: Vec::new(),
         mcp_servers: vec![McpEndpoint {
             name: "labby-session".into(),
             url: "http://127.0.0.1:1/mcp".into(),

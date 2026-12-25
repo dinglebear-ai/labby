@@ -190,9 +190,9 @@ impl Core {
             });
             let message = notification("action", envelope);
             for conn in changeset.subs {
-                self.send(conn, message.clone());
+                self.send_on(conn, &uri, message.clone(), None);
                 if let Some(conn) = self.conns.get_mut(&conn) {
-                    conn.subs.remove(&uri);
+                    conn.forget(&uri);
                 }
             }
             // Its task then sees that it is gone.
@@ -247,10 +247,15 @@ impl Core {
         false
     }
 
-    /// The subscribers with more than `most` messages yet to take.
+    /// The subscribers with more than `most` messages yet to take, or whose
+    /// window is full.
     pub(in crate::host) fn changeset_behind(&self, source: &Source, most: usize) -> Vec<ConnId> {
         let subs = self.changesets.get(&source.uri).map(|c| c.subs.iter());
-        let behind = |conn: &ConnId| self.waiting(*conn).is_some_and(|n| n > most);
+        let behind = |conn: &ConnId| {
+            let window = self.conns.get(conn).map(|entry| &entry.windows);
+            window.is_some_and(|windows| windows.waits(&source.uri))
+                || self.waiting(*conn).is_some_and(|n| n > most)
+        };
         subs.into_iter().flatten().copied().filter(behind).collect()
     }
 
