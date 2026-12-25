@@ -195,7 +195,8 @@ async fn a_name_that_was_approved_is_not_after_the_agent_starts_again() {
     let params = json!({"channel": S1, "provider": "codex",
         "workingDirectories": ["file:///tmp/work"],
         "_meta": {"acp": {"approveMcpServers": ["labby"],
-            "systemPrompt": "Use mcp__labby__codemode."}}});
+            "systemPrompt": {"mode": "append", "content": [
+                {"type": "text", "text": "Use mcp__labby__codemode."}]}}}});
     let created = alice.call("createSession", params).await;
     assert!(created.get("error").is_none(), "{created}");
     alice.call("subscribe", json!({"channel": S1})).await;
