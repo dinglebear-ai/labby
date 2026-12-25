@@ -84,7 +84,9 @@ and records nothing: no epoch, revision, or audit change. This covers
 `access.team.member.role.set`, `.suspend`, and `.remove`, so a retry after a lost
 response is safe. Suspending a Team also ends the Team-based authority of its
 own owners and admins, so only a platform administrator can repeat that
-suspension or activate the Team again.
+suspension or activate the Team again. In the same way, someone who gave up
+their own Team authority (by removing, suspending, or demoting themselves) gets
+`forbidden` when they repeat that change.
 
 ### Error kinds
 
