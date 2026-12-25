@@ -22,6 +22,15 @@ pub fn embedded_web_assets_available() -> bool {
     false
 }
 
+/// Content Security Policy for every HTML page of the operator console.
+///
+/// `srcdoc` and `blob:` frames inherit the policy of the page that opens them,
+/// and the static export starts from inline scripts that differ on every page.
+/// Keep directives that limit scripts, styles, connections, images, frames,
+/// forms or the base URL out of it, or MCP Apps shown in the console stop
+/// working. It does not decide which pages may show the console in a frame.
+pub(super) const PAGE_CONTENT_SECURITY_POLICY: &str = "object-src 'none'";
+
 /// Turn a resolved asset into an axum response, honoring `HEAD` (headers only).
 #[cfg(feature = "web-ui")]
 fn web_asset_response(asset: labby_web::AssetResponse, method: &Method) -> Response {
@@ -46,6 +55,16 @@ fn web_asset_response(asset: labby_web::AssetResponse, method: &Method) -> Respo
         header::CACHE_CONTROL,
         header::HeaderValue::from_static(cache_control),
     );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    if content_type.starts_with("text/html") {
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            header::HeaderValue::from_static(PAGE_CONTENT_SECURITY_POLICY),
+        );
+    }
     response
 }
 
@@ -141,4 +160,204 @@ fn is_web_navigation(path: &str) -> bool {
 #[cfg(not(feature = "web-ui"))]
 pub async fn serve_web_request(State(_state): State<AppState>, _request: Request) -> Response {
     StatusCode::NOT_FOUND.into_response()
+}
+
+#[cfg(all(test, feature = "web-ui"))]
+mod tests {
+    use std::fs;
+
+    use axum::{
+        body::Body,
+        http::{HeaderMap, Method, Request, StatusCode, header},
+    };
+    use tower::ServiceExt;
+
+    use crate::api::{router::build_router_with_bearer, state::AppState};
+
+    async fn headers(app: &axum::Router, method: Method, path: &str) -> HeaderMap {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "path: {path}");
+        response.headers().clone()
+    }
+
+    fn policy(headers: &HeaderMap) -> Option<&str> {
+        headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .map(|value| value.to_str().unwrap())
+    }
+
+    fn nosniff(headers: &HeaderMap) -> bool {
+        headers
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .is_some_and(|value| value == "nosniff")
+    }
+
+    /// The source list a browser applies for `directive`, following the
+    /// `default-src` fallback. `None` means the policy leaves it alone.
+    fn sources<'a>(policy: &'a str, directive: &str) -> Option<&'a str> {
+        let find = |name: &str| {
+            policy.split(';').find_map(|part| {
+                let (key, value) = part.trim().split_once(' ')?;
+                (key == name).then_some(value)
+            })
+        };
+        let falls_back = directive.ends_with("-src");
+        find(directive).or_else(|| falls_back.then(|| find("default-src")).flatten())
+    }
+
+    fn console_from_directory() -> (tempfile::TempDir, axum::Router) {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            ("index.html", "<html>Labby</html>"),
+            ("404.html", "<html>Missing</html>"),
+            ("app.js", "void 0"),
+            ("app.css", "a{}"),
+            ("icon.svg", "<svg/>"),
+            ("index.txt", "payload"),
+            ("guide.md", "# Guide"),
+        ] {
+            fs::write(dir.path().join(name), body).unwrap();
+        }
+        let state = AppState::new().with_web_assets_dir(dir.path().to_path_buf());
+        (dir, build_router_with_bearer(state, None, None))
+    }
+
+    #[tokio::test]
+    async fn console_pages_refuse_plugins_and_type_guessing() {
+        let (_dir, app) = console_from_directory();
+        for method in [Method::GET, Method::HEAD] {
+            for path in [
+                "/",
+                "/browsers",
+                "/browsers/",
+                "/settings/core",
+                "/mcp/code-mode/",
+                "/index.html",
+                "/404.html",
+            ] {
+                let headers = headers(&app, method.clone(), path).await;
+                let policy = policy(&headers)
+                    .unwrap_or_else(|| panic!("{method} {path} has no Content-Security-Policy"));
+                assert_eq!(
+                    sources(policy, "object-src"),
+                    Some("'none'"),
+                    "{path}: {policy}"
+                );
+                assert!(nosniff(&headers), "{method} {path} can be sniffed");
+                assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn console_assets_keep_their_declared_type_and_carry_no_page_policy() {
+        let (_dir, app) = console_from_directory();
+        for (path, content_type) in [
+            ("/app.js", "application/javascript; charset=utf-8"),
+            ("/app.css", "text/css; charset=utf-8"),
+            ("/icon.svg", "image/svg+xml"),
+            ("/index.txt", "text/plain; charset=utf-8"),
+            ("/guide.md", "application/octet-stream"),
+        ] {
+            let headers = headers(&app, Method::GET, path).await;
+            assert!(nosniff(&headers), "{path} can be sniffed");
+            assert_eq!(headers[header::CONTENT_TYPE], content_type, "{path}");
+            assert_eq!(policy(&headers), None, "{path}");
+        }
+    }
+
+    /// `srcdoc` and `blob:` frames inherit the policy of the page that opens
+    /// them, so a limit here also binds every MCP App shown in the console.
+    #[tokio::test]
+    async fn console_page_policy_leaves_page_and_app_frame_resources_alone() {
+        let (_dir, app) = console_from_directory();
+        let headers = headers(&app, Method::GET, "/mcp/code-mode/").await;
+        let policy = policy(&headers).expect("console page policy");
+        for directive in [
+            "script-src",
+            "style-src",
+            "connect-src",
+            "img-src",
+            "font-src",
+            "media-src",
+            "frame-src",
+            "worker-src",
+            "manifest-src",
+            "base-uri",
+            "form-action",
+        ] {
+            assert_eq!(sources(policy, directive), None, "{directive}: {policy}");
+        }
+        for word in ["sandbox", "require-trusted-types-for", "trusted-types"] {
+            assert!(!policy.contains(word), "{word}: {policy}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_page_of_the_built_export_works_under_its_policy() {
+        if !super::embedded_web_assets_available() {
+            eprintln!(
+                "skipping: apps/web/out/index.html missing — \
+                 run `pnpm --filter gateway-admin build` to populate"
+            );
+            return;
+        }
+        let app = build_router_with_bearer(AppState::new().with_embedded_web_assets(), None, None);
+        let mut inline_scripts = 0;
+        let mut pages = 0;
+        for path in labby_web::embedded_asset_paths() {
+            // Extensionless files are not routes of their own.
+            if std::path::Path::new(path).extension().is_none() {
+                continue;
+            }
+            let headers = headers(&app, Method::HEAD, &format!("/{path}")).await;
+            assert!(nosniff(&headers), "{path} can be sniffed");
+            // With sniffing off, a script or style sheet loads only under its own type.
+            let content_type = headers[header::CONTENT_TYPE].to_str().unwrap();
+            if path.ends_with(".js") {
+                assert!(content_type.starts_with("application/javascript"), "{path}");
+            } else if path.ends_with(".css") {
+                assert!(content_type.starts_with("text/css"), "{path}");
+            }
+            if !path.ends_with(".html") {
+                continue;
+            }
+            pages += 1;
+            let policy = policy(&headers).unwrap_or_else(|| panic!("{path} has no policy"));
+            let html = std::str::from_utf8(labby_web::embedded_asset(path).unwrap()).unwrap();
+            for blocked in ["<object", "<embed"] {
+                assert!(!html.contains(blocked), "{path} uses {blocked}: {policy}");
+            }
+            inline_scripts += html.matches("<script>").count();
+            assert_eq!(sources(policy, "script-src"), None, "{path}: {policy}");
+        }
+        assert!(pages > 20, "expected the console's pages, found {pages}");
+        assert!(
+            inline_scripts >= pages,
+            "found {inline_scripts} inline scripts"
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_app_pages_carry_the_console_page_policy() {
+        let (_dir, app) = console_from_directory();
+        let console = headers(&app, Method::GET, "/").await;
+        for path in ["/apps", "/apps/", "/apps/server-logs", "/apps/server-logs/"] {
+            let headers = headers(&app, Method::GET, path).await;
+            assert!(policy(&headers).is_some(), "{path} has no policy");
+            assert_eq!(policy(&headers), policy(&console), "{path}");
+            assert!(nosniff(&headers), "{path} can be sniffed");
+            assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        }
+    }
 }
