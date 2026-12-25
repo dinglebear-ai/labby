@@ -43,13 +43,18 @@ export function SettingsScalarSection({
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const savingRef = useRef(false)
+  // Fields edited since the running save was sent: its answer must not replace that text.
+  const editedWhileSavingRef = useRef(new Set<string>())
 
   useEffect(() => {
-    setValues(initialValues)
-    setChangedKeys(new Set())
+    // The save itself can lock a field: a variable in .env overrides its config.toml setting.
+    const kept = [...editedWhileSavingRef.current].filter((key) => !state.sources[key]?.overridden_by_env)
+    editedWhileSavingRef.current = new Set()
+    setValues((prev) => ({ ...initialValues, ...Object.fromEntries(kept.map((key) => [key, prev[key]])) }))
+    setChangedKeys(new Set(kept))
     setConfirmed(false)
     setErrors({})
-  }, [initialValues])
+  }, [initialValues, state.sources])
 
   async function save(): Promise<void> {
     if (savingRef.current) return
@@ -85,6 +90,7 @@ export function SettingsScalarSection({
       if (configEntries.length > 0) next = (await setupApi.settingsConfigUpdate(section, configEntries, confirmed)).state
       onSaved(next)
     } catch (err) {
+      editedWhileSavingRef.current = new Set()
       const message = err instanceof Error ? err.message : 'save failed'
       const param = err instanceof SetupApiError ? err.param : undefined
       if (param && fields.some((field) => field.key === param)) {
@@ -108,6 +114,7 @@ export function SettingsScalarSection({
           state={state}
           error={errors[field.key]}
           onChange={(key, value) => {
+            if (savingRef.current) editedWhileSavingRef.current.add(key)
             setValues((prev) => ({ ...prev, [key]: value }))
             setChangedKeys((prev) => new Set(prev).add(key))
             setConfirmed(false)
