@@ -237,8 +237,8 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
 | `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. Usage reported between turns passes through |
-| `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes, each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat. With ACP v2 only |
-| `chat/truncated` from a client | `session/rewind`, with ACP v2 only: see [Going back](#going-back) |
+| `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes, each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat |
+| `chat/truncated` from a client | `session/rewind`, `session/fork` or `session/new`: see [Going back](#going-back) |
 | `chat/truncated` from the host | `session_rewound`, when the agent goes back by itself, as after its own undo command |
 | `chat/truncated` without `turnId`, then `chat/turnsLoaded`, from the host | the turns a client cut come back, because the agent did not go back: see [Going back](#going-back) |
 | `session/metaChanged` `_meta.acp` with `method` `session/status` | the answer to `session/status`, asked before a session is loaded or resumed when the agent advertises `sessionCapabilities.status`: `open` when the agent has it in memory, for anyone, else `saved`. A session the agent no longer has fails to start with that reason |
@@ -267,14 +267,27 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 ### Going back
 
 A client can take a session back to before an earlier message, to edit it or
-undo it, where the agent offers that. Only [ACP v2](#acp-v2) agents can.
+undo it. How the agent goes back depends on what it offers there:
+
+| The point | The agent |
+| --- | --- |
+| a cursor whose `capabilities` have `rewind` (claude-agent-acp, ACP v2 agents) | `session/rewind`: it cuts its own session |
+| a cursor that only has `fork` (codex-acp in ACP v1; Claude before a compaction) | `session/fork`: the session goes on in a copy that ends there |
+| before the first message, without a cursor | `session/new`: the session goes on in an empty one |
 
 - An `acpCursors` entry has `truncate` when a cut there is possible: `{}` for the
   whole chat, or `{"turnId"}` for the last turn that stays. That is so right
   before a client's message, and after all of a turn. Send a
-  `chat/truncated` with exactly that. Any other is refused, as is one while a
+  `chat/truncated` with exactly that, or without `turnId` for the whole chat,
+  which needs no entry. Any other is refused, as is one while a
   turn runs or while the agent is still going back. Until then the session
   cannot be forked either.
+- A copy or a new session keeps the account, folders, MCP servers, system prompt,
+  agent options and settings, under the same AHP session. The host's index names
+  it only once it has started, so a Labby that stops halfway goes on with the
+  whole history. The agent's session from before the cut stays in the agent's own
+  history, with all its messages; `disposeSession` with `_meta.acp.delete` removes
+  only the one in use. Its subagents and background work end.
 - The chat is cut at once, and a stopped agent is started for it. A message sent
   right after waits until the agent has gone back.
 - If the agent refuses, exits or takes over a minute, the turns come back, the
@@ -299,10 +312,6 @@ undo it, where the agent offers that. Only [ACP v2](#acp-v2) agents can.
 
 ### Left out
 
-- **Going back with the official Claude and Codex adapters.** They speak ACP v1,
-  which has no method for it. Both have a private `_session/rewind`, which the
-  host does not use: it only answers the client that asked, and tells nobody when
-  the agent goes back by itself.
 - **A cut in the middle of a turn.** An agent that offers only such points can
   still be forked there.
 - **Controls in Phoenix.** Labby's own chat has none yet to go back, or to fork,
@@ -317,8 +326,7 @@ undo it, where the agent offers that. Only [ACP v2](#acp-v2) agents can.
 ACP v2 is a draft, so the host offers it only with `acp_v2 = true` under
 `[agent_host]` (see [Configuration](../runtime/CONFIG.md#supported-sections)).
 Off, the host sends what it sent before v2. On, it offers version 2 first. An
-agent that answers with an error or with version 1, as the official Claude and
-Codex adapters do, is stopped and started again with a version 1 `initialize`.
+agent that answers with an error or with version 1 is stopped and started again with a version 1 `initialize`.
 It is not offered v2 again until Labby restarts, its `agentInfo` changes or it no
 longer starts with version 1. An agent that exits on the offer, or does not
 answer it in 60 seconds, also gets version 1, with a warning in Labby's log, and
@@ -339,7 +347,6 @@ above, so both versions share one mapper. What differs:
 | config options | as in v1, by `configId`. v2 has no modes: a mode is an option. An option that is neither a select nor a boolean is left out |
 
 A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
-v2 is also the only version with [`session/rewind`](#going-back).
 
 ## Starting a session
 

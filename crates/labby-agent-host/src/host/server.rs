@@ -2069,7 +2069,7 @@ where
         provider_session_id,
         cursor_id: Some(rewind.cursor_id.clone()),
     });
-    match attach(inner, uri, account, None, fork).await {
+    match attach(inner, uri, account, None, fork, false).await {
         Ok((_, asked)) => {
             restore_settings(inner, uri, asked).await;
             Ok(())

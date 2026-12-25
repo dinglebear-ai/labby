@@ -397,36 +397,29 @@ async fn a_restarted_agent_goes_back_to_the_turns_the_chat_shows() {
 /// claude-agent-acp takes the method in ACP v1 too, from a client that says so.
 #[tokio::test]
 async fn an_agent_goes_back_in_acp_v1_too() {
-    let update = |id: &str, body: Value| {
-        let mut update = body;
-        update["messageId"] = json!(id);
-        update
-    };
+    // It does not tell a prompt again, so a point is after what came before it.
+    let point = json!({"sessionUpdate": "cursor_update", "cursorId": "c2",
+        "capabilities": {"rewind": {}},
+        "anchor": {"type": "agent_message", "messageId": "m1", "position": "after"}});
     let profile = json!({
         "initialize": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}},
         "on": {
             "session/new": {"result": {"sessionId": "s-1"}},
             "session/prompt": {
-                "updates": [
-                    update("u1", json!({"sessionUpdate": "user_message_chunk",
-                        "content": {"type": "text", "text": "hi"}})),
-                    cursor("c1", "u1")[1].clone(),
-                ],
+                "updates": [says("m1")[1].clone(), point],
                 "result": {"stopReason": "end_turn"},
             },
-            "session/rewind": {"updates": [rewound("c1")[1].clone()], "result": {}},
+            "session/rewind": {"updates": [rewound("c2")[1].clone()], "result": {}},
         },
     });
-    let mut agent =
-        CustomAgent::start_as(super::conformance_tests::MOCK_AGENT, profile, false).await;
+    let agent = CustomAgent::start_as(super::conformance_tests::MOCK_AGENT, profile, false).await;
     let able = &agent.sent("initialize")[0]["clientCapabilities"]["session"];
     assert_eq!(able["rewind"], json!({}));
-    act(&mut agent, turn("t1")).await;
-    eventually(|| shown(&agent) == ["t1"] && offered(&agent).len() == 1).await;
-    assert_eq!(offered(&agent)[0].1, json!({}));
-    assert_eq!(act(&mut agent, cut(None)).await, None);
+    let mut agent = answered(agent, 2).await;
+    assert_eq!(offered(&agent), [("c2".to_owned(), json!({"turnId": "t1"}))]);
+    assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
     eventually(|| offered(&agent).is_empty()).await;
-    assert_eq!(shown(&agent), Vec::<String>::new());
+    assert_eq!(shown(&agent), ["t1"]);
     assert_eq!(agent.sent("session/rewind").len(), 1);
     assert_eq!(agent.sent("session/new").len(), 1);
 }
