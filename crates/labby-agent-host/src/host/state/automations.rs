@@ -35,7 +35,14 @@ pub(in crate::host) enum RunEnd {
 #[derive(Debug)]
 pub(in crate::host) enum Signal {
     Wake,
-    Ended { run: String, end: RunEnd },
+    /// The turn of a run that an event made has begun.
+    Asked {
+        run: String,
+    },
+    Ended {
+        run: String,
+        end: RunEnd,
+    },
 }
 
 /// Where an event's conversation is.
@@ -662,15 +669,15 @@ impl Core {
         jobs
     }
 
-    /// Go on with the session of a run's conversation, if it is still there.
+    /// Go on with the session of a run's conversation.
     pub(in crate::host) fn continue_run_session(
         &mut self,
         run: &RunRecord,
         uri: &str,
         message: &Message,
-    ) -> bool {
+    ) {
         let Some(chat) = self.default_chat(uri) else {
-            return false;
+            return;
         };
         self.queue_for_run(run, uri, message);
         // Stopping the turn before did not stop the conversation.
@@ -678,7 +685,6 @@ impl Core {
             entry.held = false;
         }
         self.consume_queued(&chat);
-        true
     }
 
     fn queue_for_run(&mut self, run: &RunRecord, uri: &str, message: &Message) {
@@ -771,19 +777,35 @@ impl Core {
             StateAction::SessionCreationFailed(failed) => {
                 RunEnd::Failed(Box::new(failed.error.clone()))
             }
-            // A subagent's chat does not end it.
-            _ if self.default_chat(&session).as_deref() != Some(channel) => return,
             // The turn of a person who was faster.
             _ if self.is_queued(&session) => return,
-            StateAction::ChatPendingMessageSet(set)
-                if set.kind == ahp_types::state::PendingMessageKind::Steering =>
-            {
+            // Also a question that a subagent asked.
+            StateAction::ChatInputCompleted(_) if source == Source::Client => {
                 if let Some(waits) = self.automations.waiting.get_mut(&session) {
                     waits.joined = true;
                 }
                 return;
             }
-            StateAction::ChatInputCompleted(_) if source == Source::Client => {
+            // A subagent's chat does not end it.
+            _ if self.default_chat(&session).as_deref() != Some(channel) => return,
+            StateAction::ChatTurnStarted(_) => {
+                let chat = self.chats.get(channel);
+                // The agent gets this along with the run's message.
+                let steered = chat.is_some_and(|chat| chat.state.steering_message.is_some());
+                if let Some(waits) = self.automations.waiting.get_mut(&session) {
+                    waits.joined |= steered;
+                    let run = waits.run.clone();
+                    let made = self.automations.runs.get(&run);
+                    let made = made.and_then(|entry| entry.run.trigger());
+                    if made.is_some_and(|origin| origin.event.is_some()) {
+                        self.signal(Signal::Asked { run });
+                    }
+                }
+                return;
+            }
+            StateAction::ChatPendingMessageSet(set)
+                if set.kind == ahp_types::state::PendingMessageKind::Steering =>
+            {
                 if let Some(waits) = self.automations.waiting.get_mut(&session) {
                     waits.joined = true;
                 }

@@ -14,6 +14,8 @@ use labby_agent_host::OwnerId;
 use labby_agent_host::host::{Admission, OwnerGate};
 use labby_auth::state::AuthState;
 use labby_gateway::gateway::palette::{PaletteCaller, PaletteExecuteRequest};
+use tracing::instrument::WithSubscriber as _;
+use tracing::subscriber::NoSubscriber;
 
 use crate::access::AccessRuntime;
 use crate::dispatch::error::ToolError;
@@ -134,8 +136,12 @@ impl OwnerGate for AdministratorGate {
                 expected_contract_hash: known.contract_hash,
                 confirm_destructive: known.destructive,
             };
-            let done = manager.palette_execute(&caller, request).await;
-            done.map(drop).map_err(failed)
+            // The gateway logs what an upstream says of a failure, which can
+            // hold what was sent. The agent host logs the kind of it.
+            let done = manager
+                .palette_execute(&caller, request)
+                .with_subscriber(NoSubscriber::default());
+            done.await.map(drop).map_err(failed)
         })
     }
 }

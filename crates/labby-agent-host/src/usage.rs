@@ -1,9 +1,9 @@
 //! Who uses how many tokens.
 //!
 //! The mapper hands over what an agent reports, and the host tells when a turn
-//! starts and ends. [`recorder`] turns that into one row for each turn and
+//! starts and ends. `recorder` turns that into one row for each turn and
 //! account, in memory. A task saves changed rows to a file of their own
-//! ([`store`]), and [`report`] adds them up.
+//! (`store`), and `report` adds them up.
 //!
 //! - **A chat never waits for this.** Recording is a change in memory. When
 //!   saving fails, the task tries again after a pause that doubles up to a

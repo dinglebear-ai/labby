@@ -17,7 +17,8 @@ pub(crate) const FILES_RELAY_SEGMENT: &str = "labby-files";
 /// `path` with a files relay ticket or a webhook's address replaced, for logs
 /// and spans. A relay ticket names an upstream target and must never be logged.
 pub(crate) fn loggable_request_path(path: &str) -> std::borrow::Cow<'_, str> {
-    if path.starts_with("/webhooks/") {
+    // Anywhere, as in the `//webhooks/` of a base URL that ends in a slash.
+    if path.contains("/webhooks/") {
         return std::borrow::Cow::Borrowed("/webhooks/<address>");
     }
     let marker = format!("/{FILES_RELAY_SEGMENT}/");

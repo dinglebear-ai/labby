@@ -491,7 +491,15 @@ pub(crate) fn judge(
     let Ok(event) = serde_json::from_slice(body) else {
         return Verdict::Unreadable("the body is not JSON");
     };
-    read(trigger, id, event)
+    let verdict = read(trigger, id, event);
+    if let Verdict::Run(event) = &verdict {
+        // One level deeper than it came, it can be too deep to read back.
+        let stored = serde_json::to_vec(event).unwrap_or_default();
+        if serde_json::from_slice::<Event>(&stored).is_err() {
+            return Verdict::Unreadable("the body is nested too deeply");
+        }
+    }
+    verdict
 }
 
 /// What a trigger makes of a genuine event.

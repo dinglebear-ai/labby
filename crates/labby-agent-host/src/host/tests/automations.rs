@@ -18,6 +18,8 @@ struct Gate(
     Arc<Mutex<HashMap<&'static str, Admission>>>,
     /// The tools it called: whose, which and with what.
     Arc<Mutex<Vec<(String, String, Value)>>>,
+    /// Each answer takes one of these, once there are any.
+    Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
 );
 
 impl OwnerGate for Gate {
@@ -26,7 +28,13 @@ impl OwnerGate for Gate {
         owner: &'a OwnerId,
     ) -> std::pin::Pin<Box<dyn Future<Output = Admission> + Send + 'a>> {
         let answer = self.0.lock().unwrap().get(owner.as_str()).cloned();
-        Box::pin(async { answer.unwrap_or(Admission::Yes) })
+        Box::pin(async {
+            let held = self.2.lock().unwrap().clone();
+            if let Some(held) = held {
+                held.acquire().await.unwrap().forget();
+            }
+            answer.unwrap_or(Admission::Yes)
+        })
     }
 
     fn call<'a>(

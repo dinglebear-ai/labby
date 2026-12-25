@@ -248,6 +248,15 @@ where
             record.not_ahead_of(Timestamp::now());
         }
         for run in &mut runs {
+            if run.event.is_some() && run.wait_again() {
+                tracing::info!(
+                    surface = "agent_host",
+                    action = "automation.queue",
+                    automation = last_part(&run.state.automation),
+                    run = last_part(&run.state.resource),
+                    "Labby stopped before the agent was asked, so the run starts again"
+                );
+            }
             if matches!(run.state.lifecycle, AutomationRunLifecycle::Running(_)) {
                 let why = error_info(
                     HOST_RESTARTED,
@@ -303,6 +312,14 @@ where
                 match tokio::time::timeout(next, woken.recv()).await {
                     Err(_) | Ok(Some(Signal::Wake)) => {}
                     Ok(None) => return,
+                    Ok(Some(Signal::Asked { run })) => {
+                        if let Some(inner) = weak.upgrade()
+                            && let Some(automations) = inner.automations.get()
+                        {
+                            let _changing = automations.changes.lock().await;
+                            forget_event(&inner, automations, &run).await;
+                        }
+                    }
                     Ok(Some(Signal::Ended { run, end })) => {
                         if let Some(inner) = weak.upgrade()
                             && let Some(automations) = inner.automations.get()
@@ -554,7 +571,7 @@ async fn start<S, P, A, M>(
         || dispatchable::session_uri(&uuid::Uuid::new_v4().to_string()),
         |(session, _)| session,
     );
-    let event = run.event.take();
+    let waited = run.clone();
     run.answered = answered;
     if let AutomationRunLifecycle::Pending(pending) = &run.state.lifecycle {
         run.state.lifecycle = AutomationRunLifecycle::Running(AutomationRunningRunLifecycle {
@@ -565,14 +582,15 @@ async fn start<S, P, A, M>(
     run.state.sessions = vec![session.clone()];
     run.state.primary_session = Some(session.clone());
     let mut message = record.definition.message;
-    if let Some(event) = &event {
+    if let Some(event) = &run.event {
         message.text = event.told(&message.text);
     }
     if inner.dispatcher.lock().is_ending() {
         // Stored as started, it would have failed after the restart.
         return;
     }
-    // Stored first: after a stop from here on, it counts as started.
+    // Stored first: after a stop from here on, it counts as started. Only one
+    // whose event still stands there starts again.
     if let Err(error) = automations.store.put_run(&run).await {
         automations.waits(
             &run,
@@ -583,6 +601,31 @@ async fn start<S, P, A, M>(
             ),
         );
         return;
+    }
+    let event = run.event.take();
+    if continued {
+        let goes_on = {
+            let mut core = inner.dispatcher.lock();
+            // It can have been deleted, put away or gone back since.
+            let now = conversation.map(|conversation| core.conversation_of(&run, &conversation));
+            let same =
+                matches!(now, Some(Conversation::Open { session: now, .. }) if now == session);
+            if same {
+                core.set_run(&run);
+                core.continue_run_session(&run, &session, &message);
+            }
+            same
+        };
+        if !goes_on {
+            automations.waits(
+                &run,
+                "the session of its conversation changed just then",
+                "Labby looks for it again within a few seconds",
+            );
+            // Unstored, it still starts again after a restart, for its event.
+            drop(automations.store.put_run(&waited).await);
+            return;
+        }
     }
     automations.waits_no_more(&uri);
     tracing::info!(
@@ -596,37 +639,52 @@ async fn start<S, P, A, M>(
         continued,
         "a run starts"
     );
-    inner.dispatcher.lock().set_run(&run);
     if continued {
-        let goes_on = inner
-            .dispatcher
-            .lock()
-            .continue_run_session(&run, &session, &message);
-        if !goes_on {
-            let gone = error_info(
-                "sessionGone",
-                "the session of its conversation was removed just then; send the message again for a new one",
-            );
-            drop(settle(inner, automations, &uri, RunEnd::Failed(gone)).await);
-        }
         return;
     }
-    let jobs = inner.dispatcher.lock().create_run_session(
-        &run,
-        &session,
-        event.as_deref(),
-        plan.provider,
-        plan.directories,
-        &message,
-        Job::Create {
-            account: plan.account,
-            resume: None,
-            fork: None,
-            config: plan.config,
-            chat: None,
-        },
-    );
+    let jobs = {
+        let mut core = inner.dispatcher.lock();
+        core.set_run(&run);
+        core.create_run_session(
+            &run,
+            &session,
+            event.as_deref(),
+            plan.provider,
+            plan.directories,
+            &message,
+            Job::Create {
+                account: plan.account,
+                resume: None,
+                fork: None,
+                config: plan.config,
+                chat: None,
+            },
+        )
+    };
     tokio::spawn(run_session(Arc::downgrade(inner), session, jobs));
+}
+
+/// The agent has the event of a run now, so a restart must not ask it again.
+async fn forget_event<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    automations: &Automations,
+    uri: &str,
+) {
+    // Its end does the same.
+    let run = inner.dispatcher.lock().run(uri);
+    let Some(run) = run.filter(|run| !run.is_over()) else {
+        return;
+    };
+    if let Err(error) = automations.store.put_run(&run).await {
+        tracing::warn!(
+            surface = "agent_host",
+            action = "automation.start",
+            automation = last_part(&run.state.automation),
+            run = last_part(uri),
+            kind = error.kind(),
+            "could not store that a run's agent was asked; if Labby restarts before the run ends, it is asked again"
+        );
+    }
 }
 
 /// Record how a run ended. The caller holds the change lock. Fails for a run

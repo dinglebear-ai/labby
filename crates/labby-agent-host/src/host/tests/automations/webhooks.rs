@@ -249,12 +249,14 @@ async fn only_the_owner_opens_a_webhook_and_only_its_newest_key_counts() {
     assert_eq!(not_found.kind(), "not_found");
     let other = rig.host.open(&OwnerId::new("alice"), A, "t").await;
     assert_eq!(other.unwrap_err().kind(), "not_found");
+    let old = rig.open("alice").await.unwrap();
     let no = Admission::No("no administrator".into());
     rig.gate.0.lock().unwrap().insert("alice", no);
     assert_eq!(rig.open("alice").await.unwrap_err().kind(), "conflict");
+    let sent = rig.deliver(&old, &event("0", "x")).await;
+    assert_eq!(sent, Receipt::Unavailable);
     rig.gate.0.lock().unwrap().clear();
 
-    let old = rig.open("alice").await.unwrap();
     let new = rig.open("alice").await.unwrap();
     assert_eq!(old.address, new.address);
     assert_eq!(rig.deliver(&old, &event("1", "x")).await, Receipt::Forged);
@@ -626,6 +628,7 @@ async fn an_answer_that_may_not_be_for_the_sender_is_not_sent() {
     for (what, sent) in [
         ("nothing", 1),
         ("steer", 0),
+        ("steer early", 0),
         ("answer", 0),
         ("off", 0),
         ("calls", 0),
@@ -639,9 +642,20 @@ async fn an_answer_that_may_not_be_for_the_sender_is_not_sent() {
         definition["triggers"][0]["config"]["calls"] = calls;
         create(&mut alice, 1, A, definition).await;
         let to = rig.open("alice").await.unwrap();
+        let starts = rig.provider.hold_starts();
         rig.deliver(&to, &event("1", "x")).await;
         let entry = rig.entry("alice", runs(1, "running")).await;
         let session = entry["runs"][0]["primarySession"].clone();
+        if what == "steer early" {
+            let state = alice.call("subscribe", json!({"channel": session})).await;
+            let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+            alice.call("subscribe", json!({"channel": chat})).await;
+            alice
+                .dispatch(chat.as_str().unwrap(), 2, steer.clone())
+                .await;
+            alice.wait(|m| action_of(m, "chat/pendingMessageSet")).await;
+        }
+        starts.add_permits(1);
         let (chat, turn) = turn_of(&mut alice, &session).await;
         match what {
             "steer" => {
@@ -703,12 +717,10 @@ async fn a_turn_that_a_person_stops_lets_the_run_behind_it_go_on() {
     let message = json!({"text": "the event", "origin": {"kind": "automation"}});
     let message = serde_json::from_value(message).unwrap();
     let run = ended_run("w", Timestamp::now());
-    let goes_on = rig
-        .host
+    rig.host
         .dispatcher()
         .lock()
         .continue_run_session(&run, &session, &message);
-    assert!(goes_on);
     let stop = json!({"type": "chat/turnCancelled", "turnId": "mine", "duration": 1});
     alice.dispatch(&chat, 3, stop).await;
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
@@ -757,6 +769,48 @@ async fn an_event_does_not_join_a_session_that_is_going() {
     rig.host.tick_automations(Timestamp::now()).await;
     let entry = rig.entry("alice", runs(2, "completed")).await;
     assert_eq!(entry["runs"][0]["primarySession"], session);
+
+    // Nor when that begins while its owner is looked up: once as it comes, and
+    // once as it starts.
+    let lookups = Arc::new(tokio::sync::Semaphore::new(1));
+    *rig.gate.2.lock().unwrap() = Some(lookups.clone());
+    rig.deliver(&to, &event("3", "x")).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    deleting(true);
+    lookups.add_permits(100);
+    rig.host.tick_automations(Timestamp::now()).await;
+    rig.entry("alice", runs(3, "pending")).await;
+    deleting(false);
+    rig.host.tick_automations(Timestamp::now()).await;
+    rig.entry("alice", runs(3, "completed")).await;
+    let said = said(&mut alice, &json!(session)).await;
+    assert_eq!(said.len(), 3, "{said:?}");
+}
+
+/// Labby can stop between the start of a run and that of its agent.
+#[tokio::test]
+async fn an_event_no_agent_was_asked_starts_again_after_a_restart() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("hold")).await;
+    let to = rig.open("alice").await.unwrap();
+    let starts = rig.provider.hold_starts();
+    rig.deliver(&to, &event("1", "x")).await;
+    rig.entry("alice", runs(1, "running")).await;
+    let later = || rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default());
+
+    let second = later().await;
+    let entry = second.entry("alice", runs(1, "running")).await;
+    let mut client = second.client("alice").await;
+    turn_of(&mut client, &entry["runs"][0]["primarySession"]).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // That one was asked, and may have done something.
+    let third = later().await;
+    let entry = third.entry("alice", runs(1, "failed")).await;
+    let error = &entry["runs"][0]["lifecycle"]["error"];
+    assert_eq!(error["errorType"], "hostRestarted");
+    assert_eq!(third.starts(), 0);
+    drop(starts);
 }
 
 /// A sender that hangs up at any moment leaves no event without its run.
@@ -767,8 +821,11 @@ async fn a_sender_that_hangs_up_loses_nothing() {
     create(&mut alice, 1, A, hooked("go")).await;
     let to = rig.open("alice").await.unwrap();
     let event = event("1", "x");
-    let gone = tokio::time::timeout(Duration::ZERO, rig.deliver(&to, &event)).await;
-    assert!(gone.is_err());
+    {
+        let mut sender = std::pin::pin!(rig.deliver(&to, &event));
+        let gone = std::future::poll_fn(|cx| Poll::Ready(sender.as_mut().poll(cx))).await;
+        assert!(gone.is_pending());
+    }
     rig.entry("alice", runs(1, "completed")).await;
 }
 

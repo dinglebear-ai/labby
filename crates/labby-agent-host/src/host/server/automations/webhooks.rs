@@ -268,6 +268,10 @@ async fn receive<S, P, A, M>(
         }
         Err(error) => return unavailable(automation, &error),
     }
+    if let Admission::No(why) = automations.gate.admits(owner).await {
+        refused("ownerNotAllowed", &why);
+        return Receipt::Unavailable;
+    }
     let (lately, active) = {
         let core = inner.dispatcher.lock();
         core.event_runs(owner, automation, trigger, now)

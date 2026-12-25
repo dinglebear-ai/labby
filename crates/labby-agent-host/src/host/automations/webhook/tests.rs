@@ -341,3 +341,15 @@ fn an_event_cannot_end_its_block() {
     let fences = told.lines().filter(|line| line.starts_with("```")).count();
     assert_eq!(fences, 2);
 }
+
+/// One that is stored with its run has to be read back after a restart.
+#[test]
+fn an_event_too_deep_to_store_is_refused() {
+    let nested = |depth: usize| {
+        let mut event = mention();
+        event["deep"] = (0..depth).fold(json!(1), |inner, _| json!([inner]));
+        sent(&mentions(), &event)
+    };
+    assert!(matches!(nested(125), Verdict::Run(_)));
+    assert!(matches!(nested(126), Verdict::Unreadable(_)));
+}

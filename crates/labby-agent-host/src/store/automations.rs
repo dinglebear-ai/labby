@@ -202,16 +202,18 @@ impl SqliteSessionStore {
         .await
     }
 
-    /// Store where a run is now. Its event is not kept past its start.
+    /// Store where a run is now. The stored event goes when `run` has none.
     pub(crate) async fn put_run(&self, run: &RunRecord) -> Result<()> {
         let run = run.clone();
         self.transact(move |tx| {
             tx.execute(
-                "UPDATE agent_automation_runs SET over = ?2, state = ?3, event = NULL WHERE resource = ?1",
+                "UPDATE agent_automation_runs SET over = ?2, state = ?3,
+                 event = CASE WHEN ?4 THEN event END WHERE resource = ?1",
                 params![
                     run.state.resource,
                     run.is_over(),
-                    serde_json::to_string(&run.state)?
+                    serde_json::to_string(&run.state)?,
+                    run.event.is_some()
                 ],
             )?;
             if run.is_over() {

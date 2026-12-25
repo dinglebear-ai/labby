@@ -1276,7 +1276,8 @@ both. A sender that fixes the key itself cannot be used.
   that differs.
 - **Answers.** 202 once the event is stored, also for a repeated one; 204 for
   an event the filters leave out, or while the automation is off; 400, 401, 404, 408 and 413 for one that cannot
-  be used; 429 and 503 with `Retry-After` for one to send again later.
+  be used; 429 and 503 with `Retry-After` for one to send again later. That is
+  503 also while the owner may have no automations.
 - **A conversation** has one session and one run at a time, in the order the
   events came, also after a restart. A new session starts when its last one was
   deleted, archived, or failed and its agent is gone. Its agent stops after 5
@@ -1287,7 +1288,13 @@ both. A sender that fixes the key itself cannot be used.
   removed or turned off, fails as `webhookChanged`. A new key does not drop events
   that came before: if a key leaked, turn the automation off, open the webhook
   again, and turn it on once the waiting runs have failed. An event is stored as it came,
-  unsealed, until its run starts, and then stands in the session's history.
+  unsealed, until its agent is asked, and then stands in the session's history.
+- **After a restart** an event whose agent was not asked yet starts again. One
+  whose agent was asked fails as `hostRestarted` and is not repeated, except when
+  Labby is killed in the moment before it could store that.
+- **A run that fails is not tried again,** also when the account has reached a
+  limit or has to be signed in to again. The events that wait then each fail the
+  same way, so turn the automation off until the account works.
 - **Sessions only read.** Others can write what an event says, so a webhook's
   sessions, their forks and their chats get web search and Labby's
   `codemode_read`, which calls only tools that declare that they change nothing.

@@ -112,6 +112,19 @@ impl RunRecord {
         is_over(&self.state.lifecycle)
     }
 
+    /// Have one that was starting wait for its start again.
+    pub(crate) fn wait_again(&mut self) -> bool {
+        let AutomationRunLifecycle::Running(running) = &self.state.lifecycle else {
+            return false;
+        };
+        self.state.lifecycle = AutomationRunLifecycle::Pending(AutomationPendingRunLifecycle {
+            created_at: running.created_at.clone(),
+        });
+        self.state.sessions.clear();
+        self.state.primary_session = None;
+        true
+    }
+
     pub(crate) const fn trigger(&self) -> Option<&AutomationTriggeredRunOrigin> {
         match &self.state.origin {
             AutomationRunOrigin::Trigger(origin) => Some(origin),

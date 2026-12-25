@@ -9,7 +9,7 @@
 //!   reaches the adapter only as `CLAUDE_CODE_OAUTH_TOKEN`.
 //! - **Codex**: each account gets its own `CODEX_HOME`, where the login writes
 //!   `auth.json`. Codex refreshes it itself, so Labby holds no Codex token.
-//! - **The machine's own login** ([`machine`]): what `claude` or `codex` use
+//! - **The machine's own login** (`machine`): what `claude` or `codex` use
 //!   here without Labby, for the owners the configuration names.
 //!
 //! Each owner has at most one default account per provider. A session that
