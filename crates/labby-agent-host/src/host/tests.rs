@@ -2493,4 +2493,8 @@ mod authenticate;
 mod chats;
 mod manage;
 mod move_chat;
+#[cfg(unix)]
+mod resources;
 mod settings_search;
+#[cfg(unix)]
+mod terminals;

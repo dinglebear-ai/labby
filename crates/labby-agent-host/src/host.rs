@@ -1,8 +1,8 @@
 //! AHP host core: connections, channels, per-session sequence numbers,
 //! subscriptions and replay after reconnect.
 //!
-//! The host serves AHP 1.1's root, session and chat channels to any number
-//! of connections and keeps their state with the `ahp` crate's reducers. It
+//! The host serves AHP 1.1's root, session, chat and terminal channels to any
+//! number of connections and keeps their state with the `ahp` crate's reducers. It
 //! is generic over the crate's seams: it starts, resumes and stops adapters
 //! through a [`ProviderRuntime`](crate::ProviderRuntime), picks their account
 //! through an [`AccountResolver`](crate::AccountResolver), keeps the session
@@ -22,9 +22,13 @@ mod authenticate;
 mod dispatchable;
 mod owners;
 mod replay;
+#[cfg(unix)]
+mod resources;
 mod server;
 mod settings_search;
 mod state;
+#[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
+mod terminal;
 
 use std::future::Future;
 

@@ -210,6 +210,11 @@ struct Inner<S, P, A, M> {
     starting: AtomicUsize,
     mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
     workspaces: std::sync::OnceLock<PathBuf>,
+    private: std::sync::OnceLock<PathBuf>,
+    /// For each owner, held by a file request that looks at a file and then
+    /// changes it. One owner's slow disk does not hold up the others.
+    #[cfg(unix)]
+    file_writes: Mutex<std::collections::HashMap<OwnerId, Arc<Mutex<()>>>>,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {
@@ -304,6 +309,9 @@ where
                 starting: AtomicUsize::new(0),
                 mcp_tokens: std::sync::OnceLock::new(),
                 workspaces: std::sync::OnceLock::new(),
+                private: std::sync::OnceLock::new(),
+                #[cfg(unix)]
+                file_writes: Mutex::default(),
             }),
         }
     }
@@ -319,6 +327,13 @@ where
     /// such a session is refused. Set once; a later call is ignored.
     pub fn set_session_workspaces(&self, root: PathBuf) {
         drop(self.inner.workspaces.set(root));
+    }
+
+    /// Keep file requests out of `folder`, which holds Labby's own state,
+    /// except for a session's own folder in it. Set once; a later call is
+    /// ignored.
+    pub fn set_private_folder(&self, folder: PathBuf) {
+        drop(self.inner.private.set(folder));
     }
 
     /// Dispatches server actions on this host.
@@ -393,7 +408,11 @@ where
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let idle = inner.dispatcher.lock().take_idle();
+                let idle = {
+                    let mut core = inner.dispatcher.lock();
+                    core.close_unwatched_terminals();
+                    core.take_idle()
+                };
                 for uri in idle {
                     tracing::info!(
                         surface = "agent_host",
@@ -407,6 +426,14 @@ where
     }
 }
 
+/// One connection, as its messages are handled.
+struct Client {
+    conn: ConnId,
+    /// Its file requests, which run in order beside its other messages.
+    #[cfg(unix)]
+    files: mpsc::Sender<super::resources::Call>,
+}
+
 async fn run_connection<S, P, A, M>(
     inner: Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -417,8 +444,34 @@ async fn run_connection<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    #[cfg(unix)]
+    let writes = inner
+        .dispatcher
+        .lock()
+        .owner_of(conn)
+        .map(|owner| {
+            let mut writes = inner
+                .file_writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(writes.entry(owner).or_default())
+        })
+        .unwrap_or_default();
+    let client = Client {
+        conn,
+        #[cfg(unix)]
+        files: super::resources::serve(
+            super::resources::Files {
+                dispatcher: inner.dispatcher.clone(),
+                workspaces: inner.workspaces.get().cloned(),
+                private: inner.private.get().cloned(),
+                writes,
+            },
+            conn,
+        ),
+    };
     while let Some(text) = inbound.recv().await {
-        handle_message(&inner, conn, &text).await;
+        handle_message(&inner, &client, &text).await;
         if !inner.dispatcher.lock().is_open(conn) {
             break;
         }
@@ -436,7 +489,7 @@ async fn run_connection<S, P, A, M>(
     }
 }
 
-fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
+pub(super) fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
     match outcome {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err(error) => json!({
@@ -448,7 +501,7 @@ fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
     .to_string()
 }
 
-fn params<T: serde::de::DeserializeOwned>(raw: &Value) -> Result<T, RpcError> {
+pub(super) fn params<T: serde::de::DeserializeOwned>(raw: &Value) -> Result<T, RpcError> {
     serde_json::from_value(raw.clone()).map_err(|error| {
         rpc_error(
             rpc_codes::INVALID_PARAMS,
@@ -457,13 +510,14 @@ fn params<T: serde::de::DeserializeOwned>(raw: &Value) -> Result<T, RpcError> {
     })
 }
 
-async fn handle_message<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId, text: &str)
+async fn handle_message<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, client: &Client, text: &str)
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    let conn = client.conn;
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         let error = rpc_error(rpc_codes::PARSE_ERROR, "invalid JSON");
         inner
@@ -496,6 +550,17 @@ where
     let Some(id) = message.get("id").cloned() else {
         return;
     };
+    #[cfg(unix)]
+    if super::resources::serves(&method) && inner.dispatcher.lock().is_ready(conn) {
+        // Only fails once the connection's file task is gone, at its end.
+        drop(
+            client
+                .files
+                .send(super::resources::Call { id, method, raw })
+                .await,
+        );
+        return;
+    }
     if method == "createChat"
         || (method == "disposeSession" && (wants(&raw, "delete") || wants(&raw, "wait")))
     {
@@ -588,6 +653,13 @@ where
             if method == "createChat" {
                 return create_chat(inner, conn, raw).await.map(|()| Value::Null);
             }
+            if method == "createTerminal" {
+                let workspace =
+                    |id: &str| workspace_of(inner.workspaces.get()?, &SessionId::new(id));
+                return super::terminal::create(&inner.dispatcher, conn, raw, workspace)
+                    .await
+                    .map(|()| Value::Null);
+            }
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
@@ -643,6 +715,11 @@ where
             .dispatcher
             .lock()
             .dispose_chat(conn, channel)
+            .map(|()| Value::Null),
+        "disposeTerminal" => inner
+            .dispatcher
+            .lock()
+            .dispose_terminal(conn, channel)
             .map(|()| Value::Null),
         "listSessions" => inner.dispatcher.lock().list_sessions(
             conn,
@@ -2443,7 +2520,7 @@ where
 /// id's bytes in lowercase hex, so ids that differ only in case stay apart on
 /// a case-insensitive filesystem and no id can reach outside `root`. `None`
 /// for an id too long to name a folder.
-fn workspace_of(root: &Path, id: &SessionId) -> Option<PathBuf> {
+pub(super) fn workspace_of(root: &Path, id: &SessionId) -> Option<PathBuf> {
     use std::fmt::Write as _;
     let bytes = id.as_str().as_bytes();
     if bytes.is_empty() || bytes.len() > 120 {

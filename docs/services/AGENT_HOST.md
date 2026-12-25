@@ -131,6 +131,13 @@ The limits are fixed in code:
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
+| Terminals | 16 for one owner, with exited ones | `N terminals are open, the limit; close one before opening another` |
+| Terminal title, terminal claim | 4,096 bytes each | the request or action is refused |
+| Terminal size | 1 to 2,000 columns and rows | the request or resize is refused |
+| Terminal output kept | 256 to 512 KiB | the oldest lines go; a client that opens the terminal later does not see them |
+| Terminal input nobody reads | 1 MiB | `the program in the terminal is not reading its input` |
+| Slow terminal client | 16 messages, then 30 seconds | the terminal's output waits for the client; one still behind after that is disconnected |
+| Unwatched terminal | 30 minutes, checked every 5 | a terminal that a client holds and nobody is subscribed to is closed |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
@@ -149,6 +156,42 @@ The limits are fixed in code:
   `headers_env`; it does not check the link's `enabled` setting.
 - **`the path ... does not say where the linked Labby's agent host is`**: set
   `agent_host_url` on that upstream; see [Linked Labbys](#linked-labbys).
+
+## Terminals
+
+A client opens a shell on Labby's machine with `createTerminal`, and types,
+reads and resizes on its `ahp-terminal:/<id>` channel. This works when Labby
+runs on Linux or macOS.
+
+- **Whose it is.** A terminal belongs to the owner who opened it. Another
+  owner cannot list, read, use or close it, and learns only that the id is
+  taken when it asks for the same one. The `claim` says which of the
+  owner's clients or chats uses it: another client of the same owner can take
+  it over only once the client that holds it lets go or disconnects.
+- **What runs.** The login shell (`SHELL`, else `/bin/sh`) of the OS user that
+  runs Labby, with that user's rights and Labby's service sandbox, if any. It
+  gets the short list of environment variables that agents get, not Labby's
+  own environment. It starts in `cwd`, else in the folder of the session that
+  claims it, else in the user's home folder.
+- **What clients see.** Output comes at most 100 times a second, in pieces of
+  up to 64 KiB, and shell-integration marks (OSC 133 and 633) are taken out.
+  What is typed is confirmed only to the client that typed it, and Labby
+  neither logs nor keeps it. What the program prints, everybody subscribed
+  sees. A client that reconnects and missed output gets a snapshot.
+- **When it ends.** When its shell exits, when a client sends
+  `disposeTerminal`, when the chat that claims it is disposed, when nobody has
+  watched it for a while (see [Files and limits](#files-and-limits)), and when
+  Labby shuts down. Everything started from the shell is stopped with it: a
+  hangup first, then by force after a second. A program that makes an OS
+  session of its own, such as with `setsid`, or tmux, is not found and goes
+  on; so does one that runs as another user, such as with `sudo`, if it ignores
+  the hangup. Under systemd both end with the Labby service. A disconnected client's
+  terminals stay for it to come back to. Terminals do not survive a restart of
+  Labby. An exited terminal stays listed, with its exit code, until it is
+  closed.
+
+The title and folder that a program sets with escape sequences are not
+followed, and commands are not detected (`terminal/commandExecuted`).
 
 ## Linked Labbys
 
@@ -213,10 +256,66 @@ installation's account file and its sealer.
 | `store` | the session index in SQLite | `SessionStore` |
 | `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker | `AccountResolver` |
 | `map` | AHP to ACP and back, steering, elicitation, history replay, verbatim passthrough | `Mapper` (`AcpMapper`) |
+| `host::resources` | [session files](#session-files): what a request may reach, the file requests, file watching | uses `cap-std`, `notify` and `globset` |
 | `mcp_token` | when a session's MCP endpoint is minted and revoked; the product crate's `dispatch/agent_host/mcp_tokens.rs` mints and checks it | `McpTokens` |
 
 The shared types and traits live in the crate root. Raw ACP payloads cross the
 seams as JSON so that the mapper decides what each one becomes.
+
+## Session files
+
+A client reads, changes and watches the files of its owner's sessions with
+AHP's nine `resource*` requests and `createResourceWatch`, sent to
+`ahp-root://` with `file:` URIs. They run on the machine that runs the session.
+Labby on Windows answers them as unsupported methods.
+
+What a client may reach:
+
+- **The folders of its owner's current sessions**: their `workingDirectories`,
+  and the private folder of a session with none, once its agent has started.
+  Everything else is `PermissionDenied`, whether it exists or not. When a session
+  is disposed, its folders go with it, watches included.
+- **No way out.** A path with `..` is refused, and so is a link that leads out
+  of the folder it is in, also when it is swapped in while a request runs. An
+  absolute link is refused even when it leads back into the folder. The link
+  itself can be listed, moved and deleted. A hard link is the file itself, so one
+  to a file elsewhere on the disk works. A watch that takes in a folder in the
+  very moment that it is swapped for a link can report names, not contents, from
+  where the link leads.
+- **Not Labby's own state**, even for a session in a folder around it, such as
+  the home folder: everything under the installation root is closed, except a
+  session's own private folder. So is `/proc`. A folder with the installation
+  root in it cannot be moved, copied or deleted. Do not bind-mount a part of the
+  installation root into a session's folder: there it is not recognised.
+- **Session folders stay.** The folder of any of the owner's sessions, and one
+  with such a folder in it, cannot be moved, replaced or deleted.
+
+These rules bind AHP clients, not the agents: an agent can read what Labby's
+OS user can (see [Contract](#contract)).
+
+| Request | Here |
+| --- | --- |
+| `resourceRead` | up to 4 MiB in one answer. A larger file must be read in parts with `position` and `length`. Text comes as `utf-8`, anything else as `base64` whatever was asked; a part that ends inside a character stops before it. `contentType` is left out |
+| `resourceWrite` | in place, so links, permissions and open handles stay. A message is at most 4 MiB, so send a larger file in parts. A `position` past the end is refused. `insert`, and `append` with a `position`, move at most 64 MiB. No parent folders are made |
+| `resourceList` | a link counts as a directory when it leads to one inside the folder, else as a file |
+| `resourceCopy` | a file over an existing file replaces its content. A folder is copied only to where nothing is, never merged or replaced. Links are copied as links; pipes, sockets and devices are left out |
+| `resourceMove` | not between disks: copy, then delete |
+| `resourceDelete` | a link goes, not what it leads to |
+| `resourceResolve` | `etag` for files. It is weak: made of the inode, size and times, so two changes of the same size within one tick of the file system's clock can share one |
+| `resourceRequest` | succeeds for what is open already, and is `PermissionDenied` for the rest, other schemes included: nobody is asked |
+| `createResourceWatch` | changes are merged for 100 ms. More than 1,000 changed files at once, or changes the system lost, come as one `updated` of the watched root: read it again. With `includes`, so does a folder that is moved away, or on macOS a file. A file moved or saved over another shows as `added`, or as `updated` when only that file is watched. Changes before the first `subscribe` are kept for it. Links are not followed. A pattern can be a plain path. When the watched folder is deleted, moved or replaced, the watch reports it `deleted` and ends. After a reconnect the watch is gone; make a new one. A recursive watch is refused when Labby has no access to one of the folders in it |
+
+`ifMatch` and `failIfExists` hold between all clients of one owner. Another
+owner's client, or a program, that changes the same file at the same moment can
+still get in between.
+A copy or delete goes 128 folders deep at most. An owner has at most 16 watches,
+the host 64, and each watched folder takes one of the inotify watches the
+system gives Labby's OS user, so watch a project, not a disk. One client's file
+requests run one after another, beside its other messages.
+
+On a [linked Labby](#linked-labbys), the peer applies these rules to the link
+token's one identity: everyone who comes through one link reaches the files of
+all sessions started through it.
 
 ## Mapping
 
@@ -343,6 +442,9 @@ A subagent's chat can be the source of a side chat but not of a fork.
   subagent's cannot be moved. A chat can go only to a session that has all of
   its working directories, and one that works in its session's private folder
   cannot leave that session.
+- **Terminals** that a chat holds go with it to its new session, and end with it.
+- **Agent options** (`_meta.acp.agentOptions`) hold for all chats of the same
+  provider. A chat of another provider starts without any.
 - **Removal.** `disposeChat` closes that chat's agent. Disposing, deleting or
   archiving a session does the same for all its chats.
 - **After a Labby restart** the chats come back in their session and in their
@@ -537,13 +639,14 @@ agents' own history.
 - **The host never auto-approves.** Permission requests and elicitations go to
   clients and wait for an answer. Full-access modes are something a client
   asks for.
-- **Admin only.** An agent session is a shell on a real machine. The route
+- **Admin only.** An agent session is a shell on a real machine, and so is a
+  [terminal](#terminals). The route
   requires Labby authentication with `lab:admin`, and it is never
   reachable through Code Mode or an agent session's own MCP token, so agents
   cannot start agents through Labby.
 - **Owner-scoped protocol access, not a sandbox.** Sessions and accounts
-  belong to one principal, and every AHP read and action checks the owner,
-  not only listing. The agents themselves share one trust domain: every
+  belong to one principal, and every AHP read, action and
+  [file request](#session-files) checks the owner, not only listing. The agents themselves share one trust domain: every
   owner's adapters run as Labby's OS user, Claude sessions with the same
   config folder share one `claude-agent-acp` process, all sessions of a custom
   agent share one process of it, and an agent can read
@@ -565,8 +668,9 @@ agents' own history.
 - **No sign-in over AHP.** Agents use the accounts described above, and the host
   names no protected resource, so `authenticate` is refused with that reason. The
   token in it is not used, kept, logged or repeated.
-- **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,
-  session and chat channels; terminal, changeset, canvas, annotation and
+- **Protocol pins.** AHP is pinned to 1.1.0 and serves its root, session, chat,
+  terminal and resource-watch channels and its [file requests](#session-files);
+  changeset, canvas, annotation and
   automation channels are not served. ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.
@@ -615,7 +719,7 @@ the release commit of the `ahp` crates the host uses (`AHP_RELEASE` in
 tests fail if the download fails. Two tests run them on the host rather than
 on the SDK:
 
-- `host::ahp_fixtures` puts each root, session and chat reducer fixture's
+- `host::ahp_fixtures` puts each root, session, chat and terminal reducer fixture's
   initial state on a channel, applies its actions through the host's commit
   path, and checks that the host accepts each one (an unknown action type is
   refused, which leaves the state alone), adds no action of its own, and ends
@@ -626,7 +730,7 @@ on the SDK:
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures for the channel
-kinds the host does not serve (terminals, changesets, canvases, annotations,
+kinds the host does not serve (changesets, canvases, annotations,
 automations) are left out.
 
 Pools of lent logins and sharing with linked Labbys are later phases and are not

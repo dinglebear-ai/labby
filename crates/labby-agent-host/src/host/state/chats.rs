@@ -76,6 +76,15 @@ impl Core {
         parent.unwrap_or_else(|| uri.to_owned())
     }
 
+    /// Whether clients can know of a chat. Nothing lists one that was added
+    /// until its agent has started.
+    pub(super) fn chat_is_open(&self, chat: &str) -> bool {
+        let agent = self.chats.get(chat);
+        agent
+            .and_then(|chat| self.sessions.get(&chat.session))
+            .is_some_and(|s| s.parent.is_none() || s.state.lifecycle == SessionLifecycle::Ready)
+    }
+
     /// The provider to name on a chat of `uri`: only one that is not its
     /// session's.
     pub(super) fn foreign_provider(&self, uri: &str) -> Option<String> {
@@ -792,6 +801,7 @@ impl Core {
                 schema,
             });
             self.commit_internal(&chat, moved);
+            self.terminals_moved(&chat, to);
         }
     }
 
