@@ -691,7 +691,7 @@ fn write_config_backup(
     };
     use std::io::Write as _;
     let parent = backup.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
+    let mut temporary = labby_runtime::private_temp::new_in(parent).map_err(|error| {
         ToolError::internal_message(format!(
             "failed to create gateway config backup in {}: {error}",
             parent.display()

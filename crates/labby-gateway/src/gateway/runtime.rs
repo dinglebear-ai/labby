@@ -14,7 +14,6 @@ use futures::StreamExt;
 #[cfg(unix)]
 use nix::errno::Errno;
 use sha2::{Digest, Sha256};
-use tempfile::NamedTempFile;
 
 use crate::gateway::manager::GatewayManager;
 use crate::gateway::projection::{
@@ -269,10 +268,10 @@ impl GatewayManager {
         let body = serde_json::to_vec_pretty(state).map_err(|error| {
             ToolError::internal_message(format!("failed to serialize runtime state: {error}"))
         })?;
-        // O-M3: atomic write — NamedTempFile + sync_all + persist to avoid a
+        // O-M3: atomic write — temporary file + sync_all + persist to avoid a
         // corrupt runtime.json if the process crashes mid-write.
         tokio::task::spawn_blocking(move || {
-            let mut tmp = NamedTempFile::new_in(&parent).map_err(|error| {
+            let mut tmp = labby_runtime::private_temp::new_in(&parent).map_err(|error| {
                 ToolError::internal_message(format!(
                     "failed to create temp file in {}: {error}",
                     parent.display()

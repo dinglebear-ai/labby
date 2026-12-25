@@ -34,6 +34,7 @@ pub mod gateway_authority;
 pub mod gateway_config;
 pub mod helpers;
 pub mod path_safety;
+pub mod private_temp;
 pub mod redact;
 pub mod response_body;
 pub mod secure_atomic_file;

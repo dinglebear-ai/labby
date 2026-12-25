@@ -102,3 +102,31 @@ fn present_invalid_labby_home_never_falls_back_to_home_for_config_or_state() {
     assert!(!legacy_home.join("usage.db").exists());
     assert!(!legacy_home.join("codemode_journal.db").exists());
 }
+
+/// Starts a daemon that stops at its invalid upstream, after startup cleanup.
+#[cfg(unix)]
+#[test]
+fn serve_removes_only_its_own_abandoned_temporary_files() {
+    let labby_home = tempfile::tempdir().expect("labby home");
+    let user_home = tempfile::tempdir().expect("user home");
+    let root = labby_home.path();
+    write_invalid_config(root, "/labby-home-command");
+    let abandoned = root.join(".labby-tmp-AbC123");
+    std::fs::write(&abandoned, "TOKEN=copy").expect("write abandoned file");
+    let unattributed = root.join(".tmpAbC123");
+    std::fs::write(&unattributed, "whose").expect("write unattributed file");
+    let live_path = root.join(".labby-tmp-AbC124");
+    std::fs::write(&live_path, "in progress").expect("write live file");
+    let live = std::fs::File::open(&live_path).expect("open live file");
+    live.lock().expect("lock live file");
+
+    let output = run_serve(root, user_home.path());
+
+    assert!(!output.status.success(), "invalid config must fail startup");
+    assert!(!abandoned.exists(), "an ended write must be cleaned up");
+    assert!(live_path.exists(), "a write in progress must be kept");
+    assert!(
+        unattributed.exists(),
+        "a file of unknown origin must be kept"
+    );
+}

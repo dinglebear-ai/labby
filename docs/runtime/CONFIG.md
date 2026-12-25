@@ -102,6 +102,28 @@ run `labby doctor system --json`, preserve the newest
 older verified copies. Restore by stopping Labby, copying the selected backup
 over `config.toml` with mode `0600`, and restarting before running doctor again.
 
+### Temporary files
+
+Labby writes `config.toml`, its last-good and recovery copies, `.env` and the
+gateway runtime state to a temporary file named `.labby-tmp-XXXXXX` beside the
+target, then renames it into place. A process killed in between leaves that
+file behind, with mode `0600`. The next `labby serve` or standalone `labby mcp`
+that starts on the same `LABBY_HOME` removes it and logs how many it removed.
+
+On Linux and macOS a writer holds a lock on its temporary file, so a write that
+another Labby process has in progress is never touched. Where no lock can show
+that the writer has ended, the file is kept until it is 24 hours old: on
+Windows, for an empty file, and for leftovers of the signing key, the restore
+journal, `codemode-catalog.json` and `execution-loadouts.json`. The cleanup
+looks only at regular files directly in `LABBY_HOME` that belong to its owner,
+and never follows a link.
+
+Earlier versions named these files `.tmpXXXXXX`, which other programs use too.
+Labby cannot tell whose they are, so it keeps them and logs a warning with
+their number at startup. They can hold an old copy of `config.toml` or `.env`:
+list them with `ls -la "$LABBY_HOME"/.tmp*` and delete the ones you do not need
+while no older Labby version is running.
+
 ## Live reload
 
 `labby serve` and `labby mcp` watch `config.toml` and the `.env` beside it.

@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use fd_lock::RwLock;
-use tempfile::NamedTempFile;
 
 use crate::upstream::spawn_guard;
 use labby_runtime::error::ToolError;
@@ -118,7 +117,7 @@ pub fn write_gateway_config(path: &Path, cfg: &GatewayConfig) -> Result<(), Tool
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let raw = render_gateway_config(path, cfg)?;
 
-    let mut tmp = NamedTempFile::new_in(parent).map_err(|e| ToolError::Sdk {
+    let mut tmp = labby_runtime::private_temp::new_in(parent).map_err(|e| ToolError::Sdk {
         sdk_kind: "internal_error".to_string(),
         message: format!("failed to create temp file in {}: {e}", parent.display()),
     })?;

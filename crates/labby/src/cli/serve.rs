@@ -495,6 +495,7 @@ async fn run_server(
     let _installation_lifecycle =
         crate::installation::InstallationLifecycleLock::acquire_daemon(&installation_paths)
             .context("acquire Labby daemon lifecycle lock")?;
+    remove_abandoned_temporary_files(installation_paths.root());
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
         .context("reconcile access-bootstrap prepare journal before serving")?;
@@ -1764,6 +1765,47 @@ fn remember_last_good_config(path: &Path) {
             action = "config.last_good",
             error = %format!("{error:#}"),
             "config.toml was not saved as config.toml.last-good"
+        );
+    }
+}
+
+/// Remove the temporary files that killed Labby processes left in the
+/// installation root. They can hold copies of `config.toml` and `.env`.
+fn remove_abandoned_temporary_files(root: &Path) {
+    let cleanup = match labby_runtime::private_temp::remove_abandoned(root) {
+        Ok(cleanup) => cleanup,
+        Err(error) => {
+            tracing::warn!(
+                subsystem = "startup",
+                phase = "temporary_files.cleanup",
+                %error,
+                "could not look for leftover temporary files in the Labby home"
+            );
+            return;
+        }
+    };
+    if cleanup.removed > 0 {
+        tracing::info!(
+            subsystem = "startup",
+            phase = "temporary_files.cleanup",
+            removed = cleanup.removed,
+            "removed temporary files left by an interrupted write"
+        );
+    }
+    if cleanup.failed > 0 {
+        tracing::warn!(
+            subsystem = "startup",
+            phase = "temporary_files.cleanup",
+            failed = cleanup.failed,
+            "some leftover temporary files in the Labby home could not be removed"
+        );
+    }
+    if cleanup.unattributed > 0 {
+        tracing::warn!(
+            subsystem = "startup",
+            phase = "temporary_files.cleanup",
+            kept = cleanup.unattributed,
+            "the Labby home holds .tmpXXXXXX files that an earlier Labby version or another program left; they are kept, so check them and delete those you do not need"
         );
     }
 }

@@ -103,7 +103,8 @@ impl HostConfigLock {
         }
         check_regular_or_missing(&self.path)?;
         let parent = self.path.parent().ok_or(HostWriteError::UnsafePath)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| HostWriteError::Io)?;
+        let mut temp =
+            labby_runtime::private_temp::new_in(parent).map_err(|_| HostWriteError::Io)?;
         super::secret_files::restrict_secret_file_permissions(temp.path())
             .map_err(|_| HostWriteError::Io)?;
         hand_to_directory_owner(temp.as_file(), parent)?;
