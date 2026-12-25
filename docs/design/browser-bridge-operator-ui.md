@@ -23,7 +23,7 @@ The page polls every five seconds because browser connections and page navigatio
 
 ## Interaction and safety
 
-Pairing approval is explicit and requires the operator to enter the extension's twelve-hex-digit pairing fingerprint; approval stays disabled until the normalized input is valid. Session execution begins disabled and uses the exact backend session identity. Revocation requires confirmation and tells the operator that reconnecting requires a new pairing. Backend authorization, tuple validation, catalog membership, and stale-document rejection remain authoritative.
+Pairing approval is explicit and requires the operator to enter the extension's twelve-hex-digit pairing fingerprint; approval stays disabled until the normalized input is valid. Session execution begins disabled and uses the exact backend session identity. Turning it off also cancels that page's running calls. Revocation requires confirmation and tells the operator that reconnecting requires a new pairing. Backend authorization, tuple validation, catalog membership, and stale-document rejection remain authoritative.
 
 The UI never accepts arbitrary tool arguments or executes page tools directly. It does not display persisted page content because the bridge stores only sanitized identity and catalog metadata.
 

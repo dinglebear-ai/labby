@@ -704,6 +704,21 @@ impl BrowserBridge {
         Ok(browser)
     }
 
+    /// Enable or disable calls for one observed document.
+    ///
+    /// Disabling also cancels the document's pending calls. A call admitted
+    /// before the change is cancelled here; a later one fails validation.
+    pub async fn set_session_enabled(
+        &self,
+        session_id: &str,
+        enabled: bool,
+        catalog_digest: &str,
+    ) -> Result<crate::store::DocumentSession> {
+        self.store
+            .set_session_enabled(session_id, enabled, catalog_digest)
+            .await
+    }
+
     /// Approve pairing and evict the superseded identity for this browser credential.
     pub async fn approve_pairing(
         &self,
@@ -1721,6 +1736,326 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    /// Observe and enable one document, returning its session.
+    async fn enable_document(
+        bridge: &BrowserBridge,
+        connection: &BrowserConnection,
+        tab_id: i64,
+        document_id: &str,
+    ) -> crate::store::DocumentSession {
+        let observation = CatalogObservation {
+            tab_id,
+            document_id: document_id.into(),
+            origin: "https://example.com".into(),
+            sanitized_path: "/".into(),
+            page_title: "Example".into(),
+            catalog_revision: 1,
+            catalog_fingerprint: "fingerprint".into(),
+            tools: vec![crate::protocol::ToolDescriptor {
+                name: "slow".into(),
+                description: String::new(),
+                input_schema: serde_json::json!({"type":"object"}),
+                annotations: Value::Null,
+            }],
+        };
+        bridge
+            .observe(
+                &connection.browser_id,
+                &connection.connection_id,
+                &observation,
+            )
+            .await
+            .unwrap();
+        let summary = bridge
+            .store()
+            .sessions(None, None)
+            .await
+            .unwrap()
+            .sessions
+            .into_iter()
+            .find(|session| session.tab_id == tab_id && session.document_id == document_id)
+            .unwrap();
+        let session = bridge.store().session(&summary.id).await.unwrap();
+        bridge
+            .set_session_enabled(&session.id, true, &session.catalog_digest)
+            .await
+            .unwrap()
+    }
+
+    fn spawn_call(
+        bridge: &BrowserBridge,
+        session: &crate::store::DocumentSession,
+    ) -> tokio::task::JoinHandle<Result<Value>> {
+        let bridge = bridge.clone();
+        let session = session.clone();
+        tokio::spawn(async move {
+            bridge
+                .call(
+                    &session.browser_id,
+                    session.tab_id,
+                    session.document_id,
+                    session.catalog_revision,
+                    session.catalog_digest,
+                    "slow".into(),
+                    Value::Null,
+                    Some(Duration::from_secs(5)),
+                )
+                .await
+        })
+    }
+
+    async fn next_message(connection: &mut BrowserConnection) -> BrowserMessage {
+        tokio::time::timeout(Duration::from_secs(2), connection.receiver.recv())
+            .await
+            .expect("browser event deadline")
+            .expect("browser connection open")
+            .0
+            .message
+    }
+
+    async fn dispatched_call_id(connection: &mut BrowserConnection) -> String {
+        let BrowserMessage::ToolCall { call_id, .. } = next_message(connection).await else {
+            unreachable!("expected a tool call")
+        };
+        call_id
+    }
+
+    #[tokio::test]
+    async fn disabling_a_document_cancels_only_its_running_calls() {
+        let bridge = BrowserBridge::memory().await.unwrap();
+        let mut connection = pair_and_authenticate(&bridge).await;
+        let target = enable_document(&bridge, &connection, 1, "doc").await;
+        let other_tab = enable_document(&bridge, &connection, 2, "doc").await;
+        // Observing a second document in one tab ends the first one's calls,
+        // so admit this one last.
+        let same_tab = enable_document(&bridge, &connection, 1, "other-doc").await;
+
+        let mut others = Vec::new();
+        for session in [&other_tab, &same_tab] {
+            let task = spawn_call(&bridge, session);
+            others.push((dispatched_call_id(&mut connection).await, task));
+        }
+        let mut running = Vec::new();
+        for _ in 0..2 {
+            let task = spawn_call(&bridge, &target);
+            running.push((dispatched_call_id(&mut connection).await, task));
+        }
+
+        // The digest is not needed to turn a document off.
+        let disabled = bridge
+            .set_session_enabled(&target.id, false, "earlier-digest")
+            .await
+            .unwrap();
+        assert!(!disabled.enabled);
+
+        let mut cancelled = Vec::new();
+        for _ in 0..2 {
+            let BrowserMessage::ToolCancel { call_id } = next_message(&mut connection).await else {
+                unreachable!("expected a cancellation")
+            };
+            cancelled.push(call_id);
+        }
+        cancelled.sort();
+        let mut expected: Vec<_> = running.iter().map(|(id, _)| id.clone()).collect();
+        expected.sort();
+        assert_eq!(cancelled, expected);
+        for (call_id, task) in running {
+            assert_eq!(task.await.unwrap().unwrap_err().kind(), "stale_document");
+            assert!(
+                !bridge
+                    .complete(
+                        &connection.browser_id,
+                        &connection.connection_id,
+                        BrowserMessage::ToolResult {
+                            call_id,
+                            result: Value::Null,
+                        },
+                    )
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            bridge
+                .store()
+                .audit_outcomes_for_tool_for_test("slow")
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|(outcome, _)| outcome != "started")
+                .collect::<Vec<_>>(),
+            vec![("failed".to_string(), Some("stale_document".to_string())); 2]
+        );
+
+        // Repeating the change, and enabling again, reach no other call.
+        for enabled in [false, true, true, false] {
+            bridge
+                .set_session_enabled(&target.id, enabled, &target.catalog_digest)
+                .await
+                .unwrap();
+        }
+        assert!(connection.receiver.try_recv().is_err());
+        for (call_id, task) in others {
+            assert!(
+                bridge
+                    .complete(
+                        &connection.browser_id,
+                        &connection.connection_id,
+                        BrowserMessage::ToolResult {
+                            call_id,
+                            result: Value::Bool(true),
+                        },
+                    )
+                    .unwrap()
+            );
+            assert_eq!(task.await.unwrap().unwrap(), Value::Bool(true));
+        }
+    }
+
+    #[tokio::test]
+    async fn enabling_or_a_refused_change_keeps_running_calls() {
+        let bridge = BrowserBridge::memory().await.unwrap();
+        let mut connection = pair_and_authenticate(&bridge).await;
+        let session = enable_document(&bridge, &connection, 1, "doc").await;
+        let task = spawn_call(&bridge, &session);
+        let call_id = dispatched_call_id(&mut connection).await;
+
+        bridge
+            .set_session_enabled(&session.id, true, &session.catalog_digest)
+            .await
+            .unwrap();
+        for (id, enabled, kind) in [
+            (session.id.as_str(), true, "stale_document"),
+            ("missing", false, "not_found"),
+            ("", false, "not_found"),
+        ] {
+            assert_eq!(
+                bridge
+                    .set_session_enabled(id, enabled, "other-digest")
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                kind
+            );
+        }
+        assert!(connection.receiver.try_recv().is_err());
+        assert!(
+            bridge
+                .complete(
+                    &connection.browser_id,
+                    &connection.connection_id,
+                    BrowserMessage::ToolResult {
+                        call_id,
+                        result: Value::Null,
+                    },
+                )
+                .unwrap()
+        );
+        assert!(task.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_call_admitted_before_a_disable_is_not_dispatched_after_it() {
+        for enable_again in [false, true] {
+            let bridge = BrowserBridge::memory().await.unwrap();
+            let mut connection = pair_and_authenticate(&bridge).await;
+            let session = enable_document(&bridge, &connection, 1, "doc").await;
+            bridge
+                .call_test_hooks
+                .pause_after_pending
+                .store(true, Ordering::SeqCst);
+            let task = spawn_call(&bridge, &session);
+            bridge.call_test_hooks.pending_inserted.notified().await;
+            bridge
+                .set_session_enabled(&session.id, false, &session.catalog_digest)
+                .await
+                .unwrap();
+            if enable_again {
+                bridge
+                    .set_session_enabled(&session.id, true, &session.catalog_digest)
+                    .await
+                    .unwrap();
+            }
+            bridge.call_test_hooks.resume_after_pending.notify_one();
+            let result = tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .expect("a call to a disabled document ends at once")
+                .unwrap();
+            assert_eq!(result.unwrap_err().kind(), "stale_document");
+            while let Ok(event) = connection.receiver.try_recv() {
+                assert!(!matches!(event.0.message, BrowserMessage::ToolCall { .. }));
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn calls_racing_a_disable_are_refused_or_cancelled() {
+        let bridge = BrowserBridge::memory().await.unwrap();
+        let mut connection = pair_and_authenticate(&bridge).await;
+        let session = enable_document(&bridge, &connection, 1, "doc").await;
+        let mut dispatched = 0;
+        for round in 0..40_u64 {
+            bridge
+                .set_session_enabled(&session.id, true, &session.catalog_digest)
+                .await
+                .unwrap();
+            let calls: Vec<_> = (0..8).map(|_| spawn_call(&bridge, &session)).collect();
+            tokio::time::sleep(Duration::from_micros(round * 100)).await;
+            bridge
+                .set_session_enabled(&session.id, false, &session.catalog_digest)
+                .await
+                .unwrap();
+            for call in calls {
+                let result = tokio::time::timeout(Duration::from_secs(2), call)
+                    .await
+                    .expect("no call outlives the disable")
+                    .unwrap();
+                assert_eq!(result.unwrap_err().kind(), "stale_document");
+            }
+            assert!(bridge.lock_state().unwrap().pending.is_empty());
+            let mut running = std::collections::HashSet::new();
+            while let Ok(event) = connection.receiver.try_recv() {
+                match event.0.message {
+                    BrowserMessage::ToolCall { call_id, .. } => {
+                        dispatched += 1;
+                        running.insert(call_id);
+                    }
+                    BrowserMessage::ToolCancel { call_id } => {
+                        running.remove(&call_id);
+                    }
+                    _ => unreachable!("only calls and cancellations are sent"),
+                }
+            }
+            assert!(running.is_empty(), "every dispatched call was cancelled");
+        }
+        assert!(dispatched > 0, "some calls reached the page first");
+    }
+
+    #[tokio::test]
+    async fn a_disable_finishes_when_its_requester_goes_away() {
+        let bridge = BrowserBridge::memory().await.unwrap();
+        let mut connection = pair_and_authenticate(&bridge).await;
+        let session = enable_document(&bridge, &connection, 1, "doc").await;
+        let call = spawn_call(&bridge, &session);
+        let call_id = dispatched_call_id(&mut connection).await;
+
+        let store_permit = bridge.store().hold_executor_for_test().await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(50),
+                bridge.set_session_enabled(&session.id, false, &session.catalog_digest),
+            )
+            .await
+            .is_err()
+        );
+        drop(store_permit);
+        assert_eq!(
+            next_message(&mut connection).await,
+            BrowserMessage::ToolCancel { call_id }
+        );
+        assert_eq!(call.await.unwrap().unwrap_err().kind(), "stale_document");
+        assert!(!bridge.store().session(&session.id).await.unwrap().enabled);
     }
 
     #[tokio::test]
