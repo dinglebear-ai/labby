@@ -47,7 +47,8 @@ export function WorkflowStepEditor({
   onUncommittedText?: (uncommitted: boolean) => void
   sequential?: boolean
   onInputSchema: (name: string, schema: ParameterSchema) => void
-  onSchema: (id: string, schema: ParameterSchema) => void
+  /** No schema forgets the one of a step that went away or was renamed. */
+  onSchema: (id: string, schema?: ParameterSchema) => void
 }) {
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({})
   const [dependencyDrafts, setDependencyDrafts] = useState<Record<string, string>>({})
@@ -127,7 +128,7 @@ export function WorkflowStepEditor({
         step.id === id ? { ...step, ...changes } : step,
       ),
     })
-  // A step added later can get the same id, and starts without what was typed for this one.
+  // A step added later can get the same id, and starts without what was typed or loaded for this one.
   const remove = (id: string) => {
     const without = <Value,>(current: Record<string, Value>) => {
       const next = { ...current }
@@ -139,6 +140,7 @@ export function WorkflowStepEditor({
     setDrafts(without)
     setDescriptions(without)
     acceptName(id)
+    onSchema(id)
     onChange({ ...plan, steps: plan.steps.filter((step) => step.id !== id) })
   }
   const acceptName = (id: string) => setRejectedName((current) => current?.id === id ? undefined : current)
@@ -147,7 +149,10 @@ export function WorkflowStepEditor({
     if (newId === oldId) return acceptName(oldId)
     try {
       const next = renameWorkflowStep(plan, oldId, newId)
-      if (schemas[oldId]) onSchema(newId, schemas[oldId])
+      if (schemas[oldId]) {
+        onSchema(newId, schemas[oldId])
+        onSchema(oldId)
+      }
       setDescriptions((current) => {
         const value = { ...current }
         if (value[oldId]) {
