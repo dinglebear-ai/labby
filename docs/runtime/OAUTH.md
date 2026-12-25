@@ -1203,6 +1203,8 @@ They must also:
 
 - capture response `x-request-id` values on failures
 - avoid showing a hosted-login CTA unless hosted login is actually available
+- keep the sign-in methods the server last advertised when a session check is
+  refused (`401` or `403`) or fails, because those answers do not state them
 - invalidate or refresh cached session state when later requests fail with
   `auth_failed` or a CSRF-style `validation_failed` response
 - not treat unrelated validation failures as implicit logout/session-expiry events

@@ -550,3 +550,47 @@ test('logout retains the server-advertised sign-in methods', async () => {
     })
   }
 })
+
+const sessionAnswer = (body: object | null, status = 200) => {
+  globalThis.fetch = (async () => new Response(body && JSON.stringify(body), { status })) as FetchMock
+}
+
+for (const status of [401, 403]) {
+  test(`a session check answered with ${status} signs out and retains the advertised sign-in methods`, async () => {
+    sessionAnswer({
+      authenticated: true, user: { sub: 'operator' }, csrf_token: 'csrf', expires_at: 123,
+      login_available: true, bearer_login_available: false,
+    })
+    await loadBrowserSession()
+    const before = getBrowserSessionEpoch()
+
+    sessionAnswer(null, status)
+    const signedOut = { status: 'unauthenticated', loginAvailable: true, bearerLoginAvailable: false }
+    assert.deepEqual(await loadBrowserSession(), signedOut)
+    assert.ok(getBrowserSessionEpoch() > before)
+    assert.deepEqual(await loadBrowserSession(), signedOut, 'a repeated refusal retains them too')
+  })
+}
+
+test('the advertised sign-in methods survive a failed session check that comes before a refused one', async () => {
+  const failures: FetchMock[] = [
+    async () => new Response('', { status: 503 }),
+    async () => { throw new TypeError('Failed to fetch') },
+    async () => Response.json({ authenticated: true, authority_state: 'some-future-state' }),
+  ]
+  for (const failure of failures) {
+    __setBrowserSessionStateForTests({ status: 'unauthenticated', loginAvailable: false, bearerLoginAvailable: true })
+    globalThis.fetch = failure
+    assert.equal((await loadBrowserSession()).status, 'auth_error')
+    sessionAnswer(null, 401)
+    assert.deepEqual(await loadBrowserSession(), {
+      status: 'unauthenticated', loginAvailable: false, bearerLoginAvailable: true,
+    })
+  }
+})
+
+test('the sign-in methods in a newer server answer replace the retained ones', async () => {
+  __setBrowserSessionStateForTests({ status: 'unauthenticated', loginAvailable: true, bearerLoginAvailable: true })
+  sessionAnswer({ authenticated: false, login_available: false })
+  assert.deepEqual(await loadBrowserSession(), { status: 'unauthenticated', loginAvailable: false })
+})
