@@ -1,4 +1,5 @@
 use super::*;
+use crate::map::NO_ANSWER;
 
 fn running() -> Value {
     json!({"state": {"state": "running"}})
@@ -823,4 +824,160 @@ async fn a_late_answer_with_the_old_value_does_not_send_the_waiting_message() {
     .await;
     f.eventually(|f| ended_with(f, "was not sent")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+}
+
+/// A message waits for the newer change too once the agent did not keep the one
+/// before it, and does not run on the value both were to replace.
+#[tokio::test]
+async fn a_message_is_not_sent_when_the_agent_keeps_neither_of_two_changes() {
+    let mut f = message_behind_a_model_change(MODELS).await;
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "tiny"})))
+        .await;
+    for asks in [2, 3] {
+        answer_next(&f, with_model("small", MODELS));
+        asked(&f, asks).await;
+    }
+    answer_next(&f, with_model("small", MODELS));
+    f.eventually(|f| ended_with(f, "was not sent")).await;
+    assert_eq!(f.setting("model"), "small");
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+}
+
+/// The agent's own name for a value is not an old value, also when the same
+/// value is chosen again.
+#[tokio::test]
+async fn a_value_the_agent_has_its_own_name_for_can_be_chosen_again() {
+    let mut f = message_behind_a_model_change(&[]).await;
+    answer_next(&f, with_model("big-2026", &[]));
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "big"})))
+        .await;
+    asked(&f, 2).await;
+    f.dispatch(turn("t2")).await;
+    answer_next(&f, with_model("big-2026", &[]));
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    assert_eq!(f.setting("model"), "big-2026");
+    // It is still no other value's name.
+    f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "tiny"})))
+        .await;
+    f.dispatch(turn("t3")).await;
+    for asks in [3, 4] {
+        asked(&f, asks).await;
+        answer_next(&f, with_model("big-2026", &[]));
+    }
+    f.eventually(|f| ended_with(f, "was not sent")).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 2);
+}
+
+/// Send the running change's timeout, then `update` from the agent, then its
+/// late `answer`.
+async fn late(f: &Fixture, update: Option<Value>, answer: Value) {
+    let id = f.mapper.with(&f.session, |live| {
+        live.changing.as_ref().unwrap().id.clone()
+    });
+    let method = "session/set_config_option";
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": id, "method": method, "timedOut": true, "error": NO_ANSWER}),
+    )
+    .await;
+    if let Some(mut update) = update {
+        update["sessionUpdate"] = json!("config_option_update");
+        f.notify(
+            "session/update",
+            json!({"sessionId": "acp-s1", "update": update}),
+        )
+        .await;
+    }
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": id, "method": method, "late": true, "result": answer}),
+    )
+    .await;
+}
+
+/// A late answer with the agent's own name for the value took it, also when an
+/// update said so first.
+#[tokio::test]
+async fn a_late_answer_with_a_new_value_took_the_change() {
+    for update in [None, Some(with_model("big-2026", &[]))] {
+        let mut f = Fixture::started_with(with_model("small", &[])).await;
+        f.adapter.hold_config(true);
+        f.dispatch_on("ahp-session:/s1", changed(json!({"model": "big"})))
+            .await;
+        // Another change keeps the message waiting past the limit.
+        f.mapper.with(&f.session, |live| {
+            live.changes.push_back(("other".to_owned(), json!("x")));
+        });
+        f.dispatch(turn("t1")).await;
+        f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+            .await;
+        late(&f, update, with_model("big-2026", &[])).await;
+        let other = f.mapper.with(&f.session, |live| {
+            live.changing.as_ref().unwrap().id.clone()
+        });
+        f.notify(
+            CONFIG_RESULT_METHOD,
+            json!({"id": other, "method": "session/set_config_option", "result": {}}),
+        )
+        .await;
+        f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+            .await;
+        assert_eq!(f.setting("model"), "big-2026");
+    }
+}
+
+/// The second ask is the last one: an agent that never answers it fails the
+/// change, and one that refuses it does too.
+#[tokio::test]
+async fn a_second_ask_that_fails_is_not_repeated() {
+    let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+    f.adapter.hold_config(true);
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "big"})))
+        .await;
+    f.dispatch(turn("t1")).await;
+    let running = |f: &Fixture| {
+        f.mapper.with(&f.session, |live| {
+            live.changing.as_ref().map(|c| c.id.clone())
+        })
+    };
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    let method = "session/set_config_option";
+    let first = running(&f).unwrap();
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": first, "method": method, "result": with_model("small", MODELS)}),
+    )
+    .await;
+    let second = running(&f).unwrap();
+    assert_ne!(first, second);
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": second, "method": method, "timedOut": true, "error": NO_ANSWER}),
+    )
+    .await;
+    assert_eq!(running(&f), None);
+    f.eventually(|f| ended_with(f, NO_ANSWER)).await;
+    assert_eq!(f.setting("model"), "small");
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+}
+
+/// A change under way for the second time when the agent stops is still owed to
+/// the client.
+#[tokio::test]
+async fn a_change_asked_for_again_is_owed_after_the_agent_stopped() {
+    let f = message_behind_a_model_change(MODELS).await;
+    answer_next(&f, with_model("small", MODELS));
+    asked(&f, 2).await;
+    f.mapper.stop(&f.host.dispatcher(), &f.session);
+    f.mapper.with(&f.session, |live| {
+        assert_eq!(live.lost, *json!({"model": "big"}).as_object().unwrap());
+        assert!(live.retried.is_none() && !live.is_changing());
+    });
+    assert_eq!(f.setting("model"), "small");
 }

@@ -307,9 +307,13 @@ struct Live {
     /// The setting changed by itself that the agent answered with the value it
     /// had and is asked for once more, with what it had before the change.
     retried: Option<(String, Option<Value>)>,
-    /// Changes counted as refused because the agent was slow. A late answer
-    /// still says what the agent has now.
-    overdue: HashMap<String, (String, Value)>,
+    /// What the agent settled on instead of the value last asked for, by
+    /// setting: that value, then the agent's. The same answer to it is no
+    /// refusal, though it is then the value the agent had.
+    settled: HashMap<String, (Value, Value)>,
+    /// Changes counted as refused because the agent was slow, each with what
+    /// the agent had before. A late answer still says what it has now.
+    overdue: HashMap<String, (String, Value, Option<Value>)>,
     /// The settings changed ahead of the waiting turn that did not take, each
     /// with why. Also those of a change still under way, for a turn that comes.
     refused: BTreeMap<String, String>,
@@ -409,7 +413,7 @@ impl Live {
                         .iter()
                         .map(|change| (&change.key, &change.value)),
                 )
-                .chain(self.overdue.values().map(|(key, value)| (key, value)))
+                .chain(self.overdue.values().map(|(key, value, _)| (key, value)))
                 .chain(changes)
                 .chain(shown)
                 .any(|(key, value)| restricts(key, value))
@@ -422,6 +426,24 @@ impl Live {
             .map(|change| change.key.clone())
             .chain(self.changes.iter().map(|(key, _)| key.clone()))
             .collect()
+    }
+
+    /// Whether the agent's `answer` says that it took `asked` for `key`; see
+    /// [`config::took`].
+    fn takes(&mut self, answer: &Value, key: &str, asked: &Value, before: Option<&Value>) -> bool {
+        let now = config::values(answer).remove(key);
+        let took = config::took(answer, key, asked, before);
+        match now {
+            Some(now) if took && now != *asked => {
+                self.settled.insert(key.to_owned(), (asked.clone(), now));
+                true
+            }
+            Some(now) if !took => self
+                .settled
+                .get(key)
+                .is_some_and(|(before, settled)| before == asked && *settled == now),
+            _ => took,
+        }
     }
 
     /// Once no change is left, check that the settings changed together all
@@ -1700,12 +1722,12 @@ impl AcpMapper {
             // a newer change it answered first. One still on its way shows,
             // and goes back to this value if the agent refuses it.
             let late = self.with(session, |live| {
-                let (key, value) = live.overdue.remove(id).filter(|_| error.is_none())?;
-                let took = config::took(result, &key, &value, live.config.get(&key));
+                let (key, value, before) = live.overdue.remove(id).filter(|_| error.is_none())?;
+                let took = live.takes(result, &key, &value, before.as_ref());
                 // The waiting message need not fail, unless a newer change of
                 // the setting did.
                 if took
-                    && !live.overdue.values().any(|(newer, _)| *newer == key)
+                    && !live.overdue.values().any(|(newer, ..)| *newer == key)
                     && live.refused.get(&key).is_some_and(|why| why == NO_ANSWER)
                 {
                     live.refused.remove(&key);
@@ -1739,9 +1761,11 @@ impl AcpMapper {
             let mut took = error.is_none();
             let mut kept = None;
             let retried = live.retried.take_if(|(key, _)| *key == change.key);
+            let again = retried.is_some();
+            let before = retried.map_or_else(|| change.before.clone(), |(_, had)| had);
             if params.get("timedOut").is_some() {
-                live.overdue
-                    .insert(id.to_owned(), (change.key.clone(), change.value.clone()));
+                let slow = (change.key.clone(), change.value.clone(), before.clone());
+                live.overdue.insert(id.to_owned(), slow);
             }
             match error {
                 Some(error) => {
@@ -1772,14 +1796,14 @@ impl AcpMapper {
                             .entry(change.key.clone())
                             .or_insert_with(|| change.value.clone());
                     }
-                    let again = retried.is_some();
-                    let before = retried.map_or_else(|| change.before.clone(), |(_, had)| had);
                     let now = taken.get(&change.key);
-                    took = config::took(result, &change.key, &change.value, before.as_ref());
+                    took = live.takes(result, &change.key, &change.value, before.as_ref());
                     let newer = live.changes.iter().any(|(key, _)| *key == change.key);
                     if live.together.contains_key(&change.key) {
                         // `recheck` looks at it once they all are answered.
-                    } else if took || newer || change.done.is_some() {
+                    } else if newer && !took {
+                        // The newer one's answer decides, also for a message.
+                    } else if took || change.done.is_some() {
                         if let Some(deferred) = &mut live.deferred {
                             deferred.after.remove(&change.key);
                         }
