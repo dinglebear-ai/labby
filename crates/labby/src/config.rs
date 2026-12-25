@@ -1879,8 +1879,7 @@ pub struct LogPreferences {
     #[serde(default)]
     pub color: Option<String>,
     /// Directory for rolling log files. Defaults to `~/.local/share/labby/logs`.
-    /// Overridden by `LABBY_LOG_DIR` env var. Read directly from `config.toml`
-    /// at startup, before `.env` loads, for the same reason as `color`.
+    /// Overridden by `LABBY_LOG_DIR`, from the process environment or `.env`.
     #[serde(default)]
     pub dir: Option<PathBuf>,
 }
@@ -3151,6 +3150,36 @@ pub fn load_dotenv() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// `LABBY_LOG_DIR` as it will read once [`load_dotenv`] has run.
+///
+/// Tracing starts before `.env` is loaded, so the log writer peeks at that one
+/// key. `labby logs` reads it from the environment afterwards; both must name
+/// the same directory. An existing process value hides the file, and a blank
+/// one means "not set". Unreadable files are left for `load_dotenv` to report.
+#[must_use]
+pub fn startup_log_dir_override() -> Option<String> {
+    const KEY: &str = "LABBY_LOG_DIR";
+    std::env::var(KEY)
+        .ok()
+        .or_else(|| {
+            paths::dotenv_candidates()
+                .ok()?
+                .iter()
+                .filter_map(|path| std::fs::read(path).ok())
+                .find_map(|bytes| first_dotenv_value(&bytes, KEY))
+        })
+        .filter(|dir| !dir.trim().is_empty())
+}
+
+/// First value of `key`, as dotenv loading applies it: a leading byte-order
+/// mark is skipped and nothing after a malformed line counts.
+fn first_dotenv_value(bytes: &[u8], key: &str) -> Option<String> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    dotenvy::from_read_iter(bytes)
+        .map_while(Result::ok)
+        .find_map(|(name, value)| (name == key).then_some(value))
 }
 
 /// Load `.env` + `config.toml` in a single call (convenience for tests).

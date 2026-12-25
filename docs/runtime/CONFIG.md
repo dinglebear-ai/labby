@@ -39,6 +39,11 @@ need different state should set an absolute `LABBY_HOME` instead of relying on
 the shell's current directory. Proxy CLI overrides are applied after the TOML
 model loads.
 
+Tracing starts before dotenv loading, so set `LABBY_LOG`, `LABBY_LOG_FORMAT` and
+`LABBY_LOG_COLOR` in the process environment or use `[log]` in `config.toml`.
+`LABBY_LOG_DIR` also works from the selected `.env`. A blank `LABBY_LOG_DIR`
+counts as not set.
+
 Keep secrets, tokens, passwords, OAuth client secrets, and upstream credential
 values in `$LABBY_HOME/.env` (normally `~/.labby/.env`). Gateway credential
 mutations write beside the selected `config.toml`; they never independently

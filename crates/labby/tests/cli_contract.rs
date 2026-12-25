@@ -1095,6 +1095,173 @@ fn logs_are_bounded_structured_and_redacted_without_a_journal_dependency() {
     assert_eq!(output.stderr, Vec::<u8>::new());
 }
 
+/// Joined text of the rolling log files in `dir`; empty when it does not exist.
+fn rolling_log_text(dir: &std::path::Path) -> String {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return String::new();
+    };
+    entries
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect()
+}
+
+/// Run a command that always records one failure, then return its request id.
+#[cfg(feature = "gateway")]
+fn record_one_failure(home: &std::path::Path, process_log_dir: Option<&std::path::Path>) -> String {
+    let mut command = runtime_command(home, &["--json", "code", "run", "--file", "missing.js"]);
+    if let Some(dir) = process_log_dir {
+        command.env("LABBY_LOG_DIR", dir);
+    }
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    error["request_id"].as_str().unwrap().to_owned()
+}
+
+/// `labby logs` must find `request_id` with the same environment the writer had.
+#[cfg(feature = "gateway")]
+fn assert_logs_find(
+    home: &std::path::Path,
+    process_log_dir: Option<&std::path::Path>,
+    request_id: &str,
+) {
+    let mut command = runtime_command(home, &["--json", "logs", "--query", request_id]);
+    if let Some(dir) = process_log_dir {
+        command.env("LABBY_LOG_DIR", dir);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        !result["entries"].as_array().unwrap().is_empty(),
+        "labby logs did not find {request_id}: {result}"
+    );
+}
+
+#[test]
+#[cfg(feature = "gateway")]
+fn log_writer_and_logs_command_share_the_env_file_directory() {
+    // A byte-order mark, an expansion and a repeated key are read as dotenv
+    // loading reads them.
+    for body in [
+        "LABBY_LOG_DIR=@DIR@\n",
+        "\u{feff}LABBY_LOG_DIR='@DIR@'\r\n",
+        "LOG_ROOT=@DIR@\nLABBY_LOG_DIR=${LOG_ROOT}\nLABBY_LOG_DIR=/dev/null/unused\n",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let labby_home = home.path().join(".labby");
+        let dir = home.path().join("from-env-file");
+        std::fs::create_dir(&labby_home).unwrap();
+        // The other log controls stay process-only, so this one is ignored.
+        let body = format!("{body}LABBY_LOG=off\n").replace("@DIR@", dir.to_str().unwrap());
+        std::fs::write(labby_home.join(".env"), &body).unwrap();
+        // .env wins over config.toml, as for every other setting.
+        std::fs::write(
+            labby_home.join("config.toml"),
+            format!("[log]\ndir = {:?}\n", home.path().join("from-toml")),
+        )
+        .unwrap();
+
+        let request_id = record_one_failure(home.path(), None);
+        assert!(
+            rolling_log_text(&dir).contains(&request_id),
+            "the log was not written to the .env directory for {body:?}"
+        );
+        assert!(!home.path().join("from-toml").exists());
+        assert_logs_find(home.path(), None, &request_id);
+    }
+}
+
+#[test]
+#[cfg(feature = "gateway")]
+fn process_log_directory_wins_over_the_env_file() {
+    let home = tempfile::tempdir().unwrap();
+    let labby_home = home.path().join(".labby");
+    std::fs::create_dir(&labby_home).unwrap();
+    let from_file = home.path().join("from-env-file");
+    let from_toml = home.path().join("from-toml");
+    std::fs::write(
+        labby_home.join(".env"),
+        format!("LABBY_LOG_DIR={}\n", from_file.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        labby_home.join("config.toml"),
+        format!("[log]\ndir = {from_toml:?}\n"),
+    )
+    .unwrap();
+
+    let from_process = home.path().join("from-process");
+    let request_id = record_one_failure(home.path(), Some(&from_process));
+    assert!(rolling_log_text(&from_process).contains(&request_id));
+    assert_logs_find(home.path(), Some(&from_process), &request_id);
+
+    // A blank process value hides the .env entry and means "not set".
+    let blank = std::path::Path::new(" ");
+    let request_id = record_one_failure(home.path(), Some(blank));
+    assert!(rolling_log_text(&from_toml).contains(&request_id));
+    assert_logs_find(home.path(), Some(blank), &request_id);
+    assert!(!from_file.exists());
+}
+
+#[test]
+fn serve_writes_its_log_to_the_env_file_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let labby_home = home.path().join(".labby");
+    let dir = home.path().join("from-env-file");
+    std::fs::create_dir(&labby_home).unwrap();
+    std::fs::write(
+        labby_home.join(".env"),
+        format!(
+            "LABBY_LOG_DIR={}\nLABBY_MCP_HTTP_TOKEN=log-dir-test-token\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    let mut daemon = runtime_command(
+        home.path(),
+        &["serve", "--host", "127.0.0.1", "--port", &port],
+    )
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .spawn()
+    .unwrap();
+    let default_dir = home.path().join(".local/share/labby/logs");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline
+        && rolling_log_text(&dir).is_empty()
+        && rolling_log_text(&default_dir).is_empty()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+
+    assert!(
+        !rolling_log_text(&dir).is_empty(),
+        "serve did not log to the .env directory"
+    );
+    assert!(!default_dir.exists());
+    let output = runtime_command(home.path(), &["--json", "logs"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn leaf_json_help_includes_the_selected_commands_usage_and_options() {
     let output = invoke(&["help", "host", "service", "restart", "--json"]);

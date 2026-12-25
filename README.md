@@ -595,7 +595,7 @@ Useful environment variables:
 | `LABBY_WEB_ASSETS_DIR` | Override static Labby export directory. |
 | `LABBY_WEB_UI_AUTH_DISABLED` | Development-only browser auth bypass. |
 | `LABBY_LOG` / `LABBY_LOG_FORMAT` / `LABBY_LOG_COLOR` | Tracing filter, text/json format, and non-TTY color policy. |
-| `LABBY_LOG_DIR` | Optional rolling JSON file log directory. |
+| `LABBY_LOG_DIR` | Optional rolling JSON file log directory, from the process environment or `.env`. `labby logs` reads the same directory. |
 | `LABBY_ACTOR_KEY_SECRET` | Stable secret for redacted actor correlation in logs. |
 | `LABBY_ADMIN_ENABLED` | Runtime opt-in for the `lab_admin` tool. |
 

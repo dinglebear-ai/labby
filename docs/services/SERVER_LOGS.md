@@ -14,6 +14,20 @@ The generated [action catalog](../generated/action-catalog.md) is authoritative 
 
 `server_logs` is always available through CLI, MCP, and HTTP API. The query action requires `lab:admin`.
 
+## Log Directory
+
+Labby writes daily files to the first of these that is set, and `labby logs`
+reads the same directory:
+
+1. `LABBY_LOG_DIR` in the process environment
+2. `LABBY_LOG_DIR` in the installation's `.env`
+3. `[log].dir` in `config.toml`
+4. The built-in default
+
+Restart the daemon after changing it. A value set only in the service manager's
+environment is not visible to `labby logs` in your shell; keep it in `.env` when
+both should use it.
+
 ## Querying Logs
 
 `server_logs.query` supports bounded filtering by fields including log level, tracing target, service, action, error kind, free-text query, file, result limit, and maximum scan bytes.
