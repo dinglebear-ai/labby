@@ -294,6 +294,13 @@ another person named an account, a pool or a chat.
   call and gives no cost. Claude reports each prompt with its subagents, by
   model, and an estimate of the cost at API prices, which a plan does not
   charge.
+- **Cost after a restart.** Claude reports a chat's total, and each turn gets
+  what it added. A Claude that was stopped goes on from its total; one that
+  crashed, and versions before about 2.1.300, start from an older total or from
+  zero. Labby compares each with what the turn's tokens can cost, going by
+  earlier turns with the same model. When not exactly one fits, that first
+  turn's cost is unknown, which is common in short chats. The turns after it are
+  counted.
 - **What is not known is not zero.** A turn whose agent did not say what it used
   is counted as a turn, and its tokens are `null` in the API and `unknown`
   elsewhere. `turns_unknown`, `turns_partial`, `turns_without_cost` and
@@ -302,6 +309,9 @@ another person named an account, a pool or a chat.
 - **Each turn counts once,** also after a restart, when an agent reads a chat's
   history out again, and when rows are saved a second time. A chat that moves to
   another account in a turn gets a row for each.
+- **Clocks.** Use that a linked Labby sends with a time still to come counts as
+  used when it arrives. The log says so when that clock is more than five
+  minutes ahead.
 - **Old turns keep their numbers.** A chat opened after a restart shows again
   what each turn used and cost. The chat waits at most half a second for that,
   and opens without it when the record cannot be read. A

@@ -240,3 +240,36 @@ async fn old_turns_show_what_they_used_again_after_a_restart() {
     let total = r.report(Dimension::Chat).await.totals;
     assert_eq!((total.total_tokens, total.turns), (Some(240), 3));
 }
+
+/// Claude saves its total when it stops, so one that crashed starts from zero.
+#[tokio::test]
+async fn the_turn_after_a_crash_keeps_its_cost() {
+    let mut r = Recorded::new().await;
+    r.f.pump();
+    r.f.adapter.hold_prompts();
+    r.usage.fresh("s1");
+    for (at, input, output, cost) in [(0, 100, 20, 0.5), (1, 100, 20, 0.75), (2, 300, 60, 0.75)] {
+        if at == 2 {
+            let exited = ProviderEvent::Exited {
+                session_id: r.f.session.clone(),
+                reason: "crashed".into(),
+            };
+            r.f.mapper.events.send(exited).await.unwrap();
+            r.f.eventually(|f| f.acp_meta()["exited"] == "crashed")
+                .await;
+        }
+        r.f.adapter
+            .answer("session/prompt", claude_answer("end_turn", input, output));
+        r.f.start_turn(&format!("t{at}")).await;
+        r.f.update(
+            json!({"sessionUpdate": "usage_update", "used": 7, "size": 100,
+            "cost": {"amount": cost, "currency": "USD"}}),
+        )
+        .await;
+        r.f.adapter.release_prompt();
+        r.f.eventually(|f| f.chat_state().active_turn.is_none())
+            .await;
+    }
+    let used = r.report(Dimension::Chat).await.totals;
+    assert_eq!((used.cost_usd, used.turns_without_cost), (Some(1.5), 0));
+}
