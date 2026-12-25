@@ -27,8 +27,10 @@ async function setup(load: () => Promise<{ AppCommandPalette: typeof FakePalette
   const { AppCommandPaletteEntry } = await import('./app-command-palette-entry')
   const element = (path: string) => <PathnameContext.Provider value={path}><AppCommandPaletteEntry load={load} /></PathnameContext.Provider>
   const view = await renderClient(element('/gateways/'))
-  const key = async (key: string, modifiers = { ctrlKey: false, metaKey: false }) => {
-    await act(async () => { window.dispatchEvent(new window.KeyboardEvent('keydown', { key, ...modifiers, cancelable: true })) })
+  const key = async (key: string, init: { ctrlKey?: boolean; metaKey?: boolean; repeat?: boolean } = {}) => {
+    const event = new window.KeyboardEvent('keydown', { key, ...init, cancelable: true })
+    await act(async () => { window.dispatchEvent(event) })
+    return event.defaultPrevented
   }
   const event = async () => { await act(async () => { window.dispatchEvent(new window.Event(OPEN_COMMAND_PALETTE_EVENT)) }) }
   return { window, view, element, key, event, close: async () => { await view.unmount(); await window.happyDOM.close() } }
@@ -52,6 +54,18 @@ test('closed palette does not import; a second shortcut cancels pending open and
     await app.key('k', { ctrlKey: true, metaKey: false })
     assert.ok(app.view.container.querySelector('[data-loaded-palette="open"]'))
     assert.equal(calls, 1)
+  } finally { await app.close() }
+})
+test('a held shortcut keeps the pending open, and a second press cancels it', async () => {
+  const app = await setup(() => deferred().promise)
+  try {
+    await app.key('k', { metaKey: true })
+    for (let i = 0; i < 3; i++) {
+      assert.equal(await app.key('k', { metaKey: true, repeat: true }), true, 'the browser does not get the repeats')
+      assert.match(app.view.container.textContent ?? '', /Loading command palette/)
+    }
+    await app.key('k', { metaKey: true })
+    assert.equal(app.view.container.textContent, '')
   } finally { await app.close() }
 })
 test('topbar event loads and Escape prevents delayed reopening or focus theft', async () => {
