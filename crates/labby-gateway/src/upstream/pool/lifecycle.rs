@@ -85,10 +85,14 @@ impl UpstreamPool {
         }
     }
 
+    /// Take the connect gate of every changed upstream. A connect in progress
+    /// gives up rather than being waited for: its definition is being replaced,
+    /// and the caller holds the configuration mutation lease.
     pub(crate) async fn prepare_lazy_upstream_reconcile(
         &self,
         reconnect_names: &HashSet<String>,
     ) -> UpstreamReconcileGuards {
+        let _pending = self.pending_reconciles.begin(reconnect_names);
         let mut names = reconnect_names.iter().collect::<Vec<_>>();
         names.sort_unstable();
         let mut connect_guards = Vec::with_capacity(names.len());
@@ -251,6 +255,13 @@ impl UpstreamPool {
 
     pub async fn drain_for_swap(&self, reason: &'static str) {
         let _invocations = self.invocation_barrier.write().await;
+        // Connects in progress end with the pool instead of outliving it.
+        let configured = self
+            .configured_upstreams
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect::<HashSet<_>>();
+        let _pending = self.pending_reconciles.begin(&configured);
         let started = Instant::now();
         let catalog_count = self.catalog.read().await.len();
         let connection_count = self.connections.read().await.len();
