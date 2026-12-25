@@ -2,12 +2,12 @@
 //!
 //! Each connection the host opens for a client is one task in its AHP
 //! connection's [`JoinSet`], so losing the AHP connection ends it. Only
-//! programs on the host's own machine can be reached: a client that may use
-//! the agent host can already start an agent there, and gets no way into the
-//! rest of the network from this.
+//! programs on the host's own machine can be reached, as the agents a client
+//! can start there already do. One of them that passes connections on, such as
+//! a proxy, does so for a client too.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -84,7 +84,8 @@ enum Phase {
 #[derive(Debug)]
 struct Running {
     /// What the client sent, for the task to write. The client's window
-    /// bounds it.
+    /// bounds it, but for the last message: its frames may have been released
+    /// before it was complete.
     uploads: mpsc::UnboundedSender<Upload>,
     /// Messages in `uploads` that the task is not done with.
     unwritten: usize,
@@ -129,7 +130,11 @@ fn own_addresses(found: impl Iterator<Item = SocketAddr>) -> Vec<SocketAddr> {
 }
 
 /// Connect to `host`, which must resolve to this machine.
-async fn open(host: &str, port: u16) -> Result<Destination, RpcError> {
+async fn open(
+    host: String,
+    port: u16,
+    permit: Arc<OwnedSemaphorePermit>,
+) -> Result<Destination, RpcError> {
     let failed = |error: &io::Error| {
         tracing::info!(
             surface = "agent_host",
@@ -140,11 +145,15 @@ async fn open(host: &str, port: u16) -> Result<Destination, RpcError> {
         );
         open_failed("the host could not open the connection")
     };
-    let found = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|error| failed(&error))?;
+    // Nothing can stop a lookup, so it counts as an open connection until it
+    // ends, even when nobody waits for it any more.
+    let found = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        (host.as_str(), port).to_socket_addrs()
+    });
+    let found = found.await.map_err(io::Error::other).flatten();
     // `connect` gets the addresses that were checked, never the name.
-    let own = own_addresses(found);
+    let own = own_addresses(found.map_err(|error| failed(&error))?);
     if own.is_empty() {
         tracing::warn!(
             surface = "agent_host",
@@ -176,12 +185,12 @@ struct Job {
     id: u64,
     waits: Waits,
     windows: Arc<Windows>,
-    _permit: OwnedSemaphorePermit,
+    permit: Arc<OwnedSemaphorePermit>,
 }
 
 impl Job {
     async fn run(self, host: String, port: u16) {
-        let opened = timeout(self.waits.open, open(&host, port))
+        let opened = timeout(self.waits.open, open(host, port, Arc::clone(&self.permit)))
             .await
             .unwrap_or_else(|_| Err(open_failed("the destination did not answer in time")));
         let (uploads, subscribed) = oneshot::channel();
@@ -240,10 +249,11 @@ impl Job {
                 .lock()
                 .tcp_written(self.conn, &self.uri, self.id, bytes);
             if end {
-                break;
+                return Ok(());
             }
         }
-        Ok(())
+        // The channel is gone, and with it this task at its next pause.
+        Err(io::ErrorKind::ConnectionAborted.into())
     }
 
     async fn download(&self, mut read: tokio::net::tcp::ReadHalf<'_>) -> io::Result<()> {
@@ -364,7 +374,7 @@ impl Core {
             id,
             waits,
             windows: Arc::clone(&entry.windows),
-            _permit: permit,
+            permit: Arc::new(permit),
         };
         while entry.tcp_tasks.try_join_next().is_some() {}
         let task = entry.tcp_tasks.spawn(job.run(host, port));
@@ -409,7 +419,11 @@ impl Core {
 
     /// The client did not subscribe in time.
     fn tcp_expired(&mut self, conn: ConnId, uri: &str, id: u64) {
-        if self.tunnel(conn, uri, id).is_some() {
+        if let Some(tunnel) = self.tunnel(conn, uri, id) {
+            if matches!(tunnel.phase, Phase::Running(_)) {
+                // It did, just as the wait ended.
+                return self.reset_tcp(conn, uri);
+            }
             tracing::info!(
                 surface = "agent_host",
                 action = "tcp.subscribe",
@@ -580,7 +594,7 @@ impl Core {
             Phase::Running(running) => running,
             Phase::Over => return self.release(conn, uri, bytes),
             // The client has to subscribe before it can send.
-            Phase::Opening { .. } => return,
+            Phase::Opening { .. } => return self.end_tcp(conn, uri),
             Phase::Waiting(_) => return self.reset_tcp(conn, uri),
         };
         let upload = match message {
@@ -625,7 +639,7 @@ impl Core {
         let Some(entry) = self.conns.get_mut(&conn) else {
             return false;
         };
-        let told = entry.windows.is_drained(uri);
+        let told = entry.windows.is_told(uri);
         let Some(tunnel) = self.forget_tunnel(conn, uri) else {
             return false;
         };
@@ -641,7 +655,7 @@ impl Core {
             }
             Phase::Opening { request } => {
                 task.abort();
-                let error = open_failed("the client closed the channel before it was open");
+                let error = open_failed("the client closed or used the channel before it was open");
                 self.send(conn, reply(&request, Err(error)));
             }
             _ => task.abort(),
@@ -668,9 +682,9 @@ mod tests {
         );
     }
 
-    /// A channel whose task takes nothing, and the messages waiting for it.
-    fn stuck(core: &mut Core) -> (ConnId, mpsc::UnboundedReceiver<Upload>) {
-        let (tx, _) = mpsc::channel(64);
+    /// A channel whose task takes nothing, and what has to live as long.
+    fn stuck(core: &mut Core) -> (ConnId, impl Sized + use<>) {
+        let (tx, sent) = mpsc::channel(64);
         let conn = core.add_conn(OwnerId::new("alice"), tx, Arc::default());
         let (uploads, waiting) = mpsc::unbounded_channel();
         let phase = Phase::Running(Running {
@@ -685,7 +699,7 @@ mod tests {
         let tunnel = Tunnel { id: 7, phase, task };
         entry.tunnels.insert(URI.to_owned(), tunnel);
         entry.incoming.insert(URI.to_owned(), Incoming::default());
-        (conn, waiting)
+        (conn, (waiting, sent))
     }
 
     #[tokio::test]
@@ -711,5 +725,26 @@ mod tests {
         assert_eq!(released(&core), first);
         core.tcp_written(conn, URI, 7, last);
         assert_eq!(released(&core), first + last + more);
+    }
+
+    #[tokio::test]
+    async fn a_channel_subscribed_to_just_as_the_wait_ends_is_reset() {
+        let mut core = Core::new(Limits::default(), Vec::new());
+        let (conn, _waiting) = stuck(&mut core);
+        core.tcp_expired(conn, URI, 7);
+        let tunnel = &core.conns[&conn].tunnels[URI];
+        assert!(matches!(tunnel.phase, Phase::Over));
+    }
+
+    #[tokio::test]
+    async fn closing_a_connection_ends_its_tasks_at_once() {
+        let mut core = Core::new(Limits::default(), Vec::new());
+        let (conn, _waiting) = stuck(&mut core);
+        let tasks = &mut core.conns.get_mut(&conn).unwrap().tcp_tasks;
+        tasks.spawn(std::future::pending());
+        core.close(conn);
+        let tasks = &mut core.conns.get_mut(&conn).unwrap().tcp_tasks;
+        let ended = timeout(Duration::from_secs(5), tasks.join_next()).await;
+        assert!(ended.unwrap().unwrap().unwrap_err().is_cancelled());
     }
 }

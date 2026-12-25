@@ -134,6 +134,12 @@ async fn bytes_go_both_ways_and_each_end_closes_by_itself() {
 async fn a_destination_waits_for_the_client_and_loses_nothing() {
     let (host, ..) = host(Limits::default());
     let mut alice = alice(&host).await;
+    let mut flooded = forwarded(&mut alice, "ahp-tcp:/t2", (1024, 1024)).await;
+    let flood = flooded.write_all(&[0; 64 << 20]);
+    let stuck = tokio::time::timeout(Duration::from_secs(1), flood).await;
+    assert!(stuck.is_err(), "the host held it all");
+    notify(&alice, "unsubscribe", json!({"channel": "ahp-tcp:/t2"})).await;
+    alice.call("ping", json!({"channel": "ahp-root://"})).await;
     let limits = (8192, 2048);
     let mut destination = forwarded(&mut alice, T1, limits).await;
     let sent: Vec<u8> = (0..200_000_u32).map(|i| (i % 251) as u8).collect();
@@ -320,8 +326,19 @@ async fn a_tcp_channel_is_always_windowed() {
     assert_eq!(code(&answer), -32602, "{answer}");
     let answer = subscribe(&mut alice, T1, (4096, 1023)).await;
     assert_eq!(code(&answer), -32602, "{answer}");
+    // The first snapshot fills the window, so those of later ones wait.
+    for _ in 0..5 {
+        let answer = subscribe(&mut alice, T1, (1, 1024)).await;
+        assert!(answer["result"]["flowControl"].is_object(), "{answer}");
+        while raw(&mut alice).await.is_some() {}
+    }
     let answer = subscribe(&mut alice, T1, ROOM).await;
-    assert!(answer["result"]["flowControl"].is_object(), "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("credit")
+    );
 }
 
 #[tokio::test]
@@ -457,7 +474,6 @@ async fn closing_before_both_ends_are_known_drops_what_was_accepted() {
     let eof = json!({"channel": T1});
     // Only the client's direction ended.
     let mut destination = narrow(&mut alice, ROOM).await;
-    let snapshot = size(&raw(&mut alice).await.unwrap());
     stall(&mut alice, T1).await;
     notify(&alice, "tcp/eof", eof.clone()).await;
     notify(&alice, "unsubscribe", eof.clone()).await;
@@ -468,10 +484,14 @@ async fn closing_before_both_ends_are_known_drops_what_was_accepted() {
     alice.wait(|m| m["method"] == "tcp/eof").await;
     stall(&mut alice, T1).await;
     notify(&alice, "unsubscribe", eof.clone()).await;
+    alice.call("ping", json!({"channel": "ahp-root://"})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let held = host.dispatcher().lock().tcp_held(&OwnerId::new("alice"));
+    assert_eq!(held, 0, "aborted at once");
     assert!(rest(&mut destination).await.is_err(), "reset");
     // Both did, but the snapshot fills the client's window, so the
     // destination's end is still waiting.
-    let mut destination = narrow(&mut alice, (snapshot, snapshot)).await;
+    let mut destination = narrow(&mut alice, (1, 1024)).await;
     destination.shutdown().await.unwrap();
     stall(&mut alice, T1).await;
     notify(&alice, "tcp/eof", eof.clone()).await;
@@ -597,16 +617,16 @@ async fn closing_a_channel_that_is_still_opening_answers_the_request() {
     let (host, ..) = host(Limits::default());
     let mut alice = alice(&host).await;
     let (_listener, port) = listener().await;
-    for method in ["unsubscribe", "tcp/reset"] {
+    for method in ["unsubscribe", "tcp/reset", "tcp/data"] {
         // The host takes both messages before the connection gets a turn.
-        let id = method.len();
+        let id = method;
         alice
             .send(
                 json!({"jsonrpc": "2.0", "id": id, "method": "createTcpConnection",
                 "params": {"channel": T1, "host": "127.0.0.1", "port": port}}),
             )
             .await;
-        notify(&alice, method, json!({"channel": T1})).await;
+        notify(&alice, method, json!({"channel": T1, "data": "eA=="})).await;
         let answer = alice.wait(|m| m["id"] == id).await;
         assert_eq!(code(&answer), -32012, "{answer}");
     }
@@ -665,4 +685,89 @@ async fn channels_that_were_reset_count_until_the_client_closes_them() {
     notify(&alice, "unsubscribe", json!({"channel": "ahp-tcp:/0"})).await;
     let answer = create(&mut alice, T1, "127.0.0.1", port).await;
     assert_eq!(answer["result"], json!({}), "{answer}");
+}
+
+#[tokio::test]
+async fn a_snapshot_never_follows_a_reset() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = alice(&host).await;
+    let _destination = forwarded(&mut alice, T1, (1, 1024)).await;
+    while raw(&mut alice).await.is_some() {}
+    // The snapshot of this one waits for credit.
+    subscribe(&mut alice, T1, (1, 1024)).await;
+    data(&alice, T1, b"").await;
+    alice.wait(|m| m["method"] == "tcp/reset").await;
+    credit(&alice, T1, 1 << 40).await;
+    assert_eq!(raw(&mut alice).await, None);
+}
+
+#[tokio::test]
+async fn subscribing_again_does_not_cost_what_was_accepted() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = alice(&host).await;
+    let mut destination = narrow(&mut alice, ROOM).await;
+    destination.shutdown().await.unwrap();
+    alice.wait(|m| m["method"] == "tcp/eof").await;
+    let sent = stall(&mut alice, T1).await;
+    notify(&alice, "tcp/eof", json!({"channel": T1})).await;
+    // Its snapshot waits when the channel closes.
+    subscribe(&mut alice, T1, (1, 1024)).await;
+    notify(&alice, "unsubscribe", json!({"channel": T1})).await;
+    alice.call("ping", json!({"channel": "ahp-root://"})).await;
+    assert_eq!(rest(&mut destination).await.unwrap().len(), sent);
+}
+
+/// The task and the connection run at the same time here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_early_never_looks_like_a_clean_end() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = alice(&host).await;
+    for at in 0..600 {
+        let uri = format!("ahp-tcp:/{at}");
+        let mut destination = forwarded(&mut alice, &uri, ROOM).await;
+        destination.shutdown().await.unwrap();
+        alice
+            .wait(|m| m["method"] == "tcp/eof" && m["params"]["channel"] == uri.as_str())
+            .await;
+        alice.seen.clear();
+        data(&alice, &uri, b"x").await;
+        if at % 2 == 0 {
+            notify(&alice, "tcp/reset", json!({"channel": uri})).await;
+        }
+        notify(&alice, "unsubscribe", json!({"channel": uri})).await;
+        assert!(rest(&mut destination).await.is_err(), "{at}: no reset");
+    }
+}
+
+/// A lookup cannot be stopped, so it has to count while it goes on.
+#[tokio::test]
+async fn a_lookup_nobody_waits_for_still_counts() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = alice(&host).await;
+    let most = crate::host::state::MOST_FORWARDS;
+    // Every thread for blocking work is busy, so no lookup can begin.
+    let (release, busy) = std::sync::mpsc::channel::<()>();
+    let busy = Arc::new(Mutex::new(busy));
+    for _ in 0..512 {
+        let busy = Arc::clone(&busy);
+        tokio::task::spawn_blocking(move || drop(busy.lock().map(|busy| busy.recv())));
+    }
+    for at in 0..most {
+        let uri = format!("ahp-tcp:/{at}");
+        let params = json!({"channel": uri, "host": "localhost", "port": 9});
+        alice
+            .send(
+                json!({"jsonrpc": "2.0", "id": uri, "method": "createTcpConnection",
+                "params": params}),
+            )
+            .await;
+        // The connection's task has to get as far as the lookup.
+        alice.call("ping", json!({"channel": "ahp-root://"})).await;
+        notify(&alice, "unsubscribe", json!({"channel": uri})).await;
+        alice.wait(|m| m["id"] == uri.as_str()).await;
+    }
+    let refused = create(&mut alice, T1, "localhost", 9).await;
+    drop(release);
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("too many connections"), "{refused}");
 }

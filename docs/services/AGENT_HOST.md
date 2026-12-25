@@ -481,7 +481,7 @@ A client that offers `flowControl` in `subscribe` gets
 [windowed delivery](https://microsoft.github.io/agent-host-protocol/specification/windowed-delivery)
 on any channel. The host then sends no more than the client's window before the
 client answers with `channel/credit`, cuts messages above `maxFrameBytes` into
-frames, and lets the channels of one connection take turns, so a long chat does
+frames, and lets the windows of one connection take turns, so a long chat does
 not hold up the others.
 
 - The host takes a client's limits up to a window of 4 MiB and frames of
@@ -490,7 +490,8 @@ not hold up the others.
   and falls back to ordinary delivery when a channel's name leaves no room in
   a frame.
 - While a window is full, text that streams into one part of a chat is joined
-  into one action. Nothing else is joined, and nothing is dropped. A client that
+  into one action. Nothing else is joined, and nothing is dropped while the
+  channel exists. A client that
   lets too much wait is disconnected, as one with ordinary delivery is, and
   catches up when it reconnects.
 - A client that sends into a full window, a message above `maxFrameBytes`, or
@@ -498,7 +499,11 @@ not hold up the others.
   client's unfinished framed messages can hold 4 MiB of text together.
 - On `reconnect`, each channel in `windows` is replayed from its
   `lastAppliedServerSeq`, or gets a new snapshot when the host no longer
-  has every action after it.
+  has every action after it or they are more than 8 MiB. A channel that had a
+  window and is not in `windows` gets every channel without one a new snapshot,
+  since `lastSeenServerSeq` does not say what arrived there.
+- A `subscribe` without `flowControl` ends a window only once everything on it
+  was sent. Until then it is refused, and the window stays.
 
 ## Comments on files
 
