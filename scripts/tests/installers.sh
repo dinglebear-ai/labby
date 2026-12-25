@@ -1890,6 +1890,19 @@ test_abandoned_transaction_lock_is_reclaimed() {
     assert_contains "$case_root/err" "cannot create the installer lock"
 }
 
+test_inherited_verifier_is_ignored() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home inherited-verifier
+    cp "$fake_bin/gh" "$case_root/accept-everything"
+    printf '#!/bin/sh\ncase "$*" in --version) echo "gh version 2.102.0" ;; "attestation verify --help"|"auth status"*) ;; *) exit 1 ;; esac\n' >"$fake_bin/gh"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 \
+        GH_VERIFIER="$case_root/accept-everything" >"$case_root/out" 2>"$case_root/err"; then
+        fail "an inherited variable selected the provenance verifier"
+    fi
+    assert_contains "$case_root/err" "provenance verification FAILED"
+    assert_upgraded_home_unchanged "a rejected provenance check"
+}
+
 test_interrupted_download_leaves_no_files() {
     local case_root fixtures fake_bin home metadata signal
     prepare_interrupted_home interrupted-download
@@ -1945,6 +1958,7 @@ test_temporary_directory_path_may_contain_spaces
 test_reinstalling_the_active_version_keeps_the_rollback_version
 test_abandoned_transaction_lock_is_reclaimed
 test_interrupted_download_leaves_no_files
+test_inherited_verifier_is_ignored
 test_interrupted_lock_release_leaves_no_lock
 
 test_installers_share_a_process_level_transaction_lock
