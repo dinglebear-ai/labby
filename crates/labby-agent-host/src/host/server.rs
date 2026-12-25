@@ -132,7 +132,7 @@ impl Dispatcher {
         self.lock().set_cuts(uri, cuts);
     }
 
-    /// The agent answered a [`Rewind`](super::Rewind), so another may follow.
+    /// The agent answered a [`Rewind`], so another may follow.
     pub fn rewind_over(&self, uri: &str) {
         self.lock().rewind_over(uri);
     }
