@@ -73,6 +73,10 @@ enum Job {
     EndHold,
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
+    /// A client opened the chat of a session that has not run since the host
+    /// started: read its history from the agent. Only a few sessions are read
+    /// at a time, and this one may go ahead once it holds a permit.
+    ReadHistory(Option<tokio::sync::OwnedSemaphorePermit>),
     /// Write the session's title and working directories to the index.
     Persist,
     /// Write the session's extras beside the index.
@@ -208,9 +212,10 @@ pub trait Mapper<P>: Send + Sync + 'static {
     fn turn_failed(&self, _session: &SessionId, _turn_id: &str) {}
 
     /// Wait until this mapper has handled all the agent has sent so far. An
-    /// answer to a request can overtake what the agent sent before it.
-    fn caught_up(&self, _session: &SessionId) -> impl Future<Output = ()> + Send {
-        std::future::ready(())
+    /// answer to a request can overtake what the agent sent before it. Returns
+    /// `false` when that takes too long.
+    fn caught_up(&self, _session: &SessionId) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
     }
 
     /// The session's adapter (re)started with this session result, whose
