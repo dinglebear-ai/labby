@@ -644,6 +644,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_action_the_caller_may_not_run_is_refused_before_its_params() {
+        const ADMIN_ACTIONS: &[ActionSpec] = &[ActionSpec {
+            name: "admin.run",
+            description: "Admin only",
+            destructive: false,
+            requires_admin: true,
+            returns: "object",
+            output_schema: None,
+            params: &[],
+        }];
+        for (action, kind) in [
+            ("admin.run", "auth_failed"),
+            ("no.such.action", "unknown_action"),
+        ] {
+            let req = make_req(action, json!("text"));
+            let refused = handle_action(
+                "testsvc",
+                test_surface(),
+                None,
+                req,
+                ADMIN_ACTIONS,
+                ok_dispatch,
+            )
+            .await
+            .expect_err("refused");
+            assert_eq!(refused.error.kind(), kind);
+        }
+    }
+
     // ── Empty ACTIONS slice: any action is unknown ──────────────────────────
 
     #[tokio::test]
