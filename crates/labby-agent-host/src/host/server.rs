@@ -30,7 +30,7 @@ pub use import::{ChatPage, ImportedChat, ListedChat, MAX_CHATS, Skipped};
 
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
-use super::state::{ConnId, Core, RpcError, rpc_error};
+use super::state::{ConnId, Core, RpcError, Unnamed, rpc_error};
 use super::window::{Outbound, Windows};
 use super::{
     GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Reopen, Rewind,
@@ -3660,14 +3660,26 @@ where
         let of = core.sessions.get(uri);
         let of = of.map(|entry| (entry.provider, entry.owner.clone()));
         if let Some((provider, owner)) = of.clone().filter(|_| !resumed) {
-            let since = (provider, owner, jiff::Timestamp::now());
-            core.unnamed.insert(uri.to_owned(), since);
+            core.unnamed.push(Unnamed {
+                uri: uri.to_owned(),
+                provider,
+                owner,
+                since: jiff::Timestamp::now(),
+                until: None,
+            });
         }
         of.map(|(provider, _)| provider.as_str())
     };
     let outcome = attach_quietly(inner, uri, account, resume, fork, reading, has_slot).await;
     // If it started, its row is there now.
-    inner.dispatcher.lock().unnamed.remove(uri);
+    let lost = (forked && outcome.is_err()).then(jiff::Timestamp::now);
+    inner.dispatcher.lock().unnamed.retain_mut(|one| {
+        if one.uri == uri && one.until.is_none() {
+            one.until = lost;
+            return lost.is_some();
+        }
+        true
+    });
     let elapsed_ms = began.elapsed().as_millis();
     match &outcome {
         Ok((record, _)) => tracing::info!(

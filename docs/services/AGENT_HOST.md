@@ -239,8 +239,11 @@ terminal or another app. With the account that uses
   whose folder the agent does not know, `leaving` for one whose session is just
   being removed from Labby, and `busy` while the same agent starts a session for
   someone else, since the chat could be that one: try again in a moment. Until
-  then the list leaves out chats newer than that start. An error for the whole request means that
-  the same ids can be sent again.
+  then the list leaves out chats newer than that start. An error for the whole
+  request means that the same ids can be sent again.
+- If making a copy of someone's chat fails, the agent can have the copy without
+  telling Labby. For everyone else, chats last used during that attempt then
+  stay `busy` and out of the list until Labby restarts.
 - A chat whose file the agent cannot read is not listed, and the file stays as
   it is.
 - A chat keeps the time it was last used and whether it is archived. The agents

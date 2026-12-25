@@ -291,3 +291,41 @@ async fn a_copy_under_way_is_not_another_persons_to_take() {
     until(|| host.dispatcher().lock().unnamed.is_empty()).await;
     assert!(import(&host, &provider, "carol", "hers").await);
 }
+
+/// Nor is one whose start failed after the agent had made it.
+#[tokio::test]
+async fn a_copy_that_failed_to_start_is_not_another_persons_to_take() {
+    let (host, _, provider, alice, chat) = cuttable().await;
+    forks_before_the_first(&host);
+    provider.fail_next_start();
+    alice.dispatch(&chat, 2, cut()).await;
+    provider_saw(&provider, "fork modes of acp-modes, instructed false").await;
+    let failed = || {
+        let dispatcher = host.dispatcher();
+        let core = dispatcher.lock();
+        core.unnamed.iter().find_map(|one| one.until)
+    };
+    until(|| failed().is_some()).await;
+    let at = failed().unwrap();
+    let hour = jiff::SignedDuration::from_hours(1);
+    // Whether Carol finds a chat last used then in the list, and can add it.
+    let gets = async |id: &str, used| {
+        *provider.1.stored.lock().unwrap() = vec![crate::provider::StoredChat {
+            id: id.to_owned(),
+            folder: "/tmp/work".into(),
+            title: None,
+            updated_at: Some(used),
+            archived: false,
+        }];
+        let (carol, account) = (OwnerId::new("carol"), AccountId::new("machine-1"));
+        let page = host.list_chats(&carol, ProviderKind::Claude, &account, None, 10);
+        let listed = page.await.unwrap().chats.len();
+        let ids = vec![id.to_owned()];
+        let import = host.import_chats(&carol, ProviderKind::Claude, &account, ids);
+        (listed, import.await.unwrap()[0].skipped)
+    };
+    let busy = Some(crate::host::Skipped::Busy);
+    assert_eq!(gets("acp-modes-copy", at).await, (0, busy));
+    assert_eq!(gets("before", at - hour).await, (1, None));
+    assert_eq!(gets("after", at + hour).await, (1, None));
+}
