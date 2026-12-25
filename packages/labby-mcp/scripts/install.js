@@ -28,7 +28,15 @@ const IDLE_TIMEOUT_MS = 30_000;
 
 // Leave out credentials and signed query strings.
 function shown(url) {
-  return url.origin + url.pathname;
+  return `${url.protocol}//${url.host}${url.pathname}`;
+}
+
+function parseUrl(address, base, problem) {
+  try {
+    return new URL(address, base);
+  } catch {
+    throw new Error(problem);
+  }
 }
 
 function download(url, destination, { idleTimeoutMs = IDLE_TIMEOUT_MS, redirects = 0 } = {}) {
@@ -38,7 +46,9 @@ function download(url, destination, { idleTimeoutMs = IDLE_TIMEOUT_MS, redirects
       throw new Error(`unsupported download address ${shown(target)}`);
     }
     const client = target.protocol === "http:" ? http : https;
+    let answered = false;
     const request = client.get(target, { timeout: idleTimeoutMs }, (response) => {
+      answered = true;
       if (REDIRECT_STATUSES.includes(response.statusCode)) {
         request.destroy();
         try {
@@ -67,13 +77,17 @@ function download(url, destination, { idleTimeoutMs = IDLE_TIMEOUT_MS, redirects
     });
     // After the response started, the pipeline reports the failure instead.
     request.on("error", (error) => reject(new Error(`download failed from ${shown(target)}: ${error.message}`)));
+    // Node drops an unrequested protocol switch without a response or an error.
+    request.on("close", () => {
+      if (!answered) reject(new Error(`download failed from ${shown(target)}: no usable response`));
+    });
   });
 }
 
 function redirectTarget(current, location, redirects) {
   if (redirects >= MAX_REDIRECTS) throw new Error(`too many redirects, last from ${shown(current)}`);
   if (!location) throw new Error(`redirect without a location from ${shown(current)}`);
-  const next = new URL(location, current);
+  const next = parseUrl(location, current, `redirect to an invalid address from ${shown(current)}`);
   if (current.protocol === "https:" && next.protocol !== "https:") {
     throw new Error(`refusing a redirect from HTTPS to ${shown(next)}`);
   }
@@ -129,7 +143,7 @@ function run(command, args, failureMessage) {
   });
 
   if (result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || failureMessage).trim());
+    throw new Error((result.stderr || result.stdout || result.error?.message || failureMessage).trim());
   }
 }
 
@@ -204,7 +218,7 @@ async function main() {
 
   try {
     const url = downloadUrl(target);
-    log(`downloading ${url}`);
+    log(`downloading ${shown(parseUrl(url, undefined, "invalid download address, check LABBY_RELEASE_BASE_URL"))}`);
     await download(url, archive);
     await verifyChecksum(url, archive);
     installArchive(archive, installRoot(), target, version);
@@ -270,6 +284,7 @@ module.exports = {
   installArchive,
   installationValid,
   recoverInstallation,
+  redirectTarget,
   powershellExpandArchiveCommand,
   powershellLiteral,
 };

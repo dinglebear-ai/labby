@@ -61,7 +61,9 @@ separate manual Labby binary install for this path. You still need Node.js
 22+ and Tailscale. The Microsandbox runtime can be installed through its MCP
 tools after connecting ChatGPT. The Labby npm launcher downloads
 the matching native Labby release binary on first use and verifies its release
-checksum. It does not verify the release's build attestation; use the
+checksum. A download that breaks off, receives no data for 30 seconds, or is
+redirected from HTTPS to HTTP ends with an error; run the command again to
+retry. The launcher does not verify the release's build attestation; use the
 [verified installer](../../README.md) if that provenance check is
 required. The npm launcher supports macOS Apple Silicon and Linux x86-64.
 Keep npm's cache and `$LABBY_HOME` available across runs.
