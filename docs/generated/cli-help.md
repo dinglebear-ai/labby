@@ -3623,11 +3623,17 @@ Options:
       --json
           Emit machine-readable JSON. Diagnostics never enter stdout
 
+  -y, --yes
+          Skip the destructive-action confirmation prompt
+
       --color <COLOR>
           Control human-readable CLI styling
 
           [default: auto]
           [possible values: auto, plain, color]
+
+      --dry-run
+          Print what would be done without executing
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail

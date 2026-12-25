@@ -411,7 +411,9 @@ pub(super) async fn dispatch_command(
             if let GatewayCommand::Code(args) = command {
                 return run_gateway_code(manager, config, args, format).await;
             }
-            let mut confirmed = true;
+            // Only `--yes` sets this. The shared metadata decides which actions
+            // ask, so an arm that leaves it alone cannot skip a prompt.
+            let mut confirmed = false;
             let mut dry_run = false;
             let (action, params) = match command {
                 GatewayCommand::List | GatewayCommand::Status | GatewayCommand::Lifecycle(_) => {
@@ -465,10 +467,14 @@ pub(super) async fn dispatch_command(
                     );
                     ("gateway.update".to_string(), params)
                 }
-                GatewayCommand::Remove(args) => (
-                    "gateway.remove".to_string(),
-                    json!({ "name": args.name, "origin": cli_origin, "owner": cli_owner }),
-                ),
+                GatewayCommand::Remove(args) => {
+                    confirmed = args.yes;
+                    dry_run = args.dry_run;
+                    (
+                        "gateway.remove".to_string(),
+                        json!({ "name": args.name, "origin": cli_origin, "owner": cli_owner }),
+                    )
+                }
                 GatewayCommand::ProtectedRoute(args) => match args.command {
                     GatewayProtectedRouteCommand::List => {
                         ("gateway.protected_route.list_state".to_string(), json!({}))

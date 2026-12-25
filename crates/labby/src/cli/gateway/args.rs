@@ -652,6 +652,12 @@ pub struct GatewayUpdateArgs {
 #[derive(Debug, Args)]
 pub struct GatewayRemoveArgs {
     pub name: String,
+    /// Skip the destructive-action confirmation prompt.
+    #[arg(short = 'y', long, alias = "no-confirm")]
+    pub yes: bool,
+    /// Print what would be done without executing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
