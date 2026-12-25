@@ -42,7 +42,7 @@ pub(super) fn config_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf
 
 /// Whether a live Claude Code that `adapter` did not start has `session` open.
 /// Reads files, and runs `ps` where there is no `/proc`.
-pub(super) fn held_elsewhere(config: &Path, session: &str, adapter: Option<u32>) -> bool {
+pub(crate) fn held_elsewhere(config: &Path, session: &str, adapter: Option<u32>) -> bool {
     let records = records(&config.join("sessions"), session);
     if records.is_empty() {
         return false;

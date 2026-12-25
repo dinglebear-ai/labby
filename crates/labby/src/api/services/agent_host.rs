@@ -146,7 +146,18 @@ async fn handle_action(
         request,
         accounts::ACTIONS,
         |action, params| async move {
+            // Only a move needs the host; starting it for a list would be waste.
+            let host = if action == accounts::MOVE_SESSION {
+                let host = accounts::installation_host(
+                    &state.config.agent_host,
+                    state.oauth_state.as_ref(),
+                );
+                Some(host.await?.0)
+            } else {
+                None
+            };
             let context = AgentHostDispatchContext {
+                host,
                 owner,
                 accounts: accounts::installation_accounts(&state.config.agent_host).await?,
                 links,

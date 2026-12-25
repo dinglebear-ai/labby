@@ -244,6 +244,16 @@ pub struct McpEndpoint {
     pub bearer: SecretValue,
 }
 
+/// Where an agent keeps the history of its sessions, for the agents whose files
+/// Labby knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentHistory {
+    /// Claude Code's config folder.
+    Claude(PathBuf),
+    /// A `CODEX_HOME`.
+    Codex(PathBuf),
+}
+
 /// Everything the provider runtime needs to start or resume one session.
 #[derive(Debug, Clone)]
 pub struct StartSession {
@@ -475,6 +485,12 @@ pub trait ProviderRuntime: Send + Sync {
         std::future::ready(false)
     }
 
+    /// Where this agent keeps its sessions under `account`. `None` when that
+    /// is not known, and its sessions then cannot move to another machine.
+    fn history(&self, _provider: ProviderKind, _account: &AccountLaunch) -> Option<AgentHistory> {
+        None
+    }
+
     /// Stop a session; the adapter exits when it has no sessions left. An
     /// error says that the session may still run in it.
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
@@ -583,6 +599,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 
     fn is_held_elsewhere(&self, session_id: &SessionId) -> impl Future<Output = bool> + Send {
         (**self).is_held_elsewhere(session_id)
+    }
+
+    fn history(&self, provider: ProviderKind, account: &AccountLaunch) -> Option<AgentHistory> {
+        (**self).history(provider, account)
     }
 
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {

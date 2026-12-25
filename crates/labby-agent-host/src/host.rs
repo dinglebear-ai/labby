@@ -19,6 +19,7 @@
 //! retired in July 2026.
 
 mod dispatchable;
+mod moving;
 mod owners;
 mod replay;
 #[cfg(unix)]
@@ -34,6 +35,7 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
 use ahp_types::state::Turn;
 
+pub use moving::PART_BYTES as MOVE_PART_BYTES;
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 
@@ -68,6 +70,12 @@ enum Job {
     },
     /// A client cut the session's history: have the agent go back with it.
     Rewind(Rewind),
+    /// The session is to move to another Labby: stop its agent, say in `held`
+    /// how that went, and run nothing else until `released`.
+    Hold {
+        held: tokio::sync::oneshot::Sender<Result<(), String>>,
+        released: tokio::sync::oneshot::Receiver<()>,
+    },
     /// Every message accepted before one was held back has had its turn in the
     /// queue, so the ones after it were sent knowing why.
     EndHold,

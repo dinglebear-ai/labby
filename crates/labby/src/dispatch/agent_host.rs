@@ -33,6 +33,7 @@ use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
 
 pub mod mcp_tokens;
+mod moves;
 pub mod peers;
 
 /// Service name.
@@ -59,8 +60,51 @@ const LINKED_LABBY: ParamSpec = ParamSpec {
     description: "Name of the linked Labby in gateway.list",
 };
 
+/// The action that needs the installation's running host.
+pub const MOVE_SESSION: &str = "agent_host.sessions.move";
+
 /// Action catalog for the agent host's accounts and linked Labbys.
 pub const ACTIONS: &[ActionSpec] = &[
+    ActionSpec {
+        name: MOVE_SESSION,
+        description: "Move one of your Claude or Codex sessions to a linked Labby, or from it to this one, as the same session with its history, settings, MCP servers and instructions. It stops here first and can then only go on there. Project files are not copied. Ask again to finish a move that broke off",
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "session",
+                ty: "string",
+                required: true,
+                description: "The session's id or ahp-session URI",
+            },
+            ParamSpec {
+                name: "to",
+                ty: "string",
+                required: false,
+                description: "Name of the linked Labby that gets the session. Give this or from",
+            },
+            ParamSpec {
+                name: "from",
+                ty: "string",
+                required: false,
+                description: "Name of the linked Labby that has the session. Give this or to",
+            },
+            ParamSpec {
+                name: "working_directory",
+                ty: "string",
+                required: false,
+                description: "Existing folder on the machine that gets the session, as an absolute path. Without it, the same path below the home folder there",
+            },
+            ParamSpec {
+                name: "account_id",
+                ty: "string",
+                required: false,
+                description: "Account on the Labby that gets the session. Without it, your default there",
+            },
+        ],
+        returns: "MovedSession",
+        output_schema: None,
+    },
     ActionSpec {
         name: "help",
         description: "Show this action catalog",
@@ -253,7 +297,7 @@ pub const ACTIONS: &[ActionSpec] = &[
 
 /// What a bound surface supplies: the verified owner, the account store and
 /// the linked Labbys the owner can reach, or why they cannot reach any.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AgentHostDispatchContext {
     /// The verified principal acting.
     pub owner: OwnerId,
@@ -261,6 +305,8 @@ pub struct AgentHostDispatchContext {
     pub accounts: Arc<Accounts>,
     /// The caller's way to linked Labbys.
     pub links: Result<peers::Links, ToolError>,
+    /// This Labby's own agent host, for [`MOVE_SESSION`].
+    pub host: Option<Connector>,
 }
 
 /// Dispatch an account action for a bound owner.
@@ -372,6 +418,7 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        MOVE_SESSION => moves::move_session(context, &params).await,
         "agent_host.peers.sign_in" => {
             let name = require_str(&params, "upstream")?;
             context.links.clone()?.sign_in(name).await
@@ -728,6 +775,7 @@ mod tests {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
             links: peers::Links::new(None, "user-test", None),
+            host: None,
         }
     }
 
@@ -902,6 +950,7 @@ mod tests {
             owner: OwnerId::new("user-other"),
             accounts: Arc::clone(&context.accounts),
             links: context.links.clone(),
+            host: None,
         };
         let error = dispatch(
             &other,
@@ -1026,6 +1075,8 @@ mod tests {
         let context = AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+            links: peers::Links::new(None, "user-test", None),
+            host: None,
         };
         let params = json!({ "provider": "claude", "label": "here", "machine_login": true });
         let added = dispatch(&context, "agent_host.accounts.add", params).await;

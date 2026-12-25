@@ -49,6 +49,9 @@ impl SessionStore for Store {
             .collect())
     }
     async fn delete_session(&self, id: &SessionId) -> Result<()> {
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::AgentHostError::Provider("disk full".into()));
+        }
         self.0.lock().unwrap().remove(id);
         self.1.lock().unwrap().remove(id);
         Ok(())
@@ -114,6 +117,8 @@ struct StartControl {
     held: Mutex<std::collections::HashSet<String>>,
     /// No agent has run yet, so nobody knows what it offers.
     offers_unknown: std::sync::atomic::AtomicBool,
+    /// Where the agents keep their sessions.
+    history: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl ProviderRuntime for Provider {
@@ -188,6 +193,14 @@ impl ProviderRuntime for Provider {
         _: std::result::Result<Value, Value>,
     ) -> Result<()> {
         Ok(())
+    }
+    fn history(&self, provider: ProviderKind, _: &AccountLaunch) -> Option<crate::AgentHistory> {
+        let root = self.1.history.lock().unwrap().clone()?;
+        match provider {
+            ProviderKind::Claude => Some(crate::AgentHistory::Claude(root)),
+            ProviderKind::Codex => Some(crate::AgentHistory::Codex(root)),
+            ProviderKind::Custom(_) => None,
+        }
     }
     async fn close(&self, session_id: &SessionId) -> Result<()> {
         self.0.lock().unwrap().push(format!("close {session_id}"));
@@ -2853,6 +2866,7 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 
 mod archive;
 mod manage;
+mod moving;
 #[cfg(unix)]
 mod resources;
 #[cfg(unix)]

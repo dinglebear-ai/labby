@@ -2714,6 +2714,31 @@ impl Core {
             })
     }
 
+    /// Why a session cannot leave this host now, if it cannot: its agent works
+    /// on something, or is about to.
+    pub(super) fn at_rest(&self, uri: &str) -> Result<(), String> {
+        let entry = self.sessions.get(uri).ok_or("the session is gone")?;
+        if entry.rewinding || entry.reading {
+            return Err("its agent is still busy with its history".to_owned());
+        }
+        for chat in &entry.state.chats {
+            let Some(chat) = self.chats.get(&chat.resource) else {
+                continue;
+            };
+            if chat.state.active_turn.is_some()
+                || chat.state.background_work.iter().flatten().next().is_some()
+            {
+                return Err("its agent is still working".to_owned());
+            }
+            if chat.state.steering_message.is_some()
+                || chat.state.queued_messages.iter().flatten().next().is_some()
+            {
+                return Err("a message is still waiting for its agent".to_owned());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn take_idle(&mut self) -> Vec<String> {
         let timeout = self.limits.idle_timeout;
         let idle: Vec<String> = self

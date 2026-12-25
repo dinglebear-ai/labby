@@ -128,7 +128,8 @@ so a command they run there can still reach `~/.claude` and `~/.codex`. Give
 - It is an account to pick by name. It becomes the default only with
   `labby auth account default`, and no session falls back to it.
 - Labby never reads, copies, replaces or removes the login. Of the folder it
-  reads only Claude Code's list of open chats, so that no chat is opened twice.
+  reads only Claude Code's list of open chats, so that no chat is opened twice,
+  and the history of a session that you [move](#moving-a-session).
   Removing the account leaves the machine signed in, and signing in again is
   done on the machine, with `claude auth login` or `codex login`.
 - The agent program refreshes the login in place, as it does for two terminals
@@ -198,6 +199,8 @@ Everything lives under `<root>/agent-host/`:
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
+| `incoming/<session id in hex>/` | the copy of a session that is [moving here](#moving-a-session), until it is in place. One whose move broke off halfway goes with the next move to this Labby; a complete one stays until its move is finished |
+| `moved/<session id in hex>.json`, `.files/` | which move a session left with, where its old history is, and its own folder |
 
 The limits are fixed in code:
 
@@ -219,6 +222,8 @@ The limits are fixed in code:
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
+| Moving session | 2 GiB and 10,000 files | the move is refused before anything is copied |
+| Quiet move | 2 minutes without a request | a move that is not committed ends, and the session goes on where it was |
 
 ### Troubleshooting
 
@@ -232,6 +237,9 @@ The limits are fixed in code:
   agent host, or your sign-in there lacks `lab:admin`: you must be an
   administrator there. The relay also sends the link's `headers` and
   `headers_env`; it does not check the link's `enabled` setting.
+- **`agent_host_move_unfinished`**: the session stopped on one Labby and did not
+  start on the other yet. Ask for the same move again; see
+  [Moving a session](#moving-a-session).
 - **`oauth_needs_reauth` from a linked Labby**: you have not signed in to it, or
   that sign-in ended; see [Linked Labbys](#linked-labbys).
 - **`reaches that Labby with one credential for everybody`**: change the link to
@@ -349,6 +357,49 @@ The peer checks its own scopes, owners and limits. Only an upstream reached over
 relayed, and none that named itself anything but `labby` when the gateway connected.
 Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` for each
 one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
+
+## Moving a session
+
+`agent_host.sessions.move`, an action of `POST /v1/agent-host`, takes one of your Claude or
+Codex sessions to a [linked Labby](#linked-labbys), or from it to this one. It is the same
+session there: same id, title, history, options, instructions and MCP servers. Only the Labby
+that has the link can do it, in either direction.
+
+| Param | |
+| --- | --- |
+| `session` | the session's id or `ahp-session:` URI |
+| `to` or `from` | the link's name; give one of the two |
+| `working_directory` | an existing folder on the machine that gets the session. Without it, the same path below the home folder there, else the same path |
+| `account_id` | your account there. Without it, your default |
+
+Project files are not copied: the folder must be there already, for example as a checkout of
+the same repository. A session with no working directory takes its own folder along, without
+empty folders, symbolic links and special files; `skipped_files` in the answer counts the links
+and special files.
+
+The session must be at rest: no turn, question or queued message, and not open in another
+Claude Code. It stops first, and a message sent to it during the move waits. Its history is
+then copied and checked, the first Labby gives it up, and only then can the other start it, so
+two agents never go on with one session. If anything fails before it is given up, the session
+goes on where it was. If something fails after that, the error is
+`agent_host_move_unfinished`: the session is on neither Labby until you ask for the same move
+again, which finishes it.
+
+Labby does not see a Codex session that is open in a terminal, as it does a Claude one. Close it
+there first: that Codex would go on with the old history.
+
+The old history stays on the first machine, renamed so that no agent lists or resumes it:
+`labby-moved-<agent session id>` and `labby-moved-<agent session id>-files` beside where the
+agent had it, and the session's own folder as `agent-host/moved/<session id in hex>.files`. Delete
+them when you no longer want them. Moving the session back removes them. Until then no new
+session on that Labby can have the same id. Should the copy on the other machine be lost before
+the move is finished, rename the history back and open it as a new session, by its agent session
+id; its settings and MCP servers are then to be set again. Not moved are the undo copies Claude Code keeps for `/rewind`, the
+separate threads of Codex subagents, sessions of custom agents, and secrets the MCP servers
+read from the first machine's environment.
+
+A client that is connected to both hosts can go through the same steps itself, with the
+`_labby/move/` requests that `labby_agent_host`'s `host::moving` describes.
 
 ## Why this is not the retired ACP service
 

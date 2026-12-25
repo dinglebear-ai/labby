@@ -203,29 +203,31 @@ impl Dispatcher {
 /// many chats leaves the slots to messages.
 const MAX_READERS: usize = 2;
 
-struct Inner<S, P, A, M> {
-    dispatcher: Dispatcher,
+pub(super) struct Inner<S, P, A, M> {
+    pub(super) dispatcher: Dispatcher,
     limits: Limits,
-    store: S,
-    provider: P,
-    accounts: A,
-    mapper: M,
+    pub(super) store: S,
+    pub(super) provider: P,
+    pub(super) accounts: A,
+    pub(super) mapper: M,
     storm: StormBreaker,
     starting: AtomicUsize,
     /// Permits to run an agent only to read a session's history.
     readers: Arc<Semaphore>,
     mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
-    workspaces: std::sync::OnceLock<PathBuf>,
+    pub(super) workspaces: std::sync::OnceLock<PathBuf>,
     private: std::sync::OnceLock<PathBuf>,
     /// For each owner, held by a file request that looks at a file and then
     /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
     file_writes: Mutex<std::collections::HashMap<OwnerId, Arc<Mutex<()>>>>,
+    /// Sessions on their way to or from another Labby.
+    pub(super) moves: super::moving::Moves,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {
     /// The session's adapter stopped: its Labby MCP token stops working.
-    fn revoke_mcp(&self, session: &SessionId) {
+    pub(super) fn revoke_mcp(&self, session: &SessionId) {
         if let Some(tokens) = self.mcp_tokens.get() {
             tokens.revoke(session);
         }
@@ -318,6 +320,7 @@ where
                 private: std::sync::OnceLock::new(),
                 #[cfg(unix)]
                 file_writes: Mutex::default(),
+                moves: super::moving::Moves::default(),
             }),
         }
     }
@@ -500,6 +503,7 @@ async fn run_connection<S, P, A, M>(
         }
     }
     let grace = inner.dispatcher.lock().remove_conn(conn);
+    super::moving::connection_ended(&inner, conn).await;
     if let Some((key, generation)) = grace {
         let core = Arc::clone(&inner.dispatcher.core);
         let delay = inner.limits.active_client_grace;
@@ -668,6 +672,9 @@ where
                     .await
                     .map(|()| Value::Null);
             }
+            if super::moving::serves(method) {
+                return super::moving::command(inner, conn, method, raw).await;
+            }
             if method == "createTerminal" {
                 let workspace =
                     |id: &str| workspace_of(inner.workspaces.get()?, &SessionId::new(id));
@@ -676,8 +683,9 @@ where
                     .map(|()| Value::Null);
             }
             if method == "createSession" {
-                id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
+                // Last: the other one can wait a while.
+                id_is_free(inner, raw).await?;
             }
             ready_command(inner, conn, method, raw)
         }
@@ -1229,9 +1237,10 @@ where
     let Some(id) = raw["channel"].as_str().and_then(session_id_of) else {
         return Ok(());
     };
-    match inner.store.get_session(&SessionId::new(id)).await {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) => Err(rpc_error(
+    let id_of = SessionId::new(id);
+    match inner.store.get_session(&id_of).await {
+        Ok(None) if !super::moving::is_taken(inner, &id_of).await => Ok(()),
+        Ok(_) => Err(rpc_error(
             ahp_codes::SESSION_ALREADY_EXISTS,
             format!("session already exists: {}", dispatchable::session_uri(id)),
         )),
@@ -1311,7 +1320,7 @@ async fn keep_extras<S, P, A, M>(
 }
 
 /// Add the owner's stored sessions that this process does not hold yet.
-async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId)
+pub(super) async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId)
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -1454,6 +1463,7 @@ async fn run_session<S, P, A, M>(
                 if attached {
                     inner.dispatcher.lock().stopped();
                 }
+                inner.moves.disposed(&uri);
                 // The session's own folder goes with it. A new session with
                 // this id also discards any folder left behind (see
                 // `session_workspace`), so a failure here inherits nothing.
@@ -1506,6 +1516,9 @@ async fn run_session<S, P, A, M>(
                 if let Some(extras) = extras {
                     keep_extras(&inner, &session, &extras).await;
                 }
+            }
+            Job::Hold { held, released } => {
+                super::moving::hold(&inner, &uri, &session, held, released).await;
             }
             Job::EndHold => inner.dispatcher.lock().end_hold(&uri),
             Job::Detach => {
@@ -1569,8 +1582,11 @@ async fn run_session<S, P, A, M>(
 
 /// Stop the adapter of a session that no longer counts as attached, and free
 /// its slot.
-async fn stop_adapter<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
-where
+pub(super) async fn stop_adapter<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    session: &SessionId,
+) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
@@ -1587,6 +1603,7 @@ where
     } else {
         inner.provider.close(session).await.map(|()| false)
     };
+    inner.moves.closed(uri, &closed);
     if let Err(error) = &closed {
         tracing::debug!(
             surface = "agent_host",
@@ -2096,7 +2113,9 @@ where
     if !inner.provider.is_held_elsewhere(&session).await || !inner.dispatcher.lock().let_go(uri) {
         return;
     }
-    if let Err(error) = inner.provider.close(&session).await {
+    let closed = inner.provider.close(&session).await;
+    inner.moves.closed(uri, &closed);
+    if let Err(error) = closed {
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
@@ -2238,7 +2257,10 @@ where
     M: Mapper<P>,
 {
     inner.revoke_mcp(id);
-    if let Err(close) = inner.provider.close(id).await
+    let closed = inner.provider.close(id).await;
+    let uri = dispatchable::session_uri(id.as_str());
+    inner.moves.closed(&uri, &closed);
+    if let Err(close) = closed
         && !matches!(close, crate::AgentHostError::NotFound(_))
     {
         tracing::warn!(
@@ -2543,7 +2565,7 @@ pub(super) fn workspace_of(root: &Path, id: &SessionId) -> Option<PathBuf> {
 /// Move a session's folder aside, then delete it. The move is what keeps a
 /// later session with the same id from inheriting its files; a deletion that
 /// fails only leaves a hidden `.discarded-*` folder behind.
-async fn discard_workspace(folder: &Path) {
+pub(super) async fn discard_workspace(folder: &Path) {
     let Some(root) = folder.parent() else {
         return;
     };
@@ -2582,15 +2604,9 @@ async fn session_workspace(root: &Path, id: &SessionId, fresh: bool) -> Result<P
         }
     }
     let made = folder.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&made)
-    })
-    .await
-    .map_err(|_| "could not make the session's folder".to_owned())?
-    .map_err(|error| format!("could not make the session's folder: {}", error.kind()))?;
+    tokio::task::spawn_blocking(move || super::moving::private_folder(&made))
+        .await
+        .map_err(|_| "could not make the session's folder".to_owned())?
+        .map_err(|error| format!("could not make the session's folder: {}", error.kind()))?;
     Ok(folder)
 }

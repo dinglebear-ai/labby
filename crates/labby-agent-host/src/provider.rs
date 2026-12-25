@@ -60,6 +60,7 @@ mod redact;
 mod rpc;
 mod v2;
 mod writers;
+pub(crate) use writers::held_elsewhere;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -170,7 +171,7 @@ impl Drop for RouteGuard<'_> {
 }
 
 use crate::{
-    AccountId, AccountLaunch, AgentHostError, ForkPoint, McpEndpoint, ProviderEvent,
+    AccountId, AccountLaunch, AgentHistory, AgentHostError, ForkPoint, McpEndpoint, ProviderEvent,
     ProviderEventSink, ProviderKind, ProviderRuntime, Result, SessionId, StartSession,
     StartedSession, StoredSession, Turnstile,
 };
@@ -1183,6 +1184,32 @@ impl ProviderRuntime for AcpProviderRuntime {
             // ACP: one the agent does not have counts as deleted.
             Err(AgentHostError::Provider(error)) if is_unknown_session(&error) => Ok(true),
             Err(error) => Err(error),
+        }
+    }
+
+    fn history(&self, provider: ProviderKind, account: &AccountLaunch) -> Option<AgentHistory> {
+        let spec = self.config.launch(provider)?;
+        // As the adapter gets it: the account's wins over the configured one.
+        let var = |name: &str| {
+            account
+                .env
+                .get(name)
+                .map(|value| value.expose().to_owned())
+                .or_else(|| spec.env.get(name).cloned())
+                .or_else(|| {
+                    inherited_env(std::env::vars())
+                        .into_iter()
+                        .find_map(|(key, value)| (key == name).then_some(value))
+                })
+                .filter(|value| !value.is_empty())
+        };
+        match provider {
+            ProviderKind::Claude => writers::config_dir(var).map(AgentHistory::Claude),
+            ProviderKind::Codex => var(crate::accounts::CODEX_HOME_ENV)
+                .map(PathBuf::from)
+                .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".codex")))
+                .map(AgentHistory::Codex),
+            ProviderKind::Custom(_) => None,
         }
     }
 

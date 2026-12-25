@@ -1,0 +1,925 @@
+//! A session moves to another Labby, and at no point can two agents go on
+//! with it: whatever breaks off, it runs here, there or nowhere, never in both.
+
+use std::path::PathBuf;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
+use super::*;
+
+const AGENT: &str = "40daa2cf-304c-4639-9dc3-37de02c7e6b4";
+const URI: &str = "ahp-session:/m1";
+
+/// One machine: a host, its agent's files and a project folder.
+struct Machine {
+    host: TestHost,
+    store: Store,
+    provider: Provider,
+    root: tempfile::TempDir,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let (store, provider) = (Store::default(), Provider::default());
+        Self::over(root, store, provider)
+    }
+
+    fn over(root: tempfile::TempDir, store: Store, provider: Provider) -> Self {
+        *provider.1.history.lock().unwrap() = Some(root.path().join("agent"));
+        std::fs::create_dir_all(root.path().join("project")).unwrap();
+        let host = Host::new(
+            Limits::default(),
+            store.clone(),
+            provider.clone(),
+            Accounts,
+            Recorder::default(),
+        );
+        host.set_session_workspaces(root.path().join("state/workspaces"));
+        Self {
+            host,
+            store,
+            provider,
+            root,
+        }
+    }
+
+    /// The same machine after Labby restarted.
+    fn restarted(self) -> Self {
+        Self::over(self.root, self.store, Provider::default())
+    }
+
+    async fn client(&self) -> Client {
+        self.client_of("alice").await
+    }
+
+    async fn client_of(&self, owner: &str) -> Client {
+        let mut client = Client::new(&self.host, owner);
+        // Of its own: one client's second connection replaces its first.
+        client.initialize(&uuid::Uuid::new_v4().to_string()).await;
+        client
+    }
+
+    fn project(&self) -> PathBuf {
+        self.root.path().join("project")
+    }
+
+    fn uri_of(&self) -> String {
+        super::super::file_uri(&self.project())
+    }
+
+    /// Where Claude keeps the transcript of a session in the project folder.
+    fn transcript(&self) -> PathBuf {
+        let folder: String = std::fs::canonicalize(self.project())
+            .unwrap()
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        self.root
+            .path()
+            .join("agent/projects")
+            .join(folder)
+            .join(format!("{AGENT}.jsonl"))
+    }
+
+    fn has_agent_session(&self) -> bool {
+        self.transcript().exists()
+    }
+
+    fn knows(&self) -> bool {
+        self.store
+            .0
+            .lock()
+            .unwrap()
+            .contains_key(&SessionId::new("m1"))
+    }
+
+    fn starts(&self) -> usize {
+        let calls = self.provider.calls();
+        calls
+            .iter()
+            .filter(|call| call.starts_with("start m1"))
+            .count()
+    }
+
+    /// A session with a history, and a client that opened it.
+    async fn session(&self) -> (Client, String) {
+        let file = self.transcript();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{\"type\":\"user\"}\n").unwrap();
+        let side = file.with_file_name(AGENT).join("subagents");
+        std::fs::create_dir_all(&side).unwrap();
+        std::fs::write(side.join("agent-1.jsonl"), "").unwrap();
+        let mut client = self.client().await;
+        let created = client
+            .call(
+                "createSession",
+                json!({
+                    "channel": URI, "provider": "claude",
+                    "workingDirectories": [self.uri_of()],
+                    "_meta": {"acp": {
+                        "sessionId": AGENT,
+                        "mcpServers": [{"name": "x", "command": "x", "args": [], "env": []}],
+                    }},
+                }),
+            )
+            .await;
+        assert!(created.get("error").is_none(), "{created}");
+        let snapshot = client.call("subscribe", json!({"channel": URI})).await;
+        let state = &snapshot["result"]["snapshot"]["state"];
+        if state["lifecycle"] != "ready" {
+            client.wait(|m| action_of(m, "session/ready")).await;
+        }
+        let chat = state["defaultChat"].as_str().unwrap().to_owned();
+        client
+            .dispatch(
+                URI,
+                1,
+                json!({"type": "session/titleChanged", "title": "Mine"}),
+            )
+            .await;
+        (client, chat)
+    }
+}
+
+type Answer = std::result::Result<Value, String>;
+
+async fn step(client: &mut Client, step: &str, params: Value) -> Answer {
+    step_of(URI, client, step, params).await
+}
+
+async fn step_of(uri: &str, client: &mut Client, step: &str, mut params: Value) -> Answer {
+    params["channel"] = json!(uri);
+    if step == "finish" {
+        params["agentSession"] = json!(AGENT);
+    }
+    let mut answer = client.call(&format!("_labby/move/{step}"), params).await;
+    match answer.get("error") {
+        None => Ok(answer["result"].take()),
+        Some(error) => Err(error["message"].as_str().unwrap().to_owned()),
+    }
+}
+
+/// Offer the session and have the other side take everything, up to `check`.
+async fn copy(from: &mut Client, to: &mut Client, folder: &str) -> Value {
+    let offer = step(from, "offer", json!({})).await.unwrap();
+    let id = offer["manifest"]["move"].clone();
+    receive(to, &offer, folder).await.unwrap();
+    copy_files(from, to, &offer).await;
+    json!({"move": id})
+}
+
+async fn copy_files(from: &mut Client, to: &mut Client, offer: &Value) {
+    let id = offer["manifest"]["move"].clone();
+    for (file, entry) in offer["manifest"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let part = step(from, "read", json!({"move": id, "file": file, "offset": 0}))
+            .await
+            .unwrap();
+        let bytes = BASE64.decode(part["data"].as_str().unwrap()).unwrap();
+        assert_eq!(bytes.len() as u64, entry["size"].as_u64().unwrap());
+        let params = json!({"move": id, "file": file, "offset": 0, "data": part["data"]});
+        step(to, "write", params).await.unwrap();
+    }
+    step(to, "check", json!({"move": id})).await.unwrap();
+}
+
+async fn receive(to: &mut Client, offer: &Value, folder: &str) -> Answer {
+    let params = json!({
+        "manifest": offer["manifest"], "extras": offer["extras"],
+        "workingDirectories": [folder],
+    });
+    step(to, "receive", params).await
+}
+
+/// Until the host has dealt with what it was told.
+#[track_caller]
+fn until(what: impl Fn() -> bool) -> impl Future<Output = ()> {
+    let caller = std::panic::Location::caller();
+    async move {
+        for _ in 0..300 {
+            if what() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(what(), "not in time at {caller}");
+    }
+}
+
+fn waiting(machine: &Machine) -> usize {
+    let folder = machine.root.path().join("state/incoming");
+    std::fs::read_dir(folder).map_or(0, Iterator::count)
+}
+
+#[tokio::test]
+async fn a_session_goes_on_at_the_other_machine_and_can_come_back() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    assert!(den.has_agent_session() && !mac.has_agent_session());
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    assert!(!den.has_agent_session() && !den.knows(), "given up");
+    assert!(!mac.has_agent_session() && !mac.knows(), "not taken yet");
+    step(&mut there, "finish", id).await.unwrap();
+
+    there.wait(|m| m["method"] == "root/sessionAdded").await;
+    assert_eq!(
+        std::fs::read(mac.transcript()).unwrap(),
+        b"{\"type\":\"user\"}\n"
+    );
+    let side = mac.transcript().with_file_name(AGENT);
+    assert!(side.join("subagents/agent-1.jsonl").is_file());
+    let record = mac.store.0.lock().unwrap()[&SessionId::new("m1")].clone();
+    assert_eq!(record.title.as_deref(), Some("Mine"));
+    assert_eq!(record.working_directories, [mac.project()]);
+    assert_eq!(waiting(&mac), 0);
+
+    // The next message goes on with the same agent session, in the folder here.
+    let snapshot = there.call("subscribe", json!({"channel": URI})).await;
+    let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
+    there.dispatch(chat.as_str().unwrap(), 1, turn("t1")).await;
+    until(|| mac.starts() == 1).await;
+    let calls = mac.provider.calls();
+    let start = format!(
+        "start m1 {} Some(\"{AGENT}\") default",
+        mac.project().display()
+    );
+    assert!(calls.contains(&start), "{calls:?}");
+    assert!(calls.contains(&"extras m1 1 servers, prompt false".to_owned()));
+
+    // And back, with what was said there.
+    until(|| step_is_idle(&mac)).await;
+    std::fs::write(mac.transcript(), "{\"type\":\"user\"}\nmore\n").unwrap();
+    let id = copy(&mut there, &mut here, &den.uri_of()).await;
+    step(&mut there, "commit", id.clone()).await.unwrap();
+    step(&mut here, "finish", id).await.unwrap();
+    assert!(den.knows() && !mac.knows() && !mac.has_agent_session());
+    assert_eq!(
+        std::fs::read(den.transcript()).unwrap(),
+        b"{\"type\":\"user\"}\nmore\n"
+    );
+    let left: Vec<_> = std::fs::read_dir(den.transcript().parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("moved"))
+        .collect();
+    assert!(left.is_empty(), "an old copy stays: {left:?}");
+}
+
+fn step_is_idle(machine: &Machine) -> bool {
+    machine.host.dispatcher().lock().at_rest(URI).is_ok()
+}
+
+#[tokio::test]
+async fn a_message_sent_meanwhile_keeps_the_session_here() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, chat) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+
+    here.dispatch(&chat, 2, turn("t1")).await;
+    here.call("ping", json!({"channel": "ahp-root://"})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(den.starts(), 1, "nothing starts the agent while it is held");
+
+    let why = step(&mut here, "commit", id).await.unwrap_err();
+    assert!(why.contains("used meanwhile"), "{why}");
+    assert!(den.has_agent_session() && den.knows());
+    let side = den.transcript().with_file_name(AGENT);
+    assert!(side.join("subagents/agent-1.jsonl").is_file());
+    // The message then gets its answer here.
+    until(|| den.starts() == 2).await;
+    // Nothing that left: a new offer is a new move.
+    until(|| step_is_idle(&den)).await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    assert!(offer.get("committed").is_none());
+}
+
+#[tokio::test]
+async fn a_lost_connection_before_the_commit_changes_nothing() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, chat) = den.session().await;
+    let mut mover = den.client().await;
+    let mut there = mac.client().await;
+    let offer = step(&mut mover, "offer", json!({})).await.unwrap();
+    receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
+    assert_eq!(waiting(&mac), 1);
+
+    drop(there);
+    until(|| waiting(&mac) == 0).await;
+    let settings = &mac.store.1;
+    until(|| settings.lock().unwrap().is_empty()).await;
+
+    here.dispatch(&chat, 2, turn("t1")).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(den.starts(), 1);
+    drop(mover);
+    until(|| den.starts() == 2).await;
+    assert!(den.has_agent_session() && den.knows());
+    // Not by somebody else's connection either.
+    here.call("ping", json!({"channel": "ahp-root://"})).await;
+}
+
+#[tokio::test]
+async fn a_move_that_broke_off_after_the_commit_can_be_finished() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    // Both connections go, and both Labbys restart.
+    drop((here, there));
+    let (den, mac) = (den.restarted(), mac.restarted());
+    assert_eq!(waiting(&mac), 1, "the copy is kept");
+
+    let mut here = den.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    assert_eq!(offer["committed"], id["move"]);
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    let mut there = mac.client().await;
+    step(&mut there, "finish", id.clone()).await.unwrap();
+    step(&mut there, "finish", id).await.unwrap();
+    assert!(mac.knows() && mac.has_agent_session());
+    assert!(!den.knows() && !den.has_agent_session());
+}
+
+#[tokio::test]
+async fn a_restart_between_giving_up_the_history_and_the_row_ends_the_session_here() {
+    let den = Machine::new();
+    let (mut here, _) = den.session().await;
+    let (store, mac) = (Store::default(), Machine::new());
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    let row = den.store.0.lock().unwrap().clone();
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    drop(here);
+    // As if the index had not been written any more.
+    *store.0.lock().unwrap() = row;
+    let den = Machine::over(den.root, store, Provider::default());
+    let mut here = den.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    assert_eq!(offer["committed"], id["move"]);
+    assert!(!den.knows());
+}
+
+#[tokio::test]
+async fn a_copy_is_only_for_the_move_that_gave_the_session_up() {
+    let (den, mac, tower) = (Machine::new(), Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let (mut there, mut elsewhere) = (mac.client().await, tower.client().await);
+    // The first move is complete on the Mac but never committed.
+    let first = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "cancel", first.clone()).await.unwrap();
+    let second = copy(&mut here, &mut elsewhere, &tower.uri_of()).await;
+    step(&mut here, "commit", second.clone()).await.unwrap();
+    // Finishing it on the wrong machine must not start a second session.
+    step(&mut there, "finish", second.clone())
+        .await
+        .unwrap_err();
+    assert!(!mac.knows() && !mac.has_agent_session());
+    step(&mut here, "commit", first).await.unwrap_err();
+    step(&mut elsewhere, "finish", second).await.unwrap();
+    assert!(tower.knows());
+}
+
+#[tokio::test]
+async fn a_history_that_changed_on_the_way_is_not_given_up() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    std::fs::write(den.transcript(), "{\"type\":\"xser\"}\n").unwrap();
+    let why = step(&mut here, "commit", id.clone()).await.unwrap_err();
+    assert!(why.contains("changed"), "{why}");
+    assert!(den.has_agent_session() && den.knows());
+    step(&mut there, "cancel", id.clone()).await.unwrap();
+    assert_eq!(waiting(&mac), 0);
+    step(&mut there, "finish", id).await.unwrap_err();
+}
+
+#[tokio::test]
+async fn parts_that_do_not_fit_are_refused() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let id = offer["manifest"]["move"].clone();
+    receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
+    let write = |offset: u64, data: &str| json!({"move": id, "file": 0, "offset": offset, "data": BASE64.encode(data)});
+    step(&mut there, "write", write(3, "x")).await.unwrap_err();
+    step(&mut there, "write", write(0, "0123456789abcdefg"))
+        .await
+        .unwrap_err();
+    // As long as it should be, and not the same.
+    step(&mut there, "write", write(0, "0123456789abcdef"))
+        .await
+        .unwrap();
+    step(&mut there, "check", json!({"move": id}))
+        .await
+        .unwrap_err();
+    step(&mut there, "finish", json!({"move": id}))
+        .await
+        .unwrap_err();
+    // Nor by another connection of the same person.
+    let mut other = mac.client().await;
+    step(&mut other, "check", json!({"move": id}))
+        .await
+        .unwrap_err();
+    let mut other = den.client().await;
+    let read = json!({"move": id, "file": 0, "offset": 0});
+    step(&mut other, "read", read).await.unwrap_err();
+    step(&mut other, "commit", json!({"move": id}))
+        .await
+        .unwrap_err();
+    assert!(!mac.has_agent_session() && den.has_agent_session());
+}
+
+#[tokio::test]
+async fn names_from_the_other_side_stay_in_their_folder() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let at = offer["manifest"]["files"][1]["place"].clone();
+    assert_eq!(at, "beside");
+    for name in [
+        "../x",
+        "/etc/x",
+        "a/../../x",
+        "a//b",
+        "",
+        ".",
+        "a\\b",
+        "a\0b",
+    ] {
+        let mut bad = offer.clone();
+        bad["manifest"]["files"][1]["name"] = json!(name);
+        receive(&mut there, &bad, &mac.uri_of())
+            .await
+            .expect_err(name);
+    }
+    for id in ["../../x", "", "40DAA2CF-304C-4639-9DC3-37DE02C7E6B4"] {
+        let mut bad = offer.clone();
+        bad["manifest"]["agentSession"] = json!(id);
+        bad["manifest"]["files"][0]["name"] = json!(format!("{id}.jsonl"));
+        receive(&mut there, &bad, &mac.uri_of())
+            .await
+            .expect_err(id);
+    }
+    assert_eq!(waiting(&mac), 0);
+    // The same offer as it was is still welcome.
+    receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_arrive_is_refused_before_it_leaves() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let missing = super::super::file_uri(&mac.root.path().join("nowhere"));
+    let why = receive(&mut there, &offer, &missing).await.unwrap_err();
+    assert!(why.contains("nowhere"), "{why}");
+    // Without a name: the same path, which only the first machine has once it
+    // is gone here.
+    let mut gone = offer.clone();
+    gone["manifest"]["folders"][0] = json!({"path": missing_path(&mac), "home": null});
+    let params = json!({"manifest": gone["manifest"], "extras": gone["extras"]});
+    step(&mut there, "receive", params).await.unwrap_err();
+    // The agent there has a session of this id.
+    std::fs::create_dir_all(mac.transcript().parent().unwrap()).unwrap();
+    std::fs::write(mac.transcript(), "theirs").unwrap();
+    receive(&mut there, &offer, &mac.uri_of())
+        .await
+        .unwrap_err();
+    assert_eq!(std::fs::read(mac.transcript()).unwrap(), b"theirs");
+}
+
+fn missing_path(machine: &Machine) -> PathBuf {
+    machine.root.path().join("nowhere")
+}
+
+#[tokio::test]
+async fn a_busy_foreign_or_open_session_stays() {
+    let den = Machine::new();
+    let (mut here, chat) = den.session().await;
+    let mut eve = den.client_of("eve").await;
+    let why = step(&mut eve, "offer", json!({})).await.unwrap_err();
+    assert!(why.contains("not found"), "{why}");
+
+    // Open in a terminal, as Claude Code notes it about itself.
+    let notes = den.root.path().join("agent/sessions");
+    std::fs::create_dir_all(&notes).unwrap();
+    let pid = std::process::id();
+    let note = notes.join(format!("{pid}.json"));
+    let now = jiff::Timestamp::now().as_millisecond();
+    let open = json!({"pid": pid, "sessionId": AGENT, "updatedAt": now});
+    std::fs::write(&note, open.to_string()).unwrap();
+    let params = json!({"channel": URI});
+    here.send(
+        json!({"jsonrpc": "2.0", "id": 900, "method": "_labby/move/offer", "params": params}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let answer = here.wait(|message| message["id"] == 900).await;
+    let why = answer["error"]["message"].as_str().unwrap();
+    assert!(why.contains("another Claude Code"), "{why}");
+    // One that ends a moment after it was closed is no other.
+    let ends = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::remove_file(note).unwrap();
+    };
+    let (offer, ()) = tokio::join!(step(&mut here, "offer", json!({})), ends);
+    let id = json!({"move": offer.unwrap()["manifest"]["move"]});
+    step(&mut here, "cancel", id).await.unwrap();
+
+    // A turn that waits for its agent.
+    let gate = den.provider.hold_starts();
+    here.dispatch(&chat, 2, turn("t1")).await;
+    let why = step(&mut here, "offer", json!({})).await.unwrap_err();
+    assert!(why.contains("working"), "{why}");
+    gate.add_permits(9);
+    until(|| step_is_idle(&den)).await;
+    step(&mut here, "offer", json!({})).await.unwrap();
+    // Once, whoever asks.
+    let mut other = den.client().await;
+    step(&mut other, "offer", json!({})).await.unwrap_err();
+}
+
+#[tokio::test]
+async fn somebody_else_cannot_finish_or_cancel_a_move() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    let mut eve = mac.client_of("eve").await;
+    step(&mut eve, "finish", id.clone()).await.unwrap_err();
+    step(&mut eve, "cancel", id.clone()).await.unwrap();
+    let mut eve = den.client_of("eve").await;
+    step(&mut eve, "offer", json!({})).await.unwrap_err();
+    step(&mut there, "finish", id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_session_without_a_project_takes_its_own_folder_along() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, mut there) = (den.client().await, mac.client().await);
+    let created = json!({
+        "channel": URI, "provider": "claude", "_meta": {"acp": {"sessionId": AGENT}},
+    });
+    let created = here.call("createSession", created).await;
+    assert!(created.get("error").is_none(), "{created}");
+    until(|| den.starts() == 1 && step_is_idle(&den)).await;
+    let own = |machine: &Machine| machine.root.path().join("state/workspaces/6d31");
+    std::fs::create_dir_all(den.transcript().parent().unwrap()).unwrap();
+    std::fs::write(den.transcript(), "said\n").unwrap();
+    std::fs::create_dir_all(own(&den).join("notes")).unwrap();
+    std::fs::write(own(&den).join("notes/run.sh"), "hi").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(own(&den).join("notes/run.sh"), mode).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", own(&den).join("link")).unwrap();
+    }
+
+    // A file that a terminal adds on the way would be left behind.
+    let id = copy_own(&mut here, &mut there).await;
+    std::fs::write(own(&den).join("late"), "x").unwrap();
+    let why = step(&mut here, "commit", id.clone()).await.unwrap_err();
+    assert!(why.contains("changed"), "{why}");
+    step(&mut there, "cancel", id).await.unwrap();
+    assert!(!own(&mac).exists());
+
+    let id = copy_own(&mut here, &mut there).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    step(&mut there, "finish", id).await.unwrap();
+    assert_eq!(std::fs::read(own(&mac).join("late")).unwrap(), b"x");
+    let script = own(&mac).join("notes/run.sh");
+    assert_eq!(std::fs::read(&script).unwrap(), b"hi");
+    let kept = den.root.path().join("state/moved/6d31.files");
+    assert!(!own(&den).exists() && kept.join("notes/run.sh").is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            script.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(kept.join("link").is_symlink() && !own(&mac).join("link").exists());
+    }
+
+    let id = copy_own(&mut there, &mut here).await;
+    step(&mut there, "commit", id.clone()).await.unwrap();
+    step(&mut here, "finish", id).await.unwrap();
+    assert!(own(&den).join("late").is_file() && !kept.exists());
+}
+
+/// [`copy`] for a session without a working directory.
+async fn copy_own(from: &mut Client, to: &mut Client) -> Value {
+    let offer = step(from, "offer", json!({})).await.unwrap();
+    let id = offer["manifest"]["move"].clone();
+    assert_eq!(offer["manifest"]["folders"], json!([]));
+    let params = json!({"manifest": offer["manifest"], "extras": offer["extras"]});
+    step(to, "receive", params).await.unwrap();
+    copy_files(from, to, &offer).await;
+    json!({"move": id})
+}
+
+#[tokio::test]
+async fn a_codex_session_leaves_the_archive_for_its_day() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, mut there) = (den.client().await, mac.client().await);
+    let created = json!({
+        "channel": URI, "provider": "codex", "workingDirectories": [den.uri_of()],
+        "_meta": {"acp": {"sessionId": AGENT}},
+    });
+    let created = here.call("createSession", created).await;
+    assert!(created.get("error").is_none(), "{created}");
+    until(|| den.starts() == 1 && step_is_idle(&den)).await;
+    let name = format!("rollout-2026-12-24T07-48-04-{AGENT}.jsonl");
+    let archive = den.root.path().join("agent/archived_sessions");
+    std::fs::create_dir_all(&archive).unwrap();
+    std::fs::write(archive.join(&name), "said\n").unwrap();
+
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    for bad in [
+        "x.jsonl",
+        "../x.jsonl",
+        "2026-12-24T07-48-04",
+        "2026/12/24T07-48-04",
+    ] {
+        let mut offer = offer.clone();
+        offer["manifest"]["files"][0]["name"] = json!(format!("rollout-{bad}-{AGENT}.jsonl"));
+        if bad != "2026-12-24T07-48-04" {
+            receive(&mut there, &offer, &mac.uri_of())
+                .await
+                .expect_err(bad);
+        }
+    }
+    receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
+    copy_files(&mut here, &mut there, &offer).await;
+    let id = json!({"move": offer["manifest"]["move"]});
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    step(&mut there, "finish", id).await.unwrap();
+    let day = mac.root.path().join("agent/sessions/2026/12/24");
+    assert_eq!(std::fs::read(day.join(&name)).unwrap(), b"said\n");
+    // No file name there has the id that Codex looks for.
+    let left: Vec<_> = std::fs::read_dir(&archive).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1);
+    assert!(!left[0].file_name().to_str().unwrap().contains(AGENT));
+}
+
+#[tokio::test]
+async fn a_row_that_cannot_be_removed_does_not_undo_the_commit() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    let broken = &den.store.2;
+    broken.store(true, std::sync::atomic::Ordering::SeqCst);
+    here.send(json!({
+        "jsonrpc": "2.0", "id": 900, "method": "_labby/move/commit",
+        "params": {"channel": URI, "move": id["move"]},
+    }))
+    .await;
+    until(|| den.host.dispatcher().lock().is_disposing(URI)).await;
+    // The answer comes once it has waited for the row in vain.
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let answer = here.wait(|message| message["id"] == 900).await;
+    tokio::time::resume();
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert!(den.knows() && !den.has_agent_session());
+    step(&mut there, "finish", id).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_offer_during_a_commit_agrees_with_it() {
+    for _ in 0..20 {
+        let (den, mac) = (Machine::new(), Machine::new());
+        let (mut here, _) = den.session().await;
+        let (mut there, mut again) = (mac.client().await, den.client().await);
+        let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+        let (committed, offered) = tokio::join!(
+            step(&mut here, "commit", id.clone()),
+            step(&mut again, "offer", json!({})),
+        );
+        committed.unwrap();
+        assert!(!den.has_agent_session());
+        if let Ok(offered) = offered {
+            assert_eq!(offered["committed"], id["move"]);
+        }
+        let mut twice = mac.client().await;
+        let (one, two) = tokio::join!(
+            step(&mut there, "finish", id.clone()),
+            step(&mut twice, "finish", id),
+        );
+        one.unwrap();
+        two.unwrap();
+        assert!(mac.knows() && mac.has_agent_session());
+    }
+}
+
+#[tokio::test]
+async fn an_id_on_the_move_is_taken_for_everybody_else() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
+    copy_files(&mut here, &mut there, &offer).await;
+    let id = json!({"move": offer["manifest"]["move"]});
+    step(&mut here, "commit", id.clone()).await.unwrap();
+
+    let create = json!({
+        "channel": URI, "provider": "claude", "workingDirectories": [mac.uri_of()],
+    });
+    let mut eve = mac.client_of("eve").await;
+    receive(&mut eve, &offer, &mac.uri_of()).await.unwrap_err();
+    let created = eve.call("createSession", create.clone()).await;
+    assert!(created.get("error").is_some(), "{created}");
+    let created = here.call("createSession", create.clone()).await;
+    assert!(created.get("error").is_some(), "{created}");
+    // Nor can somebody bring a session under an id that left here.
+    let mut eve = den.client_of("eve").await;
+    receive(&mut eve, &offer, &den.uri_of()).await.unwrap_err();
+    step(&mut there, "finish", id).await.unwrap();
+    assert!(
+        mac.store
+            .1
+            .lock()
+            .unwrap()
+            .contains_key(&SessionId::new("m1"))
+    );
+}
+
+#[tokio::test]
+async fn a_change_on_the_way_is_not_lost() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    let title = json!({"type": "session/titleChanged", "title": "New"});
+    here.dispatch(URI, 2, title).await;
+    let why = step(&mut here, "commit", id).await.unwrap_err();
+    assert!(why.contains("title"), "{why}");
+    assert!(den.has_agent_session() && den.knows());
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    step(&mut there, "finish", id).await.unwrap();
+    let record = mac.store.0.lock().unwrap()[&SessionId::new("m1")].clone();
+    assert_eq!(record.title.as_deref(), Some("New"));
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_let_go_keeps_its_session() {
+    let den = Machine::new();
+    let mut here = den.client().await;
+    let uri = "ahp-session:/stuck1";
+    let created = json!({
+        "channel": uri, "provider": "codex", "workingDirectories": [den.uri_of()],
+        "_meta": {"acp": {"sessionId": AGENT}},
+    });
+    here.call("createSession", created).await;
+    until(|| den.host.dispatcher().lock().sessions[uri].attached).await;
+    for _ in 0..2 {
+        let why = step_of(uri, &mut here, "offer", json!({}))
+            .await
+            .unwrap_err();
+        assert!(why.contains("did not say that it closed"), "{why}");
+    }
+}
+
+#[tokio::test]
+async fn a_copy_damaged_while_it_waits_is_not_put_in_place() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    std::fs::write(mac.root.path().join("state/incoming/6d31/0"), "").unwrap();
+    let why = step(&mut there, "finish", id).await.unwrap_err();
+    assert!(why.contains("damaged"), "{why}");
+    assert!(!mac.knows() && !mac.has_agent_session());
+}
+
+#[tokio::test]
+async fn an_old_copy_does_not_bring_back_a_session_that_went_on() {
+    let (den, mac, tower) = (Machine::new(), Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let (mut there, mut on) = (mac.client().await, tower.client().await);
+    let first = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", first.clone()).await.unwrap();
+    // As if it had stopped before it cleared the copy away.
+    let waiting = mac.root.path().join("state/incoming/6d31");
+    let aside = mac.root.path().join("aside");
+    std::fs::create_dir(&aside).unwrap();
+    for file in std::fs::read_dir(&waiting).unwrap().flatten() {
+        std::fs::copy(file.path(), aside.join(file.file_name())).unwrap();
+    }
+    step(&mut there, "finish", first.clone()).await.unwrap();
+    std::fs::rename(&aside, &waiting).unwrap();
+
+    let second = copy(&mut there, &mut on, &tower.uri_of()).await;
+    step(&mut there, "commit", second.clone()).await.unwrap();
+    step(&mut on, "finish", second).await.unwrap();
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    assert_eq!(offer["committed"], first["move"]);
+    step(&mut there, "finish", first).await.unwrap_err();
+    assert!(!mac.knows() && !mac.has_agent_session() && tower.knows());
+}
+
+#[tokio::test]
+async fn too_much_is_refused_and_what_a_restart_left_is_cleared() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let mut big = offer.clone();
+    big["manifest"]["files"][0]["size"] = json!(u64::MAX);
+    receive(&mut there, &big, &mac.uri_of()).await.unwrap_err();
+    receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
+    std::mem::forget(there);
+    let mac = mac.restarted();
+    assert_eq!(waiting(&mac), 1);
+    let mut there = mac.client().await;
+    let params = json!({
+        "manifest": offer["manifest"], "extras": offer["extras"],
+        "workingDirectories": [mac.uri_of()],
+    });
+    step_of("ahp-session:/m2", &mut there, "receive", params)
+        .await
+        .unwrap();
+    assert_eq!(waiting(&mac), 1);
+    let extras = mac.store.1.lock().unwrap();
+    assert!(!extras.contains_key(&SessionId::new("m1")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_falls_silent_lets_the_session_go_on() {
+    let den = Machine::new();
+    let (mut here, chat) = den.session().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    here.dispatch(&chat, 2, turn("t1")).await;
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert_eq!(den.starts(), 1);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(den.starts(), 2);
+    let id = json!({"move": offer["manifest"]["move"]});
+    step(&mut here, "commit", id).await.unwrap_err();
+    assert!(den.has_agent_session());
+}
+
+#[tokio::test]
+async fn a_session_that_came_back_is_not_taken_for_gone() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    step(&mut there, "finish", id).await.unwrap();
+    // To another folder, so that its old place stays empty.
+    let other = den.root.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let id = copy(&mut there, &mut here, &super::super::file_uri(&other)).await;
+    step(&mut there, "commit", id.clone()).await.unwrap();
+    let broken = &den.store.2;
+    broken.store(true, std::sync::atomic::Ordering::SeqCst);
+    step(&mut here, "finish", id.clone()).await.unwrap_err();
+    // Nothing that a stop after this could leave says that it left.
+    assert!(!den.root.path().join("state/moved/6d31.json").exists());
+    broken.store(false, std::sync::atomic::Ordering::SeqCst);
+    step(&mut here, "finish", id).await.unwrap();
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    assert!(offer["committed"].is_null(), "{offer}");
+    assert!(den.knows());
+}
+
+#[tokio::test]
+async fn settings_that_cannot_be_removed_keep_their_copy() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
+    let id = json!({"move": offer["manifest"]["move"]});
+    let broken = &mac.store.2;
+    broken.store(true, std::sync::atomic::Ordering::SeqCst);
+    step(&mut there, "cancel", id.clone()).await.unwrap();
+    assert_eq!(waiting(&mac), 1);
+    broken.store(false, std::sync::atomic::Ordering::SeqCst);
+    step(&mut there, "cancel", id).await.unwrap();
+    assert_eq!(waiting(&mac), 0);
+    assert!(mac.store.1.lock().unwrap().is_empty());
+}

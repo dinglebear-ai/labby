@@ -1,0 +1,422 @@
+//! `agent_host.sessions.move`: take a session from one Labby to another.
+//!
+//! This Labby is one end, a linked one the other. It opens both agent hosts as
+//! the caller, its own in this process and the other over the link, and goes
+//! through the steps of `labby_agent_host`'s `host::moving`. That module says
+//! why two agents can never both go on with the session. Only the Labby that
+//! has the link can do this, in either direction.
+
+use futures::{SinkExt as _, StreamExt as _};
+use labby_agent_host::host::{Connection, MOVE_PART_BYTES};
+use labby_gateway::upstream::agent_host_peer::{PeerSocket, open_peer};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::AgentHostDispatchContext;
+use crate::dispatch::error::ToolError;
+use crate::dispatch::helpers::{optional_str, require_str};
+
+/// The longest wait for one answer. Taking a session's history in hand reads
+/// all of it.
+const ANSWER: Duration = Duration::from_secs(300);
+/// JSON-RPC's code for a method the other side does not have.
+const METHOD_NOT_FOUND: i64 = -32601;
+/// AHP's code for a refusal, after which nothing has changed.
+const CONFLICT: i64 = -32011;
+
+/// Move the session that PARAMS name.
+pub(super) async fn move_session(
+    context: &AgentHostDispatchContext,
+    params: &Value,
+) -> Result<Value, ToolError> {
+    let session = require_str(params, "session")?;
+    let uri = if session.starts_with("ahp-session:/") {
+        session.to_owned()
+    } else {
+        format!("ahp-session:/{session}")
+    };
+    let (name, leaves) = match (optional_str(params, "to")?, optional_str(params, "from")?) {
+        (Some(name), None) => (name.to_owned(), true),
+        (None, Some(name)) => (name.to_owned(), false),
+        _ => {
+            return Err(ToolError::InvalidParam {
+                message: "give either `to` or `from`: the linked Labby that gets the session, or that has it".into(),
+                param: "to".into(),
+            });
+        }
+    };
+    let mut wanted = json!({});
+    if let Some(folder) = optional_str(params, "working_directory")? {
+        let folder = url::Url::from_file_path(folder).map_err(|()| ToolError::InvalidParam {
+            message: "working_directory must be an absolute path".into(),
+            param: "working_directory".into(),
+        })?;
+        wanted["workingDirectories"] = json!([folder.as_str()]);
+    }
+    if let Some(account) = optional_str(params, "account_id")? {
+        wanted["account"] = json!(account);
+    }
+    let connect = context.host.clone().ok_or_else(super::host_unavailable)?;
+    let (request, _sign_in) = context.links.clone()?.request(&name).await?;
+    let peer = open_peer(&name, request).await?;
+    let here = connect(context.owner.clone());
+    // On a task of its own: a client that hangs up must not stop the move
+    // halfway.
+    let moving = tokio::spawn(async move {
+        let mut here = Side::open("this Labby", here).await?;
+        let mut there = Side::open(&format!("the linked Labby `{name}`"), over(peer)).await?;
+        let (from, to) = if leaves {
+            (&mut here, &mut there)
+        } else {
+            (&mut there, &mut here)
+        };
+        carry(&uri, wanted, from, to).await
+    });
+    moving.await.map_err(|_| ToolError::Sdk {
+        sdk_kind: "internal_error".into(),
+        message: "the move stopped unexpectedly; ask for it again to finish it".into(),
+    })?
+}
+
+/// Take session URI from FROM to TO.
+async fn carry(
+    uri: &str,
+    wanted: Value,
+    from: &mut Side,
+    to: &mut Side,
+) -> Result<Value, ToolError> {
+    let offer = from.ask(uri, "offer", json!({})).await?;
+    if let Some(id) = offer["committed"].as_str() {
+        // An earlier move gave the session up and got no further.
+        let mut finish = json!({"move": id, "agentSession": offer["agentSession"]});
+        if let Some(account) = wanted.get("account") {
+            finish["account"] = account.clone();
+        }
+        to.ask(uri, "finish", finish)
+            .await
+            .map_err(|error| unfinished(&error))?;
+        return Ok(json!({"session": uri, "resumed_move": true}));
+    }
+    let id = offer["manifest"]["move"].clone();
+    let copied = copy(uri, &offer, wanted, from, to).await;
+    let folders = match copied {
+        Ok(folders) => folders,
+        Err(error) => {
+            // Nothing was given up yet. Should either not hear this, a closed
+            // connection or a while of silence does the same.
+            for side in [to, from] {
+                drop(side.ask(uri, "cancel", json!({"move": id})).await);
+            }
+            return Err(error);
+        }
+    };
+    if let Err(error) = from.ask(uri, "commit", json!({"move": id})).await {
+        // A refusal means that the session stays. After anything else it may be
+        // given up, so the copy has to stay as well.
+        if from.refused {
+            drop(to.ask(uri, "cancel", json!({"move": id})).await);
+            return Err(error);
+        }
+        return Err(unfinished(&error));
+    }
+    let finish = json!({"move": id, "agentSession": offer["manifest"]["agentSession"]});
+    to.ask(uri, "finish", finish)
+        .await
+        .map_err(|error| unfinished(&error))?;
+    Ok(json!({
+        "session": uri,
+        "working_directories": folders,
+        "skipped_files": offer["skipped"],
+    }))
+}
+
+fn unfinished(error: &ToolError) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "agent_host_move_unfinished".into(),
+        message: format!(
+            "one Labby gave the session up and the other did not say that it has it; ask for the same move again, with the same Labbys, to finish it ({})",
+            error.user_message()
+        ),
+    }
+}
+
+/// Copy everything to TO and have it checked there. Returns the folders the
+/// session gets.
+async fn copy(
+    uri: &str,
+    offer: &Value,
+    mut wanted: Value,
+    from: &mut Side,
+    to: &mut Side,
+) -> Result<Value, ToolError> {
+    let manifest = &offer["manifest"];
+    let id = &manifest["move"];
+    wanted["manifest"] = manifest.clone();
+    wanted["extras"] = offer["extras"].clone();
+    let accepted = to.ask(uri, "receive", wanted).await?;
+    for (file, entry) in manifest["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let size = entry["size"].as_u64().unwrap_or_default();
+        let mut offset = 0;
+        // Once also for an empty file, to make it.
+        loop {
+            let part = from
+                .ask(
+                    uri,
+                    "read",
+                    json!({"move": id, "file": file, "offset": offset}),
+                )
+                .await?;
+            to.ask(
+                uri,
+                "write",
+                json!({"move": id, "file": file, "offset": offset, "data": part["data"]}),
+            )
+            .await?;
+            offset += MOVE_PART_BYTES as u64;
+            if offset >= size {
+                break;
+            }
+        }
+    }
+    to.ask(uri, "check", json!({"move": id})).await?;
+    Ok(accepted["workingDirectories"].clone())
+}
+
+/// One of the two hosts.
+struct Side {
+    name: String,
+    connection: Connection,
+    asked: u64,
+    /// Whether the last question was refused, and so changed nothing.
+    refused: bool,
+}
+
+impl Side {
+    async fn open(name: &str, connection: Connection) -> Result<Self, ToolError> {
+        let mut side = Self {
+            name: name.to_owned(),
+            connection,
+            asked: 0,
+            refused: false,
+        };
+        side.call(
+            "initialize",
+            json!({
+                "channel": "ahp-root://",
+                "protocolVersions": ["1.1.0"],
+                "clientId": format!("labby-move-{}", uuid::Uuid::new_v4()),
+            }),
+        )
+        .await?;
+        Ok(side)
+    }
+
+    /// One step of the move of session URI.
+    async fn ask(&mut self, uri: &str, step: &str, mut params: Value) -> Result<Value, ToolError> {
+        params["channel"] = json!(uri);
+        self.call(&format!("_labby/move/{step}"), params).await
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, ToolError> {
+        self.refused = false;
+        self.asked += 1;
+        let id = self.asked;
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let lost = |name: &str| ToolError::Sdk {
+            sdk_kind: "agent_host_peer_unreachable".into(),
+            message: format!("the connection to {name} was lost"),
+        };
+        if self
+            .connection
+            .inbound
+            .send(message.to_string())
+            .await
+            .is_err()
+        {
+            return Err(lost(&self.name));
+        }
+        let answer = async {
+            // Everything else is news about the caller's sessions.
+            while let Some(text) = self.connection.outbound.recv().await {
+                if let Ok(message) = serde_json::from_str::<Value>(&text)
+                    && message["id"] == id
+                    && message.get("method").is_none()
+                {
+                    return Some(message);
+                }
+            }
+            None
+        };
+        let mut answer = tokio::time::timeout(ANSWER, answer)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| lost(&self.name))?;
+        let Some(error) = answer.get("error") else {
+            return Ok(answer["result"].take());
+        };
+        self.refused = error["code"] == CONFLICT;
+        let why = error["message"].as_str().unwrap_or("no reason given");
+        Err(if error["code"] == METHOD_NOT_FOUND {
+            ToolError::Sdk {
+                sdk_kind: "agent_host_peer_refused".into(),
+                message: format!("{} is too old to move sessions; update it first", self.name),
+            }
+        } else {
+            ToolError::Conflict {
+                message: format!("{}: {why}", self.name),
+                existing_id: String::new(),
+            }
+        })
+    }
+}
+
+/// A linked Labby's socket as a connection. It closes when that is dropped.
+fn over(peer: PeerSocket) -> Connection {
+    let (inbound, mut to_send) = mpsc::channel::<String>(4);
+    let (received, outbound) = mpsc::channel(64);
+    let (mut sink, mut source) = peer.split();
+    tokio::spawn(async move {
+        let up = async {
+            while let Some(text) = to_send.recv().await {
+                if sink.send(Message::Text(text.into())).await.is_err() {
+                    return;
+                }
+            }
+            drop(sink.close().await);
+        };
+        let down = async {
+            while let Some(Ok(message)) = source.next().await {
+                if let Message::Text(text) = message
+                    && received.send(text.as_str().to_owned()).await.is_err()
+                {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            () = up => {}
+            () = down => {}
+        }
+    });
+    Connection { inbound, outbound }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    /// A host that notes each step and answers with what `answer` gives: a
+    /// result, an error, or nothing and the end of the connection.
+    async fn side(
+        name: &'static str,
+        log: &Log,
+        answer: impl Fn(&str) -> Option<Result<Value, i64>> + Send + 'static,
+    ) -> Side {
+        let (inbound, mut asked) = mpsc::channel::<String>(4);
+        let (tell, outbound) = mpsc::channel(4);
+        let log = Arc::clone(log);
+        tokio::spawn(async move {
+            while let Some(text) = asked.recv().await {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                let method = message["method"].as_str().unwrap();
+                let step = method.rsplit('/').next().unwrap();
+                if step != "initialize" {
+                    log.lock().unwrap().push(format!("{name} {step}"));
+                }
+                let mut reply = json!({"jsonrpc": "2.0", "id": message["id"]});
+                match answer(step) {
+                    None => return,
+                    Some(Ok(result)) => reply["result"] = result,
+                    Some(Err(code)) => reply["error"] = json!({"code": code, "message": "no"}),
+                }
+                tell.send(reply.to_string()).await.unwrap();
+            }
+        });
+        Side::open(name, Connection { inbound, outbound })
+            .await
+            .unwrap()
+    }
+
+    fn plain(step: &str) -> Option<Result<Value, i64>> {
+        Some(Ok(match step {
+            "offer" => json!({
+                "manifest": {"move": "m", "agentSession": "a", "files": [{"size": 0}]},
+                "extras": {}, "skipped": 0,
+            }),
+            "read" => json!({"data": ""}),
+            "receive" => json!({"workingDirectories": ["file:///x"]}),
+            _ => Value::Null,
+        }))
+    }
+
+    /// Move with one step answered otherwise. Returns the steps after the copy
+    /// and the outcome.
+    async fn run(
+        odd: &'static str,
+        answer: fn() -> Option<Result<Value, i64>>,
+    ) -> (Vec<String>, Result<Value, ToolError>) {
+        let log = Log::default();
+        let respond = move |step: &str| if step == odd { answer() } else { plain(step) };
+        let mut from = side("from", &log, respond).await;
+        let mut to = side("to", &log, respond).await;
+        let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to).await;
+        let log = log.lock().unwrap();
+        let after = log.iter().position(|step| step == "to check");
+        (log[after.map_or(0, |at| at + 1)..].to_vec(), moved)
+    }
+
+    #[tokio::test]
+    async fn the_session_is_given_up_before_it_is_taken() {
+        let (steps, moved) = run("", || None).await;
+        assert_eq!(steps, ["from commit", "to finish"]);
+        assert_eq!(moved.unwrap()["working_directories"], json!(["file:///x"]));
+    }
+
+    #[tokio::test]
+    async fn the_copy_goes_only_when_the_session_surely_stayed() {
+        let (steps, moved) = run("commit", || Some(Err(CONFLICT))).await;
+        assert_eq!(steps, ["from commit", "to cancel"]);
+        assert_eq!(moved.unwrap_err().kind(), "conflict");
+        // Failed, or never answered: it may be gone there.
+        for answer in [|| Some(Err(-32603)), || None] {
+            let (steps, moved) = run("commit", answer).await;
+            assert_eq!(steps, ["from commit"]);
+            assert_eq!(moved.unwrap_err().kind(), "agent_host_move_unfinished");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_fails_ends_the_move_on_both_sides() {
+        let (steps, moved) = run("check", || Some(Err(CONFLICT))).await;
+        assert_eq!(steps, ["to cancel", "from cancel"]);
+        assert_eq!(moved.unwrap_err().kind(), "conflict");
+    }
+
+    #[tokio::test]
+    async fn a_move_that_was_given_up_is_only_finished() {
+        let committed = || Some(Ok(json!({"committed": "m", "agentSession": "a"})));
+        let (steps, moved) = run("offer", committed).await;
+        assert_eq!(steps, ["from offer", "to finish"]);
+        assert_eq!(moved.unwrap()["resumed_move"], true);
+        let log = Log::default();
+        let mut from = side("from", &log, move |_| committed()).await;
+        let mut to = side("to", &log, |step| match step {
+            "finish" => Some(Err(CONFLICT)),
+            _ => plain(step),
+        })
+        .await;
+        let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to).await;
+        assert_eq!(moved.unwrap_err().kind(), "agent_host_move_unfinished");
+    }
+}
