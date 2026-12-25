@@ -346,6 +346,29 @@ impl Live {
         self.cancelled.is_some() || self.is_changing() || self.rewinding.is_some()
     }
 
+    /// Whether the host may approve an MCP tool call: the agent's mode is known
+    /// and neither it nor one on its way there is for reading or planning only.
+    fn may_approve(&self) -> bool {
+        let restricts = |key: &str, value: &Value| match key {
+            config::MODE_KEY => value == "read-only",
+            "collaboration_mode" => value == "plan",
+            _ => false,
+        };
+        let changes = self.changes.iter().map(|(key, value)| (key, value));
+        self.config.contains_key(config::MODE_KEY)
+            && !self
+                .config
+                .iter()
+                .chain(
+                    self.changing
+                        .iter()
+                        .map(|change| (&change.key, &change.value)),
+                )
+                .chain(self.overdue.values().map(|(key, value)| (key, value)))
+                .chain(changes)
+                .any(|(key, value)| restricts(key, value))
+    }
+
     /// Settings a client changed that the agent has not answered for yet.
     fn pending_keys(&self) -> HashSet<String> {
         self.changing
@@ -1850,7 +1873,7 @@ impl AcpMapper {
         dispatcher: &Dispatcher,
         session: &SessionId,
         child: Option<&str>,
-        turns: Vec<ahp_types::state::Turn>,
+        mut turns: Vec<ahp_types::state::Turn>,
     ) {
         let chat = match child {
             None => self.chat_of(dispatcher, session),
@@ -1869,6 +1892,11 @@ impl AcpMapper {
         }
         if child.is_none() {
             self.with(session, |live| live.shown_before = true);
+        }
+        // A replay does not say when a turn ran, only when it was replayed.
+        for turn in &mut turns {
+            turn.started_at = None;
+            turn.duration = None;
         }
         let loaded = json!({"type": "chat/turnsLoaded", "turns": turns});
         self.publish_in(dispatcher, session, child, vec![loaded]);
@@ -2033,6 +2061,26 @@ impl AcpMapper {
         if asks && !cancelled {
             self.open_for_request(dispatcher, session, child);
         }
+        if asks
+            && !cancelled
+            && let Some(answer) = self.approve(dispatcher, session, child, &params)
+        {
+            let provider = context.provider.clone();
+            let session = session.clone();
+            // Every session's events wait behind this one.
+            run_apart(async move {
+                if let Err(error) = provider.respond(&session, request_id, Ok(answer)).await {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        session = %session,
+                        kind = error.kind(),
+                        "the approval of an MCP tool call was not delivered"
+                    );
+                }
+            })
+            .await;
+            return;
+        }
         let shown = match method.as_str() {
             "session/request_permission" => {
                 self.permission(dispatcher, session, child, &request_id, &params)
@@ -2078,6 +2126,52 @@ impl AcpMapper {
                 json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
             );
         }
+    }
+
+    /// The answer to Codex's question whether a tool of an MCP server may run,
+    /// when a client asked at the session's start that the host approves that
+    /// server's calls. Never while the session only reads or plans.
+    fn approve(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        params: &Value,
+    ) -> Option<Value> {
+        let server = self.with(session, |live| {
+            if !live.may_approve() {
+                return None;
+            }
+            let lane = live.lane(child)?;
+            let server = lane.mapper().approval_server(params)?.to_owned();
+            let call = text(field(params, "toolCall"), "toolCallId")?;
+            // Another question about the call is open.
+            (!lane.parked.contains_key(call)).then_some(server)
+        })?;
+        if !dispatcher.approves_mcp_server(&dispatcher.session_uri(session), &server) {
+            return None;
+        }
+        // Only this call: a lasting answer would hold in read-only mode too.
+        let option = field(params, "options")
+            .as_array()?
+            .iter()
+            .find(|option| text(option, "kind") == Some("allow_once"))
+            .and_then(|option| text(option, "optionId"))?;
+        let actions = self.with(session, |live| {
+            Some(
+                live.lane(child)?
+                    .mapper()
+                    .approved_by_setting(field(params, "toolCall")),
+            )
+        })?;
+        self.publish_in(dispatcher, session, child, actions);
+        tracing::info!(
+            surface = "agent_host",
+            session = %session,
+            server = %server,
+            "approved an MCP tool call as the session's client asked"
+        );
+        Some(json!({"outcome": {"outcome": "selected", "optionId": option}}))
     }
 
     fn permission(
@@ -3044,6 +3138,16 @@ where
     async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
         let (dispatcher, session) = (context.dispatcher, context.session);
         let uri = dispatcher.session_uri(session);
+        if let ProviderEvent::Notification { method, params, .. } = &event
+            && method == CAUGHT_UP_METHOD
+            && let Some(id) = text(params, "id")
+        {
+            let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(waiting) = waiting.remove(id) {
+                // One that waits no more needs no answer.
+                let _late = waiting.send(());
+            }
+        }
         if dispatcher.has_session(&uri) {
             self.take_event(&context, event).await;
         }
@@ -3092,17 +3196,8 @@ impl AcpMapper {
                     self.send_rewind(context.provider, dispatcher, session)
                         .await;
                 }
-                CAUGHT_UP_METHOD => {
-                    let waiting = text(&params, "id").and_then(|id| {
-                        let mut waiting =
-                            self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-                        waiting.remove(id)
-                    });
-                    if let Some(waiting) = waiting {
-                        // One that waits no more needs no answer.
-                        let _late = waiting.send(());
-                    }
-                }
+                // Answered already, whether or not the session is still there.
+                CAUGHT_UP_METHOD => {}
                 REWIND_DUE_METHOD => {
                     self.send_rewind(context.provider, dispatcher, session)
                         .await

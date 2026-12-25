@@ -1189,3 +1189,153 @@ async fn a_message_after_a_stopped_one_still_waits_for_the_whole_change() {
     f.eventually(|f| ended_with(f, "was not sent")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
+
+/// A chat removed while its history is read lets go of its agent, and of its
+/// turn to be read.
+#[tokio::test]
+async fn a_chat_removed_while_it_is_read_lets_its_agent_go() {
+    let mut f = Fixture::restored().await;
+    let chat = f.chat.clone();
+    // Nothing reads the agent's events yet, as when a long replay is queued.
+    f.call("subscribe", json!({"channel": chat})).await;
+    f.eventually(|f| f.adapter.calls("start").len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let gone = f.call("disposeSession", json!({"channel": SESSION})).await;
+    assert!(gone.get("error").is_none(), "{gone}");
+    f.pump();
+    f.eventually(|f| f.adapter.calls("close").len() == 1).await;
+}
+
+/// A message sent while a chat is read never got to the agent that read it, so
+/// it does not end with that agent.
+#[tokio::test]
+async fn a_message_outlives_the_agent_that_only_read_the_chat() {
+    let mut f = Fixture::restored().await;
+    let chat = f.chat.clone();
+    f.call("subscribe", json!({"channel": chat})).await;
+    f.eventually(|f| f.adapter.calls("start").len() == 1).await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.chat_state().active_turn.is_some()).await;
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.pump();
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+}
+
+/// Each agent ends, the copy's too, though nobody waits for its history.
+#[tokio::test]
+async fn a_session_removed_while_a_chat_is_copied_lets_both_agents_go() {
+    let mut f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    for (kind, id, text) in [
+        ("user_message_chunk", "u1", "hello"),
+        ("agent_message_chunk", "m1", "hi"),
+    ] {
+        let content = json!({"type": "text", "text": text});
+        f.update(json!({"sessionUpdate": kind, "messageId": id, "content": content}))
+            .await;
+    }
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let last = f.chat_state().turns[0].id.clone();
+    let source = json!({"kind": "fork", "chat": f.chat, "turnId": last});
+    let copy = json!({"channel": SESSION, "chat": "ahp-chat:/copy", "source": source});
+    let ask = json!({"jsonrpc": "2.0", "id": 900, "method": "createChat", "params": copy});
+    f.conn.inbound.send(ask.to_string()).await.unwrap();
+    f.eventually(|f| f.adapter.calls("start").len() + f.adapter.calls("fork").len() > 0)
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let gone = f.call("disposeSession", json!({"channel": SESSION})).await;
+    assert!(gone.get("error").is_none(), "{gone}");
+    f.pump();
+    f.eventually(|f| f.adapter.calls("close").len() == 2).await;
+}
+
+#[tokio::test]
+async fn a_labby_that_stops_says_so_in_the_replies_it_cuts_off() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(text_chunk("agent_message_chunk", "once upon"))
+        .await;
+    f.host.dispatcher().end_sessions();
+    // The agent goes with Labby, and what it says last changes nothing.
+    f.update(text_chunk("agent_message_chunk", " a time")).await;
+    f.feed(exit(&f)).await;
+    let turns = serde_json::to_value(&f.chat_state().turns).unwrap();
+    let parts = &turns[0]["responseParts"];
+    assert_eq!(turns[0]["state"], "error");
+    assert_eq!(parts[0]["content"], "once upon");
+    assert_eq!(parts[1]["error"]["errorType"], "hostStopped");
+    let message = parts[1]["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("Labby stopped"), "{message}");
+    assert!(!turns.to_string().contains("crashed"));
+}
+
+/// A message can still come in while Labby stops its agents.
+#[tokio::test]
+async fn a_reply_that_starts_while_labby_stops_says_so_too() {
+    let mut f = Fixture::new().await;
+    f.pump();
+    f.adapter.hold_prompts();
+    f.host.dispatcher().end_sessions();
+    f.start_turn("t1").await;
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    let turn = format!("{:?}", f.chat_state().turns[0]);
+    assert!(turn.contains("hostStopped"), "{turn}");
+}
+
+/// One message of a replay, as an agent names it.
+fn said(kind: &str, id: &str, text: &str) -> Value {
+    json!({"sessionUpdate": kind, "messageId": id, "content": {"type": "text", "text": text}})
+}
+
+/// Codex leaves out what a stopped reply had written.
+#[tokio::test]
+async fn a_replayed_message_with_no_answer_is_not_joined_to_the_next() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(said("user_message_chunk", "m1", "count ")).await;
+    f.update(said("user_message_chunk", "m1", "to 400")).await;
+    f.update(said("user_message_chunk", "m2", "say mango"))
+        .await;
+    f.update(said("agent_message_chunk", "m3", "mango")).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let turns = f.chat_state().turns;
+    let asked: Vec<_> = turns
+        .iter()
+        .map(|turn| turn.message.text.as_str())
+        .collect();
+    assert_eq!(asked, ["count to 400", "say mango"]);
+    let parts: Vec<_> = turns.iter().map(|turn| turn.response_parts.len()).collect();
+    assert_eq!(parts, [0, 1]);
+}
+
+/// Claude notes a stop as a message of the person, alone or above the next one.
+#[tokio::test]
+async fn a_replayed_reply_that_the_person_stopped_shows_as_stopped() {
+    for next in ["m3", "m4"] {
+        let f = Fixture::new().await;
+        f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+        f.update(said("user_message_chunk", "m1", "count")).await;
+        f.update(said("agent_message_chunk", "m2", "one two")).await;
+        let stopped = "[Request interrupted by user]";
+        f.update(said("user_message_chunk", "m3", stopped)).await;
+        f.update(said("user_message_chunk", next, "say mango"))
+            .await;
+        f.update(said("agent_message_chunk", "m5", "mango")).await;
+        f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+        let turns = f.chat_state().turns;
+        let shown: Vec<_> = turns
+            .iter()
+            .map(|turn| (turn.message.text.as_str(), turn.state))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("count", TurnState::Cancelled),
+                ("say mango", TurnState::Complete)
+            ]
+        );
+    }
+}

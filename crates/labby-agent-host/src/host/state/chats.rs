@@ -219,6 +219,7 @@ impl Core {
         if provider == agent.provider {
             // They are one agent's, and can be what it must not do.
             extras.agent_options = agent.extras.agent_options.clone();
+            extras.approve_mcp_servers = agent.extras.approve_mcp_servers.clone();
         }
         match (&p.source, from) {
             (Some(ChatSource::Fork(source)), Some(from)) => {
@@ -228,6 +229,7 @@ impl Core {
                 extras.mcp_servers = copied.extras.mcp_servers;
                 extras.system_prompt = copied.extras.system_prompt;
                 extras.agent_options = copied.extras.agent_options;
+                extras.approve_mcp_servers = copied.extras.approve_mcp_servers;
                 extras.context = copied.extras.context;
                 extras.instructions_delivered = copied.extras.instructions_delivered;
                 config = copied.extras.settings;
@@ -893,6 +895,9 @@ impl Core {
         self.relist(uri);
         self.sync_changesets(uri, false);
         self.announce(uri);
+        if let Some(owner) = self.sessions.get(uri).map(|entry| entry.owner.clone()) {
+            self.publish_session_count(&owner);
+        }
         self.commit_internal(
             &first,
             action(json!({"type": "chat/movableChanged", "movable": false})),
@@ -992,7 +997,7 @@ fn no_turn(turn: &str) -> RpcError {
     invalid(format!("the source chat has no turn {turn:?}"))
 }
 
-fn being_deleted() -> RpcError {
+pub(super) fn being_deleted() -> RpcError {
     rpc_error(ahp_codes::CONFLICT, "the session is being deleted")
 }
 

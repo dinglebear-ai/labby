@@ -404,6 +404,8 @@ struct Client {
     conn: Connection,
     next_id: i64,
     seen: Vec<Value>,
+    /// How long to wait for each message.
+    patience: Duration,
 }
 
 impl Client {
@@ -412,6 +414,7 @@ impl Client {
             conn: host.connect(OwnerId::new(owner)),
             next_id: 0,
             seen: Vec::new(),
+            patience: Duration::from_secs(5),
         }
     }
 
@@ -420,7 +423,7 @@ impl Client {
     }
 
     async fn next(&mut self) -> Value {
-        let text = tokio::time::timeout(Duration::from_secs(5), self.conn.outbound.recv())
+        let text = tokio::time::timeout(self.patience, self.conn.outbound.recv())
             .await
             .expect("message in time")
             .expect("connection open");
@@ -899,6 +902,32 @@ async fn reading_a_chat_keeps_its_settings_and_its_place_in_the_list() {
     let changed_at = |list: &Value| list["result"]["items"][0]["modifiedAt"].clone();
     assert!(changed_at(&before).is_string());
     assert_eq!(changed_at(&after), changed_at(&before));
+}
+
+/// A name a client gives meanwhile is a change to the chat, and keeps its time.
+#[tokio::test]
+async fn a_chat_renamed_while_it_is_read_keeps_the_time_of_that() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("s1").await;
+    let dispatcher = host.dispatcher();
+    let changed_at = || {
+        let core = dispatcher.lock();
+        let record = core.sessions["ahp-session:/s1"].record.as_ref();
+        record.unwrap().updated_at
+    };
+    let before = changed_at();
+    let gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, r#"start s1 /tmp/work Some("acp-s1") default"#).await;
+    let named = json!({"type": "session/titleChanged", "title": "Mine"});
+    alice.dispatch("ahp-session:/s1", 1, named).await;
+    alice
+        .wait(|m| action_of(m, "session/titleChanged") && m["params"]["origin"]["clientSeq"] == 1)
+        .await;
+    let renamed = changed_at();
+    assert!(renamed > before);
+    gate.add_permits(5);
+    provider_saw(&provider, "close s1").await;
+    assert_eq!(changed_at(), renamed);
 }
 
 /// A setting a client changes meanwhile does not jump back once it is read.
@@ -1834,9 +1863,11 @@ async fn a_session_folder_that_could_not_be_deleted_is_tried_again() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let aside = std::fs::read_dir(root.path()).unwrap().next();
-    let closed = aside.unwrap().unwrap().path().join("closed");
-    std::fs::set_permissions(&closed, mode(0o700)).unwrap();
+    // No folder is closed to root, whose first try has deleted it.
+    if let Some(aside) = std::fs::read_dir(root.path()).unwrap().next() {
+        let closed = aside.unwrap().path().join("closed");
+        std::fs::set_permissions(&closed, mode(0o700)).unwrap();
+    }
     assert!(emptied(root.path()).await);
 }
 
@@ -2002,6 +2033,10 @@ async fn create_session_resumes_adds_servers_and_reports_unknown_settings() {
         json!({"systemPrompt": "text"}),
         json!({"agentOptions": ["Read"]}),
         json!({"agentOptions": {"resume": "old-1"}}),
+        json!({"approveMcpServers": "labby"}),
+        json!({"approveMcpServers": [5]}),
+        // Claude has `allowedTools` for this.
+        json!({"mcpServers": [{"name": "x", "command": "x"}], "approveMcpServers": ["x"]}),
     ] {
         let refused = alice
             .call(
@@ -2776,6 +2811,104 @@ async fn each_start_gets_a_labby_mcp_endpoint_revoked_when_the_session_ends() {
 }
 
 #[tokio::test]
+async fn only_servers_the_session_gets_can_be_approved() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let create = |id: &str, acp: Value| {
+        json!({"channel": format!("ahp-session:/{id}"), "provider": "codex",
+            "workingDirectories": ["file:///tmp/work"], "_meta": {"acp": acp}})
+    };
+    host.set_mcp_tokens(Arc::new(Tokens::default()));
+    let unknown = json!({"approveMcpServers": ["labby", "github"]});
+    let refused = alice.call("createSession", create("s1", unknown)).await;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+
+    let given = json!({"approveMcpServers": ["labby", "browser"],
+        "mcpServers": [{"name": "browser", "command": "x", "args": [], "env": []}]});
+    let created = alice.call("createSession", create("s1", given)).await;
+    assert!(created.get("error").is_none(), "{created}");
+    let dispatcher = host.dispatcher();
+    let started = |uri: String| {
+        let dispatcher = dispatcher.clone();
+        async move {
+            for _ in 0..200 {
+                let state = dispatcher.session_state(&uri).unwrap();
+                if state.lifecycle == ahp_types::state::SessionLifecycle::Ready {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    started("ahp-session:/s1".into()).await;
+    // A copy takes the approvals over, but never for another server of the
+    // same name, and not when it brings its own.
+    for (id, more, labby, browser) in [
+        ("s2", json!({}), true, true),
+        (
+            "s3",
+            json!({"mcpServers": [{"name": "browser", "command": "other"}]}),
+            true,
+            false,
+        ),
+        ("s4", json!({"approveMcpServers": []}), false, false),
+    ] {
+        let mut acp = more;
+        acp["fork"] = json!({"session": "ahp-session:/s1"});
+        let uri = format!("ahp-session:/{id}");
+        let forked = alice
+            .call(
+                "createSession",
+                json!({"channel": uri, "_meta": {"acp": acp}}),
+            )
+            .await;
+        assert!(forked.get("error").is_none(), "{forked}");
+        started(uri.clone()).await;
+        assert_eq!(dispatcher.approves_mcp_server(&uri, "labby"), labby, "{id}");
+        assert_eq!(
+            dispatcher.approves_mcp_server(&uri, "browser"),
+            browser,
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_labby_server_the_host_did_not_give_is_not_approved() {
+    for tokens in [
+        None,
+        Some(Tokens {
+            refuse: true,
+            ..Tokens::default()
+        }),
+    ] {
+        let (host, _, provider, _) = host(Limits::default());
+        if let Some(tokens) = tokens {
+            host.set_mcp_tokens(Arc::new(tokens));
+        }
+        let mut alice = Client::new(&host, "alice");
+        alice.initialize("c1").await;
+        let created = alice
+            .call(
+                "createSession",
+                json!({"channel": "ahp-session:/s1", "provider": "codex",
+                    "workingDirectories": ["file:///tmp/work"],
+                    "_meta": {"acp": {"approveMcpServers": ["labby"]}}}),
+            )
+            .await;
+        // A client can't know whether this Labby gives its server.
+        assert!(created.get("error").is_none(), "{created}");
+        provider_saw(&provider, "extras s1 0 servers, prompt false").await;
+        assert!(
+            !host
+                .dispatcher()
+                .approves_mcp_server("ahp-session:/s1", "labby")
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_session_without_a_labby_token_says_why() {
     let (host, _, provider, _) = host(Limits::default());
     host.set_mcp_tokens(Arc::new(Tokens {
@@ -2952,6 +3085,7 @@ mod chats;
 mod going_back;
 mod manage;
 mod move_chat;
+mod official;
 mod paging;
 #[cfg(unix)]
 mod resources;
