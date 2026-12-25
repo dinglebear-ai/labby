@@ -82,7 +82,9 @@ of the other machines; a join with it lets them open the machine's. With either,
 stolen relay key is a shell too.
 
 This machine's own login (`machine_login`) is never lent: it cannot be shared,
-and a shared pool goes to the other machines without it.
+and a shared pool goes to the other machines without it. While it is the pool's
+active account here, the other machines have one of their own among the rest, and
+a limit there moves only them.
 
 A key is good for as long as whoever made its code is an administrator here: with
 an address in `LABBY_AUTH_ADMIN_EMAIL`, or with `platform.manage`. Every call

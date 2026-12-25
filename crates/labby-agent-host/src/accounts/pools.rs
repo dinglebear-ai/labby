@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
 
-use super::{AccountUsage, Accounts, machine, store, valid_label};
+use super::{Account, AccountUsage, Accounts, machine, store, valid_label};
 use crate::{AccountId, AgentHostError, LimitReached, OwnerId, ProviderKind, Result};
 
 /// How long an account is left alone that refused a turn at a limit its usage
@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS pool_members (
     pool_id TEXT NOT NULL,
     position INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pools_elsewhere (
+    pool_id TEXT PRIMARY KEY NOT NULL,
+    account_id TEXT NOT NULL
+);
 ";
 
 /// One pool.
@@ -88,6 +92,10 @@ pub struct Pool {
     /// no other is left but perhaps the machine's own login, which its owner
     /// has to pick.
     pub active: Option<AccountId>,
+    /// While the active one is this machine's own login: the account that the
+    /// owner's other machines use, once that is known.
+    #[serde(skip)]
+    pub(super) elsewhere: Option<AccountId>,
     /// Whether a chat whose account reaches its limit moves to another account
     /// of the pool, which becomes the active one. Off until its owner turns it
     /// on.
@@ -191,7 +199,8 @@ impl Accounts {
                 set_members(&tx, &id, &accounts)?;
                 // Kept as it reads now, so one that left does not take over
                 // again when it comes back.
-                active = active.or(before.active.filter(|active| accounts.contains(active)));
+                let kept = before.active.clone();
+                active = active.or(kept.filter(|active| accounts.contains(active)));
             }
             if let Some(active) = active {
                 if !owned(&tx, &owner, &id)?.accounts.contains(&active) {
@@ -203,6 +212,12 @@ impl Accounts {
                     "UPDATE pools SET active = ?2 WHERE id = ?1",
                     params![id.as_str(), active.as_str()],
                 )?;
+                // Other machines cannot use this one's login, so they stay.
+                if let Some(before) = before.active.filter(|id| !machine::is(id))
+                    && machine::is(&active)
+                {
+                    set_elsewhere(&tx, &id, &before)?;
+                }
             }
             let pool = owned(&tx, &owner, &id)?;
             tx.commit()?;
@@ -220,6 +235,10 @@ impl Accounts {
             let pool = own(&tx, &owner, &id)?;
             tx.execute("DELETE FROM shared WHERE id = ?1", [id.as_str()])?;
             tx.execute("DELETE FROM pool_members WHERE pool_id = ?1", [id.as_str()])?;
+            tx.execute(
+                "DELETE FROM pools_elsewhere WHERE pool_id = ?1",
+                [id.as_str()],
+            )?;
             tx.execute("DELETE FROM pools WHERE id = ?1", [id.as_str()])?;
             tx.commit()?;
             Ok(pool)
@@ -251,10 +270,7 @@ impl Accounts {
             return Ok(None);
         };
         let labels = self.list(owner, Some(pool.provider)).await?;
-        let label = |id: &AccountId| {
-            let found = labels.iter().find(|account| &account.id == id);
-            found.map_or_else(|| id.to_string(), |account| account.label.clone())
-        };
+        let label = |id: &AccountId| label_in(&labels, id);
         let itself = || LimitReached {
             account: label(account),
             next: Some((account.clone(), label(account))),
@@ -342,9 +358,18 @@ impl Accounts {
             free.push((at, account));
         }
         let passed = |id: &AccountId, why: &str| {
-            tracing::info!(surface = "agent_host", pool = %pool.id, account = %id, why, "passed over an account");
+            tracing::info!(surface = "agent_host", pool = %pool.label, account = %label(id), why, "passed over an account");
         };
-        // The active one first, where another chat may have gone already, then
+        // The machine's own login stays the active one here when another account
+        // reaches its limit.
+        let stays = pool.active.as_ref();
+        let stays = stays.is_some_and(|active| machine::is(active) && active != account);
+        let current = if stays {
+            pool.elsewhere.as_ref()
+        } else {
+            pool.active.as_ref()
+        };
+        // The current one first, where another chat may have gone already, then
         // the ones after `account`, round to it.
         let at = pool.accounts.iter().position(|id| id == account);
         let (before, after) = pool.accounts.split_at(at.unwrap_or_default());
@@ -354,7 +379,7 @@ impl Accounts {
             .filter(|id| *id != account)
             .filter(|id| can.contains(*id))
             .collect();
-        others.sort_by_key(|id| pool.active.as_ref() != Some(*id));
+        others.sort_by_key(|id| current != Some(*id));
         let mut next = None;
         for id in others {
             // Picked by its owner only: a move would be made for them.
@@ -384,7 +409,7 @@ impl Accounts {
             let used_up = usage.windows.iter().any(|window| window.limit_reached);
             // A message says what is not known, or that it is from earlier.
             let known = usage.message.is_none();
-            if !used_up && (known || pool.active.as_ref() == Some(id)) {
+            if !used_up && (known || current == Some(id)) {
                 next = Some(id);
                 break;
             }
@@ -393,15 +418,19 @@ impl Accounts {
             // other has some left for sure.
             next = next.or(Some(id));
         }
-        if let Some(id) = next.filter(|id| pool.active.as_ref() != Some(*id)) {
-            self.activate(&pool.id, id).await?;
+        if let Some(id) = next.filter(|id| current != Some(*id)) {
+            if stays {
+                self.move_elsewhere(&pool.id, id).await?;
+            } else {
+                self.activate(&pool.id, id).await?;
+            }
         }
         let first = free.into_iter().min_by_key(|(at, _)| *at);
         tracing::info!(
             surface = "agent_host",
-            pool = %pool.id,
-            account = %account,
-            next = next.map(AccountId::as_str),
+            pool = %pool.label,
+            account = %label(account),
+            next = next.map(label),
             first_free = first.map(|(at, _)| at.to_string()),
             "an account has reached its limit"
         );
@@ -428,6 +457,15 @@ impl Accounts {
         })
         .await
         .inspect(|_| self.changed.send_replace(()))
+    }
+
+    /// Have the owner's other machines go on under `account`, while a pool's
+    /// active one here is this machine's own login.
+    async fn move_elsewhere(&self, pool: &AccountId, account: &AccountId) -> Result<()> {
+        let (pool, account) = (pool.clone(), account.clone());
+        self.blocking(move |connection| set_elsewhere(connection, &pool, &account))
+            .await
+            .inspect(|_| self.changed.send_replace(()))
     }
 
     /// The account to run under for `requested`: the active one when it is a
@@ -466,15 +504,30 @@ impl Accounts {
             // Its own error says what to do.
             return Ok(active);
         };
+        let labels = self.list(owner, Some(pool.provider)).await?;
         tracing::info!(
             surface = "agent_host",
             pool = %pool.label,
-            active = %active,
-            account = %other,
+            active = %label_in(&labels, &active),
+            account = %label_in(&labels, &other),
             "this machine is not signed in to a borrowed pool's active account; another one of it is used"
         );
         Ok(other)
     }
+}
+
+/// The label of one of the owner's `accounts`, or its id when it is gone.
+fn label_in(accounts: &[Account], id: &AccountId) -> String {
+    let found = accounts.iter().find(|account| &account.id == id);
+    found.map_or_else(|| id.to_string(), |account| account.label.clone())
+}
+
+fn set_elsewhere(connection: &Connection, pool: &AccountId, account: &AccountId) -> Result<()> {
+    connection.execute(
+        "INSERT OR REPLACE INTO pools_elsewhere (pool_id, account_id) VALUES (?1, ?2)",
+        params![pool.as_str(), account.as_str()],
+    )?;
+    Ok(())
 }
 
 fn list(connection: &Connection, owner: &OwnerId) -> Result<Vec<Pool>> {
@@ -498,26 +551,30 @@ fn own(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Pool>
 }
 
 pub(super) fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Pool> {
-    let (of, provider, label, active, switch_at_limit, borrowed_from, shared) = connection
-        .query_row(
-            "SELECT owner, provider, label, active, switch_at_limit, home_name,
-                    EXISTS (SELECT 1 FROM shared WHERE shared.id = pools.id)
+    let (of, provider, label, active, switch_at_limit, borrowed_from, shared, elsewhere) =
+        connection
+            .query_row(
+                "SELECT owner, provider, label, active, switch_at_limit, home_name,
+                    EXISTS (SELECT 1 FROM shared WHERE shared.id = pools.id),
+                    (SELECT account_id FROM pools_elsewhere
+                     WHERE pools_elsewhere.pool_id = pools.id)
              FROM pools LEFT JOIN borrowed_pools ON pool_id = pools.id WHERE pools.id = ?1",
-            [id.as_str()],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, bool>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, bool>(6)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(|| AgentHostError::NotFound(format!("pool {id}")))?;
+                [id.as_str()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, bool>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, bool>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| AgentHostError::NotFound(format!("pool {id}")))?;
     if of != owner.as_str() {
         return Err(AgentHostError::Forbidden);
     }
@@ -537,12 +594,17 @@ pub(super) fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) ->
         // The machine's own login takes over only when its owner picks it.
         .or(accounts.iter().find(|account| !machine::is(account)))
         .cloned();
+    let elsewhere = accounts
+        .iter()
+        .find(|account| Some(account.as_str()) == elsewhere.as_deref())
+        .cloned();
     Ok(Pool {
         id: id.clone(),
         provider: ProviderKind::from_name(&provider)?,
         label,
         accounts,
         active,
+        elsewhere,
         switch_at_limit,
         borrowed_from,
         shared,

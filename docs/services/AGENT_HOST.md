@@ -122,7 +122,9 @@ link uses their token, unless everyone on the other Labby may use the login. The
 static token's owner, `static-bearer`, is also everyone who holds that token.
 
 This login stays on its machine: it cannot be shared with your other machines, and
-a shared pool goes to them without it.
+a shared pool goes to them without it. When you pick it in a shared pool, they
+stay on another account of that pool, and a limit they reach doesn't move this
+machine off its login.
 
 The list decides who can pick the login in Labby. It is not a wall against
 people with `lab:admin`: their agents run as the same user on the same machine,
