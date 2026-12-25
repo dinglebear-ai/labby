@@ -265,13 +265,7 @@ impl GatewayManager {
                     waited_ms = started.elapsed().as_millis(),
                     "gateway config mutation lock not acquired within the wait bound"
                 );
-                Err(ToolError::Sdk {
-                    sdk_kind: "service_unavailable".to_owned(),
-                    message: format!(
-                        "gateway configuration is busy with another change; it was not released within {}s, retry once it finishes",
-                        wait.as_secs()
-                    ),
-                })
+                Err(mutation_lease_busy(wait))
             }
         }
     }
@@ -768,6 +762,69 @@ mod config_revision_tests {
     }
 }
 
+/// Run `change` while holding the lease every gateway configuration mutation
+/// takes for `config_path`, in this process and in others.
+///
+/// For host writers of gateway-owned `config.toml` keys outside
+/// [`GatewayManager`]: without the lease, a mutation that read the file before
+/// `change` and persists after it would write the old values back. Blocks the
+/// calling thread, so async callers run it on a blocking worker.
+///
+/// # Errors
+///
+/// `service_unavailable` when another change keeps the lease past the wait
+/// bound the manager uses itself; `change` has not run then.
+pub fn with_config_mutation_lease<T>(
+    config_path: &std::path::Path,
+    change: impl FnOnce() -> T,
+) -> Result<T, ToolError> {
+    with_config_mutation_lease_within(config_path, CONFIG_MUTATION_WAIT, change)
+}
+
+fn with_config_mutation_lease_within<T>(
+    config_path: &std::path::Path,
+    wait: Duration,
+    change: impl FnOnce() -> T,
+) -> Result<T, ToolError> {
+    let path = mutation_lock_path(config_path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            ToolError::internal_message(format!(
+                "failed to create gateway mutation lock directory {}: {error}",
+                parent.display()
+            ))
+        })?;
+    }
+    let mut lock = RwLock::new(open_config_mutation_lock(&path)?);
+    let started = Instant::now();
+    loop {
+        match lock.try_write() {
+            Ok(_guard) => return Ok(change()),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => {
+                return Err(ToolError::internal_message(format!(
+                    "failed to acquire gateway mutation lock {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+        if started.elapsed() >= wait {
+            return Err(mutation_lease_busy(wait));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn mutation_lease_busy(wait: Duration) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "service_unavailable".to_owned(),
+        message: format!(
+            "gateway configuration is busy with another change; it was not released within {}s, retry once it finishes",
+            wait.as_secs()
+        ),
+    }
+}
+
 // A blocking flock cannot be cancelled by dropping the async waiter. Poll the
 // nonblocking operation so timed-out requests release their worker and file.
 fn hold_config_mutation_lock(
@@ -907,6 +964,34 @@ mod mutation_lock_tests {
             .await
             .expect("cancelled waiter must exit before the holder releases")
             .unwrap();
+    }
+
+    #[test]
+    fn host_change_waits_for_the_lease_and_never_runs_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("home").join("config.toml");
+        // No holder: runs at once, also before the directory exists.
+        assert_eq!(with_config_mutation_lease(&config, || 7).unwrap(), 7);
+
+        let mut holder =
+            RwLock::new(open_config_mutation_lock(&mutation_lock_path(&config)).unwrap());
+        let held = holder.write().unwrap();
+        let mut ran = false;
+        let error = with_config_mutation_lease_within(&config, Duration::from_millis(50), || {
+            ran = true;
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), "service_unavailable");
+        assert!(!ran);
+
+        let waiting = {
+            let config = config.clone();
+            std::thread::spawn(move || with_config_mutation_lease(&config, Instant::now).unwrap())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        let released = Instant::now();
+        drop(held);
+        assert!(waiting.join().unwrap() >= released);
     }
 
     #[test]

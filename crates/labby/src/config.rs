@@ -2525,6 +2525,22 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "openapi",
 ];
 
+/// The sections `LabConfig::apply_gateway_config` writes. A gateway mutation
+/// replaces all of them in `config.toml`.
+#[cfg(feature = "gateway")]
+pub(crate) const GATEWAY_OWNED_KEYS: &[&str] = &[
+    "code_mode",
+    "mcp_apps",
+    "upstream_request_timeout_ms",
+    "upstream_relay_timeout_ms",
+    "upstream",
+    "upstream_import_tombstones",
+    "upstream_pending",
+    "loadouts",
+    "protected_mcp_routes",
+    "gateway",
+];
+
 /// Top-level names older releases wrote and this one ignores. They are arrays,
 /// so without this list the extension rule below would stop an upgraded
 /// installation from starting. Config writes leave them in the file.
@@ -2715,6 +2731,34 @@ pub fn patch_config_scalars(
 }
 
 pub fn patch_config_scalars_checked(
+    path: &Path,
+    entries: &[ConfigScalarPatch],
+    expected: &[ExpectedConfigScalar],
+) -> Result<ConfigPatchOutcome> {
+    // A gateway mutation reads the file, works, and then writes back every
+    // section it owns. Take its lease for those keys, or it would undo this
+    // write. Other keys are re-read under the file lock on every such write.
+    #[cfg(feature = "gateway")]
+    if entries
+        .iter()
+        .any(|entry| is_gateway_owned_key(&entry.path))
+    {
+        return labby_gateway::gateway::manager::with_config_mutation_lease(path, || {
+            patch_config_scalars_locked(path, entries, expected)
+        })?;
+    }
+    patch_config_scalars_locked(path, entries, expected)
+}
+
+/// Whether `dotted_path` lies in a section `LabConfig::apply_gateway_config`
+/// overwrites.
+#[cfg(feature = "gateway")]
+fn is_gateway_owned_key(dotted_path: &str) -> bool {
+    let section = dotted_path.split('.').next().unwrap_or_default();
+    GATEWAY_OWNED_KEYS.contains(&section)
+}
+
+fn patch_config_scalars_locked(
     path: &Path,
     entries: &[ConfigScalarPatch],
     expected: &[ExpectedConfigScalar],
@@ -3623,6 +3667,42 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         // A copy saved by an older release is not trusted blindly.
         std::fs::write(last_good_config_path(&path), refused).unwrap();
         assert!(load_last_good_config(&path).is_err());
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn settings_writes_to_gateway_sections_wait_for_a_running_gateway_change() {
+        use labby_gateway::gateway::manager::with_config_mutation_lease;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[code_mode]\nmax_log_entries = 10\n").unwrap();
+        let set = |key: &str, value: i64| {
+            let path = path.clone();
+            let key = key.to_owned();
+            std::thread::spawn(move || {
+                patch_config_scalars(
+                    &path,
+                    &[ConfigScalarPatch::new(key, ConfigScalarValue::I64(value))],
+                )
+                .unwrap()
+            })
+        };
+        let gateway_owned = with_config_mutation_lease(&path, || {
+            // The gateway change read the file; a setting of another section
+            // saves at once, because the change re-reads those before writing.
+            set("mcp.port", 9100).join().unwrap();
+            let waiting = set("code_mode.max_log_bytes", 61_000);
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!waiting.is_finished());
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(raw.contains("9100") && !raw.contains("61000"), "{raw}");
+            waiting
+        })
+        .unwrap();
+        gateway_owned.join().unwrap();
+        let saved = load_toml(std::slice::from_ref(&path)).unwrap();
+        assert_eq!(saved.code_mode.max_log_bytes, 61_000);
+        assert_eq!(saved.mcp.port, Some(9100));
     }
 
     #[test]

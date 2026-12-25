@@ -120,6 +120,7 @@ mod views;
 pub use self::code_mode_resolve::CallbackToolLookup;
 #[allow(unused_imports)]
 pub use self::config_ops::BatchAddOutcome;
+pub use self::config_transaction::with_config_mutation_lease;
 pub use self::core::{GatewayManagerConfig, GatewayOauthConfig};
 pub use self::core::{
     PublishedPromptCallError, PublishedResourceReadError, PublishedToolCallError,

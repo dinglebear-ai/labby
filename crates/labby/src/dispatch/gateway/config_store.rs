@@ -339,23 +339,8 @@ mod host_config {
 
     use crate::config::host_write::{HostConfigLock, HostWriteError};
 
-    use crate::config::LabConfig;
+    use crate::config::{GATEWAY_OWNED_KEYS, LabConfig};
     use crate::dispatch::error::ToolError;
-
-    // Exactly the fields written by LabConfig::apply_gateway_config.
-    const GATEWAY_KEYS: &[&str] = &[
-        "config_version",
-        "code_mode",
-        "mcp_apps",
-        "upstream_request_timeout_ms",
-        "upstream_relay_timeout_ms",
-        "upstream",
-        "upstream_import_tombstones",
-        "upstream_pending",
-        "loadouts",
-        "protected_mcp_routes",
-        "gateway",
-    ];
 
     pub(super) fn host_error(error: HostWriteError) -> ToolError {
         ToolError::Sdk {
@@ -408,7 +393,7 @@ mod host_config {
             .parse()
             .map_err(|_| host_error(HostWriteError::InvalidDocument))?;
         let mut document = lock.read().map_err(host_error)?;
-        for key in GATEWAY_KEYS {
+        for key in std::iter::once(&"config_version").chain(GATEWAY_OWNED_KEYS) {
             document.as_table_mut().remove(key);
             if let Some(item) = desired.get(key) {
                 document[key] = item.clone();
