@@ -68,6 +68,8 @@ pub mod process;
 pub mod proxy;
 #[allow(unreachable_pub)]
 pub mod registry;
+#[doc(hidden)]
+pub mod restart_listener;
 pub(crate) mod runtime_health;
 mod self_update;
 #[cfg(feature = "skills")]

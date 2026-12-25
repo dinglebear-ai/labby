@@ -1471,6 +1471,9 @@ async fn restore_captured_active_state(
 ) -> Result<(), ToolError> {
     match state {
         CapturedActiveState::Active => {
+            // Stopped first, so systemd lets go of a kept listener: the
+            // restored binary may be too old to take it over.
+            drop(run_systemctl(&["stop", unit]).await);
             run_systemctl(&["restart", unit]).await?;
         }
         CapturedActiveState::Inactive => {
@@ -1950,6 +1953,8 @@ MemoryMax=4G
 Restart=on-failure
 RestartSec=3
 KillSignal=SIGINT
+NotifyAccess=main
+FileDescriptorStoreMax=1
 
 [Install]
 WantedBy=multi-user.target
@@ -2113,6 +2118,9 @@ async fn preflight_port_available(operation: &str) -> Result<u16, ToolError> {
     {
         return Ok(port);
     }
+    if holder.as_deref().is_some_and(held_only_by_systemd) && stored_descriptors().await? > 0 {
+        return Ok(port);
+    }
     preflight_decision(
         operation,
         port,
@@ -2121,6 +2129,32 @@ async fn preflight_port_available(operation: &str) -> Result<u16, ToolError> {
         main_pid,
     )?;
     Ok(port)
+}
+
+/// Whether only systemd listens on the port, as between two starts of the
+/// service: it keeps the listener of the last one (see `restart_listener`).
+fn held_only_by_systemd(holder: &str) -> bool {
+    holder_contains_pid_data(holder)
+        && holder
+            .split("pid=")
+            .skip(1)
+            .all(|rest| rest.split(|c: char| !c.is_ascii_digit()).next() == Some("1"))
+}
+
+async fn stored_descriptors() -> Result<u32, ToolError> {
+    let output = run_systemctl(&[
+        "show",
+        SERVICE_NAME,
+        "--property=NFileDescriptorStore",
+        "--no-pager",
+    ])
+    .await?;
+    Ok(non_empty_prop(
+        &parse_systemctl_show(&output.stdout),
+        "NFileDescriptorStore",
+    )
+    .and_then(|value| value.parse().ok())
+    .unwrap_or(0))
 }
 
 fn preflight_decision(
@@ -3992,6 +4026,8 @@ mod tests {
         assert!(unit.contains("StartLimitIntervalSec=60"));
         assert!(unit.contains("StartLimitBurst=5"));
         assert!(unit.contains("KillSignal=SIGINT"));
+        // systemd takes the listener only from the main process, into this store.
+        assert!(unit.contains("NotifyAccess=main\nFileDescriptorStoreMax=1\n"));
     }
 
     #[test]
@@ -4127,6 +4163,19 @@ mod tests {
         let holder = "LISTEN 0 128 127.0.0.1:8765 0.0.0.0:*";
 
         assert!(!holder_contains_pid_data(holder));
+    }
+
+    #[test]
+    fn a_listener_kept_by_systemd_is_not_another_program() {
+        let row = |users: &str| format!("LISTEN 0 1024 0.0.0.0:8765 0.0.0.0:* users:({users})");
+        assert!(held_only_by_systemd(&row("(\"systemd\",pid=1,fd=45)")));
+        assert!(!held_only_by_systemd(&row("(\"nginx\",pid=17,fd=6)")));
+        assert!(!held_only_by_systemd(&row(
+            "(\"nginx\",pid=17,fd=6),(\"systemd\",pid=1,fd=45)"
+        )));
+        assert!(!held_only_by_systemd(
+            "LISTEN 0 1024 0.0.0.0:8765 0.0.0.0:*"
+        ));
     }
 
     #[test]

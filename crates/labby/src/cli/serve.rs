@@ -1513,6 +1513,8 @@ async fn run_http(
     };
     // ── end single-master lock ────────────────────────────────────────────────
 
+    #[cfg(unix)]
+    let stopping = notifier.peers.stopping.clone();
     // Bind once before the router captures AppState. Port zero and hostname
     // resolution must use the socket the server will actually serve.
     let (state, tcp_listener) = if matches!(transport, Transport::Http) {
@@ -1571,6 +1573,8 @@ async fn run_http(
         "http router ready"
     );
     let listener_status = HostedListenerStatus {
+        #[cfg(unix)]
+        stopping,
         auto_update,
         web_assets_enabled,
         bearer_token_configured,
@@ -1648,8 +1652,10 @@ async fn prune_resource_leases(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct HostedListenerStatus {
+    #[cfg(unix)]
+    stopping: tokio_util::sync::CancellationToken,
     auto_update: bool,
     web_assets_enabled: bool,
     bearer_token_configured: bool,
@@ -1833,6 +1839,7 @@ async fn run_until_shutdown<F, S>(
     server: F,
     stop: tokio::sync::oneshot::Sender<()>,
     shutdown: S,
+    stopping: &tokio_util::sync::CancellationToken,
     drain_timeout: Duration,
 ) -> Result<()>
 where
@@ -1845,6 +1852,9 @@ where
         result = shutdown => {
             result?;
             let _ = stop.send(());
+            // Subscriptions never end by themselves; without this each
+            // restart would wait out the whole drain.
+            stopping.cancel();
             match tokio::time::timeout(drain_timeout, &mut server).await {
                 Ok(result) => result?,
                 Err(_) => tracing::warn!("server drain deadline reached; closing remaining connections"),
@@ -1873,6 +1883,7 @@ mod update_shutdown_tests {
             server,
             stop,
             std::future::ready(Ok(())),
+            &tokio_util::sync::CancellationToken::new(),
             Duration::from_secs(1),
         )
         .await
@@ -1887,6 +1898,7 @@ mod update_shutdown_tests {
             std::future::pending(),
             stop,
             std::future::ready(Ok(())),
+            &tokio_util::sync::CancellationToken::new(),
             Duration::ZERO,
         )
         .await
@@ -1922,9 +1934,11 @@ mod update_shutdown_tests {
             Ok(())
         };
 
-        run_until_shutdown(server, stop, update, Duration::from_secs(1))
+        let stopping = tokio_util::sync::CancellationToken::new();
+        run_until_shutdown(server, stop, update, &stopping, Duration::from_secs(1))
             .await
             .unwrap();
+        assert!(stopping.is_cancelled(), "subscriptions were told to end");
         assert!(
             outcomes.is_empty(),
             "the verified installed result ended polling"
@@ -1951,7 +1965,15 @@ async fn bind_http_listener(host: &str, port: u16) -> Result<tokio::net::TcpList
         transport = "http",
         "binding HTTP listener"
     );
-    bind_or_reclaim(&addr, port).await
+    let listener = match crate::restart_listener::take(&addr).await {
+        Some(listener) => listener,
+        None => bind_or_reclaim(&addr, port).await?,
+    };
+    // Port zero asks for a new port at each start.
+    if port != 0 {
+        crate::restart_listener::keep(&listener);
+    }
+    Ok(listener)
 }
 
 /// Host part of the URL that reaches a listener bound to `address`. A wildcard
@@ -1994,7 +2016,7 @@ async fn serve_tcp_listener(
         bearer_token_configured,
         mount_http_mcp,
         ..
-    } = status;
+    } = status.clone();
     let addr = listener.local_addr()?.to_string();
     notify_systemd_ready("http");
     tracing::info!(
@@ -2052,6 +2074,7 @@ async fn serve_tcp_listener(
             server,
             stop,
             hosted_shutdown("http", status.auto_update),
+            &status.stopping,
             Duration::from_secs(30),
         )
         .await?;
@@ -2076,7 +2099,7 @@ async fn serve_unix_listener(
         mount_http_mcp,
         peer_auth_enabled,
         ..
-    } = status;
+    } = status.clone();
     let socket_kind = if config.abstract_socket() {
         "abstract"
     } else {
@@ -2155,6 +2178,7 @@ async fn serve_unix_listener(
         server,
         stop,
         hosted_shutdown("unix_socket", status.auto_update),
+        &status.stopping,
         Duration::from_secs(30),
     )
     .await?;
@@ -4368,6 +4392,76 @@ mod tests {
             observed.contains("notifications/tools/list_changed"),
             "the list(A) -> mutate(B) -> listen race missed its conservative catch-up: {observed}"
         );
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn a_stopping_server_ends_open_and_new_subscriptions() {
+        let notifier = PeerNotifier::default();
+        let peers = std::sync::Arc::clone(&notifier.peers);
+        let app = build_http_router(
+            AppState::new(),
+            None,
+            None,
+            &McpPreferences::default(),
+            &[],
+            notifier,
+            true,
+            false,
+        )
+        .expect("router with HTTP MCP");
+        let listen = || {
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("host", "localhost")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2026-07-28")
+                .header("mcp-method", "subscriptions/listen")
+                .body(Body::from(
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "subscriptions/listen",
+                        "params": {
+                            "_meta": {
+                                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                "io.modelcontextprotocol/clientInfo": {"name": "stop-test", "version": "1.0"},
+                                "io.modelcontextprotocol/clientCapabilities": {}
+                            },
+                            "notifications": {"toolsListChanged": true}
+                        }
+                    })
+                    .to_string(),
+                ))
+                .expect("subscriptions/listen request")
+        };
+        let end = |response: axum::response::Response| async move {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                axum::body::to_bytes(response.into_body(), usize::MAX),
+            )
+            .await
+        };
+
+        let open = app.clone().oneshot(listen()).await.expect("response");
+        assert_eq!(open.status(), StatusCode::OK);
+        let open = tokio::spawn(end(open));
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!open.is_finished(), "a subscription stays open by itself");
+
+        peers.stopping.cancel();
+        open.await
+            .expect("reader")
+            .expect("the open stream ended")
+            .expect("it ended cleanly");
+        let late = app.oneshot(listen()).await.expect("response");
+        end(late)
+            .await
+            .expect("a stream opened while stopping ends too")
+            .expect("it ended cleanly");
+        assert!(peers.read().await.is_empty());
     }
 
     #[cfg(feature = "gateway")]
