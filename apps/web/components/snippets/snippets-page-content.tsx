@@ -295,7 +295,8 @@ export function SnippetsPageContent() {
 
   React.useEffect(() => {
     setToolSchemas({});setInputValues({});setFixtureJson({});setExecutionPreview(undefined)
-    setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEdit(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('');setDiscardDraft(null)
+    setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEdit(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('');
+    setCreateStep(0);setCreateIntent('inspect');setExpertCreate(false);setCreateName('');setCreateDescription('');setCreateError(null);setEditDescription('');setEditError(null);setDiscardDraft(null)
   }, [authorityEpoch])
 
   const reload = React.useCallback(async () => {
