@@ -311,6 +311,7 @@ impl AdapterProcess {
                 spec.command
             ))
         })?;
+        crate::stop_before_labby(child.id());
         let stdin = child.stdin.take();
         let stdout = child
             .stdout

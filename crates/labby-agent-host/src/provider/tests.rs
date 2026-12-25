@@ -1776,3 +1776,21 @@ async fn a_notice_without_a_session_is_logged_without_its_text() {
         assert!(!text.contains(said), "{said}: {text}");
     }
 }
+
+/// Out of memory, the kernel is to stop an agent, not Labby and with it every
+/// session.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_agent_is_stopped_before_labby_when_memory_runs_out() {
+    let h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let score = |pid: String| -> i32 {
+        let score = std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap();
+        score.trim().parse().unwrap()
+    };
+    let agent = score(pid_of(&h.runtime, "h1").to_string());
+    assert!(agent > score("self".into()), "{agent}");
+}

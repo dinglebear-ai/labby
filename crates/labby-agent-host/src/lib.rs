@@ -35,6 +35,16 @@ pub use types::{
     SessionId, SessionRecord, SessionStore, StartSession, StartedSession, StoredSession, Turnstile,
 };
 
+/// Have the kernel stop a program, and what it starts from now on, before Labby
+/// when memory runs out: then only its own session ends.
+pub(crate) fn stop_before_labby(pid: Option<u32>) {
+    if let Some(pid) = pid.filter(|_| cfg!(target_os = "linux"))
+        && let Err(error) = std::fs::write(format!("/proc/{pid}/oom_score_adj"), "500")
+    {
+        tracing::debug!(%error, "could not have a program stopped before Labby");
+    }
+}
+
 /// Delete the folder `path` and all in it, if it is there. An agent can write
 /// in such a folder and nest it as deep as it likes. The standard library
 /// recurses into it, and Labby would die of a full stack; `rm` does not.
