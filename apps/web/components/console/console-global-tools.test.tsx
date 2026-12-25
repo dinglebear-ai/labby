@@ -248,9 +248,10 @@ test('a question keeps what was typed until its answer is sent, in its own chat,
   Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class { observe() {} unobserve() {} disconnect() {} } })
   const original = { ...phoenixTestHost }
   let inputs = [{ requestId: 'q1', message: '', questions: [{ id: 'c', message: 'Which color?', kind: 'single-select' as const, options: [{ id: 'r', label: 'Red' }], allowFreeformInput: true }] }]
-  let reads = 0, drop = () => {}, fail = true, scrolls = 0
+  let reads = 0, drop = () => {}, fail = true, approvals: unknown[] = []
+  const scrolled: unknown[] = []
   const sent: unknown[][] = []
-  const session = (running: boolean, id = 's1') => ({ session_id: id, status: 'ready', messages: [{ role: 'user', text: 'go' }], events: [], approvals: [], inputs, running }) as Awaited<ReturnType<typeof phoenixTestHost.read>>
+  const session = (running: boolean, id = 's1') => ({ session_id: id, status: 'ready', messages: [{ role: 'user', text: 'go' }], events: [], approvals, inputs, running }) as Awaited<ReturnType<typeof phoenixTestHost.read>>
   Object.assign(phoenixTestHost, {
     status: async () => ({ available: true }),
     models: async () => ({ models: [{ model: 'claude', displayName: 'Claude' }] }),
@@ -272,7 +273,7 @@ test('a question keeps what was typed until its answer is sent, in its own chat,
     typed()!.dispatchEvent(new Event('change', { bubbles: true }))
   })
   const press = (label: string) => act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click())
-  Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => { scrolls += 1 } })
+  Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: function (this: unknown) { scrolled.push(this) } })
   const submit = () => act(async () => { form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
   try {
     await act(async () => openPhoenix())
@@ -285,11 +286,11 @@ test('a question keeps what was typed until its answer is sent, in its own chat,
     await settle(900)
     assert.ok(reads > before, 'the turn was read again')
     assert.equal(typed()?.value, 'Purple')
-    assert.equal(scrolls, 1, 'the panel stays put while it is answered')
+    assert.equal(scrolled.length, 1, 'the panel stays put while it is answered')
     await press('Close Phoenix panel')
     await act(async () => openPhoenix())
     await settle()
-    assert.equal(scrolls, 2, 'the question is in view again')
+    assert.equal(scrolled.length, 2, 'the question is in view again')
     await type()
     await act(async () => drop())
     await settle(500)
@@ -303,6 +304,25 @@ test('a question keeps what was typed until its answer is sent, in its own chat,
     await submit()
     assert.equal(document.querySelector('[role=alert]'), null)
     assert.deepEqual(sent, Array(2).fill(['s1', 'q1', 'accept', { c: { state: 'skipped', freeformValues: ['Purple'] } }]))
+    const jump = () => [...document.querySelectorAll<HTMLButtonElement>('[data-phoenix-panel] button')].find((button) => /^New (question|approval)/.test(button.textContent ?? ''))
+    assert.equal(jump(), undefined, 'nothing else waits')
+    const [first] = inputs
+    inputs = [first, { ...first, requestId: 'q2', message: 'And the second' }]
+    const still = scrolled.length
+    await settle(500)
+    assert.equal(scrolled.length, still, 'a second question does not move the page')
+    await act(async () => jump()!.click())
+    assert.equal(scrolled.length, still + 1)
+    assert.match((scrolled.at(-1) as Element).textContent ?? '', /And the second/)
+    assert.equal(jump(), undefined, 'it was seen')
+    assert.match(document.activeElement?.textContent ?? '', /And the second/)
+    approvals = [{ turnId: 't', toolCallId: 'c1', title: 'Run a command', options: [] }]
+    await settle(500)
+    assert.equal(jump()?.textContent, 'New approval request')
+    await act(async () => jump()!.click())
+    assert.equal((scrolled.at(-1) as Element).getAttribute('aria-label'), 'Approval request')
+    approvals = []
+    inputs = [first]
     await press('Switch Phoenix thread')
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Phoenix threads"] button')].find((button) => button.textContent?.includes('Other chat'))!.click())
     assert.equal(typed()?.value, '', 'the same id in another chat is another question')
