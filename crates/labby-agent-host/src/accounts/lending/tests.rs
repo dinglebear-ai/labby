@@ -434,3 +434,64 @@ async fn the_machines_own_login_is_never_shared_or_lent() {
     assert_eq!(kind(accounts.lend(&machine, &own.id).await), "not_found");
     accounts.lend(&machine, &work.id).await.unwrap();
 }
+
+/// The owner runs their own chats on the machine's login. A laptop that uses up
+/// another account of the shared pool must not take them off it.
+#[tokio::test]
+async fn a_limit_elsewhere_leaves_the_machines_own_login_active_here() {
+    let (_dir, accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    let own = accounts
+        .add_machine_login(&jake, ProviderKind::Claude, "machine")
+        .await
+        .unwrap();
+    let mut members = vec![own.id.clone()];
+    for label in ["work", "home"] {
+        let token = SecretValue::new(TOKEN);
+        members.push(accounts.add_claude(&jake, label, token).await.unwrap().id);
+    }
+    let pool = accounts
+        .create_pool(&jake, "all", members.clone())
+        .await
+        .unwrap();
+    let change = PoolChange {
+        switch_at_limit: Some(true),
+        ..PoolChange::default()
+    };
+    accounts.update_pool(&jake, &pool.id, change).await.unwrap();
+    accounts.share(&jake, &pool.id, true).await.unwrap();
+    let invite = accounts.invite(&jake, "laptop", false, None).await.unwrap();
+    let taken = accounts.accept(invite.code.expose(), "laptop").await;
+    let machine = taken.unwrap().machine;
+    let lent = accounts.lend(&machine, &members[1]).await.unwrap();
+    let report = LimitReport {
+        account_id: members[1].clone(),
+        login: lent.version,
+        ago_seconds: 0,
+        usable: members[1..].to_vec(),
+    };
+    let next = accounts.limit_reported(&machine, &report).await.unwrap();
+    assert_eq!(next.unwrap().next.as_ref(), Some(&members[2]));
+    let active = async || accounts.pools(&jake).await.unwrap().remove(0).active;
+    let elsewhere = async || {
+        let catalog = accounts.catalog(&jake).await.unwrap();
+        catalog.pools.into_iter().next().unwrap().active
+    };
+    assert_eq!(active().await.as_ref(), Some(&own.id));
+    assert_eq!(elsewhere().await.as_ref(), Some(&members[2]));
+
+    // Once the owner picks another one it is that for all, and the other
+    // machines stay on it when the owner goes back to the machine's login.
+    let pick = async |id: &AccountId| {
+        let change = PoolChange {
+            active: Some(id.clone()),
+            ..PoolChange::default()
+        };
+        accounts.update_pool(&jake, &pool.id, change).await.unwrap();
+    };
+    pick(&members[1]).await;
+    assert_eq!(elsewhere().await.as_ref(), Some(&members[1]));
+    pick(&members[2]).await;
+    pick(&own.id).await;
+    assert_eq!(elsewhere().await.as_ref(), Some(&members[2]));
+}

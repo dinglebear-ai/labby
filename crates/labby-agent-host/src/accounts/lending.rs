@@ -737,7 +737,8 @@ impl From<Pool> for SharedPool {
         // A login of this machine stays here, in a shared pool too.
         pool.accounts.retain(|id| !machine::is(id));
         if pool.active.as_ref().is_some_and(machine::is) {
-            pool.active = pool.accounts.first().cloned();
+            let first = pool.accounts.first().cloned();
+            pool.active = pool.elsewhere.or(first);
         }
         Self {
             id: pool.id,
