@@ -100,6 +100,34 @@ fn code_arg_rejects_missing_or_blank_code() {
 }
 
 #[test]
+fn code_arg_names_the_type_error_for_non_string_code() {
+    let message = |args: Value| {
+        let args = args.as_object().unwrap().clone();
+        let err = code_arg(&args, 128 * 1024).expect_err("code must be invalid");
+        assert_eq!(err.kind(), "invalid_param", "{args:?}");
+        err.user_message().to_string()
+    };
+    for code in [
+        json!(5),
+        json!(true),
+        json!(null),
+        json!([1]),
+        json!([]),
+        json!({"a": 1}),
+        json!({}),
+    ] {
+        assert_eq!(
+            message(json!({ "code": code.clone() })),
+            "code must be a string",
+            "{code}"
+        );
+    }
+    for args in [json!({}), json!({"code": ""}), json!({"code": " \n\t "})] {
+        assert_eq!(message(args.clone()), "code must not be empty", "{args}");
+    }
+}
+
+#[test]
 fn code_arg_respects_configured_source_limit_and_hard_ceiling() {
     let configured_limit = crate::config::CodeModeConfig::default().max_source_bytes;
     assert!(configured_limit > 20_000);

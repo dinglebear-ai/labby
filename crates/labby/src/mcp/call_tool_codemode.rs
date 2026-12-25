@@ -36,7 +36,7 @@ use crate::mcp::catalog::CODE_MODE_READ_TOOL_NAME;
 use crate::mcp::context::{
     auth_context_from_extensions, code_mode_read_scope_allowed, tool_execute_scope_allowed,
 };
-use crate::mcp::envelope::{build_error, build_error_extra};
+use crate::mcp::envelope::build_error;
 use crate::mcp::result_format::{
     code_mode_error_envelope, error_result_from_envelope, estimate_tokens, estimate_tokens_args,
     hash_arguments, tool_error_envelope,
@@ -284,23 +284,32 @@ pub(crate) fn string_array_arg(
         .collect()
 }
 
+/// Read the `code` argument shared by every Code Mode entry point.
+///
+/// A present value of another JSON type is a type error; only an absent or
+/// blank `code` is reported as empty.
 pub(crate) fn code_arg(
     args: &JsonObject,
     max_source_bytes: usize,
 ) -> Result<&str, DispatchToolError> {
-    let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
+    let invalid = |message: String| DispatchToolError::InvalidParam {
+        message,
+        param: "code".to_string(),
+    };
+    let code = match args.get("code") {
+        None => "",
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| invalid("code must be a string".to_string()))?,
+    };
     if code.trim().is_empty() {
-        return Err(DispatchToolError::Sdk {
-            sdk_kind: "invalid_param".to_string(),
-            message: "code must not be empty".to_string(),
-        });
+        return Err(invalid("code must not be empty".to_string()));
     }
     let max_source_bytes = max_source_bytes.min(MAX_SOURCE_BYTES);
     if code.len() > max_source_bytes {
-        return Err(DispatchToolError::Sdk {
-            sdk_kind: "invalid_param".to_string(),
-            message: format!("code exceeds max length {max_source_bytes} bytes"),
-        });
+        return Err(invalid(format!(
+            "code exceeds max length {max_source_bytes} bytes"
+        )));
     }
     Ok(code)
 }
@@ -676,13 +685,7 @@ impl LabMcpServer {
         let code = match code_arg(args, max_source_bytes) {
             Ok(code) => code,
             Err(err) => {
-                let env = build_error_extra(
-                    service,
-                    "call_tool",
-                    err.kind(),
-                    &err.to_string(),
-                    &serde_json::json!({ "param": "code" }),
-                );
+                let env = tool_error_envelope(service, "call_tool", &err);
                 return Ok(error_result_from_envelope(env));
             }
         };
