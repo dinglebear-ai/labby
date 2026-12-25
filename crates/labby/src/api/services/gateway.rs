@@ -363,7 +363,7 @@ fn require_gateway_admin(
     })
 }
 
-async fn handle(
+pub(crate) async fn handle(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,

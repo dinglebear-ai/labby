@@ -336,6 +336,9 @@ fn native_snippet_create_follows_the_callers_scopes() {
         denied(&create(&["lab:read"], "fresh", false).await, "forbidden");
         assert!(!home.join("snippets/fresh.md").exists());
         denied(&create(&["lab"], "native-authority", true).await, "forbidden");
+        let shadow = json!({"name": "homelab-readonly-pulse", "body": "async () => ({ ok: true })", "shadow_builtin": true});
+        denied(&native_call_scoped(running.service(), running.peer().clone(), "alice", &["lab"], "snippets.create", shadow).await, "forbidden");
+        assert!(!home.join("snippets/homelab-readonly-pulse.md").exists());
         assert_eq!(std::fs::read(&source).unwrap(), original);
         assert_eq!(data(&create(&["lab"], "fresh", false).await)["name"], "fresh");
         assert_eq!(data(&create(&["lab:admin"], "native-authority", true).await)["name"], "native-authority");
