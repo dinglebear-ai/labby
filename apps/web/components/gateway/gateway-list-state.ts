@@ -1,4 +1,5 @@
 import type { Gateway, DiscoveredTool } from '@/lib/types/gateway'
+import { gatewayDisplayName } from '@/lib/gateway-display-name'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 
 export type GatewayPrimaryLens = 'enabled' | 'configured' | 'healthy' | 'disconnected' | 'degraded' | 'attention'
@@ -53,10 +54,15 @@ export function matchesGatewayStatusFacet(
   return selected.some((value) => actual.has(value))
 }
 
+/** Every name the console shows for a server: its identifier, that identifier spelled out, and its label. */
+function gatewaySearchNames(gateway: Pick<Gateway, 'name' | 'display_name'>): string[] {
+  return [gateway.name, gatewayDisplayName(gateway.name), gateway.display_name ?? '']
+}
+
 function toolMatchesSearch(tool: DiscoveredTool, gateway: Gateway, search: string): boolean {
   const normalizedSearch = search.trim().toLowerCase()
   if (!normalizedSearch) return true
-  const haystack = [tool.name, tool.description ?? '', gateway.name].join(' ').toLowerCase()
+  const haystack = [tool.name, tool.description ?? '', ...gatewaySearchNames(gateway)].join(' ').toLowerCase()
   return haystack.includes(normalizedSearch)
 }
 
@@ -73,7 +79,7 @@ export function aggregateToolsFromGateways(gateways: Gateway[]): ToolInventoryRo
         toolName: tool.name,
         description,
         exposed: tool.exposed,
-        searchText: [tool.name, description, gateway.name].join(' ').toLowerCase(),
+        searchText: [tool.name, description, ...gatewaySearchNames(gateway)].join(' ').toLowerCase(),
       }
     })
   })
@@ -103,7 +109,7 @@ export function filterGateways(gateways: Gateway[], state: GatewayFilterState): 
 
     if (normalizedSearch) {
       const haystack = [
-        gateway.name,
+        ...gatewaySearchNames(gateway),
         gateway.config.url ?? '',
         gateway.config.command ?? '',
         gateway.source ?? '',
