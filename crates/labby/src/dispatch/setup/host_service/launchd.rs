@@ -157,6 +157,7 @@ pub(super) async fn status() -> Result<HostServiceStatus, ToolError> {
         local_ready,
         local_ready_error,
         ready_owned_by_service: None,
+        unfinished_change: None,
     })
 }
 
