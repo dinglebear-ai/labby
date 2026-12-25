@@ -40,8 +40,8 @@ running `labby serve` (`${user_config.server_url}/mcp`), so machines that
 install the plugin remotely never need a local binary at all. The suggested
 `server_url` is `http://localhost:8765`, the default address of a fresh local
 setup. `scripts/ci/test_native_plugin_generation.py`, part of `just docs-check`,
-keeps that address equal to the setup default and every plugin manifest's
-license equal to the workspace license. The plugin ships
+keeps that address equal to the setup default, and the license in every plugin,
+APM, and licensed npm manifest equal to the workspace license. The plugin ships
 **no Claude Code hooks**. The former SessionStart / ConfigChange setup shims,
 server-environment synchronization, and per-service Claude plugin lifecycle are
 retired. Plugin configuration is client-only and never mutates the Labby host.
