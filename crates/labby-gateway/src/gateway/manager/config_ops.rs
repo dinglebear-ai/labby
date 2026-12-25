@@ -619,13 +619,28 @@ impl GatewayManager {
         origin: Option<&str>,
         owner: Option<UpstreamRuntimeOwner>,
     ) -> Result<CodeModeConfig, ToolError> {
-        // Field-level validation (ranges, etc.) runs before acquiring the lock —
-        // it is idempotent and does not read shared state.
-        validate_code_mode(&next)?;
+        self.update_code_mode_config(|config| *config = next, origin, owner)
+            .await
+    }
+
+    /// Apply a partial change to the durable Code Mode settings.
+    ///
+    /// CHANGE edits the settings read under the mutation lease, so overlapping
+    /// partial updates each keep the fields the others set. A caller that has
+    /// only some fields must use this, never a copy it read earlier.
+    pub async fn update_code_mode_config(
+        &self,
+        change: impl FnOnce(&mut CodeModeConfig),
+        origin: Option<&str>,
+        owner: Option<UpstreamRuntimeOwner>,
+    ) -> Result<CodeModeConfig, ToolError> {
         let _mutation_guard = self.acquire_config_mutation().await?;
         let durable_previous = self.load_config_for_mutation().await?;
         let mut cfg = durable_previous.clone();
         let previous = cfg.code_mode.clone();
+        let mut next = previous.clone();
+        change(&mut next);
+        validate_code_mode(&next)?;
         let old_enabled = previous.enabled;
         let old_mcp_ui_enabled = previous.mcp_ui_enabled;
 
