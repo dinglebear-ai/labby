@@ -131,6 +131,7 @@ The limits are fixed in code:
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
+| Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
@@ -471,6 +472,31 @@ refuses to open it, and also refuses a configuration with such a table: to go
 back, remove the `[agent_host.<name>]` tables and move
 `agent-host/sessions.sqlite3` aside, which drops the session list but not the
 agents' own history.
+
+## Windowed delivery
+
+A client that offers `flowControl` in `subscribe` gets
+[windowed delivery](https://microsoft.github.io/agent-host-protocol/specification/windowed-delivery)
+on any channel. The host then sends no more than the client's window before the
+client answers with `channel/credit`, cuts messages above `maxFrameBytes` into
+frames, and lets the channels of one connection take turns, so a long chat does
+not hold up the others.
+
+- The host takes a client's limits up to a window of 4 MiB and frames of
+  128 KiB, and gives a client a window of 1 MiB and frames of 128 KiB for what
+  it sends, all in UTF-16 bytes. It refuses limits the protocol does not allow,
+  and falls back to ordinary delivery when a channel's name leaves no room in
+  a frame.
+- While a window is full, text that streams into one part of a chat is joined
+  into one action. Nothing else is joined, and nothing is dropped. A client that
+  lets too much wait is disconnected, as one with ordinary delivery is, and
+  catches up when it reconnects.
+- A client that sends into a full window, a message above `maxFrameBytes`, or
+  frames that do not join to one message of that channel is disconnected. A
+  client's unfinished framed messages can hold 4 MiB of text together.
+- On `reconnect`, each channel in `windows` is replayed from its
+  `lastAppliedServerSeq`, or gets a new snapshot when the host no longer
+  has every action after it.
 
 ## Contract
 

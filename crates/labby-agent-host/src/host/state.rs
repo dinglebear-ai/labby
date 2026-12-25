@@ -9,12 +9,14 @@
 //! invisible to connections of any other owner.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use ahp::reducers::{
     ReduceOutcome, apply_action_to_chat, apply_action_to_root, apply_action_to_session,
 };
 use ahp_types::actions::StateAction;
+use ahp_types::commands::ChannelDeliveryResumeOptions;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
     AgentInfo, ChatInteractivity, ChatState, ResponsePart, RootState, SessionLifecycle,
@@ -27,8 +29,13 @@ use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
+use super::window::{Incoming, Out, Windows};
 use super::{Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
+
+mod windows;
+
+use windows::resume_offers;
 
 /// Bits of `status` that carry activity rather than flags.
 const ACTIVITY_MASK: u32 = (1 << 5) - 1;
@@ -66,7 +73,20 @@ struct ConnEntry {
     subs: HashSet<String>,
     /// `None` once the host stopped sending to it; the connection's task
     /// then ends it with the usual cleanup.
-    tx: Option<mpsc::Sender<String>>,
+    tx: Option<mpsc::Sender<Out>>,
+    /// What waits to go out on its windowed subscriptions.
+    windows: Arc<Windows>,
+    /// What came in on each windowed subscription.
+    incoming: HashMap<String, Incoming>,
+}
+
+impl ConnEntry {
+    /// A channel is gone, and with it the connection's subscription to it.
+    fn forget(&mut self, uri: &str) {
+        self.subs.remove(uri);
+        self.windows.close(uri);
+        self.incoming.remove(uri);
+    }
 }
 
 pub(super) struct SessionEntry {
@@ -264,7 +284,12 @@ impl Core {
 
     // ── Connections ────────────────────────────────────────────────────
 
-    pub(super) fn add_conn(&mut self, owner: OwnerId, tx: mpsc::Sender<String>) -> ConnId {
+    pub(super) fn add_conn(
+        &mut self,
+        owner: OwnerId,
+        tx: mpsc::Sender<Out>,
+        windows: Arc<Windows>,
+    ) -> ConnId {
         let id = self.next_conn;
         self.next_conn += 1;
         self.conns.insert(
@@ -274,6 +299,8 @@ impl Core {
                 client_id: None,
                 subs: HashSet::new(),
                 tx: Some(tx),
+                windows,
+                incoming: HashMap::new(),
             },
         );
         id
@@ -290,6 +317,8 @@ impl Core {
             return;
         };
         entry.tx = None;
+        entry.windows.clear();
+        entry.incoming.clear();
         let subs = std::mem::take(&mut entry.subs);
         self.drop_subscriptions(conn, &subs);
     }
@@ -314,20 +343,28 @@ impl Core {
     /// fallen too far behind and is dropped, as go-ahp's outbound byte bound
     /// does.
     pub(super) fn send(&mut self, conn: ConnId, message: String) {
+        self.queue(conn, Out::Text(message));
+    }
+
+    fn queue(&mut self, conn: ConnId, out: Out) {
         let Some(entry) = self.conns.get(&conn) else {
             return;
         };
         let Some(tx) = &entry.tx else {
             return;
         };
-        if tx.try_send(message).is_err() {
-            tracing::warn!(
-                surface = "agent_host",
-                action = "connection.overflow",
-                "dropping an AHP client that fell too far behind"
-            );
-            self.close(conn);
+        if tx.try_send(out).is_err() {
+            self.fell_behind(conn);
         }
+    }
+
+    fn fell_behind(&mut self, conn: ConnId) {
+        tracing::warn!(
+            surface = "agent_host",
+            action = "connection.overflow",
+            "dropping an AHP client that fell too far behind"
+        );
+        self.close(conn);
     }
 
     /// Forget a connection. Returns the client record key and generation for
@@ -506,6 +543,7 @@ impl Core {
         client_id: &str,
         last_seen: i64,
         subscriptions: &[String],
+        windows: Option<&ChannelDeliveryResumeOptions>,
     ) -> Result<Value, RpcError> {
         if self.is_ready(conn) {
             return Err(rpc_error(
@@ -516,12 +554,15 @@ impl Core {
         if client_id.is_empty() {
             return Err(rpc_error(rpc_codes::INVALID_PARAMS, "clientId is required"));
         }
+        let subs = unique(subscriptions);
+        let offers = windows
+            .map(|windows| resume_offers(windows, &subs))
+            .transpose()?;
         let owner = self.owner_of(conn).unwrap_or_else(|| OwnerId::new(""));
         let key = (owner, client_id.to_owned());
         let known = self.clients.contains_key(&key);
         self.bind_client(conn, client_id)
             .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
-        let subs = unique(subscriptions);
         let last = u64::try_from(last_seen).unwrap_or(0);
         // Replay is only safe when this process knows the client and its
         // subscriptions, issued the position, and still holds every action
@@ -539,6 +580,15 @@ impl Core {
                 missing.push(uri.clone());
                 continue;
             };
+            match offers.as_ref().and_then(|offers| offers.get(uri)) {
+                // It recovers by itself, whatever the others do.
+                Some(Some(_)) => continue,
+                Some(None) => {
+                    missing.push(uri.clone());
+                    continue;
+                }
+                None => {}
+            }
             match old.get(uri) {
                 Some(info) if info.inc == inc => {
                     let floor = last.max(info.floor);
@@ -551,7 +601,7 @@ impl Core {
         if let Some(record) = self.clients.get_mut(&key) {
             record.subs.clear();
         }
-        let result = if replay {
+        let mut result = if replay {
             for uri in floors.keys() {
                 self.add_subscriber(conn, uri);
                 if let (Some(record), Some(info)) = (self.clients.get_mut(&key), old.get(uri)) {
@@ -566,12 +616,26 @@ impl Core {
                 .collect();
             json!({"type": "replay", "actions": actions, "missing": missing})
         } else {
+            let ordinary = |uri: &&String| {
+                offers
+                    .as_ref()
+                    .is_none_or(|offers| !offers.contains_key(*uri))
+            };
             let snapshots: Vec<Value> = subs
                 .iter()
+                .filter(ordinary)
                 .filter_map(|uri| self.subscribe(conn, uri))
                 .collect();
             json!({"type": "snapshot", "snapshots": snapshots})
         };
+        if let Some(offers) = offers {
+            let old = if known { old } else { HashMap::new() };
+            let kept: Vec<Value> = offers
+                .into_iter()
+                .filter_map(|(uri, offer)| self.resume_window(conn, &uri, offer?, old.get(&uri)))
+                .collect();
+            result["windows"] = json!({"items": kept});
+        }
         // A reconnect that omits a session ends the client's presence there.
         self.end_presence_except(&key.0, client_id, &subs);
         Ok(result)
@@ -633,6 +697,8 @@ impl Core {
         if !entry.subs.remove(uri) {
             return;
         }
+        entry.windows.close(uri);
+        entry.incoming.remove(uri);
         let client_id = entry.client_id.clone();
         if let Some(set) = self.subscribers_mut(uri) {
             set.remove(&conn);
@@ -1178,7 +1244,7 @@ impl Core {
         if let Some(entry) = self.sessions.remove(uri) {
             for conn in entry.subs {
                 if let Some(c) = self.conns.get_mut(&conn) {
-                    c.subs.remove(uri);
+                    c.forget(uri);
                 }
             }
         }
@@ -1188,7 +1254,7 @@ impl Core {
         if let Some(chat) = self.chats.remove(uri) {
             for conn in chat.subs {
                 if let Some(c) = self.conns.get_mut(&conn) {
-                    c.subs.remove(uri);
+                    c.forget(uri);
                 }
             }
         }
@@ -1517,7 +1583,8 @@ impl Core {
             "origin": origin,
             "rejectionReason": reason,
         });
-        self.send(conn, notification("action", envelope));
+        let message = notification("action", envelope);
+        self.send_on(conn, channel, message, None);
     }
 
     /// Apply a server action from the mapper and broadcast it.
@@ -1606,7 +1673,7 @@ impl Core {
         self.ring.push(seq, channel, envelope.to_string());
         let subscribers = self.subscribers(channel);
         for conn in &subscribers {
-            self.send(*conn, message.clone());
+            self.send_on(*conn, channel, message.clone(), Some(&envelope));
         }
         if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
             self.send(from, message);
@@ -1950,7 +2017,8 @@ impl Core {
             .filter(|conn| self.conns.get(conn).is_some_and(|c| c.owner == owner))
             .collect();
         for conn in targets {
-            self.send(conn, message.clone());
+            let root = ahp_types::common::ROOT_RESOURCE_URI;
+            self.send_on(conn, root, message.clone(), None);
         }
     }
 

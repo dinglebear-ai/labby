@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
     CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, InitializeParams,
-    ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
+    ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult, SubscribeParams,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{AgentInfo, ChatState, SessionState};
@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use super::dispatchable::{self, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
+use super::window::{Outbound, Windows};
 use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted};
 use crate::mcp_token::McpTokens;
 use crate::{
@@ -36,7 +37,7 @@ pub struct Connection {
     /// Text frames from the client.
     pub inbound: mpsc::Sender<String>,
     /// JSON-RPC messages for the client.
-    pub outbound: mpsc::Receiver<String>,
+    pub outbound: Outbound,
 }
 
 /// Opens connections for an owner without naming the host's types.
@@ -329,9 +330,17 @@ where
     pub fn connect(&self, owner: OwnerId) -> Connection {
         let (inbound, inbound_rx) = mpsc::channel(64);
         let (outbound_tx, outbound) = mpsc::channel(self.inner.limits.outbound_queue);
-        let conn = self.inner.dispatcher.lock().add_conn(owner, outbound_tx);
+        let windows = Arc::new(Windows::default());
+        let conn = self
+            .inner
+            .dispatcher
+            .lock()
+            .add_conn(owner, outbound_tx, Arc::clone(&windows));
         tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
-        Connection { inbound, outbound }
+        Connection {
+            inbound,
+            outbound: Outbound::new(outbound, windows),
+        }
     }
 
     /// A [`Connector`] for this host, for surfaces that should not name its
@@ -472,26 +481,10 @@ where
     };
     let method = message["method"].as_str().unwrap_or_default().to_owned();
     let raw = message.get("params").cloned().unwrap_or(Value::Null);
-    match method.as_str() {
-        "dispatchAction" => {
-            let channel = raw["channel"].as_str().unwrap_or_default();
-            let client_seq = raw["clientSeq"].as_i64().unwrap_or_default();
-            inner
-                .dispatcher
-                .lock()
-                .dispatch_client(conn, channel, client_seq, &raw["action"]);
-            return;
-        }
-        "unsubscribe" => {
-            if let Some(channel) = raw["channel"].as_str() {
-                inner.dispatcher.lock().unsubscribe(conn, channel);
-            }
-            return;
-        }
-        _ => {}
-    }
-    // Notifications other than the two above get no reply.
-    let Some(id) = message.get("id").cloned() else {
+    let id = message.get("id").cloned();
+    let Some(id) = id.filter(|_| !matches!(method.as_str(), "dispatchAction" | "unsubscribe"))
+    else {
+        inner.dispatcher.lock().notified(conn, &method, &raw, text);
         return;
     };
     if method == "disposeSession" && (wants(&raw, "delete") || wants(&raw, "wait")) {
@@ -509,6 +502,7 @@ where
         matches!(&outcome, Err(error) if error.code == ahp_codes::UNSUPPORTED_PROTOCOL_VERSION);
     let mut core = inner.dispatcher.lock();
     core.send(conn, reply(&id, outcome));
+    core.open_windows(conn);
     if close {
         core.close(conn);
     }
@@ -553,6 +547,7 @@ where
                 &p.client_id,
                 p.last_seen_server_seq,
                 &p.subscriptions,
+                p.windows.as_ref(),
             )
         }
         "ping" => Ok(Value::Null),
@@ -607,17 +602,10 @@ where
 {
     let channel = raw["channel"].as_str().unwrap_or_default();
     match method {
-        "subscribe" => inner
-            .dispatcher
-            .lock()
-            .subscribe(conn, channel)
-            .map(|snapshot| json!({"snapshot": snapshot}))
-            .ok_or_else(|| {
-                rpc_error(
-                    ahp_codes::NOT_FOUND,
-                    format!("channel not found: {channel}"),
-                )
-            }),
+        "subscribe" => {
+            let p: SubscribeParams = params(raw)?;
+            inner.dispatcher.lock().subscribe_as(conn, &p)
+        }
         "createSession" => create_session(inner, conn, raw).map(|()| Value::Null),
         "disposeSession" => inner
             .dispatcher

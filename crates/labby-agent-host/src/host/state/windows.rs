@@ -1,0 +1,258 @@
+//! Subscriptions with windowed delivery: what a client offers, what it sends
+//! on one, and how one goes on after a reconnect.
+
+use std::collections::{BTreeMap, HashMap};
+
+use ahp_types::commands::{ChannelDeliveryResumeOptions, SubscribeParams};
+use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
+use serde_json::{Value, json};
+
+use super::{ConnId, Core, RpcError, SubInfo, notification, rpc_error};
+use crate::host::window::{HOST_RECEIVE, Incoming, MOST_JOINED, Pushed, Received, Window, size};
+
+/// What each windowed subscription of a `reconnect` goes on with, `None` for
+/// one that windowed delivery cannot carry.
+type Offers = BTreeMap<String, Option<Offer>>;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Offer {
+    window: Window,
+    /// The last serverSeq the client applied on the channel.
+    applied: Option<u64>,
+}
+
+/// Check the `windows` of a `reconnect` before anything changes.
+pub(super) fn resume_offers(
+    windows: &ChannelDeliveryResumeOptions,
+    subscriptions: &[String],
+) -> Result<Offers, RpcError> {
+    let invalid = |why: String| rpc_error(rpc_codes::INVALID_PARAMS, why);
+    let mut offers = Offers::new();
+    for item in &windows.items {
+        let channel = &item.channel;
+        if !subscriptions.contains(channel) {
+            return Err(invalid(format!("{channel} is not in subscriptions")));
+        }
+        let window = Window::accept(channel, &item.flow_control.receive)
+            .map_err(|why| invalid(why.to_owned()))?;
+        let applied = item
+            .last_applied_server_seq
+            .and_then(|seq| u64::try_from(seq).ok());
+        let offer = window.map(|window| Offer { window, applied });
+        if offers.insert(channel.clone(), offer).is_some() {
+            return Err(invalid(format!("{channel} is in windows twice")));
+        }
+    }
+    Ok(offers)
+}
+
+fn flow_control(window: Window) -> Value {
+    json!({"clientReceive": window.to_json(), "hostReceive": HOST_RECEIVE.to_json()})
+}
+
+fn snapshot_message(channel: &str, snapshot: &Value) -> String {
+    let params = json!({"channel": channel, "snapshot": snapshot});
+    notification("channel/snapshot", params)
+}
+
+impl Core {
+    /// A `subscribe` request, with windowed delivery when the client offers it.
+    pub(in crate::host) fn subscribe_as(
+        &mut self,
+        conn: ConnId,
+        params: &SubscribeParams,
+    ) -> Result<Value, RpcError> {
+        let channel = params.channel.as_str();
+        if self.visible_inc(conn, channel).is_none() {
+            let why = format!("channel not found: {channel}");
+            return Err(rpc_error(ahp_codes::NOT_FOUND, why));
+        }
+        let window = params
+            .flow_control
+            .as_ref()
+            .map(|offer| Window::accept(channel, &offer.receive))
+            .transpose()
+            .map_err(|why| rpc_error(rpc_codes::INVALID_PARAMS, why))?
+            .flatten();
+        let full = self
+            .conns
+            .get(&conn)
+            .is_some_and(|entry| window.is_some() && !entry.windows.has_room(channel));
+        if full {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "the snapshots of earlier subscribe requests still wait for credit",
+            ));
+        }
+        let snapshot = self
+            .subscribe(conn, channel)
+            .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+        let entry = self
+            .conns
+            .get_mut(&conn)
+            .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+        let Some(window) = window else {
+            let waited = entry.windows.close_for_ordinary(channel);
+            entry.incoming.remove(channel);
+            for message in waited {
+                self.send(conn, message);
+            }
+            return Ok(json!({"snapshot": snapshot}));
+        };
+        let first = snapshot_message(channel, &snapshot);
+        entry.windows.open(channel, window, Some(first), Vec::new());
+        entry.incoming.entry(channel.to_owned()).or_default();
+        Ok(json!({"flowControl": flow_control(window)}))
+    }
+
+    /// Go on with a windowed subscription on a client's new connection.
+    /// `None` when the client can no longer see the channel.
+    pub(super) fn resume_window(
+        &mut self,
+        conn: ConnId,
+        uri: &str,
+        offer: Offer,
+        old: Option<&SubInfo>,
+    ) -> Option<Value> {
+        let inc = self.visible_inc(conn, uri)?;
+        // The client has the channel's state once it applied the snapshot the
+        // subscription began with, which is the floor.
+        let applied = offer.applied.filter(|applied| {
+            *applied <= self.seq
+                && self.ring.covers(*applied)
+                && old.is_some_and(|old| old.inc == inc && *applied >= old.floor)
+        });
+        let (recovery, first, actions) = if let (Some(applied), Some(old)) = (applied, old) {
+            self.add_subscriber(conn, uri);
+            if let Some(key) = self.client_key(conn)
+                && let Some(record) = self.clients.get_mut(&key)
+            {
+                record.subs.insert(uri.to_owned(), *old);
+            }
+            let missed = self.ring.since(&HashMap::from([(uri.to_owned(), applied)]));
+            let actions = missed
+                .iter()
+                .filter_map(|envelope| serde_json::from_str(envelope).ok())
+                .map(|envelope| notification("action", envelope))
+                .collect();
+            ("replay", None, actions)
+        } else {
+            let snapshot = self.subscribe(conn, uri)?;
+            let first = snapshot_message(uri, &snapshot);
+            ("snapshot", Some(first), Vec::new())
+        };
+        let entry = self.conns.get_mut(&conn)?;
+        entry.windows.open(uri, offer.window, first, actions);
+        entry.incoming.insert(uri.to_owned(), Incoming::default());
+        Some(json!({
+            "channel": uri,
+            "flowControl": flow_control(offer.window),
+            "recovery": recovery,
+        }))
+    }
+
+    /// The result of a `subscribe` or `reconnect` is queued: let what follows
+    /// it go out.
+    pub(in crate::host) fn open_windows(&mut self, conn: ConnId) {
+        let Some(entry) = self.conns.get(&conn) else {
+            return;
+        };
+        for out in entry.windows.take_opened() {
+            self.queue(conn, out);
+        }
+    }
+
+    /// Send a data message for a channel, through its window if it has one.
+    /// `envelope` is the action in it, if other text may join it.
+    pub(super) fn send_on(
+        &mut self,
+        conn: ConnId,
+        channel: &str,
+        message: String,
+        envelope: Option<&Value>,
+    ) {
+        let Some(entry) = self.conns.get(&conn) else {
+            return;
+        };
+        let most = self.limits.replay_bytes;
+        match entry.windows.push(channel, &message, envelope, most) {
+            Pushed::Ordinary => self.send(conn, message),
+            Pushed::Waits => {}
+            Pushed::Overflow => self.fell_behind(conn),
+        }
+    }
+
+    /// A notification from a client. `text` is the message as it came.
+    pub(in crate::host) fn notified(
+        &mut self,
+        conn: ConnId,
+        method: &str,
+        params: &Value,
+        text: &str,
+    ) {
+        let channel = params["channel"].as_str().unwrap_or_default();
+        match method {
+            "unsubscribe" => return self.unsubscribe(conn, channel),
+            "channel/credit" => return self.credited(conn, channel, params),
+            _ => {}
+        }
+        let Some(entry) = self.conns.get_mut(&conn) else {
+            return;
+        };
+        let held: usize = entry.incoming.values().map(Incoming::held).sum();
+        let Some(incoming) = entry.incoming.get_mut(channel) else {
+            return self.data(conn, method, params);
+        };
+        let bytes = size(text);
+        match incoming.receive(method, params, bytes, MOST_JOINED.saturating_sub(held)) {
+            Ok(Received::Whole) => self.data(conn, method, params),
+            Ok(Received::Part) => {}
+            Ok(Received::Joined(message)) => {
+                let method = message["method"].as_str().unwrap_or_default();
+                self.data(conn, method, &message["params"]);
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    surface = "agent_host",
+                    action = "connection.window",
+                    reason,
+                    "dropping an AHP client that broke the rules of windowed delivery"
+                );
+                return self.close(conn);
+            }
+        }
+        let total = self
+            .conns
+            .get_mut(&conn)
+            .and_then(|entry| entry.incoming.get_mut(channel))
+            .and_then(|incoming| incoming.release(bytes));
+        if let Some(total) = total {
+            let params = json!({"channel": channel, "consumedBytes": total});
+            self.send(conn, notification("channel/credit", params));
+        }
+    }
+
+    fn credited(&self, conn: ConnId, channel: &str, params: &Value) {
+        let Some(consumed) = params["consumedBytes"].as_u64() else {
+            return;
+        };
+        if let Some(entry) = self.conns.get(&conn)
+            && !entry.windows.credit(channel, consumed)
+        {
+            tracing::warn!(
+                surface = "agent_host",
+                action = "connection.window",
+                "an AHP client released more than it was sent"
+            );
+        }
+    }
+
+    /// A data message from a client, whole.
+    fn data(&mut self, conn: ConnId, method: &str, params: &Value) {
+        if method == "dispatchAction" {
+            let channel = params["channel"].as_str().unwrap_or_default();
+            let client_seq = params["clientSeq"].as_i64().unwrap_or_default();
+            self.dispatch_client(conn, channel, client_seq, &params["action"]);
+        }
+    }
+}
