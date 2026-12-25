@@ -538,9 +538,11 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
               requestAnimationFrame(() => contentRef.current?.focus())
               return
             }
-            const labels = { name: 'Artifact name', description: 'Artifact description', tags: 'Add a tag', content: 'Artifact content' }
-            if (field in labels) document.querySelector<HTMLElement>(`[aria-label="${labels[field as keyof typeof labels]}"]`)?.focus()
-            else setFrontmatterOpen(true)
+            // The name field takes focus when it appears; the others live in the metadata section, which may be closed.
+            if (field === 'name') { setRenaming(true); return }
+            setFrontmatterOpen(true)
+            const label = field === 'description' ? 'Artifact description' : field === 'tags' ? 'Add a tag' : null
+            if (label) requestAnimationFrame(() => document.querySelector<HTMLElement>(`#create-composer [aria-label="${label}"]`)?.focus())
           }} />
           </div>
         </div>
