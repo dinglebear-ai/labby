@@ -239,6 +239,8 @@ test('action form values follow the declared type', () => {
     ['string|null', 'null', 'null'],
     ['integer', '7', 7],
     ['integer', 'seven', 'seven'],
+    ['integer', '9007199254740993', '9007199254740993'],
+    ['number', '0.5', 0.5],
     ['integer|null', '7', 7],
     ['boolean', 'True', true],
     ['boolean', '0', false],
@@ -267,6 +269,7 @@ test('blank optional values are omitted, and blank required values and malformed
   for (const ty of ['json', 'object', 'array', 'DraftEntry[]']) {
     assert.deepEqual(build(ty, '{"a":'), { params: {}, problems: ['p: enter valid JSON'] }, ty)
   }
+  assert.deepEqual(build('json', `"${'x'.repeat(1999)}"`), { params: {}, problems: ['p: use at most 2000 characters (2001 entered)'] })
   assert.deepEqual(build('string[]', '["a",'), { params: {}, problems: ['p: enter valid JSON'] })
 })
 

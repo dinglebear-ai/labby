@@ -106,8 +106,9 @@ async function click(element: Element | null) {
  * SWR's cache. Revalidation is paused, so no request leaves the test except
  * the action dispatch it records.
  */
-async function renderPalette({ withShell = false, services = catalog, respond }: {
+async function renderPalette({ withShell = false, services = catalog, servers = [gateway], respond }: {
   withShell?: boolean
+  servers?: Gateway[]
   services?: typeof catalog
   /** Answers a POST; without one every action returns `{}`. */
   respond?: (body: { action: string; params: Record<string, unknown> }, init: RequestInit) => Response | Promise<Response> | undefined
@@ -140,21 +141,23 @@ async function renderPalette({ withShell = false, services = catalog, respond }:
     return <div data-shell-probe data-logs={String(shell.logsOpen)} data-shortcuts={String(shell.shortcutsOpen)} />
   }
   const cache = () => new Map<string, unknown>([
-    [GATEWAYS_KEY, { data: [gateway] }],
+    [GATEWAYS_KEY, { data: servers }],
     [COMMAND_CATALOG_KEY, { data: services }],
   ])
   const paletteElement = <AppCommandPalette initialOpen />
-  const view = await renderClient(
+  const swr = { provider: cache as never, isPaused: () => true }
+  const at = (pathname: string) => (
     <AppRouterContext.Provider value={router as never}>
-      <PathnameContext.Provider value="/gateways">
-        <SWRConfig value={{ provider: cache as never, isPaused: () => true }}>
+      <PathnameContext.Provider value={pathname}>
+        <SWRConfig value={swr}>
           {withShell ? <ConsoleShellProvider><ShellProbe />{paletteElement}</ConsoleShellProvider> : paletteElement}
         </SWRConfig>
       </PathnameContext.Provider>
-    </AppRouterContext.Provider>,
+    </AppRouterContext.Provider>
   )
+  const view = await renderClient(at('/gateways'))
   await waitFor(() => assert.ok(row('server:gw/http'), 'the server row renders'))
-  return { view, pushes, writes }
+  return { view, pushes, writes, navigate: (pathname: string) => view.rerender(at(pathname)) }
 }
 
 test('groups follow the prototype order, cap at four rows, and > narrows to Actions and Commands', async () => {
@@ -355,7 +358,6 @@ test('keys act on the focused control, and only the search box drives the list',
   try {
     for (const label of ['Test connection for github-server', 'Reload github-server']) {
       assert.equal(await key(labelled(label), 'Enter'), true, `${label} is pressed`)
-      assert.equal(await key(labelled(label), 'Enter', { ctrlKey: true }), true)
     }
     assert.deepEqual(pushes, [], 'the highlighted row does not open')
     assert.equal(await key(input(), 'ArrowDown'), false, 'the search box still moves the highlight')
@@ -486,6 +488,7 @@ test('a confirmed destructive action shows its answer once the confirmation clos
     await click([...dialog()!.querySelectorAll('button')].find((button) => button.textContent === 'Remove server') ?? null)
     await waitFor(() => assert.match(document.querySelector('[data-palette-result]')?.textContent ?? '', /"removed"/))
     assert.equal(dialog(), null)
+    assert.equal(document.activeElement?.getAttribute('aria-label'), 'Result of gateway.remove')
   } finally { await view.unmount() }
 })
 
@@ -529,16 +532,18 @@ test('closing the palette mid-add keeps the notice but does not navigate or dist
   }
 })
 
-test('closing the palette during an action says it may still finish, and a new action is unaffected', async () => {
+test('leaving a running action says what happens to it, and a new action is unaffected', async () => {
   const { toast } = await import('sonner')
   const originals = { success: toast.success, info: toast.info, error: toast.error }
   const notices: string[] = []
   toast.success = toast.info = toast.error = (message) => { notices.push(String(message)); return 'toast' }
   const pending: Array<(response: Response) => void> = []
+  const signals: Array<AbortSignal | null | undefined> = []
   const { view } = await renderPalette({
     services: service('snippets', 'snippets.list'),
     respond: (_body, init) => new Promise<Response>((resolve, reject) => {
       pending.push(resolve)
+      signals.push(init.signal)
       init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
     }),
   })
@@ -563,11 +568,96 @@ test('closing the palette during an action says it may still finish, and a new a
     await submit()
     await waitFor(() => assert.equal(pending.length, 3))
     await click(labelled('Back'))
-    assert.deepEqual(notices, ['The action may still finish.'])
+    assert.deepEqual(notices.splice(0), ['The action is still running.'])
+    assert.equal(signals[2]?.aborted, false, 'Back does not cancel the request')
     await openAction('action:snippets:snippets.list')
     assert.equal(run()?.disabled, false)
+    await act(async () => { pending[2](Response.json(['late'])) })
+    await waitFor(() => assert.deepEqual(notices, ['snippets snippets.list']))
+    assert.ok(form(), 'the late answer does not replace the form in use')
   } finally {
     Object.assign(toast, originals)
     await view.unmount()
   }
+})
+
+test('the inspect shortcut works from a server row button too', async () => {
+  const { view, pushes } = await renderPalette()
+  try {
+    assert.equal(await key(labelled('Reload github-server'), 'Enter', { ctrlKey: true }), false)
+    assert.deepEqual(pushes, ['/?server=gw%2Fhttp'])
+  } finally { await view.unmount() }
+})
+
+test('a page change during an action says that the action may still finish', async () => {
+  const { toast } = await import('sonner')
+  const info = toast.info
+  const notices: string[] = []
+  toast.info = (message) => { notices.push(String(message)); return 'toast' }
+  const { view, writes, navigate } = await renderPalette({
+    services: service('snippets', 'snippets.list'),
+    respond: (_body, init) => new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    }),
+  })
+  try {
+    await openAction('action:snippets:snippets.list')
+    await submit()
+    await waitFor(() => assert.equal(writes.length, 1))
+    await navigate('/snippets')
+    await waitFor(() => assert.equal(palette() === null, true))
+    assert.deepEqual(notices, ['The action may still finish.'])
+  } finally {
+    toast.info = info
+    await view.unmount()
+  }
+})
+
+test('a value over the length limit is reported and never sent cut', async () => {
+  const { view, writes } = await renderPalette({ services: service('stash', 'stash.save_text', [param('content', 'string', true)]) })
+  try {
+    await openAction('action:stash:stash.save_text')
+    const field = document.querySelector<HTMLInputElement>('#param-content')
+    assert.equal(field?.hasAttribute('maxlength'), false, 'the browser does not cut a pasted value')
+    await type(field, 'x'.repeat(2001))
+    await submit()
+    assert.equal(writes.length, 0)
+    assert.match(form()?.querySelector('[role="alert"]')?.textContent ?? '', /content.*2000 characters.*2001/)
+    await type(field, 'x'.repeat(2000))
+    await submit()
+    await waitFor(() => assert.equal(writes.length, 1))
+  } finally { await view.unmount() }
+})
+
+test('a server keeps its buttons off until its own operation ends', async () => {
+  const other: Gateway = { ...gateway, id: 'gw/other', name: 'other-server' }
+  const finish = new Map<string, () => void>()
+  const { view } = await renderPalette({
+    servers: [gateway, other],
+    respond: (body) => new Promise<Response>((resolve) => {
+      finish.set(String(body.params.name ?? body.params.id), () => resolve(Response.json({ kind: 'internal', message: 'no' }, { status: 500 })))
+    }),
+  })
+  const button = (name: string) => labelled(`Test connection for ${name}`) as HTMLButtonElement
+  try {
+    await click(button('github-server'))
+    await click(button('other-server'))
+    await waitFor(() => assert.equal(finish.size, 2))
+    await act(async () => { [...finish.values()][1]() })
+    await waitFor(() => assert.equal(button('other-server').disabled, false))
+    assert.equal(button('github-server').disabled, true)
+    await act(async () => { [...finish.values()][0]() })
+    await waitFor(() => assert.equal(button('github-server').disabled, false))
+  } finally { await view.unmount() }
+})
+
+test('clearing the search returns to the search box', async () => {
+  const { view } = await renderPalette()
+  try {
+    await type(input(), 'theme')
+    labelled('Clear search')?.focus()
+    await click(labelled('Clear search'))
+    assert.equal(input()?.value, '')
+    assert.equal(document.activeElement === input(), true)
+  } finally { await view.unmount() }
 })

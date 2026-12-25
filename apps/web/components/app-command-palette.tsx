@@ -224,7 +224,8 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [isDispatching, setIsDispatching] = useState(false)
-  const [pendingGatewayId, setPendingGatewayId] = useState<string | null>(null)
+  /** Servers with a row operation running. Each leaves when its own operation ends. */
+  const [pendingGatewayIds, setPendingGatewayIds] = useState<ReadonlySet<string>>(new Set())
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [isCopied, markCopied] = useCopyTimeout(1500)
   const abortRef = useRef<AbortController | null>(null)
@@ -264,7 +265,6 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     setConfirmation(null)
     setFormError(null)
     setIsDispatching(false)
-    setPendingGatewayId(null)
   }, [workspaceIdentity, setQuery])
 
   // Issue 4: destructure error so we can surface catalog fetch failures
@@ -330,7 +330,6 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     setShowAdvanced(false)
     setFormError(null)
     setIsDispatching(false)
-    setPendingGatewayId(null)
     setOpen(true)
   }, [abortPending, setQuery])
 
@@ -344,27 +343,32 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     setShowAdvanced(false)
     setFormError(null)
     setIsDispatching(false)
-    setPendingGatewayId(null)
   }, [abortPending, setQuery])
 
-  /** The operator leaves a running request behind. Say what that does and does not stop. */
-  const releasePending = useCallback(() => {
+  /**
+   * The operator leaves a running request behind. Closing the palette stops
+   * waiting for an action's answer; Back lets it run and only its notice follows.
+   */
+  const releasePending = useCallback((stopWaiting: boolean) => {
     if (pendingAddRef.current) {
       toast.info('The server is still being added.', { description: 'You will see a notice when it finishes.' })
-    } else if (abortRef.current) {
+    } else if (abortRef.current && stopWaiting) {
       toast.info('The action may still finish.', { description: 'Leaving it does not undo a request Labby has already received.' })
+    } else if (abortRef.current) {
+      toast.info('The action is still running.', { description: 'You will see a notice when it finishes.' })
+      abortRef.current = null
     }
     abortPending()
     setIsDispatching(false)
   }, [abortPending])
 
   const dismissPalette = useCallback(() => {
-    releasePending()
+    releasePending(true)
     closePalette()
   }, [releasePending, closePalette])
 
   const backToList = useCallback(() => {
-    releasePending()
+    releasePending(false)
     dispatch({ type: 'BROWSE' })
   }, [releasePending])
 
@@ -399,10 +403,13 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   useEffect(() => {
     if (previousPathname.current !== pathname) {
       openerRef.current = null
-      if (openRef.current) closePalette(false)
+      if (openRef.current) {
+        releasePending(true)
+        closePalette(false)
+      }
     }
     previousPathname.current = pathname
-  }, [pathname, closePalette])
+  }, [pathname, releasePending, closePalette])
 
   // ── Navigation ─────────────────────────────────────────────────────────────
 
@@ -421,6 +428,8 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   async function executeAction(service: string, action: CatalogAction, params: Record<string, unknown>) {
     const controller = new AbortController()
     abortRef.current = controller
+    // Once released, the request only gets a notice; it no longer owns the palette.
+    const owned = () => abortRef.current === controller
 
     setIsDispatching(true)
     try {
@@ -437,7 +446,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
         source: 'palette',
       })
       const text = paletteResultText(result)
-      if (text !== null) {
+      if (text !== null && owned()) {
         setConfirmation(null)
         dispatch({ type: 'RESULT', service, action, text })
         return
@@ -445,16 +454,16 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       toast.success(`${service} ${action.action}`, {
         description: 'Action completed successfully.',
       })
-      closePalette()
+      if (owned()) closePalette()
     } catch (err) {
       if (isAbortError(err)) return
       const message = err instanceof Error ? err.message : 'Unknown error'
       toast.error(`${service} ${action.action} failed`, { description: message })
+      if (!owned()) return
       setConfirmation(null)
       dispatch({ type: 'PARAM_PROMPT', service, action })
     } finally {
-      // A palette that was closed and reopened may be waiting for its own request.
-      if (abortRef.current === controller) {
+      if (owned()) {
         abortRef.current = null
         setIsDispatching(false)
       }
@@ -468,7 +477,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     label: string,
     op: () => Promise<unknown>,
   ) {
-    setPendingGatewayId(gateway.id)
+    setPendingGatewayIds((ids) => new Set(ids).add(gateway.id))
     try {
       await op()
       toast.success(`${gateway.name} ${label}`)
@@ -477,7 +486,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       const message = err instanceof Error ? err.message : 'Unknown error'
       toast.error(`${gateway.name} ${label} failed`, { description: message })
     } finally {
-      setPendingGatewayId(null)
+      setPendingGatewayIds((ids) => new Set([...ids].filter((id) => id !== gateway.id)))
     }
   }
 
@@ -760,8 +769,10 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
 
   // cmdk answers Enter, Home, End and the arrows for everything inside it. Only
   // the search box drives the list, so a form field or a focused button keeps
-  // the browser's own behaviour for those keys.
+  // the browser's own behaviour for those keys. ⌘↵ / Ctrl+↵ acts on the
+  // highlighted row wherever the focus is in the list.
   function keepNativeKeys(event: React.KeyboardEvent) {
+    if (showList && (event.metaKey || event.ctrlKey)) return
     const listKeys = ['Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown']
     const ownKeys = showList ? ['Enter'] : listKeys
     const onControl = !showList || (event.target instanceof Element && event.target.closest('button') !== null)
@@ -825,7 +836,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
                     type="button"
                     className="pal-back"
                     aria-label="Back"
-                    title="Back to palette — Esc"
+                    title="Back to palette"
                     onClick={backToList}
                   >
                     <ArrowLeft size={14} />
@@ -851,7 +862,11 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
                       type="button"
                       className="pal-iconbtn"
                       aria-label="Clear search"
-                      onClick={() => setQuery('')}
+                      onClick={(event) => {
+                        // This button goes away with the query; the search box takes the focus.
+                        event.currentTarget.parentElement?.querySelector('input')?.focus()
+                        setQuery('')
+                      }}
                     >
                       <X size={13} />
                     </button>
@@ -906,7 +921,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
                         row={row}
                         header={header}
                         copied={isCopied && copiedId === row.gateway?.id}
-                        pending={Boolean(row.gateway && pendingGatewayId === row.gateway.id)}
+                        pending={Boolean(row.gateway && pendingGatewayIds.has(row.gateway.id))}
                         onCopy={() => row.gateway && void copyGatewayConfig(row.gateway)}
                         onTogglePower={() => row.gateway && togglePower(row.gateway)}
                         onTest={() => row.gateway && testConnection(row.gateway)}
@@ -1270,8 +1285,10 @@ function ActionResult({ service, action, text, onBack, onDone }: {
       </div>
       <div className="pal-foot pal-keys">
         <span role="status">{text.length > RESULT_DISPLAY_LIMIT ? 'Completed. The result is cut here; Copy takes all of it.' : 'Completed'}</span>
-        <button type="button" className="pal-btn" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>
-        <button type="button" className="pal-btn" data-primary="1" onClick={onDone}>Done</button>
+        <div className="ml-auto inline-flex gap-2">
+          <button type="button" className="pal-btn" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>
+          <button type="button" className="pal-btn" data-primary="1" onClick={onDone}>Done</button>
+        </div>
       </div>
     </div>
   )
@@ -1281,7 +1298,6 @@ function ActionResult({ service, action, text, onBack, onDone }: {
 
 function ParamField({ param, actionName }: { param: CatalogParam; actionName: string }) {
   const isPassword = param.secret === true
-  const normalized = param.ty.toLowerCase()
 
   // Issue 6: for 'instance' params, parse labels from description and render a datalist
   const isInstanceParam = param.name === 'instance'
@@ -1289,13 +1305,6 @@ function ParamField({ param, actionName }: { param: CatalogParam; actionName: st
     ? parseInstanceLabels(param.description)
     : []
   const datalistId = instanceLabels.length > 0 ? `instance-${actionName}` : undefined
-
-  // Issue 3: cap input length by type to prevent bloated payloads
-  const maxLength = (normalized === 'integer' || normalized === 'number')
-    ? 20
-    : normalized === 'boolean'
-      ? 5
-      : 2000
 
   return (
     <div className="pal-add-col">
@@ -1313,7 +1322,6 @@ function ParamField({ param, actionName }: { param: CatalogParam; actionName: st
         type={isPassword ? 'password' : 'text'}
         required={param.required}
         autoComplete={isPassword ? 'current-password' : 'off'}
-        maxLength={maxLength}
         list={datalistId}
         className="pal-add-input"
         placeholder={isPassword ? '••••••••' : param.description || param.name}
