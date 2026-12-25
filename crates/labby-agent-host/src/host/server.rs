@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use super::dispatchable::{self, session_id_of};
+mod automations;
+
+use super::dispatchable::{self, Kind, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
 use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted};
@@ -209,6 +211,7 @@ struct Inner<S, P, A, M> {
     starting: AtomicUsize,
     mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
     workspaces: std::sync::OnceLock<PathBuf>,
+    automations: std::sync::OnceLock<automations::Automations>,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {
@@ -302,6 +305,7 @@ where
                 starting: AtomicUsize::new(0),
                 mcp_tokens: std::sync::OnceLock::new(),
                 workspaces: std::sync::OnceLock::new(),
+                automations: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -476,6 +480,13 @@ where
         "dispatchAction" => {
             let channel = raw["channel"].as_str().unwrap_or_default();
             let client_seq = raw["clientSeq"].as_i64().unwrap_or_default();
+            if matches!(
+                dispatchable::kind_of(channel),
+                Some(Kind::Automations | Kind::AutomationRun)
+            ) {
+                automations::dispatch(inner, conn, channel, client_seq, &raw["action"]).await;
+                return;
+            }
             inner
                 .dispatcher
                 .lock()
@@ -577,6 +588,9 @@ where
                 return dispose_and_wait(inner, conn, channel)
                     .await
                     .map(|()| Value::Null);
+            }
+            if let Some(outcome) = automations::command(inner, conn, method, raw).await {
+                return outcome;
             }
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
@@ -722,6 +736,34 @@ fn pick_agent<'a>(
         })
 }
 
+/// Refuse more folders than the agent works in.
+fn one_directory(agent: &AgentInfo, directories: &[String]) -> Result<(), RpcError> {
+    let multiple = agent
+        .capabilities
+        .as_ref()
+        .is_some_and(|caps| caps.multiple_working_directories.is_some());
+    if directories.len() > 1 && !multiple {
+        return Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            format!(
+                "provider {:?} accepts at most one working directory",
+                agent.provider
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The account a session's starting config names, which is not a setting of
+/// its agent.
+fn take_account(config: &mut serde_json::Map<String, Value>) -> Option<AccountId> {
+    config
+        .remove(crate::accounts::ACCOUNT_CONFIG_KEY)
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(AccountId::new)
+}
+
 fn create_session<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -755,19 +797,7 @@ where
         .or_else(|| source.as_ref().map(|source| source.provider.as_str()));
     let (agent, provider) = pick_agent(&agents, named)?;
     let mut directories = p.working_directories.unwrap_or_default();
-    let multiple = agent
-        .capabilities
-        .as_ref()
-        .is_some_and(|caps| caps.multiple_working_directories.is_some());
-    if directories.len() > 1 && !multiple {
-        return Err(rpc_error(
-            rpc_codes::INVALID_PARAMS,
-            format!(
-                "provider {:?} accepts at most one working directory",
-                agent.provider
-            ),
-        ));
-    }
+    one_directory(agent, &directories)?;
     let active_client = match p.active_client {
         None => None,
         Some(client) => {
@@ -782,11 +812,7 @@ where
         }
     };
     let mut config = p.config.clone().unwrap_or_default();
-    let mut account = config
-        .remove(crate::accounts::ACCOUNT_CONFIG_KEY)
-        .as_ref()
-        .and_then(Value::as_str)
-        .map(AccountId::new);
+    let mut account = take_account(&mut config);
     let fork = if let Some(source) = source {
         // A copy lives with the original: same agent, login and folders.
         if source.provider != provider

@@ -216,6 +216,10 @@ fn extras() -> SessionExtras {
         archived: true,
         agent_archived: true,
         replaced_title: Some("Its own".into()),
+        origin: Some(ahp_types::state::AutomationSessionOrigin {
+            automation: "ahp-automation:/a".into(),
+            run: "ahp-automation-run:/r".into(),
+        }),
     }
 }
 
@@ -303,7 +307,7 @@ fn a_version_1_index_is_brought_forward() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let tables: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name = 'agent_session_extras'",

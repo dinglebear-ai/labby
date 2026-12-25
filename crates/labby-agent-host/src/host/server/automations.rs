@@ -1,0 +1,638 @@
+//! Runs automations: takes clients' changes, claims what is due, starts each
+//! run's session and records how it ends.
+//!
+//! Every change is stored before it shows or starts anything. One lock covers
+//! them all, so a schedule, a client and a session's end cannot cross.
+
+use ahp_types::commands::{
+    FetchAutomationRunsParams, ListAutomationTriggerDefinitionsParams, RunAutomationParams,
+};
+use ahp_types::state::{
+    AutomationCancelledRunLifecycle, AutomationCompletedRunLifecycle, AutomationDefinition,
+    AutomationFailedRunLifecycle, AutomationManualRunOrigin, AutomationPendingRunLifecycle,
+    AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState, AutomationRunningRunLifecycle,
+    ErrorInfo,
+};
+use jiff::Timestamp;
+
+use super::*;
+use crate::host::automations::{AutomationRecord, OwnerGate, RunRecord};
+use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
+use crate::host::state::{RunEnd, Signal};
+use crate::store::SqliteSessionStore;
+
+/// How soon to look again for a run that waits for room.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Longest request id kept.
+const MAX_REQUEST_ID: usize = 512;
+
+pub(super) struct Automations {
+    store: SqliteSessionStore,
+    gate: Arc<dyn OwnerGate>,
+    changes: tokio::sync::Mutex<()>,
+}
+
+fn error_info(error_type: &str, message: impl Into<String>) -> ErrorInfo {
+    ErrorInfo {
+        error_type: error_type.to_owned(),
+        message: message.into(),
+        stack: None,
+        meta: None,
+        extra: serde_json::Map::default(),
+    }
+}
+
+fn new_run(
+    owner: OwnerId,
+    automation: String,
+    origin: AutomationRunOrigin,
+    request_id: Option<String>,
+    now: Timestamp,
+) -> RunRecord {
+    RunRecord {
+        owner,
+        request_id,
+        state: AutomationRunState {
+            resource: new_run_uri(),
+            automation,
+            origin,
+            lifecycle: AutomationRunLifecycle::Pending(AutomationPendingRunLifecycle {
+                created_at: now.to_string(),
+            }),
+            sessions: Vec::new(),
+            primary_session: None,
+            meta: None,
+        },
+    }
+}
+
+/// The run once it ended, or `None` when it already had.
+fn ended(run: &RunRecord, end: RunEnd) -> Option<RunRecord> {
+    let (created_at, started_at) = match &run.state.lifecycle {
+        AutomationRunLifecycle::Pending(at) => (at.created_at.clone(), None),
+        AutomationRunLifecycle::Running(at) => (at.created_at.clone(), Some(at.started_at.clone())),
+        _ => return None,
+    };
+    let completed_at = Timestamp::now().to_string();
+    let lifecycle = match end {
+        RunEnd::Completed(usage) => {
+            AutomationRunLifecycle::Completed(AutomationCompletedRunLifecycle {
+                started_at: started_at.unwrap_or_else(|| created_at.clone()),
+                created_at,
+                completed_at,
+                usage,
+            })
+        }
+        RunEnd::Failed(error) => AutomationRunLifecycle::Failed(AutomationFailedRunLifecycle {
+            created_at,
+            started_at,
+            completed_at,
+            error,
+        }),
+        RunEnd::Cancelled => AutomationRunLifecycle::Cancelled(AutomationCancelledRunLifecycle {
+            created_at,
+            started_at,
+            completed_at,
+        }),
+    };
+    let mut run = run.clone();
+    run.state.lifecycle = lifecycle;
+    Some(run)
+}
+
+/// What a definition's session template starts.
+struct Plan {
+    provider: ProviderKind,
+    directories: Vec<String>,
+    account: Option<AccountId>,
+    config: serde_json::Map<String, Value>,
+}
+
+fn plan(agents: &[AgentInfo], definition: &AutomationDefinition) -> Result<Plan, String> {
+    let template = &definition.session;
+    let (agent, provider) =
+        pick_agent(agents, template.provider.as_deref()).map_err(|error| error.message)?;
+    let directories = template.working_directories.clone().unwrap_or_default();
+    one_directory(agent, &directories).map_err(|error| error.message)?;
+    if directories
+        .iter()
+        .any(|directory| dispatchable::uri_path(directory).is_none())
+    {
+        return Err("working directories must be local file: URIs".to_owned());
+    }
+    let mut config = template.config.clone().unwrap_or_default();
+    let account = take_account(&mut config);
+    Ok(Plan {
+        provider,
+        directories,
+        account,
+        config,
+    })
+}
+
+impl<S, P, A, M> Host<S, P, A, M>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    /// Serve automations, and run the ones in `store` that `gate` still admits
+    /// the owner of, until the host is dropped. Call once, before the first
+    /// connection. A run that Labby stopped in the middle of has failed, and is
+    /// not started again.
+    pub async fn start_automations(
+        &self,
+        store: SqliteSessionStore,
+        gate: Arc<dyn OwnerGate>,
+    ) -> crate::Result<JoinHandle<()>> {
+        let (records, mut runs) = store.load_automations().await?;
+        for run in &mut runs {
+            if matches!(run.state.lifecycle, AutomationRunLifecycle::Running(_)) {
+                let why = error_info("hostRestarted", "Labby restarted during the run");
+                if let Some(failed) = ended(run, RunEnd::Failed(why)) {
+                    *run = failed;
+                    store.put_run(run).await?;
+                }
+            }
+        }
+        let (signals, mut woken) = mpsc::unbounded_channel();
+        let automations = Automations {
+            store,
+            gate,
+            changes: tokio::sync::Mutex::new(()),
+        };
+        if self.inner.automations.set(automations).is_err() {
+            return Err(crate::AgentHostError::Conflict(
+                "automations are already served".to_owned(),
+            ));
+        }
+        self.inner
+            .dispatcher
+            .lock()
+            .start_automations(records, runs, signals);
+        let weak = Arc::downgrade(&self.inner);
+        Ok(tokio::spawn(async move {
+            loop {
+                let waits = {
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    tick(&inner, Timestamp::now()).await;
+                    !inner.dispatcher.lock().pending_runs().is_empty()
+                };
+                // Schedules are due on the minute.
+                let past = Timestamp::now().as_millisecond().rem_euclid(60_000);
+                let next = 60_000 - u64::try_from(past).unwrap_or(0);
+                let next = std::time::Duration::from_millis(next);
+                let next = if waits { next.min(RETRY) } else { next };
+                match tokio::time::timeout(next, woken.recv()).await {
+                    Err(_) | Ok(Some(Signal::Wake)) => {}
+                    Ok(None) => return,
+                    Ok(Some(Signal::Ended { run, end })) => {
+                        if let Some(inner) = weak.upgrade()
+                            && let Some(automations) = inner.automations.get()
+                        {
+                            let _changing = automations.changes.lock().await;
+                            settle(&inner, automations, &run, end).await;
+                        }
+                    }
+                }
+            }
+        }))
+    }
+
+    /// What the scheduler does at `now`.
+    #[cfg(test)]
+    pub(in crate::host) async fn tick_automations(&self, now: Timestamp) {
+        tick(&self.inner, now).await;
+    }
+}
+
+/// Claim what is due, start what waits, and stop the agents of runs long over.
+async fn tick<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, now: Timestamp)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let Some(automations) = inner.automations.get() else {
+        return;
+    };
+    let _changing = automations.changes.lock().await;
+    let due = inner.dispatcher.lock().due_automations(now);
+    for (record, busy) in due {
+        if let Err(error) = claim(inner, automations, &record, busy, now).await {
+            // Nothing was claimed, so the next look tries again.
+            tracing::warn!(
+                surface = "agent_host",
+                action = "automation.claim",
+                kind = error.kind(),
+                "could not store an automation's run"
+            );
+        }
+    }
+    let pending = inner.dispatcher.lock().pending_runs();
+    for run in pending {
+        let triggered = run.trigger().is_some();
+        let starting = inner.starting.load(Ordering::SeqCst);
+        let room = inner.dispatcher.lock().has_room(starting, triggered);
+        if room && inner.storm.admit_quietly(&inner.limits, triggered) {
+            start(inner, automations, run).await;
+        }
+    }
+    inner.dispatcher.lock().take_idle();
+}
+
+async fn claim<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    automations: &Automations,
+    record: &AutomationRecord,
+    busy: bool,
+    now: Timestamp,
+) -> crate::Result<()> {
+    let mut next = record.clone();
+    let Some(origin) = next.take_due(now, busy) else {
+        if next != *record {
+            automations.store.put_automation(&next).await?;
+            inner.dispatcher.lock().set_automation(next);
+        }
+        return Ok(());
+    };
+    if let Err(why) = automations.gate.admits(&record.owner).await {
+        tracing::warn!(
+            surface = "agent_host",
+            action = "automation.claim",
+            why,
+            "an automation is due but its owner may not start agents now"
+        );
+        return Ok(());
+    }
+    let run = new_run(
+        next.owner.clone(),
+        next.resource.clone(),
+        AutomationRunOrigin::Trigger(origin),
+        None,
+        now,
+    );
+    match automations.store.claim_run(&run, Some(&next)).await {
+        Ok(()) => inner.dispatcher.lock().add_run(run, Some(next)),
+        // The occurrence had its run before its trigger was changed and back.
+        Err(crate::AgentHostError::Store(error))
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
+        {
+            automations.store.put_automation(&next).await?;
+            inner.dispatcher.lock().set_automation(next);
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+/// Start a run's session, or record why it cannot.
+async fn start<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    automations: &Automations,
+    mut run: RunRecord,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let refused = match automations.gate.admits(&run.owner).await {
+        Ok(()) => None,
+        Err(why) => Some(error_info("ownerNotAllowed", why)),
+    };
+    let (record, agents) = {
+        let core = inner.dispatcher.lock();
+        let record = core.automation(&run.owner, &run.state.automation);
+        (record, core.agents())
+    };
+    let Some(record) = record else {
+        return;
+    };
+    let uri = run.state.resource.clone();
+    let planned = refused.map_or_else(
+        || {
+            plan(&agents, &record.definition)
+                .map_err(|why| error_info("invalidSessionTemplate", why))
+        },
+        Err,
+    );
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(error) => return settle(inner, automations, &uri, RunEnd::Failed(error)).await,
+    };
+    let session = dispatchable::session_uri(&uuid::Uuid::new_v4().to_string());
+    if let AutomationRunLifecycle::Pending(pending) = &run.state.lifecycle {
+        run.state.lifecycle = AutomationRunLifecycle::Running(AutomationRunningRunLifecycle {
+            created_at: pending.created_at.clone(),
+            started_at: Timestamp::now().to_string(),
+        });
+    }
+    run.state.sessions = vec![session.clone()];
+    run.state.primary_session = Some(session.clone());
+    // Stored first: after a stop from here on, it counts as started.
+    if let Err(error) = automations.store.put_run(&run).await {
+        let why = error_info("internal", format!("the run could not be saved: {error}"));
+        return settle(inner, automations, &uri, RunEnd::Failed(why)).await;
+    }
+    let jobs = {
+        let mut core = inner.dispatcher.lock();
+        core.set_run(&run);
+        core.create_run_session(
+            &run,
+            &session,
+            plan.provider,
+            plan.directories,
+            record.definition.message,
+            Job::Create {
+                account: plan.account,
+                resume: None,
+                fork: None,
+                config: plan.config,
+            },
+        )
+    };
+    tokio::spawn(run_session(Arc::downgrade(inner), session, jobs));
+}
+
+/// Record how a run ended. The caller holds the change lock.
+async fn settle<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    automations: &Automations,
+    uri: &str,
+    end: RunEnd,
+) {
+    let run = inner.dispatcher.lock().run(uri);
+    let Some(run) = run.and_then(|run| ended(&run, end)) else {
+        return;
+    };
+    if let Err(error) = automations.store.put_run(&run).await {
+        // It has ended all the same. After a restart it shows as failed.
+        tracing::warn!(
+            surface = "agent_host",
+            action = "automation.settle",
+            kind = error.kind(),
+            "could not store how a run ended"
+        );
+    }
+    inner.dispatcher.lock().set_run(&run);
+}
+
+/// A client's action on the catalogue or on a run.
+pub(super) async fn dispatch<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    channel: &str,
+    client_seq: i64,
+    raw: &Value,
+) {
+    let Some(automations) = inner.automations.get() else {
+        return;
+    };
+    let _changing = automations.changes.lock().await;
+    let (opened, owner) = {
+        let mut core = inner.dispatcher.lock();
+        let Some(owner) = core.owner_of(conn) else {
+            return;
+        };
+        let Some(opened) = core.open_action(conn, channel, client_seq, raw) else {
+            return;
+        };
+        (opened, owner)
+    };
+    let origin = (opened.origin.clone(), conn);
+    let outcome = match &opened.parsed {
+        StateAction::AutomationCreateRequested(create) => {
+            let record = change(inner, automations, &owner, None, |_, agents| {
+                if automation_id_of(&create.resource).is_none() {
+                    return Err("resource must be an ahp-automation:/<id> URI".to_owned());
+                }
+                let definition = create.definition.clone();
+                plan(agents, &definition)?;
+                let resource = create.resource.clone();
+                AutomationRecord::create(owner.clone(), resource, definition, Timestamp::now())
+            });
+            accept(inner, record.await, &owner, &opened.parsed, origin)
+        }
+        StateAction::AutomationUpdateRequested(update) => {
+            let resource = Some(update.resource.as_str());
+            let record = change(inner, automations, &owner, resource, |record, agents| {
+                let record = record.ok_or("there is no such automation")?;
+                let next = record.update(update.changes.clone(), Timestamp::now())?;
+                if update.changes.session.is_some() {
+                    plan(agents, &next.definition)?;
+                }
+                Ok(next)
+            });
+            accept(inner, record.await, &owner, &opened.parsed, origin)
+        }
+        StateAction::AutomationRemoved(removed) => {
+            remove(inner, automations, &owner, &removed.resource, origin).await
+        }
+        StateAction::AutomationRunCancelRequested(_) => {
+            cancel(inner, automations, channel, &opened.parsed, origin).await
+        }
+        other => Err(format!(
+            "{} is not client-dispatchable",
+            dispatchable::type_of(other)
+        )),
+    };
+    inner
+        .dispatcher
+        .lock()
+        .close_action(conn, channel, client_seq, opened, outcome);
+}
+
+/// Store the automation that `make` makes of the one at `resource`.
+async fn change<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    automations: &Automations,
+    owner: &OwnerId,
+    resource: Option<&str>,
+    make: impl FnOnce(Option<AutomationRecord>, &[AgentInfo]) -> Result<AutomationRecord, String>,
+) -> Result<AutomationRecord, String> {
+    let (record, agents) = {
+        let core = inner.dispatcher.lock();
+        let record = resource.and_then(|resource| core.automation(owner, resource));
+        (record, core.agents())
+    };
+    let next = make(record, &agents)?;
+    if resource.is_none() {
+        let core = inner.dispatcher.lock();
+        if core.automation(owner, &next.resource).is_some() {
+            return Err(format!("{} already exists", next.resource));
+        }
+        if let Some(why) = core.automations_full(owner) {
+            return Err(why);
+        }
+    }
+    let stored = automations.store.put_automation(&next).await;
+    stored.map_err(|error| format!("the automation could not be saved: {error}"))?;
+    Ok(next)
+}
+
+/// Confirm a client's request, then show what came of it.
+fn accept<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    record: Result<AutomationRecord, String>,
+    owner: &OwnerId,
+    action: &StateAction,
+    origin: (Value, ConnId),
+) -> Result<u64, String> {
+    let record = record?;
+    let mut core = inner.dispatcher.lock();
+    let seq = core.commit_catalogue(owner, action, Some(origin));
+    core.set_automation(record);
+    Ok(seq)
+}
+
+/// Delete an automation. Its runs could no longer be stopped then, so they
+/// stop now.
+async fn remove<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    automations: &Automations,
+    owner: &OwnerId,
+    resource: &str,
+    origin: (Value, ConnId),
+) -> Result<u64, String> {
+    let deleted = automations.store.delete_automation(owner, resource).await;
+    deleted.map_err(|error| format!("the automation could not be removed: {error}"))?;
+    let mut core = inner.dispatcher.lock();
+    for run in core.active_runs_of(owner, resource) {
+        for session in &run.state.sessions {
+            core.stop_run(session);
+        }
+        if let Some(cancelled) = ended(&run, RunEnd::Cancelled) {
+            core.set_run(&cancelled);
+        }
+    }
+    Ok(core.remove_automation(owner, resource, origin))
+}
+
+async fn cancel<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    automations: &Automations,
+    uri: &str,
+    action: &StateAction,
+    (origin, conn): (Value, ConnId),
+) -> Result<u64, String> {
+    let (seq, run) = {
+        let mut core = inner.dispatcher.lock();
+        let run = core.run(uri).filter(|run| !run.is_over());
+        let run = run.ok_or("the run is already over")?;
+        let seq = core.accept_cancel(uri, action.clone(), origin, conn)?;
+        for session in &run.state.sessions {
+            core.stop_run(session);
+        }
+        (seq, run)
+    };
+    // One that has a session ends with it.
+    if run.state.sessions.is_empty() {
+        settle(inner, automations, uri, RunEnd::Cancelled).await;
+    }
+    Ok(seq)
+}
+
+/// The commands of the catalogue's channel; `None` for any other.
+pub(super) async fn command<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    method: &str,
+    raw: &Value,
+) -> Option<Result<Value, RpcError>> {
+    if !matches!(
+        method,
+        "runAutomation" | "fetchAutomationRuns" | "listAutomationTriggerDefinitions"
+    ) {
+        return None;
+    }
+    let automations = inner.automations.get()?;
+    let owner = inner.dispatcher.lock().owner_of(conn)?;
+    if raw["channel"] != AUTOMATIONS_URI {
+        return Some(Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            format!("{method} goes to {AUTOMATIONS_URI}"),
+        )));
+    }
+    Some(match method {
+        "runAutomation" => run_automation(inner, automations, &owner, raw).await,
+        "fetchAutomationRuns" => params(raw).and_then(|p: FetchAutomationRunsParams| {
+            let mut core = inner.dispatcher.lock();
+            core.show_more_runs(&owner, &p.automation, p.cursor.as_deref())
+                .map(|()| json!({}))
+        }),
+        // Schedules are not in this list, and this host has no other triggers.
+        _ => params(raw).and_then(|p: ListAutomationTriggerDefinitionsParams| {
+            let agents = inner.dispatcher.lock().agents();
+            pick_agent(&agents, p.provider.as_deref()).map(|_| json!({"items": []}))
+        }),
+    })
+}
+
+async fn run_automation<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    automations: &Automations,
+    owner: &OwnerId,
+    raw: &Value,
+) -> Result<Value, RpcError> {
+    let p: RunAutomationParams = params(raw)?;
+    if p.request_id.is_empty() || p.request_id.len() > MAX_REQUEST_ID {
+        return Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            format!("requestId must have 1 to {MAX_REQUEST_ID} bytes"),
+        ));
+    }
+    let unsaved = |error: crate::AgentHostError| {
+        rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            format!("the run could not be saved: {error}"),
+        )
+    };
+    let _changing = automations.changes.lock().await;
+    let known = automations
+        .store
+        .requested_run(owner, &p.automation, &p.request_id);
+    if let Some(resource) = known.await.map_err(unsaved)? {
+        return Ok(json!({"resource": resource}));
+    }
+    {
+        let core = inner.dispatcher.lock();
+        if core.automation(owner, &p.automation).is_none() {
+            return Err(rpc_error(
+                ahp_codes::NOT_FOUND,
+                format!("automation not found: {}", p.automation),
+            ));
+        }
+        let (active, most) = (core.active_runs(owner), inner.limits.max_running_sessions);
+        if active >= most {
+            return Err(rpc_error(
+                ahp_codes::CONFLICT,
+                format!(
+                    "{active} of your runs are waiting or running, the limit; try again when one is over"
+                ),
+            ));
+        }
+    }
+    let run = new_run(
+        owner.clone(),
+        p.automation,
+        AutomationRunOrigin::Manual(AutomationManualRunOrigin {}),
+        Some(p.request_id),
+        Timestamp::now(),
+    );
+    automations
+        .store
+        .claim_run(&run, None)
+        .await
+        .map_err(unsaved)?;
+    let resource = run.state.resource.clone();
+    let mut core = inner.dispatcher.lock();
+    core.add_run(run, None);
+    core.signal(Signal::Wake);
+    Ok(json!({"resource": resource}))
+}

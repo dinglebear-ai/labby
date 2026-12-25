@@ -12,16 +12,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use ahp::reducers::{
-    ReduceOutcome, apply_action_to_chat, apply_action_to_root, apply_action_to_session,
+    ReduceOutcome, apply_action_to_automation_run, apply_action_to_chat, apply_action_to_root,
+    apply_action_to_session,
 };
 use ahp_types::actions::StateAction;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, ChatInteractivity, ChatState, ResponsePart, RootState, SessionLifecycle,
-    SessionState, SessionSummary, ToolCallState,
+    AgentInfo, AutomationRunState, ChatInteractivity, ChatState, ResponsePart, RootState,
+    SessionLifecycle, SessionState, SessionSummary, ToolCallState,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
+
+mod automations;
+
+pub(super) use automations::{RunEnd, Signal};
 
 use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
@@ -197,6 +202,7 @@ pub(super) struct Core {
     root_subs: HashSet<ConnId>,
     pub(super) sessions: HashMap<String, SessionEntry>,
     chats: HashMap<String, ChatEntry>,
+    automations: automations::Automations,
     ring: ReplayRing,
     clients: HashMap<ClientKey, ClientRecord>,
     conns: HashMap<ConnId, ConnEntry>,
@@ -251,6 +257,7 @@ impl Core {
             root_subs: HashSet::new(),
             sessions: HashMap::new(),
             chats: HashMap::new(),
+            automations: automations::Automations::default(),
             ring,
             clients: HashMap::new(),
             conns: HashMap::new(),
@@ -359,6 +366,8 @@ impl Core {
             Kind::Root => Some(&mut self.root_subs),
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
+            Kind::Automations => Some(self.catalogue_subs()),
+            Kind::AutomationRun => self.run_subs(uri),
         }
     }
 
@@ -375,14 +384,17 @@ impl Core {
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
                 .unwrap_or_default(),
-            None => Vec::new(),
+            Some(Kind::AutomationRun) => self.run_subscribers(uri),
+            // `commit_catalogue` picks the owner's.
+            Some(Kind::Automations) | None => Vec::new(),
         }
     }
 
     /// The owner of the session a channel belongs to; `None` for root.
     fn channel_owner(&self, uri: &str) -> Option<&OwnerId> {
         match kind_of(uri)? {
-            Kind::Root => None,
+            Kind::Root | Kind::Automations => None,
+            Kind::AutomationRun => self.run_entry(uri).map(|(owner, _, _)| owner),
             Kind::Session => self.sessions.get(uri).map(|s| &s.owner),
             Kind::Chat => {
                 let chat = self.chats.get(uri)?;
@@ -406,6 +418,11 @@ impl Core {
                 let chat = self.chats.get(uri)?;
                 (self.channel_owner(uri) == Some(owner)).then_some(chat.inc)
             }
+            Kind::Automations => self.runs_automations().then_some(1),
+            Kind::AutomationRun => self
+                .run_entry(uri)
+                .filter(|(whose, _, _)| *whose == owner)
+                .map(|(_, inc, _)| inc),
         }
     }
 
@@ -491,13 +508,22 @@ impl Core {
             .into_iter()
             .filter_map(|uri| self.subscribe(conn, &uri))
             .collect();
-        Ok(json!({
+        let mut result = json!({
             "protocolVersion": version,
             "serverSeq": self.seq,
             "serverInfo": {"name": "labby-agent-host", "version": env!("CARGO_PKG_VERSION")},
             "snapshots": snapshots,
             "completionTriggerCharacters": ["/"],
-        }))
+        });
+        if self.runs_automations() {
+            result["automations"] = json!({
+                "create": {},
+                "schedules": {},
+                "runCancellation": {},
+                "runHistoryLimit": super::automations::RUN_HISTORY_LIMIT,
+            });
+        }
+        Ok(result)
     }
 
     pub(super) fn reconnect(
@@ -528,6 +554,7 @@ impl Core {
         // after each channel's floor.
         let mut replay = known && last <= self.seq;
         let mut floors = HashMap::new();
+        let mut replayed = Vec::new();
         let mut missing = Vec::new();
         let old = self
             .clients
@@ -543,7 +570,8 @@ impl Core {
                 Some(info) if info.inc == inc => {
                     let floor = last.max(info.floor);
                     replay &= self.ring.covers(floor);
-                    floors.insert(uri.clone(), floor);
+                    floors.insert(automations::ring_key(&key.0, uri), floor);
+                    replayed.push(uri.clone());
                 }
                 _ => replay = false,
             }
@@ -552,7 +580,7 @@ impl Core {
             record.subs.clear();
         }
         let result = if replay {
-            for uri in floors.keys() {
+            for uri in &replayed {
                 self.add_subscriber(conn, uri);
                 if let (Some(record), Some(info)) = (self.clients.get_mut(&key), old.get(uri)) {
                     record.subs.insert(uri.clone(), *info);
@@ -611,6 +639,11 @@ impl Core {
             Kind::Root => to_value(&self.root),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
             Kind::Chat => to_value(&self.chats.get(uri)?.state),
+            Kind::Automations => {
+                let owner = self.owner_of(conn)?;
+                to_value(self.catalogue(&owner))
+            }
+            Kind::AutomationRun => to_value(self.run_entry(uri)?.2),
         };
         let floor = self.seq;
         if let Some(key) = self.client_key(conn)
@@ -809,9 +842,36 @@ impl Core {
                 *holder == owner,
             ));
         }
+        if let Some(key) = resuming {
+            self.resumed.insert(key, (uri.to_owned(), owner.clone()));
+        }
+        Ok(self.open_session(
+            owner,
+            uri,
+            provider,
+            working_directories,
+            active_client,
+            extras,
+            job,
+        ))
+    }
+
+    /// Add a new session and have its agent started. The caller runs the
+    /// returned job queue.
+    #[allow(clippy::too_many_arguments)]
+    fn open_session(
+        &mut self,
+        owner: OwnerId,
+        uri: &str,
+        provider: ProviderKind,
+        working_directories: Vec<String>,
+        active_client: Option<Value>,
+        extras: SessionExtras,
+        job: Job,
+    ) -> mpsc::UnboundedReceiver<Job> {
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
-        let state = session_state(
+        let mut state = session_state(
             provider,
             SessionLifecycle::Creating,
             working_directories,
@@ -819,17 +879,15 @@ impl Core {
             chat_uri,
             &created_at,
         );
+        state.origin = session_origin(&extras);
         let modified_at = created_at.clone();
-        if let Some(key) = resuming {
-            self.resumed.insert(key, (uri.to_owned(), owner.clone()));
-        }
         let receiver =
             self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.extras = extras;
         }
         self.enqueue(uri, job);
-        Ok(receiver)
+        receiver
     }
 
     /// Add sessions from the index that this process does not hold yet, ready
@@ -864,6 +922,7 @@ impl Core {
                 &modified_at,
             );
             state.title = record.title.clone().unwrap_or_default();
+            state.origin = session_origin(&extras);
             if extras.archived {
                 state.status |= ahp_types::state::SessionStatus::IsArchived.0;
             }
@@ -1152,6 +1211,7 @@ impl Core {
             self.stopping += 1;
         }
         self.disposals += 1;
+        self.run_ended(uri, RunEnd::Cancelled);
         self.enqueue(uri, Job::Dispose { attached, closed });
         self.disposing.insert(uri.to_owned());
         self.remove_session(uri);
@@ -1380,19 +1440,32 @@ impl Core {
         client_seq: i64,
         raw: &Value,
     ) {
-        let Some(client_id) = self.conns.get(&conn).and_then(|c| c.client_id.clone()) else {
+        let Some(client_id) = self.client_id(conn) else {
             return;
         };
-        let Some(kind) = kind_of(channel) else {
+        let Some(opened) = self.open_action(conn, channel, client_seq, raw) else {
             return;
         };
-        if self.visible_inc(conn, channel).is_none() {
-            return;
-        }
+        let outcome = self.apply_client(conn, channel, &client_id, &opened);
+        self.close_action(conn, channel, client_seq, opened, outcome);
+    }
+
+    /// Read a client's action. `None` when it goes nowhere, or was rejected
+    /// for what it is or for being sent before.
+    pub(super) fn open_action(
+        &mut self,
+        conn: ConnId,
+        channel: &str,
+        client_seq: i64,
+        raw: &Value,
+    ) -> Option<Opened> {
+        let client_id = self.client_id(conn)?;
+        let kind = kind_of(channel)?;
+        self.visible_inc(conn, channel)?;
         let origin = json!({"clientId": client_id, "clientSeq": client_seq});
         let Ok(parsed) = serde_json::from_value::<StateAction>(raw.clone()) else {
             self.reject(conn, channel, raw.clone(), &origin, "malformed action");
-            return;
+            return None;
         };
         let canon = to_value(&parsed);
         let dedupe_key = format!("{channel}\u{0}{canon}");
@@ -1404,11 +1477,55 @@ impl Core {
         {
             let reason = format!("duplicate of the action accepted at serverSeq {seq}");
             self.reject(conn, channel, canon, &origin, &reason);
-            return;
+            return None;
         }
+        if let Some(reason) = dispatchable::misplaced(kind, &parsed) {
+            self.reject(conn, channel, canon, &origin, &reason);
+            return None;
+        }
+        Some(Opened {
+            parsed,
+            canon,
+            origin,
+            dedupe_key,
+        })
+    }
+
+    /// Answer a client's action: `outcome` is the serverSeq it was accepted at,
+    /// or why it is rejected.
+    pub(super) fn close_action(
+        &mut self,
+        conn: ConnId,
+        channel: &str,
+        client_seq: i64,
+        opened: Opened,
+        outcome: Result<u64, String>,
+    ) {
+        match outcome {
+            Ok(seq) => {
+                if let Some(key) = self.client_key(conn)
+                    && let Some(record) = self.clients.get_mut(&key)
+                {
+                    record.dedupe.add(client_seq, opened.dedupe_key, seq);
+                }
+            }
+            Err(reason) => self.reject(conn, channel, opened.canon, &opened.origin, &reason),
+        }
+    }
+
+    /// Check a client's action against the state it is for, and apply it.
+    fn apply_client(
+        &mut self,
+        conn: ConnId,
+        channel: &str,
+        client_id: &str,
+        opened: &Opened,
+    ) -> Result<u64, String> {
+        let parsed = &opened.parsed;
+        let kind = kind_of(channel).ok_or("unknown channel")?;
         let reason = {
             let (session, chat) = match kind {
-                Kind::Root => (None, None),
+                Kind::Root | Kind::Automations | Kind::AutomationRun => (None, None),
                 Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1419,7 +1536,7 @@ impl Core {
                 }
             };
             let env = Env {
-                client_id: &client_id,
+                client_id,
                 root: &self.root,
                 session,
                 chat,
@@ -1429,42 +1546,41 @@ impl Core {
                     .and_then(|uri| self.sessions.get(&uri))
                     .is_some_and(|entry| entry.rewinding),
             };
-            dispatchable::validate(kind, &env, &parsed)
+            dispatchable::validate(kind, &env, parsed)
         };
         if let Some(reason) = reason {
-            self.reject(conn, channel, canon, &origin, &reason);
-            return;
+            return Err(reason);
         }
-        let rewind = self.rewind_of(channel, &parsed);
-        match self.commit(
+        let rewind = self.rewind_of(channel, parsed);
+        let seq = self.commit(
             channel,
-            parsed,
+            parsed.clone(),
             Source::Client,
-            Some(origin.clone()),
+            Some(opened.origin.clone()),
             Some(conn),
-        ) {
-            Ok(seq) => {
-                // The agent may still have to act on it, so it is not idle.
-                if let Some(uri) = self.session_of(channel)
-                    && let Some(entry) = self.sessions.get_mut(&uri)
-                {
-                    entry.last_activity = Instant::now();
-                }
-                if let Some(key) = self.client_key(conn)
-                    && let Some(record) = self.clients.get_mut(&key)
-                {
-                    record.dedupe.add(client_seq, dedupe_key, seq);
-                }
-                if let Some(rewind) = rewind
-                    && let Some(uri) = self.session_of(channel)
-                    && let Some(entry) = self.sessions.get_mut(&uri)
-                {
-                    entry.rewinding = true;
-                    self.enqueue(&uri, Job::Rewind(rewind));
-                }
+        )?;
+        // The agent may still have to act on it, so it is not idle.
+        if let Some(uri) = self.session_of(channel)
+            && let Some(entry) = self.sessions.get_mut(&uri)
+        {
+            entry.last_activity = Instant::now();
+            if let Some(rewind) = rewind {
+                entry.rewinding = true;
+                self.enqueue(&uri, Job::Rewind(rewind));
             }
-            Err(reason) => self.reject(conn, channel, canon, &origin, &reason),
         }
+        Ok(seq)
+    }
+
+    /// Confirm that a client asked for a run to stop.
+    pub(super) fn accept_cancel(
+        &mut self,
+        run: &str,
+        action: StateAction,
+        origin: Value,
+        conn: ConnId,
+    ) -> Result<u64, String> {
+        self.commit(run, action, Source::Client, Some(origin), Some(conn))
     }
 
     /// What a client's `chat/truncated` asks of the agent, read before it cuts
@@ -1587,6 +1703,11 @@ impl Core {
                 &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
                 &action,
             ),
+            Kind::AutomationRun => apply_action_to_automation_run(
+                self.run_state_mut(channel).ok_or("unknown channel")?,
+                &action,
+            ),
+            Kind::Automations => return Err("a catalogue belongs to an owner".to_owned()),
         };
         match outcome {
             ReduceOutcome::Applied => {}
@@ -1595,24 +1716,39 @@ impl Core {
             ReduceOutcome::OutOfScope => return Err(format!("{action_type} is out of scope")),
             ReduceOutcome::Invalid(error) => return Err(error.to_string()),
         }
+        let subscribers = self.subscribers(channel);
+        let seq = self.publish(channel, channel, &action, origin, from, subscribers);
+        self.after_commit(channel, kind, &action, source);
+        Ok(seq)
+    }
+
+    /// Give an applied action its serverSeq, keep it for replay under `key`,
+    /// and send it to `subscribers` and to `from`, who asked for it.
+    fn publish(
+        &mut self,
+        key: &str,
+        channel: &str,
+        action: &StateAction,
+        origin: Option<Value>,
+        from: Option<ConnId>,
+        subscribers: Vec<ConnId>,
+    ) -> u64 {
         self.seq += 1;
         let seq = self.seq;
         let mut envelope =
-            json!({"channel": channel, "action": to_value(&action), "serverSeq": seq});
+            json!({"channel": channel, "action": to_value(action), "serverSeq": seq});
         if let Some(origin) = origin {
             envelope["origin"] = origin;
         }
         let message = notification("action", envelope.clone());
-        self.ring.push(seq, channel, envelope.to_string());
-        let subscribers = self.subscribers(channel);
+        self.ring.push(seq, key, envelope.to_string());
         for conn in &subscribers {
             self.send(*conn, message.clone());
         }
         if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
             self.send(from, message);
         }
-        self.after_commit(channel, kind, &action, source);
-        Ok(seq)
+        seq
     }
 
     fn after_commit(&mut self, channel: &str, kind: Kind, action: &StateAction, source: Source) {
@@ -1633,8 +1769,9 @@ impl Core {
                 },
             );
         }
+        self.notice_run_end(channel, action, source);
         match kind {
-            Kind::Root => {}
+            Kind::Root | Kind::Automations | Kind::AutomationRun => {}
             Kind::Session => {
                 if matches!(action, StateAction::SessionReady(_)) {
                     let chats: Vec<String> = self.sessions[channel]
@@ -1700,15 +1837,7 @@ impl Core {
                 {
                     chat.held = held;
                 }
-                // A mapper ends a turn early when steering splits it while the
-                // agent's prompt still runs; that completion marks itself.
-                let steered = |meta: Option<&Map<String, Value>>| {
-                    meta.and_then(|meta| meta.get("labby"))
-                        .and_then(|labby| labby.get("steered"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-                };
-                let consume = matches!(action, StateAction::ChatTurnComplete(done) if !steered(done.meta.as_ref()))
+                let consume = matches!(action, StateAction::ChatTurnComplete(done) if !is_steered(done.meta.as_ref()))
                     // A steering message starts its own turn when idle.
                     || (source == Source::Client
                         && matches!(action, StateAction::ChatPendingMessageSet(set)
@@ -1723,7 +1852,7 @@ impl Core {
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
         match kind_of(channel)? {
-            Kind::Root => None,
+            Kind::Root | Kind::Automations | Kind::AutomationRun => None,
             Kind::Session => self
                 .sessions
                 .contains_key(channel)
@@ -1909,6 +2038,9 @@ impl Core {
         if let Some(chat) = &state.default_chat {
             summary["defaultChat"] = json!(chat);
         }
+        if let Some(origin) = &state.origin {
+            summary["origin"] = to_value(origin);
+        }
         // Validate the shape against the protocol type.
         serde_json::from_value::<SessionSummary>(summary.clone()).map_or(summary, |s| to_value(&s))
     }
@@ -2019,7 +2151,7 @@ impl Core {
     /// there was an adapter to stop.
     pub(super) fn begin_detach(&mut self, uri: &str) -> bool {
         // The decision was made earlier; abandon it if the session is in use now.
-        let idle = self.is_idle(uri, self.limits.idle_timeout);
+        let idle = self.is_idle(uri, self.idle_timeout_of(uri));
         let Some(entry) = self.sessions.get_mut(uri) else {
             return false;
         };
@@ -2518,7 +2650,8 @@ impl Core {
             return false;
         };
         s.attached
-            && s.reopens
+            // A run's work is done, and nobody may ever come to close it.
+            && (s.reopens || s.extras.origin.is_some())
             && s.subs.is_empty()
             && s.last_activity.elapsed() >= timeout
             && s.state.chats.iter().all(|c| {
@@ -2531,11 +2664,10 @@ impl Core {
     }
 
     pub(super) fn take_idle(&mut self) -> Vec<String> {
-        let timeout = self.limits.idle_timeout;
         let idle: Vec<String> = self
             .sessions
             .iter()
-            .filter(|(uri, s)| !s.detaching && self.is_idle(uri, timeout))
+            .filter(|(uri, s)| !s.detaching && self.is_idle(uri, self.idle_timeout_of(uri)))
             .map(|(uri, _)| uri.clone())
             .collect();
         for uri in &idle {
@@ -2614,6 +2746,8 @@ impl Core {
         let at = now();
         match kind_of(channel).ok_or("unknown channel")? {
             Kind::Root => self.root = from_fixture(state)?,
+            Kind::Automations => *self.catalogue(&owner) = from_fixture(state)?,
+            Kind::AutomationRun => self.seed_run_for_test(channel, owner, from_fixture(state)?),
             Kind::Session => drop(self.insert_session(
                 channel,
                 owner,
@@ -2670,6 +2804,30 @@ impl Core {
 #[cfg(test)]
 fn from_fixture<T: serde::de::DeserializeOwned>(state: Value) -> Result<T, String> {
     serde_json::from_value(state).map_err(|error| error.to_string())
+}
+
+/// A client's action that was read and is yet to be answered.
+pub(super) struct Opened {
+    pub(super) parsed: StateAction,
+    /// As the host's types write it.
+    canon: Value,
+    pub(super) origin: Value,
+    dedupe_key: String,
+}
+
+/// The session's `origin`, for one started for an automation's run.
+fn session_origin(extras: &SessionExtras) -> Option<ahp_types::state::SessionOrigin> {
+    let origin = extras.origin.clone()?;
+    Some(ahp_types::state::SessionOrigin::Automation(origin))
+}
+
+/// A mapper ends a turn early when steering splits it while the agent's prompt
+/// still runs; that completion marks itself.
+fn is_steered(meta: Option<&Map<String, Value>>) -> bool {
+    meta.and_then(|meta| meta.get("labby"))
+        .and_then(|labby| labby.get("steered"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 /// The record key of a client, opaque outside this module.

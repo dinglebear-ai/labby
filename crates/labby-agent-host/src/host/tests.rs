@@ -299,7 +299,8 @@ impl AccountResolver for Accounts {
     }
 }
 
-/// Records the actions it sees and completes every turn at once.
+/// Records the actions it sees and completes every turn at once, but the turn
+/// of a message `"hold"`, which goes on, and of `"fail"`, which fails.
 #[derive(Clone, Default)]
 struct Recorder(Arc<Mutex<Vec<String>>>);
 
@@ -307,11 +308,18 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     async fn client_action(&self, context: MapContext<'_, P>, channel: &str, action: &StateAction) {
         let kind = super::dispatchable::type_of(action);
         self.0.lock().unwrap().push(kind);
-        if let StateAction::ChatTurnStarted(start) = action {
-            let done = serde_json::from_value(json!({
+        if let StateAction::ChatTurnStarted(start) = action
+            && start.message.text != "hold"
+        {
+            let mut done = json!({
                 "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,
-            }))
-            .unwrap();
+            });
+            if start.message.text == "fail" {
+                done["type"] = json!("chat/error");
+                done["part"] = json!({"kind": "error", "resumable": true,
+                    "error": {"errorType": "providerError", "message": "out of credit"}});
+            }
+            let done = serde_json::from_value(done).unwrap();
             context.dispatcher.dispatch(channel, done).unwrap();
         }
     }
@@ -2440,4 +2448,5 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 }
 
 mod archive;
+mod automations;
 mod manage;
