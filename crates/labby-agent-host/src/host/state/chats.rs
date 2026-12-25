@@ -996,6 +996,7 @@ impl Core {
         }
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.extras.first_closed = true;
+            entry.extras.replies.clear();
         }
         self.enqueue(uri, Job::PersistExtras(None));
         self.enqueue(uri, Job::Detach);

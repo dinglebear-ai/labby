@@ -179,9 +179,20 @@ impl Dispatcher {
     }
 
     /// Labby is stopping: end every running reply, saying so. Call it before
-    /// the agents are stopped.
-    pub fn end_sessions(&self) {
-        self.lock().end_all();
+    /// the agents are stopped. The future ends once those are written down.
+    pub fn end_sessions(&self) -> impl Future<Output = ()> + use<> {
+        let ended = self.lock().end_all();
+        async move {
+            for written in ended {
+                // A failure was reported, and an error means the session is gone.
+                drop(written.await);
+            }
+        }
+    }
+
+    /// Give a session's replayed turns the words that its agent does not have.
+    pub(crate) fn restore_replies(&self, uri: &str, turns: &mut [ahp_types::state::Turn]) {
+        self.lock().restore_replies(uri, turns);
     }
 
     /// A copy of a chat's state.
@@ -1551,12 +1562,12 @@ where
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
-            "could not keep a session's MCP servers, instructions, settings, offered choices and archive state"
+            "could not keep a session's MCP servers, instructions, settings, offered choices, archive state and cut off replies"
         );
         crate::map::pass_through(
             &inner.dispatcher,
             session,
-            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings and archive state could not be saved, so a Labby restart loses them"}),
+            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings, archive state and cut off replies could not be saved, so a Labby restart loses them"}),
         );
         return false;
     }
@@ -2875,6 +2886,8 @@ where
         keep_extras(inner, &id, &extras).await;
     }
     let kept = (!extras.is_empty()).then(|| extras.clone());
+    // Nothing to do with its agent.
+    extras.replies.clear();
     // The folder this start makes. Without an index row nothing else would
     // remove it after a restart, so a failed start does.
     let new_folder = (created_at.is_none() && directories.is_empty())

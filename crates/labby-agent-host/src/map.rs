@@ -660,10 +660,10 @@ impl AcpMapper {
         turn_id: &str,
         message: &Value,
         shown: Shown,
+        started_ms: i64,
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
-        let now = now_ms();
         let blocks = prompt::to_acp_prompt(message);
         let (actions, send) = self.with(context.session, |live| {
             live.chat = Some(chat.to_owned());
@@ -671,20 +671,23 @@ impl AcpMapper {
             // It was written for a chat that the agent did not go back to.
             let refused = live.refused_turn.take_if(|(refused, _)| refused == turn_id);
             match refused.map_or(blocks, |(_, why)| Err(why)) {
-                Err(reason) => (live.refuse(turn_id, now, shown, &reason), None),
+                Err(reason) => (live.refuse(turn_id, started_ms, shown, &reason), None),
                 Ok(blocks) if live.holds_prompts() => {
                     let mut after = live.pending_keys();
                     after.extend(live.together.keys().cloned());
                     live.deferred = Some(Deferred {
                         turn_id: turn_id.to_owned(),
-                        started_ms: now,
+                        started_ms,
                         shown,
                         blocks,
                         after,
                     });
                     (Vec::new(), None)
                 }
-                Ok(blocks) => (live.mapper().begin_local(turn_id, now, shown), Some(blocks)),
+                Ok(blocks) => (
+                    live.mapper().begin_local(turn_id, started_ms, shown),
+                    Some(blocks),
+                ),
             }
         });
         self.publish(context.dispatcher, context.session, actions);
@@ -1046,7 +1049,7 @@ impl AcpMapper {
                 .map_err(|error| error.to_string())
                 .and_then(|started| context.dispatcher.dispatch(chat, started));
             let Err(error) = started else {
-                self.start_turn(context, chat, &turn_id, message, Shown::default())
+                self.start_turn(context, chat, &turn_id, message, Shown::default(), now_ms())
                     .await;
                 return;
             };
@@ -1903,6 +1906,9 @@ impl AcpMapper {
         for turn in &mut turns {
             turn.started_at = None;
             turn.duration = None;
+        }
+        if child.is_none() {
+            dispatcher.restore_replies(&dispatcher.session_uri(session), &mut turns);
         }
         let loaded = json!({"type": "chat/turnsLoaded", "turns": turns});
         self.publish_in(dispatcher, session, child, vec![loaded]);
@@ -2900,6 +2906,7 @@ where
                     &start.turn_id,
                     &message,
                     Shown::default(),
+                    now_ms(),
                 )
                 .await;
                 self.send_waiting_steer(&context, channel).await;
@@ -2915,8 +2922,20 @@ where
                 if let Some(turn) = active {
                     let message = serde_json::to_value(&turn.message).unwrap_or_default();
                     let shown = Shown::of(&turn);
-                    self.start_turn(&context, channel, &resume.turn_id, &message, shown)
-                        .await;
+                    // It lasts from its first start, as clients compute its end.
+                    let started_ms = turn
+                        .started_at
+                        .parse::<jiff::Timestamp>()
+                        .map_or_else(|_| now_ms(), jiff::Timestamp::as_millisecond);
+                    self.start_turn(
+                        &context,
+                        channel,
+                        &resume.turn_id,
+                        &message,
+                        shown,
+                        started_ms,
+                    )
+                    .await;
                     self.send_waiting_steer(&context, channel).await;
                 }
             }
