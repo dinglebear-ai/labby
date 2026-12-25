@@ -1755,3 +1755,25 @@ async fn a_closed_chat_leaves_no_words() {
     assert!(gone.get("error").is_none(), "{gone}");
     f.eventually(|f| marked(f).is_none()).await;
 }
+
+/// As on a full disk. The end of a reply is written once that is possible.
+#[tokio::test]
+async fn a_write_that_fails_is_told_once_and_done_later() {
+    let mut f = telling().await;
+    let full = f.store.2.clone();
+    full.store(true, std::sync::atomic::Ordering::Relaxed);
+    let told = |f: &Fixture| f.acp_meta()["error"].is_string();
+    let dispatcher = f.host.dispatcher();
+    fail(&f, "t1");
+    f.eventually(told).await;
+    crate::map::pass_through(&dispatcher, &f.session, json!({"method": "other"}));
+    f.dispatch(turn("t2")).await;
+    f.eventually(|f| f.chat_state().active_turn.is_some()).await;
+    fail(&f, "t2");
+    dispatcher.end_sessions().await;
+    assert!(!told(&f));
+    assert!(marked(&f).is_some());
+    full.store(false, std::sync::atomic::Ordering::Relaxed);
+    dispatcher.end_sessions().await;
+    assert!(marked(&f).is_none());
+}
