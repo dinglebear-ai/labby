@@ -1821,6 +1821,11 @@ fn session_params(
         }
         Vec::new()
     };
+    if request.extras.read_only && !request.extras.mcp_servers.is_empty() {
+        return Err(AgentHostError::InvalidRequest(
+            "this session only reads, so it takes no MCP servers but Labby's".into(),
+        ));
+    }
     let mut servers = serde_json::to_value(servers)?;
     if let Some(list) = servers.as_array_mut() {
         for server in &request.extras.mcp_servers {
@@ -1831,7 +1836,14 @@ fn session_params(
     params.insert("mcpServers".to_owned(), servers);
     // Codex got its options with its process.
     let mut options = match request.provider {
+        ProviderKind::Claude if request.extras.read_only => read_only_options(),
         ProviderKind::Claude => request.extras.agent_options.clone(),
+        other if request.extras.read_only => {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "this session only reads, which the {} agent cannot be kept to; use Claude",
+                other.as_str()
+            )));
+        }
         _ => Map::new(),
     };
     if !session_env.is_empty() {
@@ -1876,6 +1888,24 @@ fn session_params(
         });
     }
     Ok((params, instructions))
+}
+
+/// A Claude session that changes nothing: of its own tools only web search, and
+/// Labby's, which its token keeps to reading. The settings files could bring
+/// hooks, plugins and more servers, and `@/a/file` in a message would attach
+/// that file. Any other tool of Labby's asks the owner first.
+fn read_only_options() -> Map<String, Value> {
+    let labby = format!("mcp__{}__codemode_read", crate::mcp_token::LABBY_MCP_SERVER);
+    let mut options = Map::new();
+    options.insert("tools".to_owned(), json!(["WebSearch"]));
+    options.insert("allowedTools".to_owned(), json!(["WebSearch", labby]));
+    options.insert("settingSources".to_owned(), json!([]));
+    options.insert("strictMcpConfig".to_owned(), json!(true));
+    options.insert(
+        "env".to_owned(),
+        json!({"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}),
+    );
+    options
 }
 
 /// Refuse options a client may not set, or any at all for an agent with no

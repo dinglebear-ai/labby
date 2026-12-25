@@ -2570,6 +2570,27 @@
     "notes": "service actions"
   },
   {
+    "method": "POST",
+    "path": "/webhooks/{address}",
+    "aliases": [],
+    "surface": "api",
+    "handler_group": "agent_host",
+    "handler_identity": "agent_host_webhook",
+    "feature": null,
+    "runtime_condition": null,
+    "auth_required": false,
+    "bearer_only": false,
+    "bootstrap_proof": false,
+    "session_cookie_allowed": false,
+    "csrf_required": false,
+    "host_validation": false,
+    "master_only": false,
+    "cache_posture": "private, no-store",
+    "failure_disclosure": "standard",
+    "side_effects": "a request signed with the webhook's key starts a run of its automation",
+    "notes": "agent host webhook"
+  },
+  {
     "method": "DELETE",
     "path": "/{runtime_protected_mcp_route}",
     "aliases": [],

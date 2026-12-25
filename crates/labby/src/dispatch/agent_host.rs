@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use labby_agent_host::accounts::{Accounts, MadeBy, PoolChange, SecretSealer, SignInFor};
-use labby_agent_host::host::{Connector, Dispatcher, Host};
+use labby_agent_host::host::{Connector, Dispatcher, Host, Webhooks};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
@@ -259,6 +259,29 @@ pub const ACTIONS: &[ActionSpec] = &[
         requires_admin: true,
         params: &[ACCOUNT_ID],
         returns: "CodexLogin",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.webhooks.open",
+        description: "Give a webhook trigger of an automation its address and a new signing key, shown only now. A key it had before stops working; the address stays",
+        // A sender that uses the key before is cut off.
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "automation",
+                ty: "string",
+                required: true,
+                description: "The automation's ahp-automation: URI",
+            },
+            ParamSpec {
+                name: "trigger_id",
+                ty: "string",
+                required: true,
+                description: "Id of its webhook trigger",
+            },
+        ],
+        returns: "OpenedWebhook",
         output_schema: None,
     },
     ActionSpec {
@@ -723,6 +746,22 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.webhooks.open" => {
+            let automation = require_str(&params, "automation")?;
+            let trigger = require_str(&params, "trigger_id")?;
+            let webhooks = installation_webhooks().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "the agent host is not running, so webhooks cannot be opened; Labby's log says why".into(),
+            })?;
+            let opened = webhooks
+                .open(owner, automation, trigger)
+                .await
+                .map_err(tool_error)?;
+            Ok(json!({
+                "path": format!("/webhooks/{}", opened.address),
+                "key": opened.key.expose(),
+            }))
+        }
         "agent_host.pools.list" => to_json(accounts.pools(owner).await.map_err(tool_error)?),
         "agent_host.pools.create" => {
             let label = require_str(&params, "label")?;
@@ -991,14 +1030,15 @@ const PROVIDER_EVENT_BUFFER: usize = 256;
 const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The installation's agent host, its agents' Labby MCP tokens, the runtime
-/// that owns its adapters, the scheduler of its automations, and the handle that
-/// closes its terminals.
+/// that owns its adapters, the scheduler of its automations, the handle that
+/// closes its terminals, and its webhooks.
 type InstallationHost = (
     Connector,
     Option<Arc<mcp_tokens::AgentMcpTokens>>,
     Arc<AcpProviderRuntime>,
     Option<tokio::task::JoinHandle<()>>,
     Dispatcher,
+    Arc<dyn Webhooks>,
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
@@ -1094,10 +1134,17 @@ pub async fn installation_host(
         // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens, runtime, scheduler, host.dispatcher()))
+        let (connector, dispatcher) = (host.connector(), host.dispatcher());
+        let webhooks: Arc<dyn Webhooks> = Arc::new(host);
+        Ok((connector, tokens, runtime, scheduler, dispatcher, webhooks))
     })
     .await
     .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
+}
+
+/// The webhooks of the installation's agent host, once that runs.
+pub fn installation_webhooks() -> Option<&'static Arc<dyn Webhooks>> {
+    HOST.get().map(|(.., webhooks)| webhooks)
 }
 
 /// Start the installation's agent host if it was ever used, so its automations
@@ -1120,7 +1167,7 @@ pub async fn resume_installation_host(
 /// from a terminal does not reach it. Each adapter gets the runtime's shutdown
 /// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
-    if let Some((_, _, runtime, scheduler, dispatcher)) = HOST.get() {
+    if let Some((_, _, runtime, scheduler, dispatcher, _)) = HOST.get() {
         // What is due now waits for the next start.
         if let Some(scheduler) = scheduler {
             scheduler.abort();

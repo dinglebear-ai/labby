@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-mod automations;
+pub(super) mod automations;
 
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
@@ -804,7 +804,8 @@ where
         core.index_is_unread(conn) && (method == "listSessions" || core.names_unknown(raw))
     };
     let read = if unread {
-        restore(inner, conn).await
+        let owner = inner.dispatcher.lock().owner_of(conn);
+        restore(inner, owner).await
     } else {
         Ok(())
     };
@@ -846,8 +847,9 @@ where
                     )
                 })?
                 .to_owned();
+            let owner = inner.dispatcher.lock().owner_of(conn);
             // It works without: what is not known is only left out.
-            drop(restore(inner, conn).await);
+            drop(restore(inner, owner).await);
             let initial = p.initial_subscriptions.unwrap_or_default();
             inner
                 .dispatcher
@@ -856,7 +858,8 @@ where
         }
         "reconnect" => {
             let p: ReconnectParams = params(raw)?;
-            let read = restore(inner, conn).await;
+            let owner = inner.dispatcher.lock().owner_of(conn);
+            let read = restore(inner, owner).await;
             // Its answer says which are gone, and these can still be there. The
             // client can go on with `initialize`.
             if !p
@@ -1177,6 +1180,7 @@ where
             extras.instructions_delivered = source.extras.instructions_delivered;
         }
         extras.context = source.extras.context;
+        extras.read_only = source.extras.read_only;
         if extras.agent_options.is_empty() {
             extras.agent_options = source.extras.agent_options;
         }
@@ -1787,14 +1791,17 @@ where
 /// Add the owner's stored sessions that this process does not hold yet. The
 /// error is for a client, and the owner's index counts as unread until this
 /// works.
-async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId) -> Result<(), RpcError>
+async fn restore<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    owner: Option<OwnerId>,
+) -> Result<(), RpcError>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let Some(owner) = inner.dispatcher.lock().owner_of(conn) else {
+    let Some(owner) = owner else {
         return Ok(());
     };
     // A disposal during the read makes the listing stale: read it again.
@@ -2096,6 +2103,7 @@ async fn run_session<S, P, A, M>(
             }
             Job::ReadHistory(permit) => read_history(&inner, &uri, &session, permit).await,
             Job::Archive => sync_archive(&inner, &uri).await,
+            Job::Asked(run) => automations::asked(&inner, &run).await,
             Job::Rename => {
                 let waits = {
                     let core = inner.dispatcher.lock();
@@ -3618,6 +3626,7 @@ where
         inner.dispatcher.lock().agent_archived(uri, false);
         keep_extras(inner, &id, &extras).await;
     }
+    let read_only = extras.read_only;
     // Also none for a new session: an earlier one with its id may have left
     // some.
     let kept = (!extras.is_empty() || created_at.is_none()).then(|| extras.clone());
@@ -3676,6 +3685,7 @@ where
         title,
         created_at: created_at.unwrap_or(now),
         updated_at: updated_at.unwrap_or(now),
+        read_only,
     };
     let stored = inner.store.put_session(&record).await;
     if stored.is_ok()
@@ -3897,7 +3907,7 @@ where
     let tokens = inner.mcp_tokens.get();
     let tokens = tokens.filter(|_| runs(crate::mcp_token::LABBY_MCP_SERVER));
     let mut own = None;
-    let mcp_servers = match tokens.map(|tokens| tokens.issue(owner, id)) {
+    let mcp_servers = match tokens.map(|tokens| tokens.issue(owner, id, extras.read_only)) {
         Some(Ok(mut endpoint)) => {
             if provider == ProviderKind::Codex && approves_own(&extras) {
                 endpoint.name = crate::mcp_token::unique_name();

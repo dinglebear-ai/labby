@@ -194,6 +194,9 @@ pub struct SessionRecord {
     pub created_at: jiff::Timestamp,
     /// Last change.
     pub updated_at: jiff::Timestamp,
+    /// Its agent can look things up and change nothing. Kept with the session
+    /// itself, so that no session comes back without it.
+    pub read_only: bool,
 }
 
 /// A secret string whose `Debug` output is redacted. Never log or persist
@@ -334,6 +337,12 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// The webhook conversation it goes on for: later events of it come here.
+    pub conversation: Option<String>,
+    /// The agent reads what others wrote, so it can look things up and change
+    /// nothing, whoever goes on with it. Stored as [`SessionRecord::read_only`].
+    #[serde(skip)]
+    pub read_only: bool,
     /// The automation and run the session was started for.
     pub automation: Option<ahp_types::state::AutomationSessionOrigin>,
     /// The agent opened the session as a new one and has had no message in it
@@ -404,6 +413,7 @@ impl SessionExtras {
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && self.conversation.is_none()
             && self.automation.is_none()
             && !self.unprompted
             && self.annotations.is_empty()
@@ -432,6 +442,8 @@ impl fmt::Debug for SessionExtras {
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("conversation", &self.conversation)
+            .field("read_only", &self.read_only)
             .field("automation", &self.automation)
             .field("unprompted", &self.unprompted)
             .field("annotations", &self.annotations.len())

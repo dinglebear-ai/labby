@@ -9,10 +9,10 @@
 //!
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
-//! Codex accounts, pick defaults, group them in pools, and share them with the
-//! caller's other machines) and the caller's own sign-in to a linked Labby,
-//! bound to the caller as owner. Its `agent_host.usage.report` shows a caller
-//! their own token use without `lab:admin`, and everyone's with it.
+//! Codex accounts, pick defaults, group them in pools, share them with the
+//! caller's other machines, and open webhooks) and the caller's own sign-in to a
+//! linked Labby, bound to the caller as owner. Its `agent_host.usage.report`
+//! shows a caller their own token use without `lab:admin`, and everyone's with it.
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use std::collections::BTreeMap;
@@ -61,6 +61,7 @@ const MAX_MESSAGE_BYTES: usize = 4 << 20;
 
 mod peers;
 pub(crate) mod relay;
+pub mod webhooks;
 
 pub fn routes(_state: AppState) -> RouteGroup {
     let mut descriptors = descriptors().into_iter();
@@ -93,7 +94,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; installs or removes Labby on the caller's devices over SSH",
+                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; gives webhook triggers their keys; installs or removes Labby on the caller's devices over SSH",
             ),
         RouteDescriptor::new(
             "GET",
@@ -279,6 +280,8 @@ async fn handle_action(
     }
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let public_url = state.auth_config.as_ref();
+    let public_url = public_url.and_then(|config| config.public_url.clone());
     handle_action_with_meta(
         accounts::SERVICE,
         "api",
@@ -295,7 +298,14 @@ async fn handle_action(
                 caller,
                 devices: accounts::devices::installation_devices().await,
             };
-            accounts::dispatch(&context, &action, params).await
+            let mut result = accounts::dispatch(&context, &action, params).await?;
+            if action == "agent_host.webhooks.open"
+                && let Some(base) = public_url
+                && let Some(path) = result["path"].as_str()
+            {
+                result["url"] = format!("{}{path}", base.as_str().trim_end_matches('/')).into();
+            }
+            Ok(result)
         },
     )
     .await

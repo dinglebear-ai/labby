@@ -34,7 +34,7 @@ mod changesets;
 #[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminals;
 
-pub(super) use automations::{RunEnd, Signal};
+pub(super) use automations::{Conversation, RunEnd, Signal};
 use changesets::ChangesetEntry;
 use terminals::TerminalEntry;
 
@@ -1459,6 +1459,7 @@ impl Core {
         // A session comes before its other chats.
         records.sort_by_key(|(_, extras)| extras.parent.is_some());
         for (record, mut extras) in records {
+            extras.read_only = record.read_only;
             let uri = dispatchable::session_uri(record.id.as_str());
             if self.sessions.contains_key(&uri)
                 || self.disposing.contains(&uri)
@@ -2573,6 +2574,9 @@ impl Core {
         {
             self.enqueue(uri, Job::PersistExtras(None));
         }
+        if let Some(run) = self.run_asked(uri) {
+            self.enqueue(uri, Job::Asked(run));
+        }
     }
 
     /// What to keep of a session's extras now. `None` for one that never
@@ -2959,7 +2963,21 @@ impl Core {
                     || (source == Source::Client
                         && matches!(action, StateAction::ChatPendingMessageSet(set)
                             if set.kind != ahp_types::state::PendingMessageKind::Steering));
-                if consume {
+                // A person who stopped a turn of theirs did not stop the run
+                // whose message waits behind it.
+                let run_waits = !self.ending
+                    && matches!(
+                        action,
+                        StateAction::ChatTurnCancelled(_) | StateAction::ChatError(_)
+                    )
+                    && self.session_of(channel).is_some_and(|session| {
+                        self.default_chat(&session).as_deref() == Some(channel)
+                            && self.is_queued(&session)
+                    });
+                if run_waits && let Some(chat) = self.chats.get_mut(channel) {
+                    chat.held = false;
+                }
+                if consume || run_waits {
                     self.consume_queued(channel);
                 }
                 // AHP: archiving the default chat archives the session.

@@ -144,8 +144,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // POST account-action dispatch, here and on a device
 // (POST /v1/agent-host/peers/{name}), and /agent-relay for the owner's other
 // machines: POST join takes a one-time code, and POST call and GET connect,
-// tunnel and hosts/{name} take only the machine's own key.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 125;
+// tunnel and hosts/{name} take only the machine's own key,
+// and the public POST /webhooks/{address} for signed events.
+pub(crate) const PINNED_ROUTE_COUNT: usize = 126;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
     "f823a61f9d1ba1900ae530a9e6e291c8adf6bc92979562c091f9a3b3a0935c38";
 
@@ -353,6 +354,7 @@ fn sample_path(template: &str) -> Result<String, String> {
         ("{file_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
         ("{grant_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAW"),
         ("{ticket}", "unissued-route-matrix-ticket"),
+        ("{address}", "unopened-webhook"),
         ("{id}", "missing-upload"),
         ("{name}", "missing"),
         ("{service}", "doctor"),

@@ -417,16 +417,34 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     async fn client_action(&self, context: MapContext<'_, P>, channel: &str, action: &StateAction) {
         let kind = super::dispatchable::type_of(action);
         self.0.lock().unwrap().push(kind);
-        if matches!(action, StateAction::ChatTurnStarted(_)) {
+        let turn = match action {
+            StateAction::ChatTurnStarted(start) => Some(&start.message.text),
+            _ => None,
+        };
+        // As a mapper whose agent still answers a stop or a change.
+        if turn.is_some_and(|text| text.starts_with("wait\n")) {
+            return;
+        }
+        if turn.is_some() {
             let uri = context.dispatcher.session_uri(context.session);
             context.dispatcher.prompted(&uri);
         }
         if let StateAction::ChatTurnStarted(start) = action
             && !["hold", "keep going"].contains(&start.message.text.as_str())
+            // With an event behind it.
+            && !start.message.text.starts_with("hold\n")
         {
             let mut done = json!({
                 "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,
             });
+            // What it says between two uses of a tool.
+            if let Some(says) = start.message.text.strip_prefix("say ") {
+                let said = says.lines().next().unwrap_or_default();
+                let part = json!({"type": "chat/responsePart", "turnId": start.turn_id,
+                    "part": {"kind": "markdown", "id": "p1", "content": said}});
+                let part = serde_json::from_value(part).unwrap();
+                context.dispatcher.dispatch(channel, part).unwrap();
+            }
             if start.message.text == "fail" {
                 done["type"] = json!("chat/error");
                 done["part"] = json!({"kind": "error", "resumable": true,
@@ -799,6 +817,7 @@ async fn stored_sessions_are_restored_and_resumed() {
             title: Some("Earlier".into()),
             created_at: now,
             updated_at: now,
+            read_only: false,
         },
     );
     let mut alice = Client::new(&host, "alice");
@@ -1146,6 +1165,7 @@ async fn opening_many_chats_leaves_room_for_a_message() {
             title: None,
             created_at: now,
             updated_at: now,
+            read_only: false,
         };
         store.0.lock().unwrap().insert(SessionId::new(id), record);
     }
@@ -1238,6 +1258,7 @@ async fn restored_sessions_sort_by_their_last_change() {
                 title: None,
                 created_at,
                 updated_at: updated.parse().unwrap(),
+                read_only: false,
             },
         );
     }
@@ -2058,6 +2079,7 @@ async fn a_stored_id_of_another_owner_cannot_be_taken() {
             title: None,
             created_at: now,
             updated_at: now,
+            read_only: false,
         },
     );
     let mut alice = Client::new(&host, "alice");
@@ -2899,11 +2921,13 @@ impl McpTokens for Tokens {
         &self,
         owner: &OwnerId,
         session: &SessionId,
+        read_only: bool,
     ) -> std::result::Result<McpEndpoint, String> {
+        let reads = if read_only { " to read" } else { "" };
         self.calls
             .lock()
             .unwrap()
-            .push(format!("issue {owner} {session}"));
+            .push(format!("issue {owner} {session}{reads}"));
         if self.refuse {
             return Err("no OAuth sign-in".into());
         }

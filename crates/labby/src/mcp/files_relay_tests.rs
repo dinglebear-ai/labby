@@ -246,6 +246,12 @@ fn relay_tokens_come_only_from_relay_paths() {
         crate::api::route_observability::loggable_request_path("/mcp/labby-files/secret"),
         "/mcp/labby-files/<ticket>"
     );
+    for path in ["/webhooks/secret", "//webhooks/secret"] {
+        assert_eq!(
+            crate::api::route_observability::loggable_request_path(path),
+            "/webhooks/<address>"
+        );
+    }
     assert_eq!(
         crate::api::route_observability::loggable_request_path("/mcp"),
         "/mcp"

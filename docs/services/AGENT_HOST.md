@@ -214,6 +214,7 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
 | `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
+| `agent_host.webhooks.open` | `automation`, `trigger_id` | gives a [webhook](#webhooks) its address and a new signing key |
 | `agent_host.pools.list` | none | lists the caller's [pools](#pools), each with `id`, `provider`, `label`, `accounts`, `active` and `switch_at_limit` |
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
@@ -227,7 +228,8 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.relay.retry` | none | tries the connection and every paused account again at once |
 | `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). The one action here that needs no `lab:admin`, except for `everyone` |
 
-`help` and `schema` describe these actions. A token is never returned.
+`help` and `schema` describe these actions. A token is never returned. A
+webhook's key is, once, for the sender's settings.
 
 ### Plan usage
 
@@ -452,6 +454,8 @@ code:
 | Idle stop | 30 minutes, checked every 5, or as often as a shorter idle stop | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
 | Automations | 100 for each owner, 50 triggers and 32 KiB each | the change is refused with the reason |
 | Runs started by a schedule | half of the running agents and of the new sessions a minute | the run waits as `pending`, so people can still start sessions. All owners share this half, so runs that wait for an answer can hold up others |
+| A webhook's request | 256 KiB, 10 seconds to arrive, 16 at once for all webhooks and 4 for one | 413, 408, or 429 with `Retry-After` |
+| Runs of a webhook | `mostPerHour`, 30 unless set, at most 100; and 100 waiting or running for one automation | 429 with `Retry-After` |
 | Runs a client asks for | as many waiting or running for each owner as agents can run | `runAutomation` answers Conflict |
 | `listSessions` page | 100 sessions | the default and largest page |
 | Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
@@ -1315,22 +1319,22 @@ settings share one 30 second limit, since Stop waits behind them.
 
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
-session index is at version 3 since these agents exist, and at version 4 since
-there are automations, and an older Labby refuses to open it, and also refuses a
-configuration with such a table: to go back, remove the `[agent_host.<name>]` tables and move
+session index is at version 3 since these agents exist, at version 4 since there
+are automations, and at version 5 since there are webhooks, and an older Labby
+refuses to open it, and also refuses a configuration with such a table: to go
+back, remove the `[agent_host.<name>]` tables and move
 `agent-host/sessions.sqlite3` aside, which drops the session list but not the
 agents' own history.
 
 ## Automations
 
-An automation starts a session with a set message, on a schedule or when a
-client asks. Its owner's clients create, change, remove and run it on the
+An automation starts a session with a set message, on a schedule, when a
+client asks or when a [webhook](#webhooks) arrives. Its owner's clients create, change, remove and run it on the
 `ahp-automations://` channel, and follow or cancel each run on the run's own.
 
 - **Schedules** are the five cron fields that AHP names, in a named time zone.
   A time the clocks skip has no run, and one they repeat has two. When both day
-  fields are limited, either one matching is enough. There are no event
-  triggers, so `listAutomationTriggerDefinitions` is empty.
+  fields are limited, either one matching is enough.
 - **One occurrence makes at most one run**, and so does one `requestId`. Both
   are written to `sessions.sqlite3` before a session starts. A run that was
   going on when Labby stopped has failed (`hostRestarted`) and is not started
@@ -1362,7 +1366,7 @@ client asks. Its owner's clients create, change, remove and run it on the
 - **Labby's tools** come from the owner's OAuth connection to this process, so
   a run after a restart has none until that client connected again.
 - **Refused, with the reason:** a model or custom agent (name the model in
-  `session.config`), customizations, event triggers, and more than one working
+  `session.config`), customizations, event triggers of another type than `webhook`, and more than one working
   directory where the agent takes one.
 - **History** keeps the last 100 ended runs of each automation. An entry shows
   25 until `fetchAutomationRuns` asks for more.
@@ -1371,6 +1375,85 @@ client asks. Its owner's clients create, change, remove and run it on the
   and `session` ids. A line about a run that waits, failed or was skipped says
   why and what to do. A failure the agent reported is named by its `error_type`
   only: its text can hold what was said, and is in the run and its session.
+
+### Webhooks
+
+A webhook is an automation's event trigger of the type `webhook`, with the one
+event `received`. A service such as Roam or GitHub sends a signed request to
+the webhook's own address, and Labby starts a run whose message is the
+automation's text and the event as JSON. `listAutomationTriggerDefinitions`
+describes its `config`, in which fields of the event are named by JSON pointer:
+
+| Field | Means |
+| --- | --- |
+| `signature` | `standard` for [Standard Webhooks](https://www.standardwebhooks.com/), or `github` |
+| `only` | fields and the values each may have. Required: it says who may start a run |
+| `never` | fields and the values that start no run |
+| `matches` | text fields and a pattern that each must hold |
+| `conversation` | fields; events that agree in all of them go to one session. A list of pointers stands for the first that is there |
+| `eventId` | the field that tells one event from another, when the request's own id does not |
+| `mostPerHour` | most runs in an hour |
+| `readOnly` | on unless it is `false`: see below |
+| `calls` | tools Labby calls when an event came and when its answer is ready: see below |
+
+To connect a sender, create the automation, call `agent_host.webhooks.open`, and
+give the sender the address and key it returns. The key is sealed at rest and
+shown only then. Opening the webhook again makes a new key, which cuts off a
+sender that has the old one, and keeps the address. Removing the trigger ends
+both. A sender that fixes the key itself cannot be used.
+
+- **Checks come first**, and cost no agent: the address, the size, the
+  signature, the age (5 minutes, `standard` only), then `only`, `never` and
+  `matches`. An event makes one run, however often it comes. GitHub signs no
+  time and no id, so its requests are told apart by their body: a second event
+  with the same bytes is taken for the first, unless `eventId` names a field
+  that differs.
+- **Answers.** 202 once the event is stored, also for a repeated one; 204 for
+  an event the filters leave out, or while the automation is off; 400, 401, 404, 408 and 413 for one that cannot
+  be used; 429 and 503 with `Retry-After` for one to send again later. That is
+  503 also while the owner may have no automations.
+- **A conversation** has one session and one run at a time, in the order the
+  events came, also after a restart. A new session starts when its last one was
+  deleted, archived, or failed and its agent is gone. Its agent stops after 5
+  minutes with nothing to do, and the next event reattaches it. A session keeps
+  the agent, folder and account it began with when the automation changes.
+- **Changes hold for events that wait.** Each is read again with the webhook's
+  `config` when its run starts. One that it no longer takes, or whose webhook was
+  removed or turned off, fails as `webhookChanged`. A new key does not drop events
+  that came before: if a key leaked, turn the automation off, open the webhook
+  again, and turn it on once the waiting runs have failed. An event is stored as it came,
+  unsealed, until its agent is asked, and then stands in the session's history.
+- **After a restart** an event whose agent was not asked yet starts again. One
+  whose agent was asked fails as `hostRestarted` and is not repeated. Labby
+  notes this right after it happens, so an event can start again when Labby stops
+  in the moment before the note, or when the disk is full. The same goes for a run
+  that you cancel just as Labby stops.
+- **A run that fails is not tried again,** also when the account has reached a
+  limit or has to be signed in to again. The events that wait then each fail the
+  same way, so turn the automation off until the account works.
+- **Sessions only read.** Others can write what an event says, so a webhook's
+  sessions, their forks and their chats get web search and Labby's
+  `codemode_read`, which calls only tools that declare that they change nothing.
+  Another tool of Labby's asks you first, unless the session's mode approves
+  everything. They get no files, shell, plugins, other MCP servers or settings of
+  the host's user, and `@file` in an event attaches nothing. Only Claude can be kept to this; an automation for another
+  agent is refused until `readOnly` is `false`. Turn it off only where `only`
+  leaves events that you alone write.
+- **What they read can still reach the sender** where an answer goes back to
+  them, so ask for a draft when others write the events.
+- **Labby can make two tool calls itself**, with your access, so that the session
+  needs no tool that writes: `calls.received` once an event is stored, such as a
+  reaction, and `calls.answered` with what the agent said last. Each is
+  `{"tool": "upstream::tool", "arguments": {}}`. You write the tool and its
+  arguments; `{"$event": "/data/chatId"}` in them stands for a short text or
+  number of the event, and `{"$answer": true}` for the answer. Neither can choose
+  the tool or add an argument. A call is made once and never again, since a
+  repeat could post twice, so one that fails, takes over 30 seconds or is cut off
+  by a restart is lost. No answer is sent when somebody wrote to the agent or
+  answered its question while it worked, since it may be for them, when the
+  webhook changed meanwhile, or when the agent said nothing after its last tool
+  call. The log says which
+  (`webhook.call`), but for a restart. Calls need Code Mode on.
 
 ## Windowed delivery
 
