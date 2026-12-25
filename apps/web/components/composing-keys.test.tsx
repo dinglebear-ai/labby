@@ -133,3 +133,45 @@ test('the command palette demo picks a result on Enter, not on a composing key',
     assert.ok(!field())
   } finally { await view.unmount() }
 })
+
+test('Escape closes a dialog, alert dialog, sheet, drawer and popover, not while composing', async () => {
+  const [dialog, alert, sheet, drawer, popover] = await Promise.all([import('./ui/dialog.tsx'), import('./ui/alert-dialog.tsx'), import('./ui/sheet.tsx'), import('./ui/drawer.tsx'), import('./ui/popover.tsx')])
+  const field = <input aria-label="Name"/>
+  const layers: Record<string, (open: boolean, onOpenChange: (open: boolean) => void, onEscapeKeyDown: () => void) => React.ReactElement> = {
+    dialog: (open, onOpenChange, onEscapeKeyDown) => <dialog.Dialog open={open} onOpenChange={onOpenChange}><dialog.DialogContent onEscapeKeyDown={onEscapeKeyDown}><dialog.DialogTitle>Title</dialog.DialogTitle><dialog.DialogDescription>Body</dialog.DialogDescription>{field}</dialog.DialogContent></dialog.Dialog>,
+    'alert dialog': (open, onOpenChange, onEscapeKeyDown) => <alert.AlertDialog open={open} onOpenChange={onOpenChange}><alert.AlertDialogContent onEscapeKeyDown={onEscapeKeyDown}><alert.AlertDialogTitle>Title</alert.AlertDialogTitle><alert.AlertDialogDescription>Body</alert.AlertDialogDescription>{field}</alert.AlertDialogContent></alert.AlertDialog>,
+    sheet: (open, onOpenChange, onEscapeKeyDown) => <sheet.Sheet open={open} onOpenChange={onOpenChange}><sheet.SheetContent onEscapeKeyDown={onEscapeKeyDown}><sheet.SheetTitle>Title</sheet.SheetTitle><sheet.SheetDescription>Body</sheet.SheetDescription>{field}</sheet.SheetContent></sheet.Sheet>,
+    drawer: (open, onOpenChange, onEscapeKeyDown) => <drawer.Drawer open={open} onOpenChange={onOpenChange}><drawer.DrawerContent onEscapeKeyDown={onEscapeKeyDown}><drawer.DrawerTitle>Title</drawer.DrawerTitle><drawer.DrawerDescription>Body</drawer.DrawerDescription>{field}</drawer.DrawerContent></drawer.Drawer>,
+    popover: (open, onOpenChange, onEscapeKeyDown) => <popover.Popover open={open} onOpenChange={onOpenChange}><popover.PopoverTrigger>Open</popover.PopoverTrigger><popover.PopoverContent onEscapeKeyDown={onEscapeKeyDown}>{field}</popover.PopoverContent></popover.Popover>,
+  }
+  const closedWhileComposing: string[] = []
+  for (const [name, layer] of Object.entries(layers)) {
+    const changes: boolean[] = []
+    let asked = 0
+    const view = await render(layer(true, (open) => { changes.push(open) }, () => { asked++ }))
+    try {
+      for (const init of COMPOSING) await press(labelled('Name'), 'Escape', init)
+      if (changes.length || asked) { closedWhileComposing.push(name); continue }
+      await press(labelled('Name'), 'Escape')
+      assert.deepEqual(changes, [false], name)
+      assert.equal(asked, 1, `${name} still tells its caller`)
+    } finally { await view.unmount() }
+  }
+  assert.deepEqual(closedWhileComposing, [])
+})
+
+test('the exposure policy takes a pattern on Enter, not on a composing Enter', async () => {
+  const { ExposurePolicyEditor } = await import('./gateway/exposure-policy-editor.tsx')
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async () => Response.json({}, { status: 404 })) as typeof fetch
+  const view = await render(<ExposurePolicyEditor gateway={{ id: 'one', name: 'one' } as never}/>)
+  const field = () => document.querySelector<HTMLInputElement>('input[placeholder^="Enter tool name"]')
+  try {
+    if (!field()) await act(async () => document.querySelector<HTMLElement>('[role="switch"]')!.click())
+    await type(field()!, 'にほん_*')
+    for (const init of COMPOSING) await press(field()!, 'Enter', init)
+    assert.equal(field()!.value, 'にほん_*')
+    await press(field()!, 'Enter')
+    assert.equal(field()!.value, '')
+  } finally { await view.unmount(); globalThis.fetch = originalFetch }
+})

@@ -17,6 +17,8 @@ Example: `CardTitle` defaults to `font-display` because every Aurora card header
 
 Focus return is part of the Radix dialog contract, not a call-site choice: `DialogContent`, `AlertDialogContent`, and `SheetContent` get it from `lib/hooks/use-return-focus.tsx`. A caller that must place focus itself prevents the default in `onCloseAutoFocus`.
 
+The same goes for Escape while an input method composes text: every `Content` with an Escape of its own that can hold a text field passes `onEscapeKeyDown` through `keepOpenWhileComposing` from `lib/composing.ts`.
+
 Rule of thumb: if the change describes *what the brand looks like*, bake it in. If it describes *where this instance sits in this layout*, leave it for the caller.
 
 ## Local Checks

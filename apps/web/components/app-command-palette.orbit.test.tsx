@@ -589,6 +589,19 @@ test('the inspect shortcut works from a server row button too', async () => {
   } finally { await view.unmount() }
 })
 
+test('neither the inspect shortcut nor Escape acts while an input method composes the search', async () => {
+  const { view, pushes } = await renderPalette()
+  const composing = [{ isComposing: true, keyCode: 229 }, { isComposing: true }, { keyCode: 229 }]
+  try {
+    for (const init of composing) for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) await key(input(), 'Enter', { ...init, ...modifier })
+    assert.deepEqual(pushes, [])
+    for (const init of composing) await key(input(), 'Escape', init)
+    assert.ok(input(), 'the palette stays open')
+    await key(input(), 'Escape')
+    await waitFor(() => assert.equal(palette() === null, true))
+  } finally { await view.unmount() }
+})
+
 test('a page change during an action says that the action may still finish', async () => {
   const { toast } = await import('sonner')
   const info = toast.info

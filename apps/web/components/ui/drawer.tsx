@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Drawer as DrawerPrimitive } from 'vaul'
 
+import { keepOpenWhileComposing } from '@/lib/composing'
 import { cn } from '@/lib/utils'
 
 function Drawer({
@@ -48,6 +49,7 @@ function DrawerOverlay({
 function DrawerContent({
   className,
   children,
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof DrawerPrimitive.Content>) {
   return (
@@ -64,6 +66,7 @@ function DrawerContent({
           className,
         )}
         {...props}
+        onEscapeKeyDown={keepOpenWhileComposing(onEscapeKeyDown)}
       >
         <div className="bg-muted mx-auto mt-4 hidden h-2 w-[100px] shrink-0 rounded-full group-data-[vaul-drawer-direction=bottom]/drawer-content:block" />
         {children}

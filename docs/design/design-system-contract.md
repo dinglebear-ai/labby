@@ -733,7 +733,7 @@ Minimum rules:
 - destructive actions must stay explicit in both label and style
 - dense views must preserve clear hit targets and readable text sizing
 - icon-only buttons require a tooltip and accessible name
-- a text field that acts on a key ignores it while an input method composes text; use `isComposing` from `lib/composing.ts`
+- a text field that acts on a key ignores it while an input method composes text; use `isComposing` from `lib/composing.ts`. Escape then keeps a dialog, alert dialog, sheet, drawer, or popover open; a layer built directly on a Radix `Content` passes `keepOpenWhileComposing()` as its `onEscapeKeyDown`
 - a list or table row is one Tab stop: do not make both the row and a link stretched over it focusable; `aria-selected`, never `aria-pressed`, marks a selected `role="row"`
 - closing a dialog, alert dialog, or sheet returns keyboard focus to the control that opened it; a dialog opened from a row menu returns it to the menu's button, and one opened from another dialog that has closed returns it to where that dialog was opened
 
@@ -742,7 +742,7 @@ Minimum rules:
 `components/app-command-palette.tsx` opens with `cmd+k` or `ctrl+k`:
 
 - The search box is a combobox whose `aria-activedescendant` names the highlighted row.
-- Enter presses the focused button or submits the open form. Home, End and the arrows stay in a form field. `cmd+Enter` or `ctrl+Enter` in the list inspects the highlighted server.
+- Enter presses the focused button or submits the open form. Home, End and the arrows stay in a form field. `cmd+Enter` or `ctrl+Enter` in the list inspects the highlighted server. None of these keys, nor Escape, acts while an input method composes text.
 - An action form omits blank optional fields. It parses numbers, booleans, JSON and lists by the type the catalog declares (`string[]` also takes a comma-separated line), and reports malformed JSON or a value over 2,000 characters without sending it.
 - An action that answers with data shows the answer with Copy and Done. One that answers with nothing closes the palette with a notice.
 - Closing the palette, or changing page, stops waiting for a running action, which may still finish. Back leaves it running and a notice reports how it ended.

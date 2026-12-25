@@ -28,6 +28,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { AURORA_DISPLAY_NUMBER } from '@/components/aurora/tokens'
+import { isComposing } from '@/lib/composing'
 import { cn } from '@/lib/utils'
 import { useGatewayMutations, useExposurePolicy } from '@/lib/hooks/use-gateways'
 import type { Gateway, ExposurePolicyPreview } from '@/lib/types/gateway'
@@ -253,7 +254,7 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
                 placeholder="Enter tool name or pattern (e.g., read_*, search_messages)"
                 value={newPattern}
                 onChange={(e) => setNewPattern(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && addPattern()}
+                onKeyDown={(e) => e.key === 'Enter' && !isComposing(e) && addPattern()}
                 className="font-mono"
               />
               <Button onClick={addPattern} disabled={!newPattern.trim()}>
