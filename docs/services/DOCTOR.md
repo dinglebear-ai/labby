@@ -51,6 +51,8 @@ a newer Labby, is a failed `state:<file>` finding with its path and what does no
 work without it. `setup check` includes the same result as its `state_files`
 check. Damage inside a table is not detected.
 
+On Unix, `system.checks` includes `config:installation-root/.env:permissions` when `.env` exists. A warning means that group or other users have access to that secrets file; run `chmod 600` on it.
+
 ## Access-store health
 
 `access.check` returns one agent-safe `access` / `store` finding. It does not expose database paths, SQL, identities, or raw storage errors. Its stable health classifications project to findings as follows:

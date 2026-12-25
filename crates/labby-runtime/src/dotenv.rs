@@ -1,8 +1,26 @@
-//! Lossless rewriting of one credential assignment in an installation dotenv file.
+//! Tolerant reading of an installation dotenv file, and lossless rewriting of
+//! one credential assignment in it.
 
 use std::cell::Cell;
 use std::io::{self, Read};
+use std::path::Path;
 use std::rc::Rc;
+
+/// The assignments of the dotenv file at `path` that can be read, in file order.
+///
+/// Lines that do not parse or are not UTF-8 are skipped. Any other read error
+/// ends the iteration: the parser would return the same error on every step
+/// (for a directory at `path`, for example) and never reach the end.
+pub fn valid_assignments(path: &Path) -> impl Iterator<Item = (String, String)> + use<> {
+    dotenvy::from_path_iter(path)
+        .into_iter()
+        .flatten()
+        .take_while(|entry| match entry {
+            Err(dotenvy::Error::Io(error)) => error.kind() == io::ErrorKind::InvalidData,
+            _ => true,
+        })
+        .filter_map(Result::ok)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidDotenv;
@@ -211,6 +229,32 @@ mod tests {
                 "{raw:?}: {described}"
             );
         }
+    }
+
+    #[test]
+    fn valid_assignments_skip_bad_lines_and_keep_file_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(&path, b"A=1\nnot an assignment\nB=\xff\nA=2\nC=3\n").unwrap();
+        let found: Vec<_> = valid_assignments(&path).collect();
+        let expected = [("A", "1"), ("A", "2"), ("C", "3")];
+        assert_eq!(
+            found,
+            expected.map(|(key, value)| (key.to_owned(), value.to_owned()))
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(valid_assignments(&path).count(), 0, "missing file");
+    }
+
+    /// A container bind mount of a missing file leaves a directory at `.env`.
+    #[cfg(unix)]
+    #[test]
+    fn valid_assignments_end_when_the_path_is_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(valid_assignments(&path).count()));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok(0));
     }
 
     #[test]

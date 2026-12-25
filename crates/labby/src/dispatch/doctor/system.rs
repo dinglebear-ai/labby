@@ -687,6 +687,7 @@ pub async fn run_system_checks() -> Vec<Finding> {
     };
     let mut probes = Vec::new();
     if let Some(install_root) = install_root.as_deref() {
+        findings.extend(env_permissions_finding(&install_root.join(".env")));
         let env_path = install_root.join(".env").display().to_string();
         let lab_dir = install_root.display().to_string();
         let config_path = install_root.join("config.toml").display().to_string();
@@ -785,6 +786,29 @@ pub async fn run_system_checks() -> Vec<Finding> {
         crate::dispatch::server_logs::oversized_log_files(),
     ));
     findings
+}
+
+/// Warn when group or other users can access the secrets file. A missing file
+/// has its own finding, and only Unix has file modes to check.
+fn env_permissions_finding(env_path: &std::path::Path) -> Option<Finding> {
+    if !cfg!(unix) || !env_path.is_file() {
+        return None;
+    }
+    let path = env_path.display();
+    let (severity, message) =
+        match crate::config::secret_files::shared_secret_file_warning(env_path) {
+            None => (
+                Severity::Ok,
+                format!("{path} is accessible to its owner only"),
+            ),
+            Some(warning) => (Severity::Warn, format!("{path}: {warning}")),
+        };
+    Some(Finding {
+        service: "lab".into(),
+        check: "config:installation-root/.env:permissions".into(),
+        severity,
+        message,
+    })
 }
 
 /// Warn when a retained daily log is at or above the flood threshold.
@@ -911,6 +935,41 @@ mod subsystem_finding_tests {
             "unknown is not healthy"
         );
         assert_eq!(unreadable.message, "log sizes could not be read: fixture");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn env_permissions_finding_reports_the_mode_of_the_file_that_holds_the_secrets() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().expect("tempdir");
+        let env = root.path().join(".env");
+        assert!(env_permissions_finding(&env).is_none(), "missing file");
+
+        // The mode that counts is the target's, not the link's own 0777.
+        let target = root.path().join("secrets");
+        std::fs::write(&target, "TOKEN=value\n").expect("secrets");
+        std::os::unix::fs::symlink(&target, &env).expect("symlink");
+        for (mode, shared) in [(0o600, false), (0o400, false), (0o640, true), (0o602, true)] {
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))
+                .expect("chmod");
+            let finding = env_permissions_finding(&env).expect("finding");
+            assert_eq!(finding.check, "config:installation-root/.env:permissions");
+            assert_eq!(
+                matches!(finding.severity, Severity::Warn),
+                shared,
+                "{mode:o}"
+            );
+            assert_eq!(
+                matches!(finding.severity, Severity::Ok),
+                !shared,
+                "{mode:o}"
+            );
+            assert_eq!(finding.message.contains(&format!("{mode:04o}")), shared);
+        }
+
+        std::fs::remove_file(&env).expect("remove link");
+        std::fs::create_dir(&env).expect("directory");
+        assert!(env_permissions_finding(&env).is_none(), "not a file");
     }
 
     #[test]

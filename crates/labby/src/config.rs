@@ -3261,8 +3261,7 @@ fn gateway_external_credential_keys(
     let mut file_values: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in dotenv_paths
         .iter()
-        .filter_map(|path| dotenvy::from_path_iter(path).ok())
-        .flat_map(|entries| entries.filter_map(Result::ok))
+        .flat_map(|path| labby_runtime::dotenv::valid_assignments(path))
     {
         file_values.entry(key).or_insert(value);
     }
@@ -3618,6 +3617,27 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
 
         std::fs::write(&path, "[external_extension]\nmode = \"custom\"\n").unwrap();
         assert!(load_toml(&[path]).is_ok());
+    }
+
+    /// A container bind mount of a missing file leaves a directory at `.env`,
+    /// and every read of a directory fails without reaching the end.
+    #[cfg(all(unix, feature = "gateway"))]
+    #[test]
+    fn external_credential_scan_ends_when_the_env_path_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        std::fs::create_dir(&env_path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let external = BTreeSet::from(["EXAMPLE_TOKEN".to_string()]);
+            let kept = gateway_external_credential_keys(&external, &[env_path], |_| None);
+            tx.send(kept == external)
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(20)),
+            Ok(true),
+            "the scan must end and keep the external key"
+        );
     }
 
     #[cfg(feature = "gateway")]
