@@ -15,7 +15,12 @@ let remembered: StoredChoice | undefined
  */
 export function rememberWorkspaceChoice(owner: string, choice: WorkspaceChoice) {
   remembered = { ...choice, owner }
-  try { window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(remembered)) } catch { /* Kept in memory. */ }
+  try {
+    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(remembered))
+  } catch {
+    // Kept in memory. An older choice must not come back after the reload.
+    removeStored()
+  }
 }
 
 /** The choice this identity made in this tab. A choice made by any other identity is erased, not returned. */
@@ -28,6 +33,10 @@ export function recallWorkspaceChoice(owner: string): WorkspaceChoice | undefine
 
 export function forgetWorkspaceChoice() {
   remembered = undefined
+  removeStored()
+}
+
+function removeStored() {
   try { window.sessionStorage.removeItem(STORAGE_KEY) } catch { /* Nothing was stored. */ }
 }
 

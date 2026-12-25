@@ -159,6 +159,20 @@ test('stored text that is not a choice is ignored and removed', async () => {
   }
 })
 
+test('a choice the full storage cannot take is not replaced by the older one after the reload', async () => {
+  selectSessionWorkspace({ projectId: 'project-1' })
+  const stored = new Map([[KEY, window.sessionStorage.getItem(KEY)!]])
+  Object.defineProperty(window, 'sessionStorage', { configurable: true, value: {
+    getItem: (key: string) => stored.get(key) ?? null,
+    removeItem: (key: string) => { stored.delete(key) },
+    setItem: () => { throw new DOMException('Storage is full', 'QuotaExceededError') },
+  } })
+  selectSessionWorkspace({ projectId: 'project-2' })
+  assert.equal(getSessionProjectId(), 'project-2')
+  await reload()
+  assert.equal(getSessionProjectId(), undefined)
+})
+
 test('a browser that refuses storage still switches and keeps the workspace until the reload', async () => {
   Object.defineProperty(window, 'sessionStorage', { configurable: true, get() { throw new Error('Storage denied') } })
   selectSessionWorkspace({ projectId: 'project-1' })
