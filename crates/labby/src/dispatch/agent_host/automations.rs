@@ -214,7 +214,8 @@ mod tests {
             let answer = gate.admits(&OwnerId::new(owner)).await;
             assert!(matches!(answer, Admission::No(_)), "{owner}: {answer:?}");
             // Nor does Labby call a tool for them.
-            let call = gate.call(&OwnerId::new(owner), "a::b", serde_json::Map::new());
+            let owner = OwnerId::new(owner);
+            let call = gate.call(&owner, "a::b", serde_json::Map::new());
             let refused = call.await.unwrap_err();
             assert!(refused.contains("only for a configured"), "{refused}");
         }
