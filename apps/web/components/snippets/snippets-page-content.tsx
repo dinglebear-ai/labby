@@ -210,10 +210,19 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 // State
 // ---------------------------------------------------------------------------
 
+type RunningAction = { key: string; label: string; name: string }
 type ActionState =
-  | { kind: 'loading'; label: string; name: string }
   | { kind: 'success'; label: string; detail: string }
   | { kind: 'error'; label: string; detail: string }
+
+const RESULT_LIMIT = 2000
+
+/** An action's result as text, saying so when only its start is shown. */
+function resultText(result: unknown): string {
+  if (!isObject(result)) return String(result)
+  const text = JSON.stringify(result, null, 2)
+  return text.length > RESULT_LIMIT ? `${text.slice(0, RESULT_LIMIT)}\n… ${text.length - RESULT_LIMIT} more characters not shown` : text
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown snippets error'
@@ -263,9 +272,12 @@ export function SnippetsPageContent() {
   const [error, setError] = React.useState<string | null>(null)
   // Each snippet keeps its own latest result, for the signed-in user who asked for it.
   const [actionStates, setActionStates] = React.useState<Record<string, ActionState>>({})
+  const [runningActions, setRunningActions] = React.useState<RunningAction[]>([])
   const actionKey = (snippet: Pick<SnippetInfo, 'source' | 'name'>) => `${authorityEpoch}:${snippetKey(snippet)}`
   const setActionState = (snippet: Pick<SnippetInfo, 'source' | 'name'>, state: ActionState) =>
     setActionStates((current) => ({ ...current, [actionKey(snippet)]: state }))
+  const clearActionState = (snippet: Pick<SnippetInfo, 'source' | 'name'>) =>
+    setActionStates((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== actionKey(snippet))))
   const [query, setQuery] = React.useState('')
   const [activeTag, setActiveTag] = React.useState<string | null>(null)
   const [sortDirection, setSortDirection] = React.useState<SnippetSortDirection>('asc')
@@ -297,7 +309,7 @@ export function SnippetsPageContent() {
   React.useEffect(() => { if (createOpen) openedCreateDraftRef.current = createDraftRef.current }, [createOpen])
 
   React.useEffect(() => {
-    setToolSchemas({});setInputValues({});setFixtureJson({});setExecutionPreview(undefined);setActionStates({})
+    setToolSchemas({});setInputValues({});setFixtureJson({});setExecutionPreview(undefined);setActionStates({});setRunningActions([])
     setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEdit(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('');
     setCreateStep(0);setCreateIntent('inspect');setExpertCreate(false);setCreateName('');setCreateDescription('');setCreateError(null);setEditDescription('');setEditError(null);setDiscardDraft(null)
   }, [authorityEpoch])
@@ -402,17 +414,18 @@ export function SnippetsPageContent() {
 
 
   const runAction = async (snippet: Pick<SnippetInfo, 'source' | 'name'>, label: string, fn: () => Promise<unknown>) => {
-    setActionState(snippet, { kind: 'loading', label, name: snippet.name })
+    const action = { key: actionKey(snippet), label, name: snippet.name }
+    setRunningActions((current) => [...current, action])
+    clearActionState(snippet)
+    // Started from an unselected row, it opens the detail that shows it.
+    setSelectedKey(snippetKey(snippet))
     try {
       const result = await fn()
-      const detail =
-        typeof result === 'object' && result !== null
-          ? JSON.stringify(result, null, 2).slice(0, 2000)
-          : String(result)
-      setActionState(snippet, { kind: actionResultFailed(result) ? 'error' : 'success', label, detail })
+      setActionState(snippet, { kind: actionResultFailed(result) ? 'error' : 'success', label, detail: resultText(result) })
     } catch (err) {
       setActionState(snippet, { kind: 'error', label, detail: errorMessage(err) })
     } finally {
+      setRunningActions((current) => current.filter((other) => other !== action))
       if (label === 'Execute' || label === 'Test') setHistoryRevision((value) => value + 1)
     }
   }
@@ -426,6 +439,7 @@ export function SnippetsPageContent() {
     const built = buildSnippetParams(snippet.inputs, inputValues[snippetKey(snippet)])
     if (!built.ok) {
       setActionState(snippet, { kind: 'error', label, detail: built.error })
+      setSelectedKey(snippetKey(snippet))
       return
     }
     if (label === 'Execute') { setExecutionPreview({name:snippet.name,params:built.params,epoch:authorityEpoch}); return }
@@ -438,10 +452,9 @@ export function SnippetsPageContent() {
 
   const actionState = selected ? actionStates[actionKey(selected)] : undefined
   // While any snippet's action runs, the detail buttons wait for it.
-  const runningAction = Object.entries(actionStates).flatMap(([key, state]) =>
-    state.kind === 'loading' && key.startsWith(`${authorityEpoch}:`) ? [state] : [])[0]
+  const runningAction = runningActions.find(({ key }) => key.startsWith(`${authorityEpoch}:`))
   const running = runningAction?.label ?? null
-  const runningHere = actionState?.kind === 'loading' ? actionState.label : null
+  const runningHere = (selected && runningActions.findLast(({ key }) => key === actionKey(selected))?.label) ?? null
 
   const resetCreate = () => {
     setBuilderInputSpecsState({})
@@ -652,7 +665,7 @@ export function SnippetsPageContent() {
       const removed = result.removed
       await reload()
       if (removed) {
-        setActionStates((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== actionKey(snippet))))
+        clearActionState(snippet)
         toast.success(`Removed ${snippet.name}`)
       } else {
         toast.error(`${snippet.name} was not removed.`)
@@ -796,8 +809,6 @@ export function SnippetsPageContent() {
                           aria-label={`Execute ${snippet.name}`}
                           onClick={(event) => {
                             event.stopPropagation()
-                            // The result and any input error show in this snippet's detail.
-                            setSelectedKey(key)
                             withParams(snippet, 'Execute', (params) =>
                               snippetsApi.exec(snippet.name, params),
                             )
@@ -1087,46 +1098,41 @@ export function SnippetsPageContent() {
                               Waiting for {runningAction.label.toLowerCase()} of {runningAction.name} to finish.
                             </p>
                           ) : null}
-                          {!actionState ? null : (
+                          {runningHere ? (
                             <div>
-                              <SectionLabel>
-                                {actionState.label}{' '}
-                                {actionState.kind === 'loading'
-                                  ? 'running'
-                                  : actionState.kind === 'success'
-                                    ? 'completed'
-                                    : 'failed'}
-                              </SectionLabel>
-                              {actionState.kind === 'loading' ? (
-                                <p
-                                  style={{
-                                    margin: 0,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    fontSize: 11.5,
-                                    color: 'var(--aurora-text-muted)',
-                                  }}
-                                >
-                                  <Loader2 className="animate-spin" size={12} />
-                                  Running {actionState.label.toLowerCase()}…
-                                </p>
-                              ) : (
-                                <pre
-                                  style={{
-                                    ...CODE_BLOCK,
-                                    maxHeight: 240,
-                                    color:
-                                      actionState.kind === 'error'
-                                        ? 'var(--aurora-error)'
-                                        : 'var(--aurora-text-muted)',
-                                  }}
-                                >
-                                  {actionState.detail}
-                                </pre>
-                              )}
+                              <SectionLabel>{runningHere} running</SectionLabel>
+                              <p
+                                style={{
+                                  margin: 0,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  fontSize: 11.5,
+                                  color: 'var(--aurora-text-muted)',
+                                }}
+                              >
+                                <Loader2 className="animate-spin" size={12} />
+                                Running {runningHere.toLowerCase()}…
+                              </p>
                             </div>
-                          )}
+                          ) : null}
+                          {actionState ? (
+                            <div>
+                              <SectionLabel>{actionState.label} {actionState.kind === 'success' ? 'completed' : 'failed'}</SectionLabel>
+                              <pre
+                                style={{
+                                  ...CODE_BLOCK,
+                                  maxHeight: 240,
+                                  color:
+                                    actionState.kind === 'error'
+                                      ? 'var(--aurora-error)'
+                                      : 'var(--aurora-text-muted)',
+                                }}
+                              >
+                                {actionState.detail}
+                              </pre>
+                            </div>
+                          ) : null}
                         </div>
                       </div>
                     ) : null}

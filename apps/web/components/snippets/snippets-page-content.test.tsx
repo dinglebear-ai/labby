@@ -1441,7 +1441,7 @@ async function resultPage() {
     if (action === 'snippets.get') return jsonResponse(snippets.find(({ name }) => name === params.name))
     if (action === 'snippets.validate') {
       await new Promise<void>((resolve) => { finish[params.name] = resolve })
-      return jsonResponse({ valid: true, name: params.name })
+      return jsonResponse({ valid: true, name: params.name, ...(params.name === 'beta' ? { notes: 'n'.repeat(3000) } : {}) })
     }
     if (action === 'snippets.remove') { snippets = snippets.filter(({ name }) => name !== params.name); return jsonResponse({ removed: true }) }
     if (action === 'snippets.preview') return jsonResponse({ name: params.name, mode: 'metadata', coverage: 'declared_tools_only', can_execute: true, preview_fingerprint: 'p', drift: [], declared_tools: [], warnings: [] })
@@ -1548,5 +1548,52 @@ test('a snippet saved again under a removed name starts without the old result',
     await remove()
     await waitFor(() => assert.equal(snippetRow('beta') === undefined && snippetRow('alpha').getAttribute('aria-pressed') === 'true', true))
     assert.doesNotMatch(pageText(), /Validate completed/)
+  } finally { await view.unmount() }
+})
+
+test('a run confirmed from a row that is not selected opens that row, and a cancelled preview does not', async () => {
+  const { view, executed } = await resultPage()
+  try {
+    await press('Execute beta')
+    await press('Cancel')
+    assert.equal(snippetRow('alpha').getAttribute('aria-pressed'), 'true')
+    await press('Execute beta')
+    await waitFor(() => assert.equal(buttonNamed('Run now').disabled, false))
+    await press('Run now')
+    await waitFor(() => assert.match(pageText(), /Execute completed[^]*"ran": "beta"/))
+    assert.deepEqual([executed, snippetRow('beta').getAttribute('aria-pressed')], [['beta'], 'true'])
+  } finally { await view.unmount() }
+})
+
+test('the detail buttons wait until every action has finished', async () => {
+  const { view, select, done } = await resultPage()
+  try {
+    await select('beta')
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('[aria-label="count"]')!, 'many'))
+    await press('Validate')
+    // The row's own button stays available; its input error must not hide the validation still in progress.
+    await press('Execute beta')
+    assert.match(pageText(), /Validate running[^]*Execute failed/)
+    assert.equal(buttonNamed('Validate').disabled, true)
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('[aria-label="count"]')!, '1'))
+    await press('Execute beta')
+    await waitFor(() => assert.equal(buttonNamed('Run now').disabled, false))
+    await press('Run now')
+    await waitFor(() => assert.match(pageText(), /Validate running[^]*Execute completed/))
+    assert.equal(buttonNamed('Validate').disabled, true)
+    await done('beta')
+    assert.match(pageText(), /Validate completed/)
+    assert.equal(buttonNamed('Validate').disabled, false)
+  } finally { await view.unmount() }
+})
+
+test('a long snippet result says how much of it is not shown', async () => {
+  const { view, select, done } = await resultPage()
+  try {
+    await select('beta')
+    await press('Validate')
+    await done('beta')
+    const length = JSON.stringify({ valid: true, name: 'beta', notes: 'n'.repeat(3000) }, null, 2).length
+    assert.ok(pageText().includes(`… ${length - 2000} more characters not shown`))
   } finally { await view.unmount() }
 })
