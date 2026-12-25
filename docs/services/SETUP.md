@@ -140,6 +140,14 @@ standalone updater job. Existing user configuration and durable state remain in
 `LABBY_HOME`. If startup or the scheduler handoff fails, the installer removes
 the new combined service and restores the prior service state.
 
+`install` and `restart` succeed only when the launchd job itself answers
+`/health`: the process ID in the response must be the job's process or one of its
+children. If another program answers on the port, for example a Labby server
+started by hand, the command fails and names the address. Stop that program or
+set `LABBY_SERVICE_PORT`. `LABBY_SERVICE_HOST` accepts an IPv6 address such as
+`::1` with or without brackets. A wildcard bind (`0.0.0.0` or `::`) is checked
+over loopback.
+
 The server checks 60 seconds after startup and then every 24 hours. An unsuccessful
 check leaves the server running until the next check. Installation has a 15-minute
 deadline. Stopping the server cancels an in-flight installer before another update

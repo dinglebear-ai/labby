@@ -1076,33 +1076,11 @@ test_launchd_uses_stable_labby_home_not_installer_working_directory() {
     mkdir -p "$fake_bin" "$home/.local/bin" "$disposable"
     printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"
     chmod 755 "$home/.local/bin/labby"
-    cat >"$fake_bin/uname" <<'EOF'
-#!/bin/sh
-echo Darwin
-EOF
-    cat >"$fake_bin/id" <<'EOF'
-#!/bin/sh
-echo 501
-EOF
-    cat >"$fake_bin/plutil" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
-    cat >"$fake_bin/launchctl" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
-    cat >"$fake_bin/curl" <<'EOF'
-#!/bin/sh
-[ "${LABBY_TEST_CURL_FAIL:-}" != 1 ] || exit 22
-exit 0
-EOF
-    chmod 755 "$fake_bin"/*
+    make_fake_launchd_tools "$fake_bin"
 
     (
         cd "$disposable"
-        env HOME="$home" PATH="$fake_bin:/usr/bin:/bin" LABBY_HOME="$labby_home" \
-            bash "$repo_root/scripts/install-macos-service.sh" install >/dev/null
+        run_macos_service "$home" "$fake_bin" install LABBY_HOME="$labby_home" >/dev/null
     )
 
     plist="$home/Library/LaunchAgents/ai.dinglebear.labby.plist"
@@ -1152,8 +1130,10 @@ grep -q '<plist version="1.0">' "$2"
 EOF
     cat >"$fake_bin/curl" <<'EOF'
 #!/bin/sh
+for url in "$@"; do :; done
+printf '%s\n' "$url" >>"$LABBY_TEST_HEALTH_URL_LOG"
 [ "${LABBY_TEST_CURL_FAIL:-}" != 1 ] || exit 22
-exit 0
+printf '%s\n' "${LABBY_TEST_HEALTH_BODY-{\"status\":\"ok\",\"pid\":4242,\"uptime_s\":1\}}"
 EOF
     cat >"$fake_bin/launchctl" <<'EOF'
 #!/bin/sh
@@ -1170,7 +1150,10 @@ case "$command" in
   bootout) rm -f "$LABBY_TEST_LAUNCHCTL_STATE" ;;
   print)
     [ -f "$LABBY_TEST_LAUNCHCTL_STATE" ] || exit 113
-    printf '%s\n' "$*"
+    printf '%s = {\n' "$*"
+    printf '\tendpoints = {\n\t\tpid = 7\n\t}\n'
+    [ -z "${LABBY_TEST_JOB_PID-4242}" ] || printf '\tpid = %s\n' "${LABBY_TEST_JOB_PID-4242}"
+    printf '}\n'
     ;;
   kickstart) [ -f "$LABBY_TEST_LAUNCHCTL_STATE" ] || exit 113 ;;
   *) exit 64 ;;
@@ -1186,6 +1169,7 @@ run_macos_service() {
         LABBY_TEST_LAUNCHCTL_LOG="$home/launchctl.log" \
         LABBY_TEST_LAUNCHCTL_STATE="$home/launchctl.state" \
         LABBY_TEST_LAUNCHCTL_FAIL_MARKER="$home/launchctl.fail-marker" \
+        LABBY_TEST_HEALTH_URL_LOG="$home/health-urls.log" \
         "$@" bash "$repo_root/scripts/install-macos-service.sh" "$action"
 }
 
@@ -1209,6 +1193,102 @@ test_launchd_full_lifecycle_and_repeated_install() {
     if run_macos_service "$home" "$fake_bin" status >"$case_root/out" 2>"$case_root/err"; then
         fail "status succeeded after uninstall"
     fi
+}
+
+test_launchd_health_must_come_from_the_service() {
+    local case_root="$test_root/launchd-health-owner"
+    local fake_bin="$case_root/fake-bin" home="$case_root/home"
+    local plist="$home/Library/LaunchAgents/ai.dinglebear.labby.plist"
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"; chmod 755 "$home/.local/bin/labby"
+    make_fake_launchd_tools "$fake_bin"
+    # Process 4243 is a child of the launchd job, 4999 is unrelated.
+    cat >"$fake_bin/ps" <<'EOF'
+#!/bin/sh
+for pid in "$@"; do :; done
+case "$pid" in 4243) echo ' 4242' ;; 4999) echo '    1' ;; *) exit 1 ;; esac
+EOF
+    chmod 755 "$fake_bin/ps"
+
+    local index=0
+    local response
+    for response in \
+        'LABBY_TEST_HEALTH_BODY=<html>ok</html>' \
+        'LABBY_TEST_HEALTH_BODY=' \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":7}' \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":42}' \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":4999,"uptime_s":4242}' \
+        'LABBY_TEST_JOB_PID='; do
+        index=$((index + 1))
+        if run_macos_service "$home" "$fake_bin" install LABBY_TEST_HEALTH_ATTEMPTS=1 "$response" \
+            >"$case_root/out" 2>"$case_root/err"; then
+            fail "install accepted a health response from another process ($index)"
+        fi
+        assert_contains "$case_root/err" \
+            "http://127.0.0.1:8765/health is answered by another process, not by gui/501/ai.dinglebear.labby"
+        [ ! -e "$plist" ] || fail "failed first install retained the plist ($index)"
+        [ ! -e "$home/launchctl.state" ] || fail "failed first install retained the launchd job ($index)"
+    done
+
+    # A launcher that keeps the server as a child process is still the service.
+    run_macos_service "$home" "$fake_bin" install LABBY_TEST_HEALTH_ATTEMPTS=1 \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":4243}' >"$case_root/out"
+    assert_contains "$case_root/out" "Labby macOS service is running: gui/501/ai.dinglebear.labby"
+
+    if run_macos_service "$home" "$fake_bin" restart LABBY_TEST_HEALTH_ATTEMPTS=1 \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":4999}' >"$case_root/out" 2>"$case_root/err"; then
+        fail "restart accepted a health response from another process"
+    fi
+    if grep -Fq 'service restarted' "$case_root/out"; then fail "failed restart reported success"; fi
+}
+
+test_launchd_health_wait_is_bounded() {
+    local case_root="$test_root/launchd-health-wait"
+    local fake_bin="$case_root/fake-bin" home="$case_root/home" checks
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"; chmod 755 "$home/.local/bin/labby"
+    make_fake_launchd_tools "$fake_bin"
+    # Fail the test instead of waiting forever if the attempts are not counted.
+    cat >"$fake_bin/sleep" <<'EOF'
+#!/bin/sh
+[ "$(wc -l <"$LABBY_TEST_HEALTH_URL_LOG")" -lt 40 ] || kill "$PPID"
+EOF
+    chmod 755 "$fake_bin/sleep"
+    if run_macos_service "$home" "$fake_bin" install LABBY_TEST_CURL_FAIL=1 \
+        >"$case_root/out" 2>"$case_root/err"; then
+        fail "install succeeded without a healthy service"
+    fi
+    checks=$(wc -l <"$home/health-urls.log")
+    [ "$checks" -eq 30 ] || fail "unhealthy install made $checks health checks instead of 30"
+    assert_contains "$case_root/err" "Labby did not become healthy at http://127.0.0.1:8765/health"
+    [ ! -e "$home/launchctl.state" ] || fail "unhealthy first install retained the launchd job"
+}
+
+test_launchd_health_url_reaches_the_bind_host() {
+    local case_root="$test_root/launchd-health-url"
+    local fake_bin="$case_root/fake-bin" home="$case_root/home" host expected
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"; chmod 755 "$home/.local/bin/labby"
+    make_fake_launchd_tools "$fake_bin"
+    while read -r host expected; do
+        rm -f "$home/health-urls.log"
+        run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_HOST="$host" LABBY_SERVICE_PORT=9123 \
+            >"$case_root/out"
+        [ "$(cat "$home/health-urls.log")" = "http://$expected:9123/health" ] || \
+            fail "host $host was checked at $(cat "$home/health-urls.log")"
+        assert_contains "$case_root/out" "health: http://$expected:9123/health"
+        # The server itself still binds the configured host.
+        assert_contains "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" "<string>$host</string>"
+    done <<'EOF'
+127.0.0.1 127.0.0.1
+labby.local labby.local
+::1 [::1]
+[::1] [::1]
+fd00::5 [fd00::5]
+0.0.0.0 127.0.0.1
+:: [::1]
+[::] [::1]
+EOF
 }
 
 test_launchd_plist_escapes_all_configured_xml_values() {
@@ -1874,6 +1954,9 @@ test_unprepared_journal_never_changes_live_installation
 test_launchd_uses_stable_labby_home_not_installer_working_directory
 test_launchd_rejects_relative_binary_and_state_paths
 test_launchd_full_lifecycle_and_repeated_install
+test_launchd_health_must_come_from_the_service
+test_launchd_health_wait_is_bounded
+test_launchd_health_url_reaches_the_bind_host
 test_launchd_plist_escapes_all_configured_xml_values
 test_launchd_propagates_launchctl_failures
 test_checksum_mismatch_fails_closed_and_preserves_prior_binary
