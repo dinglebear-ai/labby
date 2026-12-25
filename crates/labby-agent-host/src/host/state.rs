@@ -58,6 +58,7 @@ mod replies;
 mod sign_in;
 mod tcp;
 mod telemetry;
+mod waiting;
 mod windows;
 
 pub use activity::{AloneAgent, Live, LiveSession, SessionPhase};
@@ -281,9 +282,12 @@ struct ChatEntry {
     views: HashMap<ConnId, View>,
     /// For a subagent's chat, whether the agent lets a client stop its turn.
     cancellable: bool,
-    /// A client stopped its last turn. What is queued then waits until a client
-    /// goes on, whatever else ends a turn here.
+    /// A client stopped its last turn, or Labby stopped with messages queued in
+    /// it. What is queued then waits until a client goes on, whatever else ends
+    /// a turn here.
     held: bool,
+    /// The steering messages that the agent took and the chat still shows.
+    taken: Vec<String>,
     /// What telemetry needs of the turn in it.
     told: telemetry::Told,
 }
@@ -1337,6 +1341,7 @@ impl Core {
                     views: HashMap::new(),
                     cancellable: false,
                     held: false,
+                    taken: Vec::new(),
                     told: telemetry::Told::default(),
                 },
             );
@@ -1581,6 +1586,7 @@ impl Core {
                 Some(record),
                 extras.clone(),
             );
+            self.restore_waiting(&uri);
             if extras.origin.is_some() {
                 self.dress_chat(&uri, &extras);
             }
@@ -2327,6 +2333,7 @@ impl Core {
                         })
                         .flatten()
                 })
+                .or_else(|| waiting::refusal(&self.chats.get(channel)?.state, parsed))
                 .or_else(|| self.folder_refusal(channel, parsed))
                 .or_else(|| self.terminal_refusal(client_id, channel, parsed))
         };
@@ -2752,6 +2759,7 @@ impl Core {
 
     /// The agent keeps the session from its first message on.
     pub(super) fn prompted(&mut self, uri: &str) {
+        self.message_sent(uri);
         if let Some(entry) = self.sessions.get_mut(uri)
             && std::mem::take(&mut entry.extras.unprompted)
         {
@@ -3004,6 +3012,9 @@ impl Core {
 
     fn after_commit(&mut self, channel: &str, kind: Kind, action: &StateAction, source: Source) {
         if kind == Kind::Chat {
+            // Written down before the agent gets it, so that no restart has a
+            // message wait that the agent already has.
+            self.keep_waiting(channel, action, source);
             self.record_turn(channel, action);
             self.record_step(channel, action);
         }
@@ -3170,7 +3181,10 @@ impl Core {
                     (StateAction::ChatTurnCancelled(_), Source::Client) => Some(true),
                     // The host starts a turn for what a client queued.
                     (StateAction::ChatTurnStarted(_), Source::Client | Source::Host)
-                    | (StateAction::ChatPendingMessageSet(_), Source::Client) => Some(false),
+                    | (
+                        StateAction::ChatTurnResume(_) | StateAction::ChatPendingMessageSet(_),
+                        Source::Client,
+                    ) => Some(false),
                     _ => None,
                 };
                 if let Some(held) = held
@@ -3924,6 +3938,7 @@ impl Core {
                 views: HashMap::new(),
                 cancellable: false,
                 held: false,
+                taken: Vec::new(),
                 told: telemetry::Told::default(),
             };
             self.chats.insert(uri.to_owned(), entry);
@@ -4282,7 +4297,10 @@ impl Core {
         // Also the end of one that finished just before.
         let kept = |uri: &String| {
             let entry = &self.sessions[uri];
-            entry.attached || entry.extras_unsaved || !entry.extras.replies.is_empty()
+            entry.attached
+                || entry.extras_unsaved
+                || entry.extras_queued
+                || !entry.extras.replies.is_empty()
         };
         let sessions: Vec<String> = sessions.into_iter().filter(kept).collect();
         let write = |uri: &String| {

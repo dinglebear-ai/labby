@@ -226,7 +226,7 @@ impl SessionStore for SqliteSessionStore {
             tracing::warn!(
                 surface = "agent_host",
                 session = id,
-                "no key to seal with, so a restart loses this session's MCP servers, instructions, settings, offered choices, archive state, annotations and cut off replies; open the index with a sealer to keep them"
+                "no key to seal with, so a restart loses this session's MCP servers, instructions, settings, offered choices, archive state, annotations, cut off replies and waiting messages; open the index with a sealer to keep them"
             );
         }
         let sealed = match &self.sealer {

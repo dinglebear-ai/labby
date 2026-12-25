@@ -35,7 +35,7 @@ pub use types::{
     AccountId, AccountLaunch, AccountResolver, ForkPoint, KeptReply, LimitReached, McpEndpoint,
     OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, ProviderRuntime, SecretValue,
     SessionExtras, SessionId, SessionRecord, SessionStore, SignInSpec, StartSession,
-    StartedSession, StoredSession, Turnstile,
+    StartedSession, StoredSession, Turnstile, WaitingInput,
 };
 
 /// How long to wait before the try after `failures` failed ones: longer each

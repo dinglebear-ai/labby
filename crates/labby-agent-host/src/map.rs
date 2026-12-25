@@ -1245,6 +1245,10 @@ impl AcpMapper {
         let pending = text(params, "pendingId").filter(|_| current);
         let message = field(params, "message");
         let origin = text(params, "origin");
+        if let (Some(id), Some(chat)) = (pending, self.chat_of(dispatcher, session)) {
+            // It can stay on screen until a question or a tool call is over.
+            dispatcher.steer_taken(&chat, id);
+        }
         if origin.is_some_and(|origin| self.with(session, |live| live.mapper().took_over(origin))) {
             // It went beside the agent's own turn, which a client's took over.
             let noted = self

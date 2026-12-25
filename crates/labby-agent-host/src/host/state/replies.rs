@@ -14,6 +14,9 @@ use crate::{KeptReply, ProviderKind};
 
 /// What a reply says that a killed Labby cut off.
 const LOST: &str = "Labby stopped before this reply was finished, and its last words are lost";
+/// What a turn says whose message a stopped Labby still had.
+const UNSENT: &str =
+    "Labby stopped before this message went to the agent. Send it again if you still want it done.";
 /// Most bytes kept of the text of a session's replies.
 const MAX_WORDS: usize = 256 * 1024;
 /// What a reply says that may have finished without Labby noting it.
@@ -221,6 +224,25 @@ fn drop_unshown(replies: &mut Vec<KeptReply>, state: &ChatState) {
     replies.retain(|kept| shows(state, &kept.turn_id));
 }
 
+/// Its agent never got the message of `turn`, which was counted as one more.
+fn not_sent(replies: &mut [KeptReply], turn: &Turn) {
+    for other in replies.iter_mut().filter(|other| other.turn_id != turn.id) {
+        let counted = usize::from(answers(other, &turn.message));
+        other.later = other.later.saturating_sub(counted);
+    }
+}
+
+/// End the `turn` that a stopped Labby had not sent to its agent yet.
+pub(super) fn end_unsent(replies: &mut Vec<KeptReply>, turn: &mut Turn) {
+    not_sent(replies, turn);
+    replies.retain(|kept| kept.turn_id != turn.id);
+    turn.response_parts.extend(part_of(json!({
+        "kind": "error",
+        "error": {"errorType": PROVIDER_UNAVAILABLE, "message": UNSENT},
+        "resumable": true,
+    })));
+}
+
 impl Core {
     /// Keep what a restart needs of the replies in a session's own chat, which
     /// has just taken `action`.
@@ -287,10 +309,7 @@ impl Core {
             && NOT_SENT.contains(&end.part.error.error_type.as_str())
             && let Some(turn) = turn
         {
-            for other in replies.iter_mut().filter(|other| other.turn_id != turn.id) {
-                let counted = usize::from(answers(other, &turn.message));
-                other.later = other.later.saturating_sub(counted);
-            }
+            not_sent(replies, turn);
         }
         let Some(at) = replies
             .iter()
