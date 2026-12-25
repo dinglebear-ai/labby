@@ -140,6 +140,11 @@ MCP clients that prefer npm launchers can run Labby through the Node wrapper:
 npx -y @dinglebear/labby mcp
 ```
 
+The launcher passes `TERM`, `INT`, `HUP`, and `QUIT` signals on to Labby, waits
+for it to shut down, and exits with the same status or signal. `npx` itself does
+not pass `TERM` on, so a process supervisor should start an installed `labby`
+command instead of `npx`.
+
 The npm launcher is a weaker trust path than the installer scripts. It
 downloads the release archive for the current platform and verifies only the
 `.sha256` sidecar (or the `SHA256SUMS` manifest) published next to it on the
