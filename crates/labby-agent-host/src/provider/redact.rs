@@ -25,15 +25,81 @@ const SECRET_KEY_PARTS: &[&str] = &[
 ];
 const SECRET_PREFIXES: &[&str] = &["sk-", "sk_", "ghp_", "gho_", "github_pat_", "xox", "eyJ"];
 
+/// The text with none of `secrets` in it.
+fn without(text: &str, secrets: &[String]) -> String {
+    let secrets = secrets.iter().filter(|secret| !secret.is_empty());
+    secrets.fold(text.to_owned(), |text, secret| {
+        text.replace(secret.as_str(), "[redacted]")
+    })
+}
+
+/// Shortest secret that is taken out of what an agent shows; a shorter one
+/// would take out words.
+const MIN_SHOWN_SECRET: usize = 8;
+
+/// The ids that messages go by.
+const IDS: [&str; 5] = [
+    "sessionId",
+    "toolCallId",
+    "requestId",
+    "messageId",
+    "connectionId",
+];
+
+/// Fields that hold a tool's own data, where no name says that it is an id.
+const TOOL_DATA: [&str; 3] = ["rawInput", "rawOutput", "arguments"];
+
+/// Take `secrets` out of what an agent shows, and change nothing else. `IDS`
+/// stay, as messages go by them.
+pub(super) fn hide(value: &mut Value, secrets: &[String]) {
+    hide_in(value, secrets, false);
+}
+
+fn hide_in(value: &mut Value, secrets: &[String], tool_data: bool) {
+    let shows = |text: &str| {
+        let mut long = secrets.iter().filter(|it| it.len() >= MIN_SHOWN_SECRET);
+        long.any(|secret| text.contains(secret.as_str()))
+    };
+    match value {
+        Value::String(text) if shows(text) => *text = without(text, secrets),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| hide_in(item, secrets, tool_data)),
+        Value::Object(object) => {
+            if object.keys().any(|key| shows(key)) {
+                let fields = std::mem::take(object).into_iter();
+                object.extend(fields.map(|(key, field)| {
+                    let key = if shows(&key) {
+                        without(&key, secrets)
+                    } else {
+                        key
+                    };
+                    (key, field)
+                }));
+            }
+            for (key, field) in object.iter_mut() {
+                if tool_data || !IDS.contains(&key.as_str()) {
+                    hide_in(
+                        field,
+                        secrets,
+                        tool_data || TOOL_DATA.contains(&key.as_str()),
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Redact one stderr line and cap its length. The flag says whether it was cut.
-pub(super) fn redact_line(line: &str) -> (String, bool) {
+pub(super) fn redact_line(line: &str, secrets: &[String]) -> (String, bool) {
     // A JSON diagnostic line is redacted field by field, by its key names.
     let redacted = match serde_json::from_str::<Value>(line) {
         Ok(mut value @ (Value::Object(_) | Value::Array(_))) => {
-            redact_value(&mut value);
+            redact_value(&mut value, secrets);
             value.to_string()
         }
-        _ => redact_text(line),
+        _ => redact_text(&without(line, secrets)),
     };
     if redacted.chars().count() <= MAX_LINE_CHARS {
         return (redacted, false);
@@ -59,10 +125,12 @@ pub(super) fn redact_text(text: &str) -> String {
 }
 
 /// Redact every string inside a JSON value, such as an adapter error object.
-pub(super) fn redact_value(value: &mut Value) {
+pub(super) fn redact_value(value: &mut Value, secrets: &[String]) {
     match value {
-        Value::String(text) => *text = redact_text(text),
-        Value::Array(items) => items.iter_mut().for_each(redact_value),
+        Value::String(text) => *text = redact_text(&without(text, secrets)),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| redact_value(item, secrets)),
         Value::Object(object) => {
             // ACP's form of a header or variable: `{"name": …, "value": …}`.
             let secret = object.get("name").and_then(Value::as_str);
@@ -75,7 +143,7 @@ pub(super) fn redact_value(value: &mut Value) {
                 if is_secret_key(key) && matches!(field, Value::String(_) | Value::Number(_)) {
                     *field = Value::String("[redacted]".to_owned());
                 } else {
-                    redact_value(field);
+                    redact_value(field, secrets);
                 }
             }
         }
@@ -174,12 +242,37 @@ fn is_ipv4_endpoint(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn hides_a_sign_in_and_nothing_else() {
+        let secrets = ["made-up-token-1".to_owned(), "abc".to_owned()];
+        let mut said = serde_json::json!({"sessionId": "made-up-token-1", "update": {
+            "content": [{"text": "env: made-up-token-1, abc", "key": "kept"}]}});
+        hide(&mut said, &secrets);
+        assert_eq!(said["sessionId"], "made-up-token-1");
+        assert_eq!(said["update"]["content"][0]["key"], "kept");
+        assert_eq!(
+            said["update"]["content"][0]["text"],
+            "env: [redacted], [redacted]"
+        );
+        // A tool's own data has no ids that messages go by.
+        let mut tool = serde_json::json!({"optionId": "made-up-token-1", "rawInput": {
+            "sessionId": "made-up-token-1", "made-up-token-1": {"accessKeyId": "made-up-token-1"}}});
+        hide(&mut tool, &secrets);
+        assert!(!tool.to_string().contains("made-up-token-1"), "{tool}");
+        let mut word = serde_json::json!("abc");
+        hide(&mut word, &secrets);
+        assert_eq!(word, "abc");
+    }
 
     #[test]
     fn masks_secrets_endpoints_and_home_paths() {
         let (line, cut) = redact_line(
             "auth failed token=abc123 Authorization: Bearer xyz at 10.0.0.5:8080 in /home/alice/project/x.rs",
+            &[],
         );
         assert!(!cut);
         assert!(!line.contains("abc123"), "{line}");
@@ -204,7 +297,7 @@ mod tests {
 
     #[test]
     fn json_and_spaced_secret_fields_are_masked() {
-        let (line, _) = redact_line(r#"{"password": "hunter22", "detail": "ok"}"#);
+        let (line, _) = redact_line(r#"{"password": "hunter22", "detail": "ok"}"#, &[]);
         assert!(!line.contains("hunter22"), "{line}");
         assert!(line.contains("\"detail\":\"ok\""), "{line}");
         let text = redact_text(r#"warn {"password": "hunter22"} token= abc123"#);
@@ -218,14 +311,17 @@ mod tests {
     fn headers_are_masked_in_every_form() {
         let line = redact_text("{ name: 'Authorization', value: 'Bearer abc123' }");
         assert!(!line.contains("abc123"), "{line}");
-        let (line, _) = redact_line(r#"{"headers":[{"name":"X-Api-Key","value":"abc123"}]}"#);
+        let (line, _) = redact_line(
+            r#"{"headers":[{"name":"X-Api-Key","value":"abc123"}]}"#,
+            &[],
+        );
         assert!(!line.contains("abc123"), "{line}");
         assert!(line.contains("X-Api-Key"), "{line}");
     }
 
     #[test]
     fn long_lines_are_cut() {
-        let (line, cut) = redact_line(&"a".repeat(MAX_LINE_CHARS + 10));
+        let (line, cut) = redact_line(&"a".repeat(MAX_LINE_CHARS + 10), &[]);
         assert!(cut);
         assert_eq!(line.chars().count(), MAX_LINE_CHARS);
     }
@@ -233,14 +329,28 @@ mod tests {
     #[test]
     fn redacts_strings_inside_json() {
         let mut error = serde_json::json!({ "code": -1, "message": "bad key=abcdef", "data": ["/Users/bob/x"] });
-        redact_value(&mut error);
+        redact_value(&mut error, &[]);
         assert_eq!(error["message"], "bad key=[redacted]");
         assert_eq!(error["data"][0], "[path]");
         let mut structured =
             serde_json::json!({ "data": { "password": "hunter22", "apiKey": 42, "detail": "ok" } });
-        redact_value(&mut structured);
+        redact_value(&mut structured, &[]);
         assert_eq!(structured["data"]["password"], "[redacted]");
         assert_eq!(structured["data"]["apiKey"], "[redacted]");
         assert_eq!(structured["data"]["detail"], "ok");
+    }
+
+    /// A sign-in of a client can look like any word.
+    #[test]
+    fn what_an_agent_was_given_is_never_shown() {
+        let given = ["opal-heron".to_owned(), String::new()];
+        let (line, _) = redact_line("refused: opal-heron is no login", &given);
+        assert_eq!(line, "refused: [redacted] is no login");
+        let mut error = json!({"message": "bad opal-heron", "data": ["opal-heron"]});
+        redact_value(&mut error, &given);
+        assert_eq!(
+            error,
+            json!({"message": "bad [redacted]", "data": ["[redacted]"]})
+        );
     }
 }

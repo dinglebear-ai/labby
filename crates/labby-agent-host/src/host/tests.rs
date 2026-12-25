@@ -180,6 +180,10 @@ impl ProviderRuntime for Provider {
             request.resume,
             request.account.account_id
         ));
+        for (name, value) in &request.account.env {
+            let given = format!("env {} {name}={}", request.session_id, value.expose());
+            self.0.lock().unwrap().push(given);
+        }
         for server in &request.mcp_servers {
             self.0.lock().unwrap().push(format!(
                 "mcp {} {} {}",
@@ -252,6 +256,7 @@ impl ProviderRuntime for Provider {
             result: modes_result(&request.session_id, &request.cwd),
             reopens: !request.session_id.as_str().starts_with("once"),
             takes_directories: true,
+            takes_client_tools: true,
             mcp_servers: (request.mcp_servers.iter().map(|server| server.name.clone()))
                 .chain(
                     (request.extras.mcp_servers.iter())
@@ -3274,6 +3279,7 @@ mod automations;
 mod changesets;
 mod chats;
 mod going_back;
+mod lending;
 mod logging;
 mod manage;
 mod move_chat;

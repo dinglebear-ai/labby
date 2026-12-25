@@ -21,7 +21,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufR
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
-use super::redact::{redact_line, redact_value};
+use super::client_tools::{ClientTools, MESSAGE_METHOD, Taken};
+use super::redact::{hide, redact_line, redact_value};
 use super::rpc::{self, Incoming};
 use super::v2::{self, Asked, Translator};
 use super::writers;
@@ -224,7 +225,16 @@ pub(super) struct AdapterProcess {
     /// Set once the agent took ACP v2: everything after `initialize` goes
     /// through it.
     v2: Mutex<Option<Translator>>,
+    client_tools: Arc<ClientTools>,
+    /// No other process has it.
+    pub(super) number: u64,
+    /// The sign-in it was given. It is taken out of what the agent says, where a
+    /// message has it whole; an agent can still spread it over several.
+    secrets: Vec<String>,
 }
+
+/// How many processes were started.
+static STARTED: AtomicU64 = AtomicU64::new(0);
 
 /// Removes a host request's pending entry unless its frame was queued.
 struct Unsent<'a> {
@@ -286,6 +296,7 @@ impl AdapterProcess {
         env: &[(String, String)],
         grace: Duration,
         events: ProviderEventSink,
+        client_tools: Arc<ClientTools>,
     ) -> Result<Arc<Self>> {
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so a Codex adapter runs in its own home, not wherever Labby
@@ -358,6 +369,14 @@ impl AdapterProcess {
             initialize: Mutex::new(None),
             leases: Mutex::new(0),
             v2: Mutex::default(),
+            client_tools,
+            number: STARTED.fetch_add(1, Ordering::Relaxed),
+            // Labby's accounts are for Claude and Codex. What another agent is
+            // given is what a client signed in with.
+            secrets: match provider {
+                ProviderKind::Custom(_) => env.iter().map(|(_, value)| value.clone()).collect(),
+                ProviderKind::Claude | ProviderKind::Codex => Vec::new(),
+            },
         });
         let errors = tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
         let (drained, stdout_done) = oneshot::channel();
@@ -485,7 +504,7 @@ impl AdapterProcess {
         match answer.await {
             Ok((Ok(result), turnstile)) => Ok((Ok(result), turnstile)),
             Ok((Err(mut error), turnstile)) => {
-                redact_value(&mut error);
+                redact_value(&mut error, &self.secrets);
                 let error = AgentHostError::Provider(error.to_string());
                 Ok((Err(error), turnstile))
             }
@@ -506,14 +525,29 @@ impl AdapterProcess {
         Ok(())
     }
 
+    /// Queue whole lines, such as those of [`ClientTools`].
+    pub(super) async fn write_all(&self, lines: Vec<String>) -> Result<()> {
+        for line in lines {
+            self.write(line).await?;
+        }
+        Ok(())
+    }
+
     /// The agent withdrew a request (`$/cancel_request`), such as a question
-    /// answered elsewhere: answer it as cancelled and tell clients.
+    /// answered elsewhere: answer it as cancelled and tell clients. An ACP v1
+    /// agent takes back only what it asks of an MCP server.
     async fn withdraw(&self, request_id: &Value, events: &ProviderEventSink) {
+        if let Some(answer) = self.client_tools.stop_listening(self.number, request_id) {
+            if let Err(error) = self.write(answer).await {
+                tracing::debug!(%error, "could not end an agent's subscription");
+            }
+            return;
+        }
         let open = lock(&self.routing)
             .inbound
             .get(&rpc::request_key(request_id))
             .cloned();
-        let Some(open) = open else {
+        let Some(open) = open.filter(|open| self.is_v2() || open.method == MESSAGE_METHOD) else {
             return;
         };
         let answer = super::cancelled_answer(&open.method);
@@ -632,6 +666,19 @@ impl AdapterProcess {
             .routes
             .get(provider_session_id)
             .is_some_and(|route| &route.session_id == session_id)
+    }
+
+    /// Whether this process runs a host session, under this adapter session id if
+    /// one is given.
+    fn runs(&self, session_id: &SessionId, named: Option<&str>) -> bool {
+        match named {
+            Some(id) => self.routes(id, session_id),
+            None => {
+                let routing = lock(&self.routing);
+                let mut routes = routing.routes.values();
+                routes.any(|route| &route.session_id == session_id)
+            }
+        }
     }
 
     /// Route an adapter session id to a host session. Returns `false`, and
@@ -1050,6 +1097,9 @@ async fn read_stdout(
         }
         match rpc::classify(&line) {
             Incoming::Response { id, mut outcome } => {
+                match &mut outcome {
+                    Ok(answer) | Err(answer) => hide(answer, &process.secrets),
+                }
                 let created = outcome
                     .as_ref()
                     .ok()
@@ -1093,7 +1143,7 @@ async fn read_stdout(
                         Err(error) => json!({ "error": error }),
                     };
                     let mut notice = json!({ "id": id, "outcome": outcome });
-                    redact_value(&mut notice);
+                    redact_value(&mut notice, &process.secrets);
                     broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
                     continue;
                 };
@@ -1189,7 +1239,7 @@ async fn read_stdout(
                 }
             }
             Incoming::StrayResponse(mut notice) => {
-                redact_value(&mut notice);
+                redact_value(&mut notice, &process.secrets);
                 broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
             }
             Incoming::Request {
@@ -1206,10 +1256,31 @@ async fn read_stdout(
                     }
                     continue;
                 }
+                let called = if method == MESSAGE_METHOD {
+                    let taken = process.client_tools.take(
+                        process.number,
+                        &id,
+                        &params,
+                        |session, named| process.runs(session, named),
+                    );
+                    match taken {
+                        Taken::Answered(lines) => {
+                            if let Err(error) = process.write_all(lines).await {
+                                tracing::debug!(%error, "could not answer an agent's MCP request");
+                            }
+                            continue;
+                        }
+                        Taken::Call(session_id) => Some(session_id),
+                    }
+                } else {
+                    None
+                };
+                hide(&mut params, &process.secrets);
                 let target = {
                     let pending = lock(&process.pending);
                     let mut routing = lock(&process.routing);
-                    let target = targets_for(&pending, &routing, &params).into_iter().next();
+                    let target = called
+                        .or_else(|| targets_for(&pending, &routing, &params).into_iter().next());
                     if let Some(session_id) = &target {
                         routing.inbound.insert(
                             rpc::request_key(&id),
@@ -1255,8 +1326,9 @@ async fn read_stdout(
                     }
                 }
             }
-            Incoming::Notification { method, params } => {
-                if method == v2::CANCEL_REQUEST_METHOD && process.is_v2() {
+            Incoming::Notification { method, mut params } => {
+                hide(&mut params, &process.secrets);
+                if method == v2::CANCEL_REQUEST_METHOD {
                     let id = params.get("requestId").unwrap_or(&Value::Null);
                     process.withdraw(id, &events).await;
                     continue;
@@ -1264,7 +1336,7 @@ async fn read_stdout(
                 deliver(&process, &events, method, params).await;
             }
             Incoming::Invalid(text) => {
-                let (line, truncated) = redact_line(&text);
+                let (line, truncated) = redact_line(&text, &process.secrets);
                 broadcast(
                     &process,
                     &events,
@@ -1388,7 +1460,7 @@ async fn read_stderr(
         if text.trim().is_empty() {
             continue;
         }
-        let (line, truncated) = redact_line(&text);
+        let (line, truncated) = redact_line(&text, &process.secrets);
         {
             let mut routing = lock(&process.routing);
             if !routing.had_session {

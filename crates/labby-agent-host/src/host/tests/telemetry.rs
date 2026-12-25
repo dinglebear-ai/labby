@@ -186,12 +186,10 @@ async fn telemetry_channels_are_the_ones_the_host_names() {
         "ahp-otlp://logs?level=",
         "ahp-otlp://traces?level=info",
         "ahp-otlp://none",
-        "ahp-canvas:/c1",
     ] {
         let answer = alice.call("subscribe", json!({"channel": channel})).await;
         assert_eq!(answer["error"]["code"], -32008, "{answer}");
         let why = answer["error"]["message"].as_str().unwrap();
-        assert_eq!(why.contains("canvases"), channel.contains("canvas"));
         assert_eq!(why.contains("?level="), channel.contains("otlp"));
     }
     // A new connection that asks for one is refused too: a channel left out

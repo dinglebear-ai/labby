@@ -1,16 +1,3 @@
 {
-  "action/chat/toolCallComplete/ok": "the agent was never offered the client's tool",
-  "action/chat/toolCallContentChanged/ok": "the agent was never offered the client's tool",
-  "action/chat/toolCallResultConfirmed/ok": "the agent was never offered the client's tool",
-  "action/chat/workingDirectoryRemoved/ok": "a chat keeps the folders it was opened with",
-  "action/chat/workingDirectorySet/ok": "a chat keeps the folders it was opened with",
-  "action/root/configChanged/ok": "the host has no root setting to change",
-  "action/session/activeClientRemoved/ok": "the client was not listed before",
-  "action/session/activeClientSet/ok": "\"session/activeClientSet\" was rejected: this host cannot give a client's tools to the agent; offer them as an MCP server in createSession's _meta.acp.mcpServers",
-  "action/session/customizationToggled/ok": "the session does not list the client's plugin",
-  "action/session/mcpServerBackgroundRequested/ok": "\"session/mcpServerBackgroundRequested\" was rejected: no MCP server holds up this session's messages",
-  "channel/canvas": "the chat offers no canvas",
-  "channel/session/tells-an-early-client-its-settings": "early holds another ahp-session:/rewinder-",
-  "notification/auth/required": "the agent wants a sign-in and the client was not told",
-  "request/authenticate/ok": "no agent says what it needs a sign-in for"
+  "channel/session/tells-an-early-client-its-settings": "early holds another ahp-session:/rewinder-"
 }

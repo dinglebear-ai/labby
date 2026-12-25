@@ -38,6 +38,15 @@ pub(in crate::host) struct Grant {
 }
 
 impl Grant {
+    /// The folder of a Code Mode run, for an artifact that is shown from it.
+    pub(in crate::host) fn of_run(folder: PathBuf) -> Self {
+        Self {
+            session: String::new(),
+            listed: Some(String::new()),
+            folder,
+        }
+    }
+
     /// Whether this is a session's own folder, which Labby made.
     pub(in crate::host) const fn is_own(&self) -> bool {
         self.listed.is_none()

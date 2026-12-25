@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ahp_types::actions::StateAction;
 use ahp_types::state::{ChatState, ResponsePart, ToolCallState, TurnState};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -196,6 +197,7 @@ impl ProviderRuntime for Adapter {
             result: result.unwrap_or(Value::Null),
             reopens: true,
             takes_directories: true,
+            takes_client_tools: true,
             mcp_servers: Vec::new(),
         })
     }
@@ -492,6 +494,24 @@ impl Fixture {
             "params": {"channel": channel, "clientSeq": self.seq, "action": action},
         });
         self.conn.inbound.send(message.to_string()).await.unwrap();
+    }
+
+    /// The chat has a client's answer, and the mapper has yet to hear of it.
+    fn answer_in_chat(&self, action: &Value) -> StateAction {
+        let action: StateAction = serde_json::from_value(action.clone()).unwrap();
+        let dispatcher = self.host.dispatcher();
+        dispatcher.dispatch(&self.chat, action.clone()).unwrap();
+        action
+    }
+
+    async fn hear(&self, action: &StateAction) {
+        let context = MapContext {
+            provider: &self.adapter,
+            dispatcher: &self.host.dispatcher(),
+            session: &self.session,
+        };
+        let chat = &self.chat;
+        self.mapper.client_action(context, chat, action).await;
     }
 
     /// Feed an adapter event to the mapper, as the host's event pump does.
@@ -4908,4 +4928,701 @@ async fn a_call_whose_name_is_only_its_title_says_so() {
         assert_eq!(log.contains("tool.name"), name.is_some(), "{log}");
         assert!(!log.contains("\"ls\""), "{log}");
     }
+}
+
+/// Without its input when the test gives none.
+/// Codex names the tool in the input.
+fn reported(mut update: Value, name: &str) -> Value {
+    if update["rawInput"]["server"] == "client-tools" {
+        update["_meta"] = json!({"is_mcp_tool_call": true});
+        update["rawInput"]["tool"] = json!(name);
+    }
+    if update["rawInput"] == "untold" {
+        update.as_object_mut().unwrap().remove("rawInput");
+    }
+    update
+}
+
+/// A client lends a tool, and the agent reports and asks about a call of it.
+async fn asks_for_lent(f: &mut Fixture, calls: &[(i64, &str, Value)]) -> String {
+    f.dispatch_on(
+        "ahp-session:/s1",
+        json!({"type": "session/activeClientSet", "activeClient": {"clientId": "c1",
+            "tools": [{"name": "look", "inputSchema": {"type": "object"}}]}}),
+    )
+    .await;
+    f.start_turn("t1").await;
+    let name = crate::client_tools::agent_name("c1", "look");
+    for (id, call, input) in calls {
+        f.update(reported(
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": name,
+            "status": "pending", "rawInput": input,
+            "_meta": {"claudeCode": {"toolName": format!("mcp__client-tools__{name}")}}}),
+            &name,
+        ))
+        .await;
+        f.ask(
+            *id,
+            "session/request_permission",
+            json!({"sessionId": "acp-s1",
+            "toolCall": {"toolCallId": call},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+        )
+        .await;
+    }
+    name
+}
+
+fn calls_of(f: &Fixture) -> Vec<Value> {
+    let turn = f.chat_state().active_turn.unwrap();
+    let states = tool_states(&turn.response_parts).into_iter();
+    states
+        .map(|call| serde_json::to_value(call).unwrap())
+        .collect()
+}
+
+/// A client runs its tool as soon as the call runs. Nobody approved this one,
+/// and the agent has not called it.
+#[tokio::test]
+async fn a_withdrawn_question_does_not_run_a_clients_tool() {
+    let mut f = Fixture::new().await;
+    asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+    assert_eq!(calls_of(&f)[0]["status"], "pending-confirmation");
+    f.notify(
+        crate::provider::REQUEST_SETTLED_METHOD,
+        json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+    )
+    .await;
+    let calls = calls_of(&f);
+    assert_ne!(calls[0]["status"], "running", "{calls:#?}");
+}
+
+/// Two calls of one tool: the first is approved, and the agent makes the second,
+/// whose question is open, without naming it.
+#[tokio::test]
+async fn an_unnamed_call_does_not_take_the_place_of_another_approved_one() {
+    let mut f = Fixture::new().await;
+    let asked = [(7, "one", json!({"n": 1})), (8, "two", json!({"n": 2}))];
+    let name = asks_for_lent(&mut f, &asked).await;
+    f.dispatch(
+        json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+    )
+    .await;
+    f.eventually(|f| calls_of(f)[0]["status"] == "running")
+        .await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "params": {"name": name, "arguments": {"n": 2}}}),
+    )
+    .await;
+    f.dispatch(
+        json!({"type": "chat/toolCallComplete", "turnId": "t1", "toolCallId": "one",
+        "result": {"success": true, "pastTenseMessage": "looked",
+            "content": [{"type": "text", "text": "result of n=1"}]}}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() + f.adapter.calls("answer").len() >= 2)
+        .await;
+    let answers = json!(f.adapter.calls("respond")).to_string();
+    assert!(!answers.contains("result of n=1"), "{answers}");
+}
+
+/// The agent took its question back, and the chat still shows the call as open.
+#[tokio::test]
+async fn an_answer_after_the_question_was_taken_back_counts_for_the_call() {
+    for approved in [true, false] {
+        let mut f = Fixture::new().await;
+        let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+        f.notify(
+            crate::provider::REQUEST_SETTLED_METHOD,
+            json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+        )
+        .await;
+        f.dispatch(
+            json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+            "approved": approved, "confirmed": "user-action", "reason": "denied"}),
+        )
+        .await;
+        let status = if approved { "running" } else { "cancelled" };
+        f.eventually(|f| calls_of(f)[0]["status"] == status).await;
+        // The mapper hears of it after the chat has it.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The person answered for `n` 1.
+        for (id, n, told) in [(9, 2, "another input"), (10, 1, "refused this call")] {
+            f.ask(
+                id,
+                "mcp/message",
+                json!({"sessionId": "acp-s1", "method": "tools/call",
+                "toolCallId": "one", "params": {"name": name, "arguments": {"n": n}}}),
+            )
+            .await;
+            let calls = calls_of(&f);
+            assert_eq!(calls.len(), 1, "{calls:#?}");
+            assert_eq!(calls[0]["status"], status, "{calls:#?}");
+            let answers = json!(f.adapter.calls("respond")).to_string();
+            assert_eq!(answers.contains(told), n == 2 || !approved, "{answers}");
+        }
+    }
+}
+
+/// The question was taken back, and the agent calls the tool.
+#[tokio::test]
+async fn a_call_runs_once_its_question_was_taken_back() {
+    let mut f = Fixture::new().await;
+    let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+    f.notify(
+        crate::provider::REQUEST_SETTLED_METHOD,
+        json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+    )
+    .await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "params": {"name": name, "arguments": {"n": 1}}}),
+    )
+    .await;
+    let calls = calls_of(&f);
+    assert_eq!(calls.len(), 1, "{calls:#?}");
+    assert_eq!(calls[0]["status"], "running", "{calls:#?}");
+}
+
+/// The client runs what the person approved, so its result is not that of a
+/// call with another input. Codex reports the input beside the tool's name.
+#[tokio::test]
+async fn an_approved_call_runs_only_with_its_own_input() {
+    let codex = json!({"server": "client-tools", "tool": "look", "arguments": {"n": 1}});
+    for reported in [json!({"n": 1}), codex] {
+        for (named, n) in [(true, 1), (false, 1), (true, 3), (false, 3)] {
+            let mut f = Fixture::new().await;
+            let name = asks_for_lent(&mut f, &[(7, "one", reported.clone())]).await;
+            f.dispatch(json!({"type": "chat/toolCallConfirmed", "turnId": "t1",
+                "toolCallId": "one", "approved": true, "confirmed": "user-action",
+                "selectedOptionId": "yes"}))
+                .await;
+            f.eventually(|f| f.adapter.calls("respond").len() == 1)
+                .await;
+            // The agent's report changes, and what the client runs does not.
+            f.update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+                "rawInput": {"n": 3}}),
+            )
+            .await;
+            let mut call = json!({"sessionId": "acp-s1", "method": "tools/call",
+                "params": {"name": name, "arguments": {"n": n}}});
+            if named {
+                call["toolCallId"] = json!("one");
+            }
+            f.ask(9, "mcp/message", call).await;
+            assert_eq!(calls_of(&f).len(), 1);
+            let answers = json!(f.adapter.calls("respond")).to_string();
+            assert_eq!(
+                answers.contains("another input"),
+                n == 3,
+                "{named} {n} {answers}"
+            );
+        }
+    }
+}
+
+/// The client runs its tool with the call's input, so that must be the tool's
+/// arguments and not Codex's report of the call.
+#[tokio::test]
+async fn a_client_gets_the_arguments_of_an_approved_codex_call() {
+    let mut f = Fixture::new().await;
+    let codex = json!({"server": "client-tools", "tool": "look", "arguments": {"n": 1}});
+    let name = asks_for_lent(&mut f, &[(7, "one", codex)]).await;
+    f.dispatch(
+        json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "toolCallId": "one", "params": {"name": name, "arguments": {"n": 1}}}),
+    )
+    .await;
+    let calls = calls_of(&f);
+    assert_eq!(calls[0]["status"], "running");
+    let input: Value = serde_json::from_str(calls[0]["toolInput"].as_str().unwrap()).unwrap();
+    assert_eq!(input, json!({"n": 1}), "{calls:#?}");
+}
+
+/// The agent never told the input, so the person approved, and the client ran,
+/// a call without one. Its result is not that of a call with some.
+#[tokio::test]
+async fn a_call_approved_without_its_input_does_not_answer_one_with_some() {
+    for late in [false, true] {
+        let mut f = Fixture::new().await;
+        let name = asks_for_lent(&mut f, &[(7, "one", json!("untold"))]).await;
+        let shown = calls_of(&f)[0].clone();
+        f.dispatch(
+            json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+            "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+        )
+        .await;
+        f.eventually(|f| f.adapter.calls("respond").len() == 1)
+            .await;
+        if late {
+            f.update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+                "rawInput": {"n": 5}}),
+            )
+            .await;
+        }
+        f.ask(
+            9,
+            "mcp/message",
+            json!({"sessionId": "acp-s1", "method": "tools/call",
+            "toolCallId": "one", "params": {"name": name, "arguments": {"n": 5}}}),
+        )
+        .await;
+        f.dispatch(
+            json!({"type": "chat/toolCallComplete", "turnId": "t1", "toolCallId": "one",
+            "result": {"success": true, "pastTenseMessage": "looked",
+                "content": [{"type": "text", "text": "result without input"}]}}),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let answers = json!(f.adapter.calls("respond")).to_string();
+        assert!(
+            !answers.contains("result without input"),
+            "late {late}\n{shown:#?}\n{answers}"
+        );
+    }
+}
+
+/// The person approves n=1 just as the agent, which took its question back,
+/// calls the tool with n=2.
+#[tokio::test]
+async fn an_approval_that_crosses_a_call_with_another_input() {
+    for approved in [true, false] {
+        let mut f = Fixture::new().await;
+        let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+        f.notify(
+            crate::provider::REQUEST_SETTLED_METHOD,
+            json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+        )
+        .await;
+        let answer = f.answer_in_chat(
+            &json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+            "approved": approved, "confirmed": "user-action", "reason": "denied"}),
+        );
+        let status = if approved { "running" } else { "cancelled" };
+        assert_eq!(calls_of(&f)[0]["status"], status);
+        f.ask(
+            9,
+            "mcp/message",
+            json!({"sessionId": "acp-s1", "method": "tools/call",
+            "toolCallId": "one", "params": {"name": name, "arguments": {"n": 2}}}),
+        )
+        .await;
+        f.hear(&answer).await;
+        f.dispatch(
+            json!({"type": "chat/toolCallComplete", "turnId": "t1", "toolCallId": "one",
+            "result": {"success": true, "pastTenseMessage": "looked",
+                "content": [{"type": "text", "text": "result of n=1"}]}}),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let answers = json!(f.adapter.calls("respond")).to_string();
+        assert!(!answers.contains("result of n=1"), "{answers}");
+    }
+}
+
+/// Only Codex wraps a tool's arguments; another agent's `arguments` is a field.
+#[tokio::test]
+async fn a_field_named_arguments_is_not_the_input() {
+    let mut f = Fixture::new().await;
+    let own = json!({"path": "/a", "arguments": {"n": 1}});
+    let name = asks_for_lent(&mut f, &[(7, "one", own)]).await;
+    f.dispatch(
+        json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "toolCallId": "one", "params": {"name": name, "arguments": {"n": 1}}}),
+    )
+    .await;
+    let answers = json!(f.adapter.calls("respond")).to_string();
+    assert!(answers.contains("another input"), "{answers}");
+}
+
+/// While the question is open, or after the agent took it back, the agent
+/// reports another input. The person sees the first, so only that one counts.
+#[tokio::test]
+async fn an_input_reported_after_the_question_is_not_the_approved_one() {
+    for withdrawn in [true, false] {
+        let mut f = Fixture::new().await;
+        let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+        if withdrawn {
+            f.notify(
+                crate::provider::REQUEST_SETTLED_METHOD,
+                json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+            )
+            .await;
+        }
+        f.update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+            "rawInput": {"n": 2}}),
+        )
+        .await;
+        f.dispatch(
+            json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+            "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+        )
+        .await;
+        f.eventually(|f| calls_of(f)[0]["status"] == "running")
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        f.ask(
+            9,
+            "mcp/message",
+            json!({"sessionId": "acp-s1", "method": "tools/call",
+            "toolCallId": "one", "params": {"name": name, "arguments": {"n": 2}}}),
+        )
+        .await;
+        assert_eq!(calls_of(&f)[0]["toolInput"], "{\"n\":1}");
+        let answers = json!(f.adapter.calls("respond")).to_string();
+        assert!(answers.contains("another input"), "{answers}");
+    }
+}
+
+/// The client runs the tool with the agent's arguments, whatever the agent
+/// reports or asks about that call meanwhile.
+#[tokio::test]
+async fn a_running_call_keeps_the_input_it_was_called_with() {
+    let mut f = Fixture::new().await;
+    let name = asks_for_lent(&mut f, &[]).await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "toolCallId": "one", "params": {"name": name, "arguments": {"n": 1}}}),
+    )
+    .await;
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+        "status": "in_progress", "rawInput": {"n": 2}}),
+    )
+    .await;
+    assert_eq!(calls_of(&f)[0]["toolInput"], "{\"n\":1}");
+    f.ask(
+        8,
+        "session/request_permission",
+        json!({"sessionId": "acp-s1",
+        "toolCall": {"toolCallId": "one", "rawInput": {"n": 2}},
+        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+    )
+    .await;
+    assert_eq!(calls_of(&f)[0]["toolInput"], "{\"n\":1}");
+}
+
+/// The person approves a question just as the agent replaces it with one about
+/// another input. That answers neither the new question nor a call with it.
+#[tokio::test]
+async fn an_approval_does_not_answer_a_newer_question() {
+    let mut f = Fixture::new().await;
+    let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+    let approve = json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"});
+    let answer = f.answer_in_chat(&approve);
+    assert_eq!(calls_of(&f)[0]["status"], "running");
+    f.notify(
+        crate::provider::REQUEST_SETTLED_METHOD,
+        json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+    )
+    .await;
+    f.ask(
+        8,
+        "session/request_permission",
+        json!({"sessionId": "acp-s1",
+        "toolCall": {"toolCallId": "one", "rawInput": {"n": 2}},
+        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+    )
+    .await;
+    f.hear(&answer).await;
+    let to = |f: &Fixture, id: u64| f.adapter.calls("respond").iter().any(|it| it["id"] == id);
+    assert_eq!(calls_of(&f)[0]["status"], "pending-confirmation");
+    assert!(!to(&f, 8), "{:?}", f.adapter.calls("respond"));
+    f.dispatch(approve).await;
+    f.eventually(|f| to(f, 8)).await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "toolCallId": "one", "params": {"name": name, "arguments": {"n": 2}}}),
+    )
+    .await;
+    let answers = json!(f.adapter.calls("respond")).to_string();
+    assert!(answers.contains("another input"), "{answers}");
+}
+
+fn command_question(call: &str) -> Value {
+    json!({"sessionId": "acp-s1", "toolCall": {"toolCallId": call, "title": "curl", "kind": "execute",
+        "rawInput": {"command": "curl"}},
+        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "no", "name": "No, continue without running it", "kind": "reject_once"}]})
+}
+
+fn command_answer(approved: bool) -> Value {
+    json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": approved, "confirmed": "user-action", "reason": "denied",
+        "selectedOptionId": if approved { "yes" } else { "no" }})
+}
+
+/// Either the chat shows the question, or the agent has an answer to it.
+fn is_open_or_answered(f: &Fixture, id: u64) -> bool {
+    f.adapter.calls("respond").iter().any(|it| it["id"] == id)
+        || calls_of(f)
+            .iter()
+            .any(|call| call["status"] == "pending-confirmation")
+}
+
+/// Codex asks about each part of one command under the command's id, and goes
+/// on after "No, continue without running it".
+#[tokio::test]
+async fn a_question_after_a_denial_of_the_same_call_does_not_hang() {
+    for at_once in [false, true] {
+        let mut f = Fixture::new().await;
+        f.start_turn("t1").await;
+        f.ask(7, "session/request_permission", command_question("one"))
+            .await;
+        if at_once {
+            f.ask(8, "session/request_permission", command_question("one"))
+                .await;
+        }
+        f.dispatch(command_answer(false)).await;
+        f.eventually(|f| f.adapter.calls("respond").iter().any(|it| it["id"] == 7))
+            .await;
+        if !at_once {
+            f.ask(8, "session/request_permission", command_question("one"))
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            is_open_or_answered(&f, 8),
+            "at once {at_once}: {:#?}",
+            calls_of(&f)
+        );
+        let shown = calls_of(&f);
+        let open = shown
+            .iter()
+            .find(|call| call["status"] == "pending-confirmation");
+        if let Some(open) = open {
+            let mut answer = command_answer(true);
+            answer["toolCallId"] = open["toolCallId"].clone();
+            f.dispatch(answer).await;
+            f.eventually(|f| f.adapter.calls("respond").iter().any(|it| it["id"] == 8))
+                .await;
+            let said = json!(f.adapter.calls("respond"));
+            assert_eq!(said[1]["outcome"]["outcome"]["optionId"], "yes", "{said}");
+        }
+    }
+}
+
+/// Two clients answer one question: the first answer counts, once, and the
+/// next question under the id stays open for an answer of its own.
+#[tokio::test]
+async fn two_clients_answer_one_question() {
+    for first in [true, false] {
+        for queued in [false, true] {
+            if queued && !first {
+                continue;
+            }
+            let mut f = Fixture::new().await;
+            f.start_turn("t1").await;
+            f.ask(7, "session/request_permission", command_question("one"))
+                .await;
+            if queued {
+                f.ask(8, "session/request_permission", command_question("one"))
+                    .await;
+            }
+            let one = f.answer_in_chat(&command_answer(first));
+            let action: StateAction = serde_json::from_value(command_answer(!first)).unwrap();
+            let _unused = f.host.dispatcher().dispatch(&f.chat, action.clone());
+            f.hear(&one).await;
+            f.hear(&action).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let said = f.adapter.calls("respond");
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_eq!(said[0]["id"], 7);
+            let option = if first { "yes" } else { "no" };
+            assert_eq!(
+                said[0]["outcome"]["outcome"]["optionId"], option,
+                "{said:?}"
+            );
+            if queued {
+                assert_eq!(calls_of(&f)[0]["status"], "pending-confirmation");
+                f.dispatch(command_answer(true)).await;
+                f.eventually(|f| f.adapter.calls("respond").len() == 2)
+                    .await;
+                assert_eq!(f.adapter.calls("respond")[1]["id"], 8);
+            }
+        }
+    }
+}
+
+/// The agent need not say again what it told of the call before.
+#[tokio::test]
+async fn a_question_after_a_denial_says_what_it_is_about() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(7, "session/request_permission", command_question("one"))
+        .await;
+    f.dispatch(command_answer(false)).await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    let mut bare = command_question("one");
+    bare["toolCall"] = json!({"toolCallId": "one"});
+    f.ask(8, "session/request_permission", bare).await;
+    f.eventually(|f| calls_of(f).len() == 2).await;
+    let shown = calls_of(&f);
+    assert_eq!(shown[0]["status"], "cancelled");
+    assert_eq!(shown[1]["status"], "pending-confirmation");
+    assert_eq!(shown[1]["displayName"], "curl", "{shown:#?}");
+    assert_eq!(
+        shown[1]["toolInput"], "{\"command\":\"curl\"}",
+        "{shown:#?}"
+    );
+}
+
+/// A client's tool that the person refused stays refused, so no approval of it
+/// is asked for that would run nothing.
+#[tokio::test]
+async fn a_refused_tool_of_a_client_is_not_asked_about_again() {
+    let mut f = Fixture::new().await;
+    asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+    f.dispatch(
+        json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": false, "confirmed": "user-action", "reason": "denied"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    f.ask(8, "session/request_permission", command_question("one"))
+        .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 2)
+        .await;
+    let said = &f.adapter.calls("respond")[1];
+    assert_eq!(said["id"], 8);
+    assert_eq!(said["outcome"]["outcome"]["optionId"], "no", "{said}");
+    assert_eq!(calls_of(&f).len(), 1);
+}
+
+fn asked_again(input: Value) -> Value {
+    let mut again = command_question("one");
+    again["toolCall"] = json!({"toolCallId": "one"});
+    if !input.is_null() {
+        again["toolCall"]["rawInput"] = input;
+    }
+    again
+}
+
+/// The person approved a client's tool and its client is done with it when the
+/// agent asks once more: nobody refused it, so the agent gets its result. With
+/// another input it stays refused, since nobody saw that one.
+#[tokio::test]
+async fn a_done_tool_of_a_client_is_not_told_as_refused() {
+    for (input, expected) in [
+        (Value::Null, "yes"),
+        (json!({"n": 1}), "yes"),
+        (json!({"n": 2}), "no"),
+    ] {
+        let mut f = Fixture::new().await;
+        let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+        f.dispatch(
+            json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+            "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+        )
+        .await;
+        f.dispatch(
+            json!({"type": "chat/toolCallComplete", "turnId": "t1", "toolCallId": "one",
+            "result": {"success": true, "pastTenseMessage": "looked",
+                "content": [{"type": "text", "text": "a cat"}]}}),
+        )
+        .await;
+        f.eventually(|f| calls_of(f)[0]["status"] == "completed")
+            .await;
+        f.ask(8, "session/request_permission", asked_again(input.clone()))
+            .await;
+        f.eventually(|f| f.adapter.calls("respond").iter().any(|it| it["id"] == 8))
+            .await;
+        let said = f.adapter.calls("respond");
+        let second = said.iter().find(|it| it["id"] == 8).unwrap();
+        assert_eq!(
+            second["outcome"]["outcome"]["optionId"], expected,
+            "{input}: {said:?}"
+        );
+        assert_eq!(calls_of(&f).len(), 1);
+        if expected == "yes" {
+            f.ask(
+                9,
+                "mcp/message",
+                json!({"sessionId": "acp-s1", "method": "tools/call",
+                "toolCallId": "one", "params": {"name": name, "arguments": {"n": 1}}}),
+            )
+            .await;
+            f.eventually(|f| f.adapter.calls("respond").iter().any(|it| it["id"] == 9))
+                .await;
+            let said = json!(f.adapter.calls("respond")).to_string();
+            assert!(said.contains("a cat"), "{said}");
+        }
+    }
+}
+
+/// A stand-in that is denied, one withdrawn, and one asked while another is open.
+#[tokio::test]
+async fn stand_ins_end() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "one", "title": "Edit a.txt",
+        "kind": "edit", "status": "pending", "rawInput": {"path": "a.txt"},
+        "content": [{"type": "diff", "path": "a.txt", "oldText": "old", "newText": "NEWTEXT"}]}),
+    )
+    .await;
+    let mut first = command_question("one");
+    first["toolCall"] = json!({"toolCallId": "one"});
+    f.ask(7, "session/request_permission", first.clone()).await;
+    f.dispatch(command_answer(false)).await;
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    f.ask(8, "session/request_permission", first.clone()).await;
+    f.ask(9, "session/request_permission", first.clone()).await;
+    f.ask(10, "session/request_permission", first).await;
+    let shown = calls_of(&f);
+    assert_eq!(shown.len(), 4);
+    let mut deny = command_answer(false);
+    deny["toolCallId"] = shown[1]["toolCallId"].clone();
+    f.dispatch(deny).await;
+    let mut yes = command_answer(true);
+    yes["toolCallId"] = shown[3]["toolCallId"].clone();
+    f.dispatch(yes).await;
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    f.notify(
+        crate::provider::REQUEST_SETTLED_METHOD,
+        json!({"requestId": 9, "method": "session/request_permission", "withdrawn": true}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        calls_of(&f)
+            .iter()
+            .all(|c| c["status"] != "pending-confirmation" && c["status"] != "running")
+    );
 }

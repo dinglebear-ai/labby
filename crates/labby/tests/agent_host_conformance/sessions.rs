@@ -955,13 +955,19 @@ async fn folders(host: &Host, report: &Report, peer: &Peer, session: &Session) {
         .await;
     report
         .check("action/chat/workingDirectoryRemoved/ok", async {
-            peer.act(chat, change("chat/workingDirectoryRemoved", &first))
+            // The first folder stays, since an agent has to run somewhere.
+            peer.act(chat, change("chat/workingDirectorySet", &added))
                 .await?;
             let state = peer.state(chat).await?;
             ensure(
-                !has(&state["workingDirectories"], |listed| {
-                    *listed == first.as_str()
-                }),
+                state["workingDirectories"] == json!([first, added]),
+                format!("{state}"),
+            )?;
+            peer.act(chat, change("chat/workingDirectoryRemoved", &added))
+                .await?;
+            let state = peer.state(chat).await?;
+            ensure(
+                state["workingDirectories"] == json!([first]),
                 format!("{state}"),
             )
         })
@@ -1531,27 +1537,17 @@ async fn client_tools(host: &Host, report: &Report, peer: &Peer, chat: &str) {
         }
         action
     };
-    let offered = async {
-        peer.say(chat, "tools").await?;
-        peer.ended(chat, "tools").await?;
-        let told = host.transcript("talker");
-        ensure(
-            told.iter()
-                .any(|line| line.to_string().contains("conformance_tool")),
-            "the agent was never offered the client's tool",
-        )?;
-        // Whoever offers it also has to teach the fake agent to call it, and
-        // these cases to answer the call.
-        Err::<(), _>("the agent is offered the tool, but these cases do not call it yet".to_owned())
-    }
-    .await;
-    for kind in [
+    let calls = lent_tool(host, peer, chat).await;
+    for (kind, outcome) in [
+        "chat/toolCallContentChanged",
         "chat/toolCallComplete",
         "chat/toolCallResultConfirmed",
-        "chat/toolCallContentChanged",
-    ] {
+    ]
+    .into_iter()
+    .zip(calls)
+    {
         report
-            .check(&format!("action/{kind}/ok"), async { offered.clone() })
+            .check(&format!("action/{kind}/ok"), async { outcome })
             .await;
         report
             .check(&format!("action/{kind}/refused"), async {
@@ -1559,6 +1555,112 @@ async fn client_tools(host: &Host, report: &Report, peer: &Peer, chat: &str) {
             })
             .await;
     }
+}
+
+/// Have the agent call the client's tool twice, and answer as the client: the
+/// outcomes of showing the first call's progress, of completing it, and of
+/// confirming the second one's result.
+async fn lent_tool(host: &Host, peer: &Peer, chat: &str) -> [Check; 3] {
+    const FIRST: &str = "tool-conformance_tool-0";
+    const SECOND: &str = "tool-conformance_tool-1";
+    let running = async |id: &str| -> Check {
+        peer.action(chat, "chat/toolCallReady", |action| {
+            action["toolCallId"] == id && action["confirmed"] == "not-needed"
+        })
+        .await?;
+        let call = shown_call(peer, chat, id).await?;
+        let owner = json!({"kind": "client", "clientId": peer.id});
+        ensure(
+            call["status"] == "running"
+                && call["contributor"] == owner
+                && call["toolName"] == "conformance_tool",
+            format!("the call shows as {call}"),
+        )
+    };
+    let act = async |id: &str, kind: &str, more: Value| -> Check {
+        let mut action = json!({"type": kind, "turnId": "tools", "toolCallId": id});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            action[key] = value.clone();
+        }
+        peer.act(chat, action).await
+    };
+    let told = |what: &str| {
+        let lines = host.transcript("talker");
+        lines.iter().any(|line| line.to_string().contains(what))
+    };
+    let text = |text: &str| json!([{"type": "text", "text": text}]);
+    let progress = async {
+        ensure(
+            told("conformance_tool"),
+            "the agent was never offered the client's tool",
+        )?;
+        let words = "conformance_tool conformance_tool";
+        let mut turn = started("tools");
+        turn["message"]["text"] = json!(words);
+        peer.act(chat, turn).await?;
+        running(FIRST).await?;
+        act(
+            FIRST,
+            "chat/toolCallContentChanged",
+            json!({"content": text("halfway")}),
+        )
+        .await?;
+        let call = shown_call(peer, chat, FIRST).await?;
+        ensure(call["content"] == text("halfway"), format!("{call}"))
+    }
+    .await;
+    if progress.is_err() {
+        return [progress.clone(), progress.clone(), progress];
+    }
+    let complete = async {
+        let result = json!({"success": true, "pastTenseMessage": "Ran it",
+            "content": text("the first result")});
+        act(FIRST, "chat/toolCallComplete", json!({"result": result})).await?;
+        let call = shown_call(peer, chat, FIRST).await?;
+        ensure(call["status"] == "completed", format!("{call}"))?;
+        running(SECOND).await?;
+        ensure(told("the first result"), "the agent did not get the result")
+    }
+    .await;
+    let confirm = async {
+        let result = json!({"success": true, "pastTenseMessage": "Ran it again",
+            "content": text("the second result")});
+        let more = json!({"result": result, "requiresResultConfirmation": true});
+        act(SECOND, "chat/toolCallComplete", more).await?;
+        let call = shown_call(peer, chat, SECOND).await?;
+        ensure(
+            call["status"] == "pending-result-confirmation",
+            format!("{call}"),
+        )?;
+        ensure(
+            !told("the second result"),
+            "the agent got a result before the person allowed it",
+        )?;
+        act(
+            SECOND,
+            "chat/toolCallResultConfirmed",
+            json!({"approved": true}),
+        )
+        .await?;
+        peer.ended(chat, "tools").await?;
+        ensure(
+            told("the second result"),
+            "the agent did not get the result",
+        )
+    }
+    .await;
+    [progress, complete, confirm]
+}
+
+/// A tool call of the chat's turn `tools` as its state has it.
+async fn shown_call(peer: &Peer, chat: &str, id: &str) -> Check<Value> {
+    let state = peer.state(chat).await?;
+    let parts = state["activeTurn"]["responseParts"].as_array();
+    let mut calls = parts.into_iter().flatten().map(|part| &part["toolCall"]);
+    calls
+        .find(|call| call["toolCallId"] == id)
+        .cloned()
+        .ok_or_else(|| format!("the chat shows no call {id}: {state}"))
 }
 
 async fn customizations(report: &Report, peer: &Peer, uri: &str) {

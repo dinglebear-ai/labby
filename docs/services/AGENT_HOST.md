@@ -842,7 +842,7 @@ OS user can (see [Contract](#contract)).
 
 | Request | Here |
 | --- | --- |
-| `resourceRead` | up to 4 MiB in one answer. A larger file must be read in parts with `position` and `length`. Text comes as `utf-8`, anything else as `base64` whatever was asked; a part that ends inside a character stops before it. `contentType` is left out |
+| `resourceRead` | up to 4 MiB in one answer. A larger file must be read in parts with `position` and `length`. Text comes as `utf-8`, anything else as `base64` whatever was asked; a part that ends inside a character stops before it. `contentType` is left out, except for an [artifact](#artifacts) |
 | `resourceWrite` | in place, so links, permissions and open handles stay. A message is at most 4 MiB, so send a larger file in parts. A `position` past the end is refused. `insert`, and `append` with a `position`, move at most 64 MiB. No parent folders are made |
 | `resourceList` | a link counts as a directory when it leads to one inside the folder, else as a file |
 | `resourceCopy` | a file over an existing file replaces its content. A folder is copied only to where nothing is, never merged or replaced. Links are copied as links; pipes, sockets and devices are left out |
@@ -929,7 +929,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnCancelled` | `session/cancel`; what the agent still sends for that turn is dropped, and a turn started meanwhile sends its prompt once the cancelled one settles |
 | `chat/turnResume` | `session/prompt` again with the turn's message, after the host reattached the agent |
 | `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one |
-| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over |
+| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over, and as a call of its own when the call was refused or has ended. One about a client's tool that was refused gets the same answer again |
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
@@ -1056,10 +1056,11 @@ Clients see one session with several chats, never the agents behind them.
 `createChat` answers once that agent runs. When it does not start, the answer
 says why and nothing was added. The chat takes the session's provider unless it
 names another, and the session's working directories unless it names some of
-them. It keeps the ones it names: the session cannot drop a folder such a chat
-works in, `chat/workingDirectorySet` and `chat/workingDirectoryRemoved` are
-refused, and so is an empty list. In a session with none it works in the session's private folder. It also
-takes over the session's MCP servers and system prompt, and the account when the
+them. It keeps the ones it names, and the session cannot drop them.
+`chat/workingDirectorySet` and `chat/workingDirectoryRemoved` change them: see
+[Folders and MCP servers](#folders-and-mcp-servers). An empty list is refused.
+In a session with none it works in the session's private folder. It also takes
+over the session's MCP servers and system prompt, and the account when the
 provider is the same.
 
 | `source` | The new chat |
@@ -1105,7 +1106,8 @@ runs; one known not to fork is refused at once.
 ## ACP v2
 
 ACP v2 is a draft, so the host offers it only with `acp_v2 = true` under
-`[agent_host]` (see [Configuration](../runtime/CONFIG.md#supported-sections)).
+`[agent_host]` (see [Configuration](../runtime/CONFIG.md#supported-sections)), which
+clients can change as a [host setting](#contract).
 Off, the host sends what it sent before v2. On, it offers version 2 first. An
 agent that answers with an error or with version 1 is stopped and started again
 with a version 1 `initialize`.
@@ -1184,6 +1186,7 @@ these actions stop a running agent and open its session again with
 | --- | --- |
 | `session/workingDirectorySet`, `session/workingDirectoryReplaced`, `session/workingDirectoryRemoved` | the session's folders after the first, as `additionalDirectories` |
 | `session/mcpServerStopRequested`, `session/mcpServerStartRequested` | `mcpServers` without or with that server. A stopped one stays stopped across restarts and in a fork |
+| `chat/workingDirectorySet`, `chat/workingDirectoryRemoved` | that chat's own choice of the session's folders |
 
 - **When it is refused.** While the agent works, also in the background, or a
   steering message still waits for it, since a restart would cut that off, and
@@ -1203,10 +1206,18 @@ these actions stop a running agent and open its session again with
   address, headers or environment. `ready` says that the agent was given the
   server, or gets it at its next start when none runs. ACP does not tell the
   host whether the agent reached it. Labby's own server shows an `error` when
-  Labby could not give it.
+  Labby could not give it. A server that starts holds up the next message
+  (`blocking`), since ACP has an agent start its servers as it opens the session.
+  `session/mcpServerBackgroundRequested` cannot change that: the host answers it
+  with the server's state as it is.
 - **Several chats.** A change goes to the agent of every chat in the session,
-  so one that works refuses it for all. A chat opened with folders of its own
+  so one that works refuses it for all. A chat with folders of its own
   keeps those, and does not hold up a change of the session's.
+- **Folders of one chat.** `chat/workingDirectorySet` gives a chat a choice of its
+  own from the session's folders, and only its agent opens its session again.
+  The choice begins with the folder the agent runs in, so set that one first. It
+  cannot be removed: AHP takes a chat with no folders as one that may use none,
+  and an agent always runs in one. The choice holds after a restart.
 - **When the agent does not start again.** The reason is under `_meta.acp`, a
   server that was being started shows it as its `error`, and the next message
   tries again. An agent that did not confirm that it closed its session is
@@ -1215,6 +1226,95 @@ these actions stop a running agent and open its session again with
   had a message. When such an agent does not know a session without one, the
   host has it start a new one, since nothing is lost. That holds after a
   restart of Labby too.
+
+### What clients lend a session
+
+A client says what it brings to a session in `createSession`'s `activeClient` or
+with `session/activeClientSet`, and it goes when the client leaves. Only that
+session's agents get it, and only its owner's clients can bring something. A
+[webhook](#webhooks)'s session that only reads takes neither.
+
+**Tools.** The agent gets the clients' tools as one MCP server, `client-tools`,
+over its ACP connection ([MCP over ACP](https://agentclientprotocol.com/rfds/mcp-over-acp)).
+It needs an agent that advertises `mcpCapabilities.acp`. For another one, the
+session says under `_meta.acp` that its agent cannot call them, and later offers
+are refused. When the agent calls a tool, the chat shows a running call with the
+client as its `contributor`. That client answers with
+`chat/toolCallContentChanged` and `chat/toolCallComplete`, and the agent gets the
+result once nobody has to confirm it any more. A call of a client that leaves
+fails, and the turn goes on. The agent sees each tool's name cut to 36 characters,
+with a hash behind it that is this client's tool's alone, such as `look-1a2b3c4d`.
+So what a person approved for one client's tool never runs another's, and clients
+have to keep their `clientId`. A call the agent makes before the person answered
+its question is refused. So is one with another input than the question showed,
+and one with an input the agent did not tell when it asked: an approval counts
+only for what the person saw. When the agent takes its question back, the tool
+runs once the agent calls it, or once the person approves it after all. An agent
+that does not listen for changes opens its session again before the next message.
+
+**Plugins.** `customizations` list a client's
+[Open Plugins](https://open-plugins.com/). The host reads each one from its client
+with `resourceList` and `resourceRead`, up to 512 files and folders and 16 MiB
+each, and keeps a private copy in `agent-host/workspaces/.plugins/` while an agent
+may use it. Every file of the copy can be run, as AHP does not say which are
+programs. A client can bring 64, and has 20 seconds to hand over what it brings;
+the session's next message waits for that. A plugin's
+`load` says how that went, and `children` what is in it. An agent gets a change
+before its next message, by opening its session again.
+`session/customizationToggled` turns one on or off for the session. Only Claude's
+adapter takes plugins; with another agent, `load` is an `error` that says so.
+A plugin runs code on the machine, as everything an agent does.
+
+While an agent works in the background it is not stopped, so a message sent then
+still goes to the agent as it is. What clients lent, or a new
+[sign-in](#sign-in-through-a-client), comes once that work is over. A chat that
+moves to another session gets what that one's clients lend.
+
+### Artifacts
+
+An agent shows a page, an image or a document beside its chat with the tool
+`show_artifact`, which the host adds to `client-tools`. The agent first writes the
+file to one of its session's folders. It is the only copy: the host keeps no other.
+The chat's `canvases` lists each one, up to 16, and its `ahp-canvas:` channel has
+the title, status and address (`uri`). Showing the file again sends
+`canvas/stateChanged` with a new address, and the old one ends. A client reads the
+artifact with `resourceRead` at that address, which works only for the owner's
+clients and is never logged. When the file is gone, the address is taken away.
+Canvases are not kept over a restart of Labby; the files are.
+
+Labby serves no artifact over HTTP, so none runs on its origin or with its
+sign-in. A client that shows one has to do the same: put it in a sandboxed frame
+with an origin of its own.
+
+What an agent saves with `writeArtifact` in Labby's Code Mode shows by itself, also
+when the run fails later, if it is something a page can show: HTML, Markdown, SVG,
+PNG, JPEG, GIF or WebP, by the file's name or else by its declared type. Saving to
+the same path in a later run shows the new version; within one run Code Mode refuses
+it. A chat lists the 8 of these that were saved last, and they make room for what
+the agent shows on purpose. Labby knows the
+session by the token its agent called with, so nobody else's run shows there. The
+file stays in Labby's artifact store and goes when that prunes it. Files in the
+file stash, files that a tool returned, and those of a snippet that runs outside
+Code Mode do not show by themselves.
+
+### Sign-in through a client
+
+An agent added to `config.toml` can have its owner's clients sign in, with
+`[agent_host.<name>.sign_in]` (see
+[Configuration](../runtime/CONFIG.md#supported-sections)). Clients see it as the
+agent's `protectedResources` and hand over a token with `authenticate`. Each owner
+has a token of their own. Labby holds it in memory only, and gives it to the
+agents of that owner's sessions as the environment variable the configuration
+names. An empty token takes it back. Without a sign-in that is `required`,
+`createSession` and `createChat` fail with `AuthRequired`, and a session that has
+to start sends its owner's clients `auth/required`. So does an agent that refuses
+the token it has, and that token is not used again. A new token reaches a running
+agent before its next message, by starting it again. Labby takes the token out of
+what the agent says and answers, its output and errors, unless it is shorter than 8 characters
+or the agent spreads it over several messages.
+
+Claude and Codex never ask this way. Neither provider lets another app get a
+token for its agent, so they use the [accounts](#accounts) in Labby.
 
 ### Tool calls without a client
 
@@ -1670,10 +1770,8 @@ with `flowControl`.
 
   | Refused | Instead |
   | --- | --- |
-  | tools or customizations in `session/activeClientSet` or `createSession`'s `activeClient` | offer tools as an MCP server in `_meta.acp.mcpServers`; a client that brings neither can say it is there |
-  | `session/customizationToggled` | [start or stop](#folders-and-mcp-servers) an MCP server; the host lists no other customizations |
-  | `session/mcpServerBackgroundRequested` | none needed: no MCP server holds up messages |
-  | `chat/workingDirectorySet`, `chat/workingDirectoryRemoved` | change the session's folders, which all its work uses |
+  | tools in `session/activeClientSet` or `createSession`'s `activeClient`, once an agent of that kind has shown that it takes [none](#what-clients-lend-a-session) | offer them as an MCP server in `_meta.acp.mcpServers` |
+  | `session/customizationToggled` for an MCP server | [start or stop](#folders-and-mcp-servers) it |
   | a message whose `model` is not the one the agent is set to, or that names an `agent` | set the model with `session/configChanged` first |
   | `chat/inputCompleted` with `accept` that leaves a required question without an answer, or an answer that does not fit its question | the answer the reason describes; the question stays open |
   | `editedToolInput` or `userSuggestion` in `chat/toolCallConfirmed`, or a `selectedOptionId` that the question does not offer for that answer | deny the call, and send a message |
@@ -1705,7 +1803,8 @@ with `flowControl`.
   [file request](#session-files) checks the owner, not only listing. The agents themselves share one trust domain: every
   owner's adapters run as Labby's OS user, Claude sessions with the same
   config folder share one `claude-agent-acp` process, all sessions of a custom
-  agent share one process of it, and an agent can read
+  agent share one process of it, except that each
+  [sign-in](#sign-in-through-a-client) has its own, and an agent can read
   any file that user can, including other owners' Codex logins and session
   transcripts and sign-ins to linked Labbys. Give `lab:admin` only to principals
   you would trust with a shell as Labby's OS user.
@@ -1720,14 +1819,13 @@ with `flowControl`.
   `CODEX_HOME`, so Labby holds no Codex token. Tokens never appear in configuration, the action log or errors, and
   Labby redacts known secret shapes in adapter output before forwarding or
   logging it.
-- **No sign-in over AHP.** Agents use the accounts described above, and the host
-  names no protected resource, so `authenticate` is refused with that reason. The
-  token in it is not used, kept, logged or repeated.
+- **Sign-in over AHP** is for agents whose configuration [asks for
+  one](#sign-in-through-a-client). Any other `authenticate` is refused with the
+  reason, and the token in it is not used, kept, logged or repeated.
 - **Protocol pins.** AHP is pinned to 1.1.0. The host serves its root, session,
-  chat, annotations, automation, telemetry, TCP, terminal, resource-watch and
-  changeset channels and its [file requests](#session-files). A canvas channel is
-  refused, since no agent the host can run offers canvases: ACP has no word for
-  them. ACP is on protocol v1, and on the v2
+  chat, annotations, automation, telemetry, TCP, terminal, resource-watch,
+  changeset and [canvas](#artifacts) channels and its
+  [file requests](#session-files). ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.
 - **Refused versions.** A client that offers no version the host speaks gets
@@ -1738,13 +1836,21 @@ with `flowControl`.
   connected owner's own sessions, archived ones included, as `listSessions`
   lists them. `root/activeSessionsChanged` follows each one added or disposed,
   and a reconnect that replays brings the latest count.
-- **No root settings.** The root state has no `config`, which AHP makes
-  optional, and `root/configChanged` from a client is answered with a
-  `rejectionReason`. The root channel is the whole host's, and nothing about
-  the host is a client's to change: its [limits](#files-and-limits) protect
-  every owner, its agents and ACP version come from Labby's configuration,
-  accounts have [actions of their own](#accounts), and models and modes belong
-  to a session, where `session/configChanged` sets them.
+- **Host settings.** The root state's `config` has one setting, `acp_v2`: whether
+  agents that start from now on are offered [ACP v2](#acp-v2). Any client may
+  change it, since each has `lab:admin`. Labby writes it to `config.toml`, and
+  shows clients the old value again when it cannot. It is every owner's. The rest
+  stays in Labby's configuration: its [limits](#files-and-limits) protect every
+  owner, accounts have [actions of their own](#accounts), and models and modes
+  belong to a session, where `session/configChanged` sets them.
+- **Settings of a session that is still starting.** Its settings are known once
+  its agent runs, and no AHP action can bring a session's `config.schema` to a
+  client that subscribed before: `session/configChanged` has only values, only
+  `chat/moved` has a schema, for a chat, and a new snapshot comes only with a new
+  subscription. Such a client gets the settings in `_meta.acpSession` with
+  `session/metaChanged`, and in `config` when it subscribes again after
+  `session/ready`. It needs a change of AHP, so the conformance test lists it as
+  the one [known gap](../dev/TESTING.md#agent-host-conformance).
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
   `session/close`, `session/list`, `session/fork`, `session/delete`,
   `session/set_title`, `session/archive`, `session/status`, `auth/status` and
@@ -1804,9 +1910,8 @@ checks refused versions, the number of sessions and refused root settings with
 its types and reducers.
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
-so the `ahp-types` crate's own tests cover them. Fixtures for the channel
-kinds the host does not serve (canvases) are known gaps, listed in `UNSERVED`.
-So are those of file watches, whose changes do not go through the commit path.
+so the `ahp-types` crate's own tests cover them. Fixtures of file watches, whose
+changes do not go through the commit path, are known gaps, listed in `UNSERVED`.
 
 The official client also runs against a whole Labby: see
 [Agent host conformance](../dev/TESTING.md#agent-host-conformance).

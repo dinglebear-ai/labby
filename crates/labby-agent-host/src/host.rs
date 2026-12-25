@@ -46,8 +46,10 @@ pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_ag
 pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
 pub use window::Outbound;
 
-pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
+pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes, tool_call_id_of};
 pub(crate) use state::WorkerChat;
+#[cfg(test)]
+pub(crate) use state::canvases;
 
 use crate::{AccountId, ForkPoint, ProviderEvent, SessionId};
 
@@ -82,6 +84,8 @@ enum Job {
     /// Stop the agent and start it again, for a change that ACP lets it take
     /// only when it opens a session.
     Reopen(Reopen),
+    /// The session's chats moved to where clients lend other tools and plugins.
+    Lend,
     /// Every message accepted before one was held back has had its turn in the
     /// queue, so the ones after it were sent knowing why.
     EndHold,

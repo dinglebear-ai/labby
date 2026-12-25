@@ -1149,11 +1149,33 @@ pub(crate) async fn reviewing(
         .await;
     report
         .check("channel/canvas", async {
+            peer.say(chat, "show_artifact").await?;
+            peer.ended(chat, "show_artifact").await?;
             let state = peer.state(chat).await?;
             let canvas = state["canvases"][0]["resource"]
                 .as_str()
                 .ok_or("the chat offers no canvas")?;
-            peer.state(canvas).await.map(drop)
+            let shown = peer.state(canvas).await?;
+            ensure(shown["title"] == "The change", format!("{shown}"))?;
+            let read = json!({"channel": ROOT, "uri": shown["uri"]});
+            let read = peer
+                .call::<ResourceReadResult>("resourceRead", read)
+                .await?;
+            let file = std::fs::read_to_string(host.work.join("changed.txt")).map_err(text)?;
+            ensure(read.data == file, format!("{read:?}"))?;
+            // The agent shows a new version of it.
+            peer.say(chat, "show_artifact again").await?;
+            peer.action(canvas, "canvas/stateChanged", |action| {
+                let now = &action["canvas"]["uri"];
+                now.is_string() && *now != shown["uri"]
+            })
+            .await?;
+            peer.ended(chat, "show_artifact again").await?;
+            let state = peer.state(chat).await?;
+            ensure(
+                state["canvases"].as_array().map(Vec::len) == Some(1),
+                format!("{state}"),
+            )
         })
         .await;
 }

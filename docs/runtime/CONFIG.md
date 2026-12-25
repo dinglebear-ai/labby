@@ -190,7 +190,13 @@ environment is an external override and stays authoritative until restart.
   Left out, it is the host's name. Read at start.
 - `[agent_host]` `acp_v2` (`false` by default): offer the agents above the
   draft ACP v2, and go on with version 1 for those that do not speak it (see
-  [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time.
+  [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time. AHP clients
+  can change it while Labby runs, which writes it here.
+- `[agent_host.<name>.sign_in]`: what clients sign in to for an added agent (see
+  [Sign-in through a client](../services/AGENT_HOST.md#sign-in-through-a-client)).
+  `resource` is the resource a token is for, and `env` the environment variable
+  the agent reads the token from. Optional are `name`, `authorization_servers`,
+  `scopes` and `required` (`true` by default). It holds no secret.
 - `[agent_host]` `machine_login_owners` (empty by default): the owner ids that
   may run agents on the Claude and Codex logins of the user Labby runs as (see
   [This machine's own login](../services/AGENT_HOST.md#this-machines-own-login)).

@@ -23,13 +23,13 @@ use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
 use labby_agent_host::usage::Usage;
-use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue};
+use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue, SessionId};
 use labby_auth::upstream::encryption::{EncryptionKey, open_with_aad, seal_with_aad};
 use labby_primitives::action::{ActionSpec, ParamSpec};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::config::AgentHostPreferences;
+use crate::config::{AgentHostPreferences, ConfigScalarPatch, ConfigScalarValue};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{
     action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
@@ -1260,6 +1260,12 @@ pub async fn installation_host(
             accounts,
             AcpMapper::new(events),
         );
+        for (provider, agent) in &preferences.agents {
+            if let Some(sign_in) = &agent.sign_in {
+                host.set_sign_in(*provider, sign_in.clone());
+            }
+        }
+        offer_settings(&host, &runtime, preferences.acp_v2);
         match usage {
             Ok(usage) => host.set_usage(usage),
             // Chats do not wait for it.
@@ -1308,6 +1314,67 @@ pub async fn installation_host(
 pub fn installation_webhooks() -> Option<&'static Arc<dyn Webhooks>> {
     HOST.get().map(|(.., webhooks)| webhooks)
 }
+
+/// What shows the artifacts that a Code Mode run saves beside the chat of the
+/// agent that runs it, by the id of the access token it called with. `None`
+/// when no hosted agent holds that token.
+pub fn artifact_saved(token: &str) -> Option<(SessionId, labby_codemode::ArtifactSaved)> {
+    let (_, tokens, _, _, dispatcher, _) = HOST.get()?;
+    let tokens = Arc::clone(tokens.as_ref()?);
+    let session = tokens.session_of(token)?;
+    let (dispatcher, token) = (dispatcher.clone(), token.to_owned());
+    let saved = move |folder: &Path, path: &str, kind: &str| {
+        // The agent can have stopped, and its session's id can be another's now.
+        if let Some(session) = tokens.session_of(&token) {
+            dispatcher.show_saved(&session, folder, path, kind);
+        }
+    };
+    Some((session, Arc::new(saved)))
+}
+
+/// Let clients turn ACP v2 on and off, for the agents that start from then on,
+/// and keep it in `config.toml`. Every client has `lab:admin`, as that needs.
+fn offer_settings(
+    host: &Host<SqliteSessionStore, Arc<AcpProviderRuntime>, Arc<Accounts>, AcpMapper>,
+    runtime: &Arc<AcpProviderRuntime>,
+    acp_v2: bool,
+) {
+    let settings = serde_json::from_value(json!({
+        "schema": {"type": "object", "properties": {ACP_V2: {
+            "type": "boolean",
+            "title": "Offer ACP v2",
+            "description": "Speak version 2 of the Agent Client Protocol, a draft, with agents that take it. Counts for agents that start from now on.",
+            "default": false,
+        }}},
+        "values": {ACP_V2: acp_v2},
+    }));
+    let Ok(settings) = settings else {
+        return;
+    };
+    let runtime = Arc::clone(runtime);
+    host.set_settings(settings, move |change| {
+        let Some(offer) = change.get(ACP_V2).and_then(Value::as_bool) else {
+            return Ok(());
+        };
+        let path = crate::config::config_toml_path().map_err(|error| format!("{error:#}"))?;
+        let key = format!("agent_host.{ACP_V2}");
+        let patch = ConfigScalarPatch::new(key, ConfigScalarValue::Bool(offer));
+        let outcome = crate::config::patch_config_scalars(&path, &[patch])
+            .map_err(|error| format!("{error:#}"))?;
+        if let Some(warning) = outcome.maintenance_warning {
+            tracing::warn!(
+                service = SERVICE,
+                warning,
+                "config.toml was written, but its backups need a look"
+            );
+        }
+        runtime.offer_acp_v2(offer);
+        Ok(())
+    });
+}
+
+/// The host setting that offers agents ACP v2, as `config.toml` names it too.
+const ACP_V2: &str = "acp_v2";
 
 /// Start the installation's agent host if it was ever used, so its automations
 /// run without anyone connected.

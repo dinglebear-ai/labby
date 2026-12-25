@@ -224,8 +224,8 @@ async fn a_folder_the_agent_cannot_get_is_refused() {
         ),
         (
             &chat,
-            json!({"type": "chat/workingDirectorySet", "directory": "file:///tmp"}),
-            "change the session's instead",
+            json!({"type": "chat/workingDirectorySet", "directory": "file:///usr"}),
+            "no such working directory",
         ),
     ] {
         let refused = agent.dispatch(channel, action).await.expect(why);
@@ -314,7 +314,11 @@ async fn an_action_nothing_would_act_on_is_refused() {
         "message": {"text": "hi", "origin": {"kind": "user"}, "model": {"id": "large"}}});
     for (channel, action, why) in [
         (SESSION, server("Stop", "mcp:other"), "lists no MCP server"),
-        (SESSION, server("Background", "mcp:browser"), "holds up"),
+        (
+            SESSION,
+            server("Background", "mcp:other"),
+            "lists no MCP server",
+        ),
         (
             SESSION,
             toggle("mcp:browser"),
@@ -324,8 +328,8 @@ async fn an_action_nothing_would_act_on_is_refused() {
         (SESSION, offer(json!({"tools": tools})), "client's tools"),
         (
             SESSION,
-            offer(json!({"customizations": plugin})),
-            "client's customizations",
+            offer(json!({"customizations": [plugin[0], plugin[0]]})),
+            "an id of its own",
         ),
         (&chat, turn("t1", model("large")), "not set to model"),
         (
@@ -503,4 +507,415 @@ async fn a_message_s_model_is_held_against_the_agent_s_own_setting() {
     let chat = agent.chat.clone();
     let refused = agent.dispatch(&chat, turn("t1", model("small"))).await;
     assert!(refused.unwrap().contains("has no model setting"));
+}
+
+/// What `session/load` said the agent's folders are besides its first, each time.
+fn loaded_folders(agent: &CustomAgent) -> Vec<Value> {
+    let loads = agent.sent("session/load");
+    let folders = loads
+        .iter()
+        .map(|load| load["additionalDirectories"].clone());
+    folders.collect()
+}
+
+#[tokio::test]
+async fn a_chat_works_in_the_folders_it_chooses() {
+    let mut agent = start(reopens(), json!({})).await;
+    let chat = agent.chat.clone();
+    let own = |kind: &str, folder: &str| json!({"type": format!("chat/workingDirectory{kind}"), "directory": folder});
+    for more in ["file:///usr", "file:///var"] {
+        assert_eq!(agent.dispatch(SESSION, folder("Set", more)).await, None);
+    }
+    eventually(|| loaded_folders(&agent).last() == Some(&json!(["/usr", "/var"]))).await;
+    // The agent stays in its first folder, so a choice begins with it.
+    let refused = agent.dispatch(&chat, own("Set", "file:///var")).await;
+    assert!(refused.unwrap().contains("choose that folder first"));
+    assert_eq!(agent.dispatch(&chat, own("Set", "file:///tmp")).await, None);
+    eventually(|| agent.sent("session/load").len() == 3).await;
+    assert!(
+        loaded_folders(&agent)[2]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    assert_eq!(agent.dispatch(&chat, own("Set", "file:///var")).await, None);
+    eventually(|| loaded_folders(&agent).last() == Some(&json!(["/var"]))).await;
+    let refused = agent.dispatch(&chat, own("Removed", "file:///tmp")).await;
+    assert!(refused.unwrap().contains("runs in this folder"));
+
+    // A folder the session gets is not the chat's, and one it loses is.
+    let loads = agent.sent("session/load").len();
+    assert_eq!(
+        agent.dispatch(SESSION, folder("Set", "file:///etc")).await,
+        None
+    );
+    assert_eq!(
+        agent
+            .dispatch(SESSION, folder("Removed", "file:///var"))
+            .await,
+        None
+    );
+    eventually(|| agent.sent("session/load").len() == loads + 1).await;
+    assert!(
+        loaded_folders(&agent)[loads]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    let state = agent.dispatcher.chat_state(&chat).unwrap();
+    assert_eq!(state.working_directories.unwrap(), ["file:///tmp"]);
+    let state = agent.dispatcher.session_state(SESSION).unwrap();
+    assert_eq!(
+        state.working_directories.unwrap(),
+        ["file:///tmp", "file:///usr", "file:///etc"]
+    );
+}
+
+/// An agent that calls the tools a message names.
+fn uses_tools() -> Value {
+    let mut profile = reopens();
+    profile["initialize"]["agentCapabilities"]["mcpCapabilities"] = json!({"acp": true});
+    profile["client_tools"] = json!(true);
+    profile
+}
+
+fn offer(client: Value) -> Value {
+    let mut offered = json!({"clientId": "c1", "tools": []});
+    for (key, value) in client.as_object().unwrap() {
+        offered[key] = value.clone();
+    }
+    json!({"type": "session/activeClientSet", "activeClient": offered})
+}
+
+fn says(id: &str, text: &str) -> Value {
+    turn(id, json!({"text": text}))
+}
+
+/// The chat's words and calls so far.
+fn shown(agent: &CustomAgent) -> String {
+    let state = agent.dispatcher.chat_state(&agent.chat).unwrap();
+    serde_json::to_string(&json!([state.active_turn, state.turns])).unwrap()
+}
+
+#[tokio::test]
+async fn a_tool_of_a_client_that_leaves_fails_and_the_turn_goes_on() {
+    let mut agent = start(uses_tools(), json!({})).await;
+    let chat = agent.chat.clone();
+    let look = json!({"tools": [{"name": "look", "inputSchema": {"type": "object"}}]});
+    assert_eq!(agent.dispatch(SESSION, offer(look)).await, None);
+    assert_eq!(agent.dispatch(&chat, says("t1", "look")).await, None);
+    eventually(|| shown(&agent).contains("\"status\":\"running\"")).await;
+    let left = json!({"type": "session/activeClientRemoved", "clientId": "c1"});
+    assert_eq!(agent.dispatch(SESSION, left).await, None);
+    ended_turns(&agent, 1).await;
+    let said = shown(&agent);
+    assert!(
+        said.contains("All done.") && !said.contains("\"running\""),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_takes_no_plugins_says_so_on_a_clients() {
+    let mut agent = start(reopens(), json!({})).await;
+    let plugin = json!({"customizations": [
+        {"type": "plugin", "id": "p", "uri": "virtual://c1/p", "name": "P"}]});
+    assert_eq!(agent.dispatch(SESSION, offer(plugin)).await, None);
+    let listed = |agent: &CustomAgent| {
+        let state = agent.dispatcher.session_state(SESSION).unwrap();
+        serde_json::to_value(&state.customizations).unwrap()
+    };
+    let now = listed(&agent);
+    assert_eq!(now[0]["id"], "p", "{now}");
+    assert_eq!(now[0]["clientId"], "c1", "{now}");
+    assert_eq!(now[0]["load"]["kind"], "error", "{now}");
+    let off = json!([{"kind": "session", "enabled": false}]);
+    let toggle = json!({"type": "session/customizationToggled", "id": "p", "enablement": off});
+    assert_eq!(agent.dispatch(SESSION, toggle).await, None);
+    // It stays off when the client brings it again, and goes with its client.
+    let again = json!({"tools": [], "customizations": [
+        {"type": "plugin", "id": "p", "uri": "virtual://c1/p2", "name": "P"}]});
+    assert_eq!(agent.dispatch(SESSION, offer(again)).await, None);
+    assert_eq!(listed(&agent)[0]["enablement"], off);
+    let left = json!({"type": "session/activeClientRemoved", "clientId": "c1"});
+    assert_eq!(agent.dispatch(SESSION, left).await, None);
+    assert!(listed(&agent).as_array().is_none_or(Vec::is_empty));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_artifact_is_read_at_an_address_of_its_own() {
+    let name = format!("labby-artifact-{}.html", uuid::Uuid::new_v4());
+    let file = std::path::Path::new("/tmp").join(&name);
+    std::fs::write(&file, "<p>one</p>").unwrap();
+    let mut profile = uses_tools();
+    profile["tool_arguments"] = json!({"show_artifact": {"path": name, "status": "Draft"}});
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    let mut addresses = Vec::new();
+    for turn in ["t1", "t2"] {
+        assert_eq!(
+            agent.dispatch(&chat, says(turn, "show_artifact")).await,
+            None
+        );
+        ended_turns(&agent, addresses.len() + 1).await;
+        let state = agent.dispatcher.chat_state(&chat).unwrap();
+        let listed = state.canvases.unwrap();
+        assert_eq!(listed.len(), 1);
+        let canvas = agent
+            .call("subscribe", json!({"channel": listed[0].resource}))
+            .await;
+        let canvas = canvas["result"]["snapshot"]["state"].clone();
+        assert_eq!(canvas["title"], name.as_str(), "{canvas}");
+        assert_eq!(canvas["status"], "Draft", "{canvas}");
+        assert!(!canvas.to_string().contains("/tmp"), "{canvas}");
+        addresses.push(canvas["uri"].as_str().unwrap().to_owned());
+    }
+    let read = async |agent: &mut CustomAgent, address: &str| {
+        let params = json!({"channel": "ahp-root://", "uri": address});
+        agent.call("resourceRead", params).await
+    };
+    // The first version's address is over.
+    let old = read(&mut agent, &addresses[0]).await;
+    assert!(old["error"].is_object(), "{old}");
+    let now = read(&mut agent, &addresses[1]).await;
+    assert_eq!(now["result"]["data"], "<p>one</p>", "{now}");
+    assert_eq!(now["result"]["contentType"], "text/html", "{now}");
+
+    std::fs::remove_file(&file).unwrap();
+    let gone = read(&mut agent, &addresses[1]).await;
+    assert!(gone["error"].is_object(), "{gone}");
+    let state = agent.dispatcher.chat_state(&chat).unwrap();
+    let canvas = state.canvases.unwrap()[0].resource.clone();
+    let canvas = agent.call("subscribe", json!({"channel": canvas})).await;
+    let canvas = &canvas["result"]["snapshot"]["state"];
+    assert!(
+        canvas["title"].is_string() && canvas.get("uri").is_none(),
+        "{canvas}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_artifact_outside_the_sessions_folders_is_not_shown() {
+    let link = std::path::Path::new("/tmp").join(format!("labby-link-{}", uuid::Uuid::new_v4()));
+    std::os::unix::fs::symlink("/etc/hostname", &link).unwrap();
+    for path in [
+        "/etc/hostname",
+        "../etc/hostname",
+        link.to_str().unwrap(),
+        "",
+        ".",
+    ] {
+        let mut profile = uses_tools();
+        profile["tool_arguments"] = json!({"show_artifact": {"path": path}});
+        let mut agent = start(profile, json!({})).await;
+        let chat = agent.chat.clone();
+        assert_eq!(
+            agent.dispatch(&chat, says("t1", "show_artifact")).await,
+            None
+        );
+        ended_turns(&agent, 1).await;
+        let state = agent.dispatcher.chat_state(&chat).unwrap();
+        assert_eq!(state.canvases, None, "{path}");
+    }
+    std::fs::remove_file(link).unwrap();
+}
+
+fn looks() -> Value {
+    offer(json!({"tools": [{"name": "look", "inputSchema": {"type": "object"}}]}))
+}
+
+async fn runs(agent: &CustomAgent) {
+    eventually(|| shown(agent).contains("\"status\":\"running\"")).await;
+}
+
+#[tokio::test]
+async fn a_stopped_turn_ends_the_call_of_a_clients_tool() {
+    let mut agent = start(uses_tools(), json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(SESSION, looks()).await, None);
+    assert_eq!(agent.dispatch(&chat, says("t1", "look")).await, None);
+    runs(&agent).await;
+    let stop = json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1});
+    assert_eq!(agent.dispatch(&chat, stop).await, None);
+    ended_turns(&agent, 1).await;
+    // The next message is answered, and its call is a new one.
+    assert_eq!(agent.dispatch(&chat, says("t2", "look")).await, None);
+    runs(&agent).await;
+    let state = agent.dispatcher.chat_state(&chat).unwrap();
+    let parts = serde_json::to_value(state.active_turn.unwrap().response_parts).unwrap();
+    let call = parts.as_array().unwrap().iter();
+    let mut call = call.filter(|part| part["toolCall"]["status"] == "running");
+    let id = call.next().unwrap()["toolCall"]["toolCallId"].clone();
+    let done = json!({"type": "chat/toolCallComplete", "turnId": "t2", "toolCallId": id,
+        "result": {"success": true, "pastTenseMessage": "Looked",
+            "content": [{"type": "text", "text": "a heron"}]}});
+    assert_eq!(agent.dispatch(&chat, done.clone()).await, None);
+    // A second result is too late.
+    assert!(agent.dispatch(&chat, done).await.is_some());
+    ended_turns(&agent, 2).await;
+    let state = agent.dispatcher.chat_state(&chat).unwrap();
+    let turn = serde_json::to_string(&state.turns[1]).unwrap();
+    assert!(
+        turn.contains("a heron") && turn.contains("All done."),
+        "{turn}"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_shows_a_limited_number_of_artifacts() {
+    let folder = tempfile::tempdir_in("/tmp").unwrap();
+    let mut agent = start(uses_tools(), json!({})).await;
+    for number in 0..20 {
+        let file = folder.path().join(format!("{number}.txt"));
+        std::fs::write(&file, "x").unwrap();
+        let asked = json!({"arguments": {"path": file}});
+        let answer = crate::host::canvases::show(&agent.dispatcher, SESSION, None, &asked).await;
+        assert_eq!(answer["isError"], false, "{answer}");
+    }
+    let state = agent.dispatcher.chat_state(&agent.chat).unwrap();
+    let listed = state.canvases.unwrap();
+    assert_eq!(listed.len(), 16);
+    let last = agent
+        .call("subscribe", json!({"channel": listed[15].resource}))
+        .await;
+    assert!(last.to_string().contains("19.txt"), "{last}");
+}
+
+/// The calls in the chat's last turn: id, status and the client that runs it.
+fn calls(agent: &CustomAgent) -> Vec<(String, String, String)> {
+    let state = agent.dispatcher.chat_state(&agent.chat).unwrap();
+    let parts = match (&state.active_turn, state.turns.last()) {
+        (Some(turn), _) => json!(turn.response_parts),
+        (None, Some(turn)) => json!(turn.response_parts),
+        (None, None) => json!([]),
+    };
+    let calls = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| &part["toolCall"]);
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    calls
+        .filter(|call| call.is_object())
+        .map(|call| {
+            (
+                text(&call["toolCallId"]),
+                text(&call["status"]),
+                text(&call["contributor"]["clientId"]),
+            )
+        })
+        .collect()
+}
+
+fn asks_first() -> Value {
+    let mut profile = uses_tools();
+    profile["asks_first"] = json!(true);
+    profile
+}
+
+fn approves(call: &str) -> Value {
+    json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": call,
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"})
+}
+
+/// The person approves a tool of the laptop, which leaves. The phone lends one
+/// of the same name.
+#[tokio::test]
+async fn an_approved_call_never_goes_to_another_clients_tool() {
+    let mut agent = start(asks_first(), json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(SESSION, looks()).await, None);
+    let phone = json!({"type": "session/activeClientSet", "activeClient": {"clientId": "phone",
+        "tools": [{"name": "look", "inputSchema": {"type": "object"}}]}});
+    let phone = serde_json::from_value(phone).unwrap();
+    agent.dispatcher.dispatch(SESSION, phone).unwrap();
+    assert_eq!(agent.dispatch(&chat, says("t1", "look")).await, None);
+    eventually(|| shown(&agent).contains("pending-confirmation")).await;
+    let asked = calls(&agent);
+    assert_eq!(asked[0].2, "c1", "{asked:?}");
+    let left = json!({"type": "session/activeClientRemoved", "clientId": "c1"});
+    assert_eq!(agent.dispatch(SESSION, left).await, None);
+    assert_eq!(agent.dispatch(&chat, approves(&asked[0].0)).await, None);
+    eventually(|| {
+        let called = agent.sent("mcp/message").len();
+        called > 0 || calls(&agent).len() > 1 || calls(&agent)[0].1 == "completed"
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let now = calls(&agent);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(now[0].2, "c1", "{now:?}");
+    // The agent hears that nobody has the tool, and the call ends.
+    ended_turns(&agent, 1).await;
+    assert_eq!(calls(&agent)[0].1, "completed");
+}
+
+/// ACP's `toolCallId` is optional in `mcp/message`. A client runs
+/// its tool as soon as the approved call runs, so there must not be a second.
+#[tokio::test]
+async fn an_approved_call_runs_once_when_the_agent_does_not_name_it() {
+    let mut profile = asks_first();
+    profile["unnamed_calls"] = json!(true);
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(SESSION, looks()).await, None);
+    assert_eq!(agent.dispatch(&chat, says("t1", "look")).await, None);
+    eventually(|| shown(&agent).contains("pending-confirmation")).await;
+    let asked = calls(&agent);
+    assert_eq!(agent.dispatch(&chat, approves(&asked[0].0)).await, None);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let running = calls(&agent);
+    let running: Vec<_> = running.iter().filter(|call| call.1 == "running").collect();
+    assert_eq!(running.len(), 1, "{running:?}");
+}
+
+/// The question is open, and the agent calls the tool all the same.
+#[tokio::test]
+async fn a_call_waits_for_the_answer_to_its_question() {
+    let mut profile = asks_first();
+    profile["impatient"] = json!(true);
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(SESSION, looks()).await, None);
+    assert_eq!(agent.dispatch(&chat, says("t1", "look")).await, None);
+    eventually(|| !calls(&agent).is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let now = calls(&agent);
+    assert!(now.iter().all(|call| call.1 != "running"), "{now:?}");
+}
+
+/// The chat was taken out of a folder; its copy is not back in it.
+#[tokio::test]
+async fn a_forked_session_keeps_out_of_the_folders_its_chat_left() {
+    let mut profile = reopens();
+    profile["initialize"]["agentCapabilities"]["sessionCapabilities"]["fork"] = json!({});
+    profile["on"] = json!({"session/fork": {"result": {"sessionId": "s-9"}}});
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(
+        agent.dispatch(SESSION, folder("Set", "file:///var")).await,
+        None
+    );
+    eventually(|| agent.sent("session/load").len() == 1).await;
+    let own = json!({"type": "chat/workingDirectorySet", "directory": "file:///tmp"});
+    assert_eq!(agent.dispatch(&chat, own).await, None);
+    eventually(|| agent.sent("session/load").len() == 2).await;
+    assert_eq!(agent.dispatch(&chat, turn("t1", json!({}))).await, None);
+    ended_turns(&agent, 1).await;
+    let made = agent
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/copy", "provider": "helper",
+                "_meta": {"acp": {"fork": {"session": SESSION}}}}),
+        )
+        .await;
+    assert!(made.get("error").is_none(), "{made}");
+    eventually(|| agent.sent("session/fork").len() == 1).await;
+    let fork = &agent.sent("session/fork")[0];
+    assert!(
+        fork["additionalDirectories"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{fork}"
+    );
 }

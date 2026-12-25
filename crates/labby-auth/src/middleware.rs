@@ -38,7 +38,7 @@ use labby_primitives::product_credential::{
 use subtle::ConstantTimeEq;
 use tower::{Layer, Service};
 
-use crate::auth_context::{AuthContext, AuthorizedClientId, www_authenticate_value};
+use crate::auth_context::{AccessTokenId, AuthContext, AuthorizedClientId, www_authenticate_value};
 use crate::error::AuthError;
 use crate::metadata::canonical_resource_url;
 use crate::project_session::ProjectSessionState;
@@ -643,6 +643,7 @@ async fn authenticate(
                     let durable_grant =
                         crate::auth_context::VerifiedOAuthGrant::from_claims(auth_state, &claims);
                     let authorized_client_id = AuthorizedClientId(Arc::from(claims.azp.as_str()));
+                    let token_id = AccessTokenId(Arc::from(claims.jti.as_str()));
                     let auth = AuthContext {
                         actor_key,
                         sub: claims.sub,
@@ -667,6 +668,7 @@ async fn authenticate(
                         request.extensions_mut().insert(grant);
                     }
                     request.extensions_mut().insert(authorized_client_id);
+                    request.extensions_mut().insert(token_id);
                     request.extensions_mut().insert(auth);
                     return Ok(request);
                 }

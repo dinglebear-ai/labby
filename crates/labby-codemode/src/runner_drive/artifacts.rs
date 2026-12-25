@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) async fn handle_artifact_write_event(
+    saved: Option<&crate::broker::ArtifactSaved>,
     seq: u64,
     path: String,
     content: String,
@@ -20,6 +21,7 @@ pub(super) async fn handle_artifact_write_event(
     let artifact_root = state.artifact_root.clone();
     let artifact_max_bytes = state.artifact_max_bytes;
     let trace_params = cfg.trace_params;
+    let before = state.artifacts.len();
     let artifact_op = async {
         handle_artifact_write(
             stdin,
@@ -42,7 +44,13 @@ pub(super) async fn handle_artifact_write_event(
         .await
     };
     match tokio::time::timeout_at(deadline, artifact_op).await {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(())) => {
+            // A refused write added no receipt.
+            if let (Some(saved), Some(receipt)) = (saved, state.artifacts.get(before)) {
+                saved(&state.artifact_root, &receipt.path, &receipt.content_type);
+            }
+            Ok(())
+        }
         Ok(Err(error)) => {
             terminate_code_mode_runner(child, child_pid).await;
             Err(CodeModeExecutionError::with_trace(

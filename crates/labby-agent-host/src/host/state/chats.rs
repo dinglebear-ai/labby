@@ -275,6 +275,7 @@ impl Core {
             // The one the session's own agent runs in, not another.
             directories.push(dispatchable::file_uri(folder));
         }
+        self.need_sign_in(&session.owner, provider)?;
         let record = agent.record.as_ref();
         Ok(NewChat {
             session: uri.clone(),
@@ -434,7 +435,8 @@ impl Core {
         chat.state.working_directories = extras
             .own_directories
             .then(|| entry.state.working_directories.clone())
-            .flatten();
+            .flatten()
+            .or_else(|| Some(extras.chat_directories.clone()).filter(|own| !own.is_empty()));
         self.list_own(&uri);
         // What its agent stands for before it says so.
         let run = self.chats.get(&uri).map(|chat| chat.session.clone());
@@ -723,6 +725,63 @@ impl Core {
 
     // ── Folders ────────────────────────────────────────────────────────
 
+    /// The folders an entry's agent works in, the first one first: those its
+    /// chat chose, or all of the session's.
+    pub(in crate::host) fn agent_folders(&self, uri: &str) -> Vec<String> {
+        let Some(entry) = self.sessions.get(uri) else {
+            return Vec::new();
+        };
+        let chosen = &entry.extras.chat_directories;
+        if chosen.is_empty() {
+            return entry.state.working_directories.clone().unwrap_or_default();
+        }
+        chosen.clone()
+    }
+
+    /// Whether a client's action on a chat changes the folders its agent has.
+    pub(super) fn changes_folders(&self, chat: &str, action: &StateAction) -> bool {
+        let Some(own) = self.chats.get(chat) else {
+            return false;
+        };
+        let folders = self.agent_folders(&own.session);
+        match action {
+            // The first folder a chat chooses is its only one.
+            StateAction::ChatWorkingDirectorySet(_) if own.state.working_directories.is_none() => {
+                folders.len() > 1
+            }
+            StateAction::ChatWorkingDirectorySet(set) => !folders.contains(&set.directory),
+            StateAction::ChatWorkingDirectoryRemoved(gone) => {
+                own.state.working_directories.is_some() && folders.contains(&gone.directory)
+            }
+            _ => false,
+        }
+    }
+
+    /// A chat's folders changed: keep them, for its agent's next start.
+    pub(super) fn keep_chosen_folders(&mut self, chat: &str) {
+        let Some(own) = self.chats.get(chat) else {
+            return;
+        };
+        // One that chose none has none to keep: it works in all of its session's.
+        let Some(folders) = own.state.working_directories.clone() else {
+            return;
+        };
+        let uri = own.session.clone();
+        let Some(entry) = self.sessions.get_mut(&uri) else {
+            return;
+        };
+        if entry.parent.is_some() {
+            // An entry beside the session's own runs in the folders it lists.
+            entry.extras.own_directories = true;
+            entry.state.working_directories = Some(folders);
+            self.enqueue(&uri, Job::Persist);
+        } else {
+            entry.extras.own_directories = false;
+            entry.extras.chat_directories = folders;
+        }
+        self.enqueue(&uri, Job::PersistExtras(None));
+    }
+
     /// Why a session must keep a folder, as a chat runs in it by its own choice,
     /// or cannot have another, as the agent of one of its chats takes no more.
     pub(super) fn folder_refusal(&self, uri: &str, action: &StateAction) -> Option<String> {
@@ -750,7 +809,7 @@ impl Core {
             let mut folders = child.state.working_directories.iter().flatten();
             child.extras.own_directories && folders.any(|folder| folder == gone)
         });
-        used.then(|| "a chat was opened for this folder; move or close that chat first".to_owned())
+        used.then(|| "another chat works in this folder by its own choice; take it out of that chat, or move or close the chat, first".to_owned())
     }
 
     /// A client changed a session's folders: they are also those of its chats
@@ -766,12 +825,19 @@ impl Core {
         };
         let entry = &self.sessions[uri];
         let first = entry.state.default_chat.clone();
-        if let Some(first) = first.filter(|_| entry.extras.own_directories) {
-            // A chat that moved out with folders of its own names them.
-            for (kind, folder) in own {
+        let chosen = entry.extras.chat_directories.clone();
+        let mirrors = entry.extras.own_directories;
+        if let Some(first) = first.filter(|_| mirrors || !chosen.is_empty()) {
+            // A chat that moved out with folders of its own names them all, and
+            // one that chose some of its session's loses those that go.
+            let had = own.iter().any(|(_, folder)| chosen.contains(folder));
+            for (kind, folder) in own.into_iter().filter(|_| mirrors || had) {
                 let kind = format!("chat/workingDirectory{kind}");
                 let news = json!({"type": kind, "directory": folder});
                 self.commit_internal(&first, action(news));
+            }
+            if had {
+                self.keep_chosen_folders(&first);
             }
         }
         for child in self.children(uri) {
@@ -923,6 +989,18 @@ impl Core {
             let news = json!({"type": "session/isArchivedChanged", "isArchived": archived});
             self.commit_internal(uri, action(news));
         }
+        self.lend_anew(uri);
+    }
+
+    /// An entry's chats are in another session now, whose clients lend other
+    /// things. A call that waits for a client of the one before ends.
+    fn lend_anew(&mut self, uri: &str) {
+        let shown = self.sessions.get(&self.shown_in(uri));
+        let clients = shown.into_iter().flat_map(|one| &one.state.active_clients);
+        let here: Vec<String> = clients.map(|client| client.client_id.clone()).collect();
+        let chats = self.own_chats(uri);
+        self.end_client_calls(chats, |client| !here.iter().any(|one| one == client));
+        self.enqueue(uri, Job::Lend);
     }
 
     /// Make an entry a session of its own, with the chat as its first.
@@ -945,6 +1023,7 @@ impl Core {
             action(json!({"type": "chat/movableChanged", "movable": false})),
         );
         self.tell_moved(uri, uri);
+        self.lend_anew(uri);
     }
 
     /// Have an entry's chats say what they are in the session they are in now.

@@ -23,6 +23,7 @@ pub mod provider;
 pub mod store;
 pub mod usage;
 
+mod client_tools;
 mod error;
 mod side_chat;
 #[cfg(test)]
@@ -33,8 +34,8 @@ pub use error::{AgentHostError, Result};
 pub use types::{
     AccountId, AccountLaunch, AccountResolver, ForkPoint, KeptReply, LimitReached, McpEndpoint,
     OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, ProviderRuntime, SecretValue,
-    SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StartedSession,
-    StoredSession, Turnstile,
+    SessionExtras, SessionId, SessionRecord, SessionStore, SignInSpec, StartSession,
+    StartedSession, StoredSession, Turnstile,
 };
 
 /// How long to wait before the try after `failures` failed ones: longer each

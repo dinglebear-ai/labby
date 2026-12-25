@@ -2060,6 +2060,9 @@ pub struct CustomAgentPreferences {
     /// Extra environment for the agent, on top of the allowlist.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// What clients sign in to for the agent, with AHP's `authenticate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<labby_agent_host::SignInSpec>,
 }
 
 /// Durable storage preferences for the principal-scoped File Stash.

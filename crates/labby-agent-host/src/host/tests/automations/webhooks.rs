@@ -402,6 +402,16 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     let first = entry["runs"][0]["primarySession"].clone();
     assert!(issued()[0].ends_with(" to read"), "{:?}", issued());
 
+    // Nor does a client bring it tools.
+    let me = alice.call("subscribe", json!({"channel": first})).await;
+    assert!(me.get("error").is_none(), "{me}");
+    let tools = json!([{"name": "look", "inputSchema": {"type": "object"}}]);
+    let lends = json!({"type": "session/activeClientSet",
+        "activeClient": {"clientId": "alice", "tools": tools}});
+    alice.dispatch(first.as_str().unwrap(), 9, lends).await;
+    let why = refusal(&mut alice, 9).await;
+    assert!(why.contains("only reads"), "{why}");
+
     // What it says holds for new events, which leave the session that reads.
     let mut triggers = hooked("Answer it.")["triggers"].clone();
     triggers[0]["config"]["readOnly"] = json!(false);
