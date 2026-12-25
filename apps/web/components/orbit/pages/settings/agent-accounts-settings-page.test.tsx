@@ -7,6 +7,7 @@ import { installTestDom } from '@/lib/testing/dom-install'
 installTestDom()
 Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: window.HTMLInputElement })
 Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 
 const originalFetch = globalThis.fetch
 test.afterEach(() => {
