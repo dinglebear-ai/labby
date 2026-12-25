@@ -441,7 +441,8 @@ def documented_cli_invocations(
         return "\n" * match.group().count("\n")
 
     fence = re.compile(
-        r"(?ms)^[ \t]*(?P<mark>```|~~~)(?P<language>[^\n]*)\n(?P<body>.*?)^[ \t]*(?P=mark)[ \t]*$"
+        r"(?ms)^[ \t]*(?P<mark>`{3,}|~{3,})(?P<language>[^`\n]*)\n(?P<body>.*?)"
+        r"^[ \t]*(?P=mark)[`~]*[ \t]*$"
     )
     for match in fence.finditer(text):
         if match["language"].strip() not in {"bash", "sh", "shell", "console"}:

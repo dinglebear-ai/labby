@@ -331,7 +331,7 @@ class ProductDocsJustRecipeTests(unittest.TestCase):
         self.write(
             "AGENTS.md",
             "Use `just build`, `just b`, `just`, `just --list`, `just <recipe>` or `just profile=x build`.\n"
-            "```bash\njust build # compile\njust link-bin -- --flag \\\n  value\n```\n"
+            "```bash\njust build # compile\njust _prepare\njust link-bin -- --flag \\\n  value\n```\n"
             "It takes just one step,\njust to be sure.\n```text\njust an aside\n```\n",
         )
         self.assertEqual(self.failures(), [])
@@ -357,6 +357,37 @@ class ProductDocsJustRecipeTests(unittest.TestCase):
                 "docs/guide.md:3: just link is not a Justfile recipe",
                 "docs/guide.md:4: just echo is not a Justfile recipe",
             ],
+        )
+
+    def test_a_longer_fence_hides_only_its_own_body(self) -> None:
+        self.write(
+            "AGENTS.md",
+            "````md\n```bash\njust sample\n```\n````\nRun `just gone`.\n"
+            "```sh\njust missing\n`````\n`just after`\n```code``` starts a line.\n`just last`\n"
+            "```sh\njust build\n```\n"
+            "~~~~md\n~~~sh\njust sample\n~~~\n~~~~\n`just final`\n~~~sh\njust build\n~~~\n",
+        )
+        self.assertEqual(
+            self.failures(),
+            [
+                "AGENTS.md:8: just missing is not a Justfile recipe",
+                "AGENTS.md:6: just gone is not a Justfile recipe",
+                "AGENTS.md:10: just after is not a Justfile recipe",
+                "AGENTS.md:12: just last is not a Justfile recipe",
+                "AGENTS.md:21: just final is not a Justfile recipe",
+            ],
+        )
+
+    def test_linked_copies_and_other_file_types_are_not_read(self) -> None:
+        self.write("AGENTS.md", "`just gone`\n")
+        (self.root / "CLAUDE.md").symlink_to("AGENTS.md")
+        (self.root / "docs").mkdir()
+        (self.root / "docs/linked.md").symlink_to("../AGENTS.md")
+        self.write("docs/notes.txt", "`just gone`\n")
+        self.write("docs/page.mdx", "`just gone`\n")
+        self.assertEqual(
+            self.failures(),
+            [f"{name}:1: just gone is not a Justfile recipe" for name in ("AGENTS.md", "docs/page.mdx")],
         )
 
     def test_current_documentation_is_checked_and_dated_records_are_not(self) -> None:
