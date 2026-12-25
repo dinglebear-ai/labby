@@ -2712,8 +2712,8 @@ impl LabMcpServer {
     }
 
     /// Whether `tool` names an upstream tool this caller could use if Code Mode
-    /// did not hide raw tools: on an upstream its route and OAuth subject reach,
-    /// and within its read/execute ceiling. Every other name gets the same
+    /// did not hide raw tools: on an upstream its route, Team credential, and
+    /// OAuth subject reach, and within its read/execute ceiling. Every other name gets the same
     /// answer as one that does not exist.
     async fn upstream_tool_hidden_from_caller(
         &self,
@@ -2729,10 +2729,25 @@ impl LabMcpServer {
                 auth,
                 self.request_subject(context),
             ));
+        // A Team route reaches an OAuth upstream only while the Team's
+        // credential binding is current. Check that whatever name was called,
+        // so the work done here does not depend on whether the tool exists.
+        let mut allowed = self.route_scope.allowed_upstreams().cloned();
+        if let Some(allowed) = &mut allowed
+            && oauth_subject.is_some()
+        {
+            for config in self.oauth_upstream_configs().await {
+                if allowed.contains(&config.name)
+                    && !self.route_team_credential_valid(&config.name).await
+                {
+                    allowed.remove(&config.name);
+                }
+            }
+        }
         manager
             .published_upstream_tool_candidates_scoped(
                 tool,
-                self.route_scope.allowed_upstreams(),
+                allowed.as_ref(),
                 oauth_subject.as_deref(),
             )
             .await

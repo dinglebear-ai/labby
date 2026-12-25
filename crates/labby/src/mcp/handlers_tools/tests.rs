@@ -6252,6 +6252,152 @@ async fn code_mode_says_hidden_for_the_callers_own_oauth_tools() {
 }
 
 #[tokio::test]
+#[cfg(feature = "proxy-testkit")]
+async fn code_mode_says_hidden_for_team_tools_only_while_the_credential_is_bound() {
+    use crate::mcp::route_scope::McpRouteScope;
+
+    let (directory, store, _) = crate::access::test_support::fixture().await;
+    let team = "bootstrap-initial-team";
+    let binding = store
+        .put_team_gateway_credential_binding(crate::access::PutTeamCredentialBinding {
+            binding_id: "team-binding".into(),
+            team_id: team.into(),
+            upstream_name: "team_oauth".into(),
+            custodian_principal_id: "bootstrap-owner".into(),
+            rotated_at_millis: 1,
+        })
+        .await
+        .expect("bind Team credential");
+    let mut route =
+        McpRouteScope::protected_subset("team", ["plain", "team_oauth"], ["gateway"], true);
+    let McpRouteScope::ProtectedSubset {
+        team_id,
+        credential_bindings,
+        ..
+    } = &mut route
+    else {
+        unreachable!()
+    };
+    *team_id = Some(team.into());
+    credential_bindings.insert(
+        "team_oauth".into(),
+        ("team-binding".into(), binding.generation),
+    );
+
+    let oauth = fixture_oauth_upstream_config("team_oauth");
+    let pool = Arc::new(UpstreamPool::new());
+    pool.install_test_subject_tools_for_upstream(
+        &oauth,
+        &format!("team:{team}"),
+        vec![fixture_upstream_tool(&Arc::from("team_oauth"), "team_probe", None).tool],
+    )
+    .await;
+    pool.insert_entry_for_test(
+        "plain",
+        fixture_upstream_entry(
+            "plain",
+            HashMap::from([(
+                "plain_probe".to_string(),
+                fixture_upstream_tool(&Arc::from("plain"), "plain_probe", None),
+            )]),
+        ),
+    )
+    .await;
+    let manager = code_mode_manager_with_pool_multi(
+        true,
+        vec![oauth, fixture_upstream_config("plain")],
+        pool,
+    )
+    .await;
+    let mut server = test_server(completion_test_registry(), Some(manager), route);
+    server.access_runtime = Arc::new(
+        crate::access::AccessRuntime::initialize(directory.path().join("access.db")).await,
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+
+    for (tool, expected) in [
+        ("team_probe", HIDDEN_BY_CODE_MODE),
+        ("plain_probe", HIDDEN_BY_CODE_MODE),
+        ("no_such_tool", TOOL_NOT_AVAILABLE),
+    ] {
+        assert_eq!(
+            code_mode_not_found_message(&running, tool, &["lab"]).await,
+            expected,
+            "{tool} with a current Team credential"
+        );
+    }
+
+    store
+        .revoke_team_gateway_credential_binding(team.into(), "team_oauth".into(), 2)
+        .await
+        .expect("revoke Team credential");
+    for (tool, expected) in [
+        ("team_probe", TOOL_NOT_AVAILABLE),
+        ("team_oauth::team_probe", TOOL_NOT_AVAILABLE),
+        // An upstream without OAuth has no Team credential to lose.
+        ("plain_probe", HIDDEN_BY_CODE_MODE),
+    ] {
+        assert_eq!(
+            code_mode_not_found_message(&running, tool, &["lab"]).await,
+            expected,
+            "{tool} after the Team credential was revoked"
+        );
+    }
+}
+
+#[tokio::test]
+async fn explaining_a_refused_call_does_not_connect_to_an_upstream() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let url = format!("http://{}/mcp", listener.local_addr().expect("address"));
+    let mut plain = fixture_upstream_config("cold");
+    plain.url = Some(url.clone());
+    let mut oauth = fixture_oauth_upstream_config("cold_oauth");
+    oauth.url = Some(url);
+    let manager =
+        code_mode_manager_with_pool_multi(true, vec![plain, oauth], Arc::new(UpstreamPool::new()))
+            .await;
+
+    for tool in ["cold_probe", "cold::cold_probe", "cold_oauth::cold_probe"] {
+        assert!(
+            manager
+                .published_upstream_tool_candidates_scoped(tool, None, Some("reader"))
+                .await
+                .is_empty(),
+            "{tool}"
+        );
+    }
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::protected_subset(
+            "cold-only",
+            ["cold"],
+            ["gateway"],
+            true,
+        ),
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    assert_eq!(
+        code_mode_not_found_message(&running, "cold_probe", &["lab"]).await,
+        TOOL_NOT_AVAILABLE
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "a refused call must not reach an upstream that has not connected yet"
+    );
+}
+
+#[tokio::test]
 async fn call_tool_allows_direct_mcp_app_ui_tool_in_code_mode() {
     // The requested tool itself carrying a UI resource is callable over the
     // bypass (the direct-UI route preserved by the refactor).
@@ -7842,7 +7988,7 @@ async fn code_mode_stash_native_discovery_matches_retained_contract_and_dispatch
     }
     assert!(
         !listed.tools.iter().any(|tool| tool.name == atomic_name),
-        "Stash atomic actions remain hidden in Code Mode"
+        "Stash atomic actions are not listed in Code Mode"
     );
     let mut atomic_caller = scoped_context(peer.clone(), &["lab:read"]);
     atomic_caller
@@ -7860,8 +8006,8 @@ async fn code_mode_stash_native_discovery_matches_retained_contract_and_dispatch
             .as_text()
             .unwrap()
             .text
-            .contains("hidden while code_mode"),
-        "native exception applies only to the service router"
+            .contains("was not found among the tools available to this caller"),
+        "native exception applies only to the service router: Stash has no atomic tools"
     );
     assert!(retained.audience.native_stash_caller);
     assert_eq!(
