@@ -778,13 +778,22 @@ Skills support compiled; ordinary capabilities are still rejected at 10 MiB afte
 Isolating the pre-parse ceilings would require a dedicated Skills connection or
 request-aware transport framing.
 
-The upstream HTTP transport also applies a process-wide 80 MiB weighted
-admission budget: a response reserves its transport maximum while a JSON/error
-body is read or for the lifetime of an SSE stream. At the 24 MiB default
-transport ceiling, at most three responses can hold reservations concurrently
-(eight at the ordinary 10 MiB ceiling). Additional reads wait up to one second
-without allocating their bodies, then return `response_budget_exhausted` if
-capacity remains unavailable, even when long-lived SSE streams hold reservations.
+The upstream HTTP transport also applies process-wide admission budgets to the
+bytes of responses being read. A response reserves what it has delivered so far,
+not its maximum: a JSON or error body until it is parsed, an SSE stream its
+largest buffered event until the stream closes.
+
+| Budget | Total | Share of one upstream |
+|--------|-------|-----------------------|
+| Calls, reads, and streams | 80 MiB | 56 MiB |
+| Connection upkeep: `initialize`, `server/discover`, `ping`, and the `tools`, `resources`, `resources/templates`, `prompts`, and `skills` listings | 48 MiB | 24 MiB |
+
+All connections of one upstream use its share together, so one upstream's large
+or slow answers cannot take the whole total, and call traffic cannot take what
+connects and heartbeats need. A share is raised to the configured
+response cap when that is larger. A response that needs more than is free waits
+up to one second for it and then fails with `response_budget_exhausted`, even
+when long-lived SSE streams hold the reservations.
 
 The ordinary cap applies to `call_tool` and ordinary `read_resource`; the Skills
 cap applies to manifest-bound resource reads. `skills/list` and `skills/get`
