@@ -30,6 +30,7 @@ pub(crate) mod config;
 mod cursors;
 mod elicitation;
 pub(crate) mod offers;
+mod paths;
 mod prompt;
 mod proposed;
 mod rewind;
@@ -3684,6 +3685,7 @@ where
             &mut event
         {
             turns::show_servers(params);
+            self.show_whole_paths(dispatcher, session, params);
         }
         let uri = dispatcher.session_uri(session);
         if let ProviderEvent::Notification { method, params, .. } = &event

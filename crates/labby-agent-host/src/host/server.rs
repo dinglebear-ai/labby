@@ -155,6 +155,20 @@ impl Dispatcher {
         }
     }
 
+    /// The folder a session's agent runs in, once one was started.
+    pub(crate) fn agent_runs_in(&self, session: &SessionId) -> Option<PathBuf> {
+        let uri = self.session_uri(session);
+        self.lock().sessions.get(&uri)?.agent_folder.clone()
+    }
+
+    /// The folder of the agent about to start.
+    fn agent_folder_given(&self, session: &SessionId, folder: &Path) {
+        let uri = self.session_uri(session);
+        if let Some(entry) = self.lock().sessions.get_mut(&uri) {
+            entry.agent_folder = Some(folder.to_owned());
+        }
+    }
+
     /// Whether a chat shows a turn, running or ended.
     pub(crate) fn has_turn(&self, chat: &str, turn_id: &str) -> bool {
         self.lock().has_turn(chat, turn_id)
@@ -4295,6 +4309,7 @@ where
         None => Vec::new(),
     };
     inner.dispatcher.own_server_given(id, own);
+    inner.dispatcher.agent_folder_given(id, &cwd);
     // The host's own note, not a thing to start an agent with.
     let unprompted = std::mem::take(&mut extras.unprompted);
     let mut request = StartSession {

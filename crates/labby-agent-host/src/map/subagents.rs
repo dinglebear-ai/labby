@@ -181,6 +181,12 @@ impl Children {
         });
     }
 
+    /// The folder a child works in, `None` when it has its session's.
+    pub(super) fn folder(&self, id: &str) -> Option<&str> {
+        let owner = |child: &&Child| self.get(child.parent.as_deref()?);
+        std::iter::successors(self.get(id), owner).find_map(|child| child.cwd.as_deref())
+    }
+
     /// A child's working directories, `None` when it has its session's or
     /// some outside them, which AHP does not let a chat have; those reach
     /// clients with the update itself. Each of the two fields comes from the

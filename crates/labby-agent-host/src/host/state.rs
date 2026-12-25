@@ -204,6 +204,8 @@ pub(super) struct SessionEntry {
     /// host approves its calls. Every run has another name: the agent sees it,
     /// and could give it to a server of its own that its next run would use.
     pub(super) own_server: Option<String>,
+    /// The folder this run of the agent has as its working directory.
+    pub(super) agent_folder: Option<std::path::PathBuf>,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,
     /// The agent is being told one.
@@ -1385,6 +1387,7 @@ impl Core {
                 plugins_given: Vec::new(),
                 signed_in: None,
                 own_server: None,
+                agent_folder: None,
                 renamed: None,
                 renaming: false,
                 agent_title: None,

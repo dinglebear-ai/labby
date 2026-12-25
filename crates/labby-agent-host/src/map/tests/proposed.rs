@@ -259,3 +259,131 @@ async fn a_next_question_does_not_show_what_was_printed_meanwhile() {
     f.ask(8, "session/request_permission", bare).await;
     assert_eq!(pending(&f)["invocationMessage"], "make");
 }
+
+/// The addresses of the edits that the newest question shows.
+fn asked_about(f: &Fixture) -> Vec<Value> {
+    let edits = pending(f)["edits"]["items"].clone();
+    let edits = edits.as_array().unwrap().iter();
+    edits.map(|edit| edit["after"]["uri"].clone()).collect()
+}
+
+fn asks_about(id: &str, paths: &[&str]) -> Value {
+    let changes: Vec<Value> = paths
+        .iter()
+        .map(|path| change(path, Some("old"), "new"))
+        .collect();
+    question(json!({"toolCallId": id, "title": "Edit", "content": changes}))
+}
+
+/// The session's folder is `/tmp/work`.
+#[tokio::test]
+async fn a_change_to_a_path_without_a_root_is_in_the_agents_folder() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let paths = [
+        "a.txt",
+        "./src/ü b.rs",
+        "../other/../next/c",
+        "../../../../d",
+        "/w/e",
+        "/w/../f",
+        "file:///w/g",
+    ];
+    f.ask(7, "session/request_permission", asks_about("one", &paths))
+        .await;
+    assert_eq!(
+        asked_about(&f),
+        [
+            "file:///tmp/work/a.txt",
+            "file:///tmp/work/src/%C3%BC%20b.rs",
+            "file:///tmp/next/c",
+            "file:///d",
+            "file:///w/e",
+            "file:///w/../f",
+            "file:///w/g",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_new_file_without_a_root_is_in_the_agents_folder_live_and_in_old_turns() {
+    let mut f = Fixture::new().await;
+    let made = json!({"sessionUpdate": "tool_call", "toolCallId": "one", "title": "Write",
+        "status": "completed", "content": [change("new.txt", None, "x")]});
+    f.start_turn("t1").await;
+    f.update(made.clone()).await;
+    let edit = calls_of(&f)[0]["content"][0].clone();
+    assert_eq!(edit["after"]["uri"], "file:///tmp/work/new.txt");
+    assert_eq!(edit["after"]["content"]["uri"], "file:///tmp/work/new.txt");
+
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "write it")).await;
+    f.update(made).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let old = serde_json::to_value(f.chat_state().turns).unwrap();
+    let edit = &old[0]["responseParts"][0]["toolCall"]["content"][0];
+    assert_eq!(edit["after"]["uri"], "file:///tmp/work/new.txt", "{old}");
+}
+
+/// A subagent can work in a folder of its own, or of the one that owns it.
+#[tokio::test]
+async fn a_subagents_change_is_in_the_subagents_folder() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let about = |id: &str, parent: &str, cwd: Value| {
+        json!({"sessionId": parent, "update": {"sessionUpdate": "subagent_update",
+            "sessionId": id, "title": id, "cwd": cwd, "state": {"state": "running"}}})
+    };
+    for (id, parent, cwd, shown) in [
+        ("plain", "acp-s1", Value::Null, "file:///tmp/work/a.txt"),
+        (
+            "own",
+            "acp-s1",
+            json!("/srv/tree"),
+            "file:///srv/tree/a.txt",
+        ),
+        ("nested", "own", Value::Null, "file:///srv/tree/a.txt"),
+        (
+            "below",
+            "acp-s1",
+            json!("sub"),
+            "file:///tmp/work/sub/a.txt",
+        ),
+    ] {
+        f.notify("session/update", about(id, parent, cwd)).await;
+        let made = json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Write",
+            "status": "completed", "content": [change("a.txt", None, "x")]});
+        f.notify("session/update", json!({"sessionId": id, "update": made}))
+            .await;
+        let chats = f
+            .host
+            .dispatcher()
+            .session_state("ahp-session:/s1")
+            .unwrap();
+        let chat = chats.chats.iter().find(|chat| chat.title == id).unwrap();
+        let chat = f.host.dispatcher().chat_state(&chat.resource).unwrap();
+        let chat = serde_json::to_string(&chat).unwrap();
+        assert!(chat.contains(&format!("\"{shown}\"")), "{id}: {chat}");
+    }
+}
+
+/// Labby makes the folder of a session that has none.
+#[tokio::test]
+async fn a_change_in_a_session_without_a_folder_is_in_the_one_made_for_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut f = Fixture::build(Store::default()).await;
+    f.host.set_session_workspaces(root.path().to_path_buf());
+    f.call(
+        "createSession",
+        json!({"channel": "ahp-session:/s1", "provider": "claude"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("start").len() == 1).await;
+    f.watch().await;
+    f.start_turn("t1").await;
+    f.ask(7, "session/request_permission", asks_about("one", &["a"]))
+        .await;
+    let file = root.path().join("7331/a");
+    assert_eq!(asked_about(&f), [json!(crate::host::file_uri(&file))]);
+}
