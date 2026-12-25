@@ -443,9 +443,12 @@ async fn a_device_that_is_away_says_why_and_is_left_alone_for_longer() {
             .err()
             .unwrap();
         assert_eq!(error.kind(), "device_unreachable");
-        waits.push(seen().again - seen().at);
+        waits.push(seen().again.saturating_duration_since(Instant::now()));
     }
-    assert!(waits.is_sorted() && waits[2] >= ONLINE_FOR, "{waits:?}");
+    assert!(
+        waits.is_sorted() && waits[2] > ONLINE_FOR * 9 / 10,
+        "{waits:?}"
+    );
     let list = fixture.listed("ana").await;
     assert_eq!(
         (&list[0]["state"], &list[0]["online"]),

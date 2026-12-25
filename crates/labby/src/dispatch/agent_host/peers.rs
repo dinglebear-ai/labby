@@ -604,17 +604,16 @@ mod tests {
                     let call: Value = request.body_json().unwrap();
                     let info = json!({"name": server, "version": "1"});
                     let result = match call["method"].as_str().unwrap() {
-                        "server/discover" => {
-                            return ResponseTemplate::new(200).set_body_json(json!({
-                                "jsonrpc": "2.0", "id": call["id"],
-                                "error": {"code": -32601, "message": "not found"}
-                            }));
-                        }
-                        "initialize" => json!({
-                            "protocolVersion": "2025-06-18",
-                            "capabilities": {"tools": {}}, "serverInfo": info
+                        "server/discover" => json!({
+                            "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                            "capabilities": {"tools": {}},
+                            "_meta": {"io.modelcontextprotocol/serverInfo": info},
+                            "ttlMs": 0, "cacheScope": "private"
                         }),
-                        "tools/list" => json!({"tools": []}),
+                        "tools/list" => json!({
+                            "resultType": "complete", "tools": [],
+                            "ttlMs": 0, "cacheScope": "private"
+                        }),
                         _ => return ResponseTemplate::new(202),
                     };
                     ResponseTemplate::new(200).set_body_json(json!({
