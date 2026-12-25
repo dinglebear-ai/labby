@@ -23,6 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -33,6 +34,7 @@ import { FieldGroup, Field, FieldLabel, FieldDescription } from '@/components/ui
 import {
   useGatewayMutations,
   useProtectedMcpRoutes,
+  useProtectedRouteHost,
 } from '@/lib/hooks/use-gateways'
 import type {
   Gateway,
@@ -90,8 +92,7 @@ interface GatewayFormDialogProps {
 
 type GatewayAuthSource = 'paste' | 'env'
 
-const PROTECTED_MCP_PUBLIC_HOST = process.env.NEXT_PUBLIC_PROTECTED_MCP_HOST?.trim() ?? ''
-const PROTECTED_MCP_PUBLIC_HOST_LABEL = PROTECTED_MCP_PUBLIC_HOST || 'protected host not configured'
+const NO_PUBLIC_HOST_HELP = 'No public HTTPS address is available here. Set LABBY_MCP_GATEWAY_URL or public_urls.mcp_gateway, or add the route on the Protected routes page.'
 const PROTECTED_ROUTE_SCOPES = ['mcp:read', 'mcp:write']
 const gatewayInputClassName =
   'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted/70 hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
@@ -225,7 +226,11 @@ export function GatewayFormDialog({
   const oauthConnectGenerationRef = useRef(0)
   const protectedRouteHydratedForRef = useRef<string | null>(null)
   const protectedRouteTouchedRef = useRef(false)
+  const jsonToggleRef = useRef<HTMLButtonElement | null>(null)
+  const jsonDrawerRef = useRef<HTMLDivElement | null>(null)
   const { data: protectedRoutes = [] } = useProtectedMcpRoutes()
+  const { host: publicHost, isLoading: publicHostLoading } = useProtectedRouteHost()
+  const publicHostLabel = publicHost || (publicHostLoading ? 'loading' : 'no public address')
   const { testGateway } = useGatewayMutations()
 
   const [transport, setTransport] = useState<TransportType>('http')
@@ -282,6 +287,19 @@ export function GatewayFormDialog({
   const [jsonValid, setJsonValid] = useState(false)
   const syncingRef = useRef(false)
   const [envText, setEnvText] = useState('')
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  // Bumped with the values an opening form starts from, so the render that
+  // first shows them can record them as the unchanged state.
+  const [openCount, setOpenCount] = useState(0)
+  const initialValuesRef = useRef<string | null>(null)
+  const authModeTouchedRef = useRef(false)
+  /** What the operator can type or toggle. Probe results and derived defaults are left out. */
+  const formValues = JSON.stringify([
+    transport, adapterKind, adapterDraft, name, displayName, url, command, stdioEnv,
+    // A stdio server has no upstream credentials; the form clears these itself.
+    transport === 'http' ? [authSource, bearerTokenEnv, bearerTokenValue] : null,
+    proxyResources, proxyPrompts, proxySkills, exposeAllSkills, skillPatternsText, proxyApps,
+  ])
 
   const setIsSaving = useCallback((value: boolean) => setUi('isSaving', value), [setUi])
   const setIsTesting = useCallback((value: boolean) => setUi('isTesting', value), [setUi])
@@ -300,7 +318,10 @@ export function GatewayFormDialog({
   )
   const setIsProbing = useCallback((value: boolean) => setUi('isProbing', value), [setUi])
 
-  const committingAdapter = adapterKind !== null && isSaving && !isVerifyingAdapter
+  // The gateway write is a durable request, not a cancellable preview: it goes
+  // through whether or not anyone waits for it. Only the connection check that
+  // follows a guided add can be stopped.
+  const committing = isSaving && !isVerifyingAdapter
   const keepSavedAdapterNotice = useCallback(() => {
     const id = adapterVerificationToastRef.current
     if (id === null) return
@@ -313,25 +334,44 @@ export function GatewayFormDialog({
     keepSavedAdapterNotice()
   }, [keepSavedAdapterNotice])
 
-  const requestOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      // The normal add is a durable request, not a cancellable preview.
-      if (committingAdapter) return
-      abortControllerRef.current?.abort()
-      abortControllerRef.current = null
-      keepSavedAdapterNotice()
-    }
-    onOpenChange(nextOpen)
+  const closeDialog = () => {
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    keepSavedAdapterNotice()
+    setConfirmDiscard(false)
+    onOpenChange(false)
   }
 
   const existingProtectedRoute = useMemo(
-    () => protectedRouteForGateway(gateway, protectedRoutes, PROTECTED_MCP_PUBLIC_HOST),
-    [gateway, protectedRoutes],
+    () => protectedRouteForGateway(gateway, protectedRoutes, publicHost),
+    [gateway, protectedRoutes, publicHost],
   )
+
+  const hasUnsavedChanges = () => (
+    (initialValuesRef.current !== null && initialValuesRef.current !== formValues)
+    || protectedPublicPath.trim() !== protectedRoutePathInputValue(existingProtectedRoute)
+    || (authModeTouchedRef.current && authMode !== (gateway ? initialGatewayAuthMode(gateway, existingProtectedRoute) : 'none'))
+    || (jsonDrawerOpen && jsonText.trim().length > 0 && !jsonValid)
+  )
+
+  /** Cancel, Escape, the close button and an outside click. */
+  const requestOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      onOpenChange(true)
+      return
+    }
+    if (committing) return
+    if (!isVerifyingAdapter && hasUnsavedChanges()) {
+      setConfirmDiscard(true)
+      return
+    }
+    closeDialog()
+  }
+
   const protectedRoutePathOptions = useMemo(() => {
     const seen = new Set<string>()
     return protectedRoutes
-      .filter((route) => route.enabled && route.public_host === PROTECTED_MCP_PUBLIC_HOST)
+      .filter((route) => route.enabled && route.public_host === publicHost)
       .map((route) => route.public_path)
       .filter((path) => {
         if (seen.has(path)) return false
@@ -339,7 +379,7 @@ export function GatewayFormDialog({
         return true
       })
       .sort((left, right) => left.localeCompare(right))
-  }, [protectedRoutes])
+  }, [protectedRoutes, publicHost])
 
   const oauthUpstream = oauthState.kind === 'authorizing'
     || oauthState.kind === 'connected'
@@ -520,7 +560,7 @@ export function GatewayFormDialog({
       setTransport(gateway.transport)
       setName(gateway.name)
       setDisplayName(gateway.display_name ?? '')
-      const protectedRoute = protectedRouteForGateway(gateway, protectedRoutes, PROTECTED_MCP_PUBLIC_HOST)
+      const protectedRoute = protectedRouteForGateway(gateway, protectedRoutes, publicHost)
       const protectedPath = protectedRoutePathInputValue(protectedRoute)
       const initialAuthMode = initialGatewayAuthMode(gateway, protectedRoute)
       protectedRouteHydratedForRef.current = protectedRoute ? gateway.id : null
@@ -573,7 +613,16 @@ export function GatewayFormDialog({
       nameAutoRef.current = false
     }
     setErrors({})
-  }, [open, gateway, protectedRoutes, setAuthMode, setErrors, setJsonDrawerOpen, setOauthProbed, setOauthState, setSaveError])
+    setConfirmDiscard(false)
+    authModeTouchedRef.current = false
+    setOpenCount((count) => count + 1)
+  }, [open, gateway, protectedRoutes, publicHost, setAuthMode, setErrors, setJsonDrawerOpen, setOauthProbed, setOauthState, setSaveError])
+
+  const formValuesRef = useRef(formValues)
+  formValuesRef.current = formValues
+  useEffect(() => {
+    if (openCount > 0) initialValuesRef.current = formValuesRef.current
+  }, [openCount])
 
   useEffect(() => {
     if (!open || !gateway) return
@@ -665,8 +714,8 @@ export function GatewayFormDialog({
           ? error.message
           : 'Invalid protected route path'
       }
-      if (!PROTECTED_MCP_PUBLIC_HOST) {
-        newErrors.protectedPublicPath = 'Set NEXT_PUBLIC_PROTECTED_MCP_HOST before creating protected routes'
+      if (!publicHost) {
+        newErrors.protectedPublicPath = publicHostLoading ? 'Still reading the public address. Try again in a moment.' : NO_PUBLIC_HOST_HELP
       }
     }
 
@@ -760,15 +809,16 @@ export function GatewayFormDialog({
     }
   }
 
+  /** A new route, or the existing one moved to another path with everything else kept. */
   const buildProtectedRouteInput = (publicPath: string): ProtectedMcpRouteInput => ({
-    name: name.trim(),
+    name: existingProtectedRoute?.name ?? name.trim(),
     enabled: true,
-    public_host: PROTECTED_MCP_PUBLIC_HOST,
+    public_host: publicHost,
     public_path: publicPath,
     upstream: name.trim(),
     backend_url: '',
-    scopes: PROTECTED_ROUTE_SCOPES,
-    health_path: null,
+    scopes: existingProtectedRoute?.scopes ?? PROTECTED_ROUTE_SCOPES,
+    health_path: existingProtectedRoute?.health_path ?? null,
   })
 
   const buildProtectedRouteChange = (publicPath: string): CreateGatewayInput['protected_route'] => {
@@ -781,7 +831,7 @@ export function GatewayFormDialog({
     const route = buildProtectedRouteInput(publicPath)
     const existingPathRoute = protectedRoutes.find((item) => item.enabled
       && item.public_host === route.public_host && item.public_path === route.public_path)
-    if (existingPathRoute && existingPathRoute.name !== route.name && existingPathRoute.name !== existingProtectedRoute?.name) {
+    if (existingPathRoute && existingPathRoute.name !== route.name) {
       throw new GatewayApiError(
         `Protected route ${route.public_path} is already assigned to ${existingPathRoute.upstream ?? existingPathRoute.name}. Choose a different path or edit that route first.`,
         409,
@@ -790,7 +840,7 @@ export function GatewayFormDialog({
     return {
       operation: 'upsert',
       ...(existingProtectedRoute ? { name: existingProtectedRoute.name } : {}),
-      route: { ...route, name: existingProtectedRoute?.name ?? route.name },
+      route,
     }
   }
 
@@ -877,7 +927,7 @@ export function GatewayFormDialog({
             unverified,
           )
         }
-        requestOpenChange(false)
+        closeDialog()
         return
       }
 
@@ -889,7 +939,7 @@ export function GatewayFormDialog({
         protectedRoutes.some(
           (route) =>
             route.enabled &&
-            route.public_host === PROTECTED_MCP_PUBLIC_HOST &&
+            route.public_host === publicHost &&
             route.public_path === normalizedProtectedPath &&
             route.name !== name.trim() &&
             route.name !== existingProtectedRoute?.name,
@@ -899,17 +949,18 @@ export function GatewayFormDialog({
       await runGatewaySaveTransaction(
         () => onSave({ ...buildInput(), ...(protectedRouteChange ? { protected_route: protectedRouteChange } : {}) }),
       )
-      if (controller.signal.aborted) return
       toast.success(
         normalizedProtectedPath
           ? reusedProtectedRoute
-            ? `Server saved and joined https://${PROTECTED_MCP_PUBLIC_HOST}${normalizedProtectedPath}`
-            : `Server saved and protected at https://${PROTECTED_MCP_PUBLIC_HOST}${normalizedProtectedPath}`
+            ? `Server saved and joined https://${publicHost}${normalizedProtectedPath}`
+            : `Server saved and protected at https://${publicHost}${normalizedProtectedPath}`
           : isEditing
             ? 'Server updated successfully'
             : 'Server created successfully',
       )
-      requestOpenChange(false)
+      // Aborted means the page was left during the write: report it, close nothing.
+      if (controller.signal.aborted) return
+      closeDialog()
     } catch (error) {
       if (error instanceof GatewaySaveCompensationError) {
         const message = getErrorMessage(error.rollbackError, error.message)
@@ -932,8 +983,9 @@ export function GatewayFormDialog({
   }
 
   const toggleJsonDrawer = () => {
-    const next = !jsonDrawerOpen
-    setJsonDrawerOpen(next)
+    // Closing makes the drawer inert, which would drop focus held inside it.
+    if (jsonDrawerOpen && jsonDrawerRef.current?.contains(document.activeElement)) jsonToggleRef.current?.focus()
+    setJsonDrawerOpen(!jsonDrawerOpen)
   }
 
   const applyEnvTextToForm = (text: string) => {
@@ -1065,11 +1117,11 @@ export function GatewayFormDialog({
   const protectedRoutePreview = (() => {
     const normalized = protectedPublicPath.trim()
     if (!normalized) return null
-    const publicHost = PROTECTED_MCP_PUBLIC_HOST || '<protected-host>'
+    const shownHost = publicHost || '<no public address>'
     try {
-      return `https://${publicHost}${normalizeProtectedPublicPath(normalized)}`
+      return `https://${shownHost}${normalizeProtectedPublicPath(normalized)}`
     } catch {
-      return `https://${publicHost}/${normalized.replace(/^\/+/, '')}`
+      return `https://${shownHost}/${normalized.replace(/^\/+/, '')}`
     }
   })()
   const jsonHasText = jsonText.trim().length > 0
@@ -1082,9 +1134,10 @@ export function GatewayFormDialog({
   const jsonTransportLabel = transport === 'http' ? 'HTTP URL' : 'stdio command'
 
   return (
+    <>
     <Dialog open={open} onOpenChange={requestOpenChange}>
         <DialogContent
-          showCloseButton={!committingAdapter}
+          showCloseButton={!committing}
           className={cn(
             'overflow-visible transition-[border-radius] duration-[250ms]',
             'sm:max-w-[540px]',
@@ -1108,9 +1161,11 @@ export function GatewayFormDialog({
               )}
             >
               <Button
+                ref={jsonToggleRef}
                 type="button"
                 variant="outline"
                 size="sm"
+                aria-expanded={jsonDrawerOpen}
                 onClick={toggleJsonDrawer}
                 className={cn(
                   'h-8 rounded-full px-3 text-xs font-medium',
@@ -1194,7 +1249,7 @@ export function GatewayFormDialog({
                   <FieldLabel htmlFor="protected-public-path">Public path</FieldLabel>
                   <div className="flex overflow-hidden rounded-aurora-1 border border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] transition-[border-color,box-shadow,background-color] hover:border-aurora-accent-primary/35 focus-within:border-aurora-accent-primary focus-within:bg-aurora-control-surface focus-within:ring-2 focus-within:ring-aurora-accent-primary/34">
                     <span className="hidden items-center border-r border-aurora-border-strong px-3 text-[13px] text-aurora-text-muted sm:flex">
-                      https://{PROTECTED_MCP_PUBLIC_HOST_LABEL}/
+                      https://{publicHostLabel}/
                     </span>
                     <Input
                       id="protected-public-path"
@@ -1217,7 +1272,7 @@ export function GatewayFormDialog({
                     <datalist id="protected-route-path-options">
                       {protectedRoutePathOptions.map((path) => (
                         <option key={path} value={path.replace(/^\//, '')}>
-                          {`https://${PROTECTED_MCP_PUBLIC_HOST_LABEL}${path}`}
+                          {`https://${publicHostLabel}${path}`}
                         </option>
                       ))}
                     </datalist>
@@ -1226,7 +1281,7 @@ export function GatewayFormDialog({
                     <p className="text-sm text-destructive">{errors.protectedPublicPath}</p>
                   ) : (
                     <FieldDescription>
-                      Optional. Lab OAuth protects this public MCP route.
+                      {publicHost || publicHostLoading ? 'Optional. Lab OAuth protects this public MCP route.' : NO_PUBLIC_HOST_HELP}
                     </FieldDescription>
                   )}
                 </Field>
@@ -1273,7 +1328,7 @@ export function GatewayFormDialog({
                 <Field>
                   <FieldLabel>Authentication</FieldLabel>
 
-                <Select value={authMode} onValueChange={(value) => setAuthMode(value as GatewayAuthMode)}>
+                <Select value={authMode} onValueChange={(value) => { authModeTouchedRef.current = true; setAuthMode(value as GatewayAuthMode) }}>
                   <SelectTrigger className={cn('w-full', gatewayInputClassName)}>
                     <SelectValue>
                       <span className="flex items-center gap-2">
@@ -1618,6 +1673,7 @@ export function GatewayFormDialog({
 
         {/* JSON drawer */}
         <div
+          ref={jsonDrawerRef}
           data-gateway-json-drawer
           className={cn(
             'absolute top-0 bottom-0 bg-aurora-page-bg border-l border-aurora-border-strong rounded-r-lg overflow-hidden transition-[width] duration-[250ms] ease-[cubic-bezier(.4,0,.2,1)] flex flex-col sm:left-full',
@@ -1628,6 +1684,9 @@ export function GatewayFormDialog({
           )}
           style={{ width: jsonDrawerOpen ? 'min(480px, 100vw)' : '0px' }}
           aria-hidden={!jsonDrawerOpen}
+          // The drawer stays mounted while closed; inert keeps it out of the
+          // tab order, so nothing typed can reach it.
+          inert={!jsonDrawerOpen}
         >
           <div className="flex shrink-0 items-start justify-between gap-3 border-b border-aurora-border-strong bg-aurora-panel-strong px-5 py-4 shadow-[var(--aurora-shadow-medium),var(--aurora-highlight-medium)]">
             <div className="flex min-w-0 items-start gap-3">
@@ -1652,7 +1711,7 @@ export function GatewayFormDialog({
                 variant="ghost"
                 size="icon"
                 className="size-8 max-[600px]:inline-flex sm:hidden"
-                onClick={() => setJsonDrawerOpen(false)}
+                onClick={toggleJsonDrawer}
                 aria-label="Close JSON editor"
               >
                 <X className="size-4" />
@@ -1775,7 +1834,7 @@ export function GatewayFormDialog({
               Test
             </Button>
           )}
-          <Button variant="outline" disabled={committingAdapter} onClick={() => requestOpenChange(false)}>
+          <Button variant="outline" disabled={committing} onClick={() => requestOpenChange(false)}>
             {isVerifyingAdapter ? 'Stop checking' : 'Cancel'}
           </Button>
           <Button onClick={handleSave} disabled={isSaving || isTesting || Boolean(adapterKind && (!adapter || validateGatewayName(name.trim())))}>
@@ -1785,5 +1844,15 @@ export function GatewayFormDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <ActionConfirmationDialog
+      open={confirmDiscard}
+      title="Discard changes?"
+      description={isEditing ? 'Your changes to this server have not been saved.' : 'This server has not been added.'}
+      confirmLabel="Discard changes"
+      cancelLabel="Keep editing"
+      onOpenChange={setConfirmDiscard}
+      onConfirm={closeDialog}
+    />
+    </>
   )
 }
