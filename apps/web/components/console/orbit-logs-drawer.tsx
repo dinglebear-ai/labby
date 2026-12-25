@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { ChevronDown, ScrollText, Terminal } from 'lucide-react'
 
 import { useConsoleShell } from '@/components/console/console-shell-context'
-import { logSource, useLogStream } from '@/components/logs/logs-page-content'
+import { logRowKeys, logSource, useLogStream } from '@/components/logs/logs-page-content'
 import { OrbitBadge } from '@/components/orbit/orbit-page'
 import { formatLatency } from '@/components/orbit/map-geometry'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -105,6 +105,7 @@ function DrawerLogLines({ upstream }: { upstream?: string }) {
   const { entries, loading, error } = useLogStream({ upstream })
   // The poller returns newest first; the drawer shows the newest at the top, as the prototype does.
   const rows = entries.slice(0, MAX_ROWS)
+  const keys = React.useMemo(() => logRowKeys(entries), [entries])
   if (error) return <p role="alert" className="orbit-logs-drawer-note orbit-logs-drawer-error">{error}</p>
   if (loading && rows.length === 0) return <p role="status" className="orbit-logs-drawer-note">Loading logs…</p>
   if (rows.length === 0) return <p className="orbit-logs-drawer-note">{upstream ? `No lines from ${upstream} in the latest sample.` : 'No log lines yet.'}</p>
@@ -113,7 +114,7 @@ function DrawerLogLines({ upstream }: { upstream?: string }) {
       {rows.map((entry, index) => {
         const level = entry.level?.toLowerCase()
         return (
-          <div key={`${entry.timestamp}-${index}`} data-drawer-line className="orbit-logs-drawer-line">
+          <div key={keys[index]} data-drawer-line className="orbit-logs-drawer-line">
             <span>{drawerTime(entry.timestamp)}</span>
             <span data-level className={level ? `orbit-logs-drawer-lvl orbit-logs-drawer-lvl-${level}` : 'orbit-logs-drawer-lvl'}>{entry.level ?? '—'}</span>
             <span data-source className="orbit-logs-drawer-clip" title={lineSource(entry)}>{lineSource(entry)}</span>

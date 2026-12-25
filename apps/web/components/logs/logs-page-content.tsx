@@ -44,6 +44,21 @@ export function fieldValue(value: unknown) {
   }
 }
 
+/**
+ * A key per line, in the order given (newest first). Lines carry no id, so the
+ * key is the line itself; identical lines are numbered from the newest, which
+ * keeps every key when older lines drop out of a full window.
+ */
+export function logRowKeys(entries: readonly ServerLogEntry[]): string[] {
+  const seen = new Map<string, number>()
+  return entries.map((entry) => {
+    const line = JSON.stringify(entry)
+    const copy = seen.get(line) ?? 0
+    seen.set(line, copy + 1)
+    return `${copy}:${line}`
+  })
+}
+
 function formatBytes(bytes: number) {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(bytes % (1024 * 1024) === 0 ? 0 : 1)} MiB`
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(bytes % 1024 === 0 ? 0 : 1)} KiB`
@@ -155,6 +170,8 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
     [entries],
   )
   const streamEntries = useMemo(() => [...entries].reverse(), [entries])
+  /** One key per `streamEntries` row, the same for a line in every refresh. */
+  const streamKeys = useMemo(() => logRowKeys(entries).reverse(), [entries])
   const sourceLabel = source === 'ALL' ? 'all sources' : source
   const pollingLabel = following ? `Polling · 5s · ${sourceLabel}` : 'Paused'
   const hasFilters = Boolean(query.trim() || levels.length || source !== 'ALL')
@@ -167,6 +184,8 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
 
   useEffect(() => {
     if (!following || !streamRef.current) return
+    // An open line is being read: leave it where it is.
+    if (streamRef.current.querySelector('[data-log-detail]')) return
     streamRef.current.scrollTop = streamRef.current.scrollHeight
   }, [following, streamEntries])
 
@@ -182,7 +201,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
 
   return {
     entries, query, setQuery, levels, setLevels, source, setSource, following, setFollowing, loading, error, meta, load,
-    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, sourceLabel, pollingLabel, hasFilters,
+    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, streamKeys, sourceLabel, pollingLabel, hasFilters,
     sourceFacetLabel, download,
   }
 }
@@ -190,7 +209,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
 export function LogsPageContent({ embedded = false, upstream }: { embedded?: boolean; upstream?: string }) {
   const {
     entries, query, setQuery, levels, setLevels, source, setSource, following, setFollowing, loading, error, meta, load,
-    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, sourceLabel, pollingLabel, hasFilters,
+    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, streamKeys, sourceLabel, pollingLabel, hasFilters,
     sourceFacetLabel, download,
   } = useLogStream({ embedded, upstream })
   const [expandedLine, setExpandedLine] = useState<string | null>(null)
@@ -241,7 +260,7 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
         <div ref={streamRef} role="log" aria-live={following ? 'polite' : 'off'} className="aurora-scrollbar min-h-0 flex-1 overflow-auto font-mono text-[11px] leading-5 sm:text-xs">
           <div data-log-header="1" className="sticky top-0 z-10 grid min-w-[760px] grid-cols-[88px_52px_110px_minmax(300px,1fr)_28px] h-7 items-center gap-2.5 border-b border-aurora-border-strong bg-aurora-page-bg bg-[linear-gradient(var(--gw0-0_48),var(--gw0-0_48))] px-4 font-mono text-[9px] font-bold uppercase tracking-[.16em] text-aurora-text-muted"><span>Time</span><span>Level</span><span>Source</span><span>Message</span><span/></div>
           {streamEntries.map((entry, index) => {
-            const lineKey = `${entry.timestamp}-${index}`
+            const lineKey = streamKeys[index]
             const expanded = expandedLine === lineKey
             const levelTone = entry.level === 'ERROR' ? 'text-aurora-error' : entry.level === 'WARN' ? 'text-aurora-warn' : entry.level === 'DEBUG' ? 'text-aurora-text-muted' : 'text-aurora-success'
             const rowTone = entry.level === 'ERROR'

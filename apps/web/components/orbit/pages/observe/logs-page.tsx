@@ -29,7 +29,7 @@ const LEVEL_CHIPS: Level[] = ['INFO', 'WARN', 'ERROR', 'DEBUG']
 export function LogsPage() {
   const {
     entries, query, setQuery, levels, setLevels, source, setSource, following, setFollowing, loading, error, meta, load,
-    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, sourceLabel, hasFilters,
+    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, streamKeys, sourceLabel, hasFilters,
     sourceFacetLabel, download,
   } = useLogStream({})
   const [expandedLine, setExpandedLine] = useState<string | null>(null)
@@ -100,7 +100,7 @@ export function LogsPage() {
             <span>Time</span><span>Level</span><span>Source</span><span>Message</span><span style={{ textAlign: 'right' }}>Took</span><span />
           </div>
           {streamEntries.map((entry, index) => {
-            const lineKey = `${entry.timestamp}-${index}`
+            const lineKey = streamKeys[index]
             const expanded = expandedLine === lineKey
             const level = entry.level?.toLowerCase()
             const elapsed = typeof entry.fields.elapsed_ms === 'number' && Number.isFinite(entry.fields.elapsed_ms) ? entry.fields.elapsed_ms : null
