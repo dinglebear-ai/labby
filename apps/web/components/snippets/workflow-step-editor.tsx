@@ -51,7 +51,7 @@ export function WorkflowStepEditor({
 }) {
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({})
   const [dependencyDrafts, setDependencyDrafts] = useState<Record<string, string>>({})
-  const [renameError, setRenameError] = useState('')
+  const [rejectedName, setRejectedName] = useState<{ id: string; reason: string }>()
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<ToolSearchHit[]>([])
   const [error, setError] = useState('')
@@ -92,6 +92,7 @@ export function WorkflowStepEditor({
       controller.abort()
     }
   }, [query])
+  const renameError = plan.steps.some((step) => step.id === rejectedName?.id) ? rejectedName!.reason : ''
   useEffect(() => {
     const invalid = Object.entries(drafts).find(
       ([id, value]) =>
@@ -126,9 +127,24 @@ export function WorkflowStepEditor({
         step.id === id ? { ...step, ...changes } : step,
       ),
     })
+  // A step added later can get the same id, and starts without what was typed for this one.
+  const remove = (id: string) => {
+    const without = <Value,>(current: Record<string, Value>) => {
+      const next = { ...current }
+      delete next[id]
+      return next
+    }
+    setNameDrafts(without)
+    setDependencyDrafts(without)
+    setDrafts(without)
+    setDescriptions(without)
+    acceptName(id)
+    onChange({ ...plan, steps: plan.steps.filter((step) => step.id !== id) })
+  }
+  const acceptName = (id: string) => setRejectedName((current) => current?.id === id ? undefined : current)
   const rename = (oldId: string) => {
     const newId = (nameDrafts[oldId] ?? oldId).trim()
-    if (newId === oldId) return
+    if (newId === oldId) return acceptName(oldId)
     try {
       const next = renameWorkflowStep(plan, oldId, newId)
       if (schemas[oldId]) onSchema(newId, schemas[oldId])
@@ -169,12 +185,13 @@ export function WorkflowStepEditor({
         id === oldId ? newId : id,
         value.split(',').map(token => token.trim() === oldId ? token.replace(oldId, newId) : token).join(','),
       ])))
-      setRenameError('')
+      acceptName(oldId)
       onChange(next)
     } catch (error) {
-      setRenameError(
-        error instanceof Error ? error.message : 'Invalid step name',
-      )
+      setRejectedName({
+        id: oldId,
+        reason: error instanceof Error ? error.message : 'Invalid step name',
+      })
     }
   }
   const preview = previewWorkflow(plan, inputs, schemas)
@@ -343,12 +360,7 @@ export function WorkflowStepEditor({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() =>
-                  onChange({
-                    ...plan,
-                    steps: plan.steps.filter((item) => item.id !== step.id),
-                  })
-                }
+                onClick={() => remove(step.id)}
               >
                 Delete step
               </Button>
