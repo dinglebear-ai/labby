@@ -311,6 +311,7 @@ struct Failing {
     times: u32,
     /// When it may be tried again.
     until: Instant,
+    /// The last reason, with the agent's own details, which only clients get.
     why: String,
     /// [`signed_in`] then. A new sign-in can be what it needed.
     signed_in: Option<SystemTime>,
@@ -593,15 +594,18 @@ impl AcpProviderRuntime {
             && let left = failing.until.saturating_duration_since(Instant::now())
             && !left.is_zero()
         {
-            return Err(AgentHostError::Provider(format!(
-                "the {} agent did not start {} times in a row, so Labby starts it again in {} s at the earliest; the last time: {}",
+            let why = format!(
+                "the {} agent did not start {} times in a row, so Labby starts it again in {} s at the earliest; the last time",
                 key.provider.as_str(),
                 failing.times,
-                left.as_secs() + 1,
-                failing.why
-            )));
+                left.as_secs() + 1
+            );
+            let error = json!({"message": why, "data": failing.why});
+            return Err(AgentHostError::Provider(error.to_string()));
         }
         let started = self.spawn(key).await;
+        // Again: a start can renew the sign-in and still fail.
+        let since = self::signed_in(key).await;
         let mut all = lock(&self.failing);
         match &started {
             Ok(_) => drop(all.remove(key)),
@@ -630,8 +634,8 @@ impl AcpProviderRuntime {
                 let failing = Failing {
                     times,
                     until: Instant::now() + wait,
-                    why: error.to_string(),
-                    signed_in,
+                    why: error.with_advice(),
+                    signed_in: since,
                 };
                 all.insert(key.clone(), failing);
             }
@@ -812,7 +816,30 @@ impl AcpProviderRuntime {
         process.shutdown(self.config.shutdown_grace).await;
     }
 
+    /// [`Self::open_session`], unless the agent takes too long over it.
     async fn open(
+        &self,
+        process: &AdapterProcess,
+        request: &StartSession,
+        params: Map<String, Value>,
+    ) -> Result<(String, Value)> {
+        let limit = self.config.open_timeout;
+        let opening = self.open_session(process, request, params);
+        if let Ok(opened) = tokio::time::timeout(limit, opening).await {
+            return opened;
+        }
+        // The part of a history that came is dropped.
+        let failed = json!({"failed": true});
+        self.history_marker(&request.session_id, HISTORY_LOADED_METHOD, failed)
+            .await;
+        Err(AgentHostError::Provider(format!(
+            "the {} agent did not open the session within {} s; try again, or start a new session",
+            process.provider().as_str(),
+            limit.as_secs()
+        )))
+    }
+
+    async fn open_session(
         &self,
         process: &AdapterProcess,
         request: &StartSession,
@@ -822,8 +849,7 @@ impl AcpProviderRuntime {
             return self.fork(process, request, point, params).await;
         }
         let Some(provider_session_id) = &request.resume else {
-            let opening = create(process, request, "session/new", params);
-            return self.in_time(process, opening).await;
+            return create(process, request, "session/new", params).await;
         };
         // ACP: check the capability before calling either method.
         let method = if process.advertises("/loadSession") {
@@ -876,31 +902,16 @@ impl AcpProviderRuntime {
             );
         }
         let result = if method == "session/load" {
-            self.load(process, &request.session_id, params).await?
+            self.load(process, &request.session_id, provider_session_id, params)
+                .await?
         } else {
-            let resuming = process.request(method, Value::Object(params), Follow::Nothing);
-            self.in_time(process, resuming).await?
+            let follow = Follow::Resume(provider_session_id.clone());
+            process
+                .request(method, Value::Object(params), follow)
+                .await?
         };
         route.keep();
         Ok((provider_session_id.clone(), result))
-    }
-
-    /// What opening a session gives, unless the agent takes too long over it.
-    async fn in_time<T>(
-        &self,
-        process: &AdapterProcess,
-        opening: impl Future<Output = Result<T>>,
-    ) -> Result<T> {
-        let limit = self.config.open_timeout;
-        tokio::time::timeout(limit, opening)
-            .await
-            .unwrap_or_else(|_| {
-                Err(AgentHostError::Provider(format!(
-                    "the {} agent did not open the session within {} s; try again, or start a new session",
-                    process.provider().as_str(),
-                    limit.as_secs()
-                )))
-            })
     }
 
     /// `session/load`: open a session and show its history.
@@ -908,15 +919,17 @@ impl AcpProviderRuntime {
         &self,
         process: &AdapterProcess,
         session_id: &SessionId,
+        provider_session_id: &str,
         params: Map<String, Value>,
     ) -> Result<Value> {
         self.history_marker(session_id, HISTORY_STARTED_METHOD, json!({}))
             .await;
         // The reader ends the replay as it reads the answer, between the last
         // replayed update and the first current one.
-        let follow = Follow::Replay(session_id.clone());
-        let loading = process.request("session/load", Value::Object(params), follow);
-        let result = self.in_time(process, loading).await;
+        let follow = Follow::Replay(session_id.clone(), provider_session_id.to_owned());
+        let result = process
+            .request("session/load", Value::Object(params), follow)
+            .await;
         if result.is_err() {
             // Also when no answer came, so the replay is never left open.
             // Its partial turns are dropped.
@@ -947,23 +960,31 @@ impl AcpProviderRuntime {
         if let Some(cursor) = &point.cursor_id {
             forking.insert("cursorId".to_owned(), json!(cursor));
         }
-        let forking = create(process, request, "session/fork", forking);
-        let (id, result) = self.in_time(process, forking).await?;
+        let (id, result) = create(process, request, "session/fork", forking).await?;
         if !process.advertises("/loadSession") {
             return Ok((id, result));
         }
         let mut params = params;
         params.insert("sessionId".to_owned(), json!(id));
-        match self.load(process, &request.session_id, params).await {
-            Ok(loaded) => Ok((id, loaded)),
-            Err(error @ AgentHostError::ProviderExited(_)) => Err(error),
+        let route = RouteGuard {
+            process,
+            provider_session_id: &id,
+            session_id: &request.session_id,
+            armed: true,
+        };
+        let loaded = self.load(process, &request.session_id, &id, params).await;
+        let result = match loaded {
+            Ok(loaded) => loaded,
+            Err(error @ AgentHostError::ProviderExited(_)) => return Err(error),
             Err(error) => {
-                let why = json!({"sessionId": id, "error": error.to_string()});
+                let why = json!({"sessionId": id, "error": error.with_advice()});
                 self.history_marker(&request.session_id, "session/load", why)
                     .await;
-                Ok((id, result))
+                result
             }
-        }
+        };
+        route.keep();
+        Ok((id, result))
     }
 
     /// Ask an agent that can say so whether it still has the session, so one
@@ -1462,15 +1483,22 @@ impl AcpProviderRuntime {
             process: &process,
             provider_session_id: &provider_session_id,
         };
+        let grace = self.config.shutdown_grace;
         let mut kept = false;
         let mut unclosed = None;
         if process.is_alive() {
             // Stop any running turn even when the adapter can't close sessions.
-            let cancel = json!({ "sessionId": provider_session_id });
-            if let Err(error) = process.notify("session/cancel", &cancel).await {
-                tracing::debug!(%error, "adapter session/cancel failed");
+            // One that hangs may take nothing at all.
+            let stop = async {
+                let cancel = json!({ "sessionId": provider_session_id });
+                if let Err(error) = process.notify("session/cancel", &cancel).await {
+                    tracing::debug!(%error, "adapter session/cancel failed");
+                }
+                self.settle_open_requests(&process, session_id).await;
+            };
+            if tokio::time::timeout(grace, stop).await.is_err() {
+                tracing::debug!(%session_id, "an adapter took no session/cancel");
             }
-            self.settle_open_requests(&process, session_id).await;
             if archived && process.advertises(ARCHIVE_CAPABILITY) {
                 // ACP: archiving an open session closes it too.
                 match archive(&process, &provider_session_id, true).await {
@@ -1483,7 +1511,7 @@ impl AcpProviderRuntime {
             } else if process.advertises("/sessionCapabilities/close") {
                 let params = json!({ "sessionId": provider_session_id });
                 let closing = process.request("session/close", params, Follow::Nothing);
-                match tokio::time::timeout(self.config.shutdown_grace, closing).await {
+                match tokio::time::timeout(grace, closing).await {
                     Ok(Ok(_)) => {}
                     // One it no longer has is closed.
                     Ok(Err(AgentHostError::Provider(error))) if is_unknown_session(&error) => {}
@@ -1498,7 +1526,10 @@ impl AcpProviderRuntime {
         // no more can, then settle what is left.
         process.unregister(&provider_session_id, session_id);
         if process.is_alive() {
-            self.settle_open_requests(&process, session_id).await;
+            let settle = self.settle_open_requests(&process, session_id);
+            if tokio::time::timeout(grace, settle).await.is_err() {
+                tracing::debug!(%session_id, "an adapter took no answers");
+            }
         }
         drop(reservation);
         self.stop_if_idle(&process).await;

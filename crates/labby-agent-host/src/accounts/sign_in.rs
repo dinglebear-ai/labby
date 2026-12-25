@@ -449,7 +449,7 @@ async fn run(
             Ok(Err(AgentHostError::Conflict(why) | AgentHostError::NotFound(why))) => {
                 Phase::Failed(why)
             }
-            Ok(Err(error)) => Phase::Failed(error.to_string()),
+            Ok(Err(error)) => Phase::Failed(error.with_advice()),
             Err(error) => {
                 tracing::error!(
                     panicked = error.is_panic(),

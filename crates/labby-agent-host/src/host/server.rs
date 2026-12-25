@@ -806,7 +806,7 @@ where
                 if !kept.await.unwrap_or(false) {
                     return Err(rpc_error(
                         rpc_codes::INTERNAL_ERROR,
-                        "the chat has moved, but Labby could not save that, so a restart puts it back",
+                        "the chat has moved, but Labby could not save that yet; it keeps trying, and a restart before then puts the chat back",
                     ));
                 }
                 return Ok(json!({"session": session}));

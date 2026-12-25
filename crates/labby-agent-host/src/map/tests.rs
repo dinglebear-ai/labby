@@ -91,6 +91,11 @@ struct Adapter {
     down: Arc<std::sync::atomic::AtomicBool>,
     /// What the agent still sends while it is closed, or fails to start.
     last_words: Arc<Mutex<Option<(crate::ProviderEventSink, ProviderEvent)>>>,
+    /// Holds a close until released, as an agent that hangs does.
+    held_close: Arc<tokio::sync::Notify>,
+    holding_close: Arc<std::sync::atomic::AtomicBool>,
+    /// Never takes a `session/cancel`.
+    holding_cancel: Arc<std::sync::atomic::AtomicBool>,
     /// Never lets go of an answer to the agent.
     holding_answers: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -237,6 +242,13 @@ impl ProviderRuntime for Adapter {
     }
     async fn notify(&self, _: &SessionId, method: &str, params: Value) -> Result<()> {
         self.record(method, params);
+        if method == "session/cancel"
+            && self
+                .holding_cancel
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
     async fn respond(
@@ -263,7 +275,13 @@ impl ProviderRuntime for Adapter {
     async fn close(&self, _: &SessionId) -> Result<()> {
         self.record("close", Value::Null);
         self.say_last_words().await;
-        Ok(())
+        if self.holding_close.load(std::sync::atomic::Ordering::SeqCst) {
+            self.held_close.notified().await;
+        }
+        match self.answers.lock().unwrap().get("close") {
+            Some(why) => Err(crate::AgentHostError::Provider(why.to_string())),
+            None => Ok(()),
+        }
     }
 }
 

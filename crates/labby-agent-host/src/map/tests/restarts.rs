@@ -1781,6 +1781,121 @@ async fn an_agent_that_hangs_after_a_stop_is_started_again_for_the_next_message(
     log.line(&["WARN", "did not end a stopped turn", "session=s1"]);
 }
 
+/// A stopped turn of an agent that hangs, whose close takes until it is let go.
+async fn hanging() -> Fixture {
+    let mut f = Fixture::build_with(Store::default(), Duration::from_millis(200))
+        .await
+        .start(Value::Null)
+        .await;
+    f.pump();
+    f.adapter.hold_prompts();
+    f.adapter
+        .holding_close
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f
+}
+
+fn error_of(f: &Fixture, id: &str) -> Option<String> {
+    let turns = f.chat_state().turns;
+    let turn = turns.iter().find(|turn| turn.id == id)?;
+    Some(serde_json::to_string(turn).unwrap())
+}
+
+/// Closing one that hangs takes seconds. Every session's events go through the
+/// same loop, and a message must not go to a session that is being closed.
+#[tokio::test]
+async fn closing_an_agent_that_hangs_holds_up_nothing_else() {
+    let mut f = hanging().await;
+    f.eventually(|f| f.adapter.calls("close").len() == 1).await;
+    f.dispatch(turn("t2")).await;
+    // Its late answer to the stopped prompt starts nothing.
+    f.adapter.release_prompt();
+    let notice = ProviderEvent::Notification {
+        session_id: SessionId::new("s1"),
+        method: "_vendor/thing".into(),
+        params: json!({}),
+    };
+    f.mapper.events.send(notice).await.unwrap();
+    f.eventually(|f| f.acp_meta()["method"] == "_vendor/thing")
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 1);
+    f.adapter.held_close.notify_one();
+    // The waiting message was not sent, and says so.
+    f.eventually(|f| error_of(f, "t2").is_some()).await;
+    let said = error_of(&f, "t2").unwrap();
+    assert!(said.contains("did not stop"), "{said}");
+    assert!(said.contains("send a message to start it again"), "{said}");
+    f.dispatch(turn("t3")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    assert_eq!(f.adapter.calls("start").len(), 2);
+}
+
+/// Its end must not be told again to the agent that came after it.
+#[tokio::test]
+async fn an_agent_that_exits_while_it_is_closed_ends_once() {
+    let mut f = hanging().await;
+    f.eventually(|f| f.adapter.calls("close").len() == 1).await;
+    let exited = ProviderEvent::Exited {
+        session_id: SessionId::new("s1"),
+        reason: "crashed".into(),
+    };
+    f.mapper.events.send(exited).await.unwrap();
+    f.eventually(|f| f.acp_meta()["exited"] == "crashed").await;
+    f.dispatch(turn("t2")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    f.adapter.held_close.notify_one();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(f.chat_state().active_turn.is_some(), "the next one runs");
+    assert_eq!(f.adapter.calls("close").len(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_be_closed_is_not_said_to_be() {
+    let log = crate::test_log::TestLog::start();
+    let f = hanging().await;
+    f.adapter.answer("close", json!("still busy"));
+    f.eventually(|f| f.adapter.calls("close").len() == 1).await;
+    f.adapter.held_close.notify_one();
+    f.eventually(|f| f.acp_meta().get("exited").is_some()).await;
+    let said = f.acp_meta()["exited"].to_string();
+    assert!(said.contains("may still be working"), "{said}");
+    assert!(!said.contains("Labby closed it"), "{said}");
+    log.line(&[
+        "WARN",
+        "did not end a stopped turn",
+        "still busy",
+        "session=s1",
+    ]);
+}
+
+/// One that reads nothing at all does not even take the request to stop.
+#[tokio::test]
+async fn an_agent_that_takes_no_stop_is_closed_too() {
+    let mut f = Fixture::build_with(Store::default(), Duration::from_millis(200))
+        .await
+        .start(Value::Null)
+        .await;
+    f.pump();
+    f.adapter.hold_prompts();
+    f.adapter
+        .holding_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("close").len() == 1).await;
+}
+
 /// One that ends it is left as it is.
 #[tokio::test]
 async fn an_agent_that_stops_when_asked_goes_on() {

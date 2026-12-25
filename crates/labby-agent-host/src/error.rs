@@ -26,7 +26,7 @@ pub enum AgentHostError {
     )]
     HeldElsewhere,
     /// The adapter answered with an error or broke the protocol.
-    #[error("agent provider failed: {}", said(.0))]
+    #[error("agent provider failed: {}", cut(.0))]
     Provider(String),
     /// The adapter process exited.
     #[error("agent provider process exited: {0}")]
@@ -42,28 +42,24 @@ pub enum AgentHostError {
     Json(#[from] serde_json::Error),
 }
 
-/// What a JSON-RPC error says, at most 300 characters. Not its `data`: that can
-/// repeat what the agent was sent, and this text goes to the log.
+/// What a JSON-RPC error says, without its `data`: that can repeat what the
+/// agent was sent, and this text goes to the log.
 fn said(error: &str) -> String {
     let parsed = serde_json::from_str::<serde_json::Value>(error).unwrap_or_default();
-    let said = match (parsed["message"].as_str(), parsed.get("code")) {
+    match (parsed["message"].as_str(), parsed.get("code")) {
         (Some(message), _) => message.to_owned(),
         (None, Some(code)) => format!("error {code}"),
         (None, None) => error.to_owned(),
-    };
-    said.chars().take(300).collect()
+    }
 }
 
-/// The details an agent's error has in its `data`, unless it says them already.
-fn details(error: &str) -> Option<String> {
-    let error = serde_json::from_str::<serde_json::Value>(error).ok()?;
-    let data = &error["data"];
-    let more = [data, &data["message"], &data["details"]];
-    let more = more.iter().find_map(|more| more.as_str())?;
-    let known = error["message"]
-        .as_str()
-        .is_some_and(|said| said.contains(more));
-    (!known).then(|| more.to_owned())
+/// [`said`], at most 300 characters of it.
+fn cut(error: &str) -> String {
+    let said = said(error);
+    match said.char_indices().nth(300) {
+        Some((end, _)) => format!("{}…", &said[..end]),
+        None => said,
+    }
 }
 
 impl AgentHostError {
@@ -81,6 +77,22 @@ impl AgentHostError {
         }
     }
 
+    /// What an agent's error has in its `data`, unless it says that already.
+    fn details(&self) -> Option<String> {
+        let Self::Provider(error) = self else {
+            return None;
+        };
+        let error = serde_json::from_str::<serde_json::Value>(error).ok()?;
+        let data = error.get("data").filter(|data| !data.is_null())?;
+        let text = [data, &data["message"], &data["details"]];
+        let text = text.iter().find_map(|text| text.as_str());
+        let more = text.map_or_else(|| data.to_string(), str::to_owned);
+        let known = error["message"]
+            .as_str()
+            .is_some_and(|said| said.contains(&more));
+        (!known).then_some(more)
+    }
+
     /// The error for a client: with the agent's own details, and what a person
     /// can do about it where that is known. The log gets the plain error.
     #[must_use]
@@ -93,10 +105,13 @@ impl AgentHostError {
         const ACCESS: &str = "check that Labby may write in its data folder";
         const DISK: &str = "check the disk that holds Labby's data";
         let advice = match self {
-            Self::Provider(error) => match details(error) {
-                Some(details) => return format!("{self}: {details}"),
-                None => return self.to_string(),
-            },
+            Self::Provider(error) => {
+                let said = said(error);
+                return match self.details() {
+                    Some(details) => format!("agent provider failed: {said}: {details}"),
+                    None => format!("agent provider failed: {said}"),
+                };
+            }
             Self::Io(error) => match error.kind() {
                 ErrorKind::StorageFull | ErrorKind::QuotaExceeded => FULL,
                 ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => ACCESS,
@@ -141,6 +156,7 @@ mod tests {
             (sign_in, "Sign in", "Sign in: run /login"),
             (r#"{"code":1,"message":"a: b","data":"b"}"#, "a: b", "a: b"),
             (r#"{"code":1,"data":"mine"}"#, "error 1", "error 1: mine"),
+            (r#"{"message":"m","data":{"a":1}}"#, "m", r#"m: {"a":1}"#),
         ] {
             let error = AgentHostError::Provider(error.into());
             assert_eq!(
@@ -152,6 +168,14 @@ mod tests {
                 format!("agent provider failed: {shown}")
             );
         }
+    }
+
+    #[test]
+    fn a_long_error_is_cut_for_the_log_only() {
+        let error = AgentHostError::Provider("é".repeat(400));
+        assert!(error.to_string().ends_with("é…"), "{error}");
+        assert_eq!(error.to_string().matches('é').count(), 300);
+        assert_eq!(error.with_advice().matches('é').count(), 400);
     }
 
     #[test]

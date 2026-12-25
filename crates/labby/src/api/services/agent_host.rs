@@ -485,4 +485,44 @@ mod tests {
         assert_eq!(u16::from(frame.code), close_code::AGAIN);
         assert_eq!(frame.reason.as_str(), "this client fell behind");
     }
+
+    /// The other Labby's reason is the only one there is.
+    #[tokio::test]
+    async fn a_client_dropped_by_a_linked_labby_is_told_why() {
+        async fn serve(router: axum::Router) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            format!("ws://{address}/")
+        }
+        let linked = axum::Router::new().route(
+            "/",
+            get(|upgrade: WebSocketUpgrade| async {
+                upgrade.on_upgrade(|mut socket| async move {
+                    let frame = CloseFrame {
+                        code: close_code::AGAIN,
+                        reason: "this client fell behind".into(),
+                    };
+                    drop(socket.send(Message::Close(Some(frame))).await);
+                })
+            }),
+        );
+        let linked = serve(linked).await;
+        let relay = axum::Router::new().route(
+            "/",
+            get(move |upgrade: WebSocketUpgrade| async move {
+                let (peer, _) = tokio_tungstenite::connect_async(linked).await.unwrap();
+                upgrade.on_upgrade(|socket| peers::relay(socket, peer))
+            }),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(serve(relay).await)
+            .await
+            .unwrap();
+        let ended = socket.next().await.unwrap().unwrap();
+        let tokio_tungstenite::tungstenite::Message::Close(Some(frame)) = ended else {
+            panic!("no reason: {ended:?}");
+        };
+        assert_eq!(u16::from(frame.code), close_code::AGAIN);
+        assert_eq!(frame.reason.as_str(), "this client fell behind");
+    }
 }

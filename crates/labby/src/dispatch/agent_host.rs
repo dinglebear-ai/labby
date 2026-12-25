@@ -356,7 +356,7 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
                 open_accounts(&paths.root().join("agent-host"))
             })
             .await
-            .map_err(open_failed)?
+            .map_err(|_| open_failed("the work broke off"))?
         })
         .await
         .cloned()
@@ -397,7 +397,7 @@ pub async fn installation_host(
                 .map_err(|error| host_failed(error.with_advice()))
         })
         .await
-        .map_err(host_failed)??;
+        .map_err(|_| host_failed("the work broke off"))??;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
         let mut custom = std::collections::BTreeMap::new();
@@ -499,7 +499,7 @@ async fn installation_sealer() -> Result<Arc<InstallationSealer>, ToolError> {
         open_key(&directory).map(|key| Arc::new(InstallationSealer(key)))
     })
     .await
-    .map_err(open_failed)?
+    .map_err(|_| open_failed("the work broke off"))?
 }
 
 fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
@@ -581,7 +581,7 @@ fn tool_error(error: AgentHostError) -> ToolError {
         }
         other => ToolError::Sdk {
             sdk_kind: other.kind().into(),
-            message: other.to_string(),
+            message: other.with_advice(),
         },
     }
 }
@@ -595,7 +595,11 @@ async fn claude_token(token: &str) -> Result<SecretValue, ToolError> {
     let read = tokio::task::spawn_blocking(move || crate::config::onepassword::read(&reference))
         .await
         .map_err(|error| {
-            tracing::error!(service = SERVICE, %error, "reading a 1Password reference broke off");
+            tracing::error!(
+                service = SERVICE,
+                panicked = error.is_panic(),
+                "reading a 1Password reference broke off"
+            );
             ToolError::Sdk {
                 sdk_kind: "internal_error".into(),
                 message: "reading the token from 1Password broke off; try again".into(),

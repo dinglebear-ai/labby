@@ -1807,7 +1807,7 @@ fn broken_agent() -> (Harness, PathBuf) {
         args: vec![
             "-c".into(),
             format!(
-                "echo try >> {}; echo 'no licence file' >&2; exit 7",
+                "echo try >> {}; echo 'no licence file' >&2; echo >&2; echo 'Node.js v24' >&2; exit 7",
                 tries.display()
             ),
         ],
@@ -1836,7 +1836,7 @@ async fn an_agent_that_keeps_failing_to_start_is_left_alone_for_a_while() {
     let tried = || std::fs::read_to_string(&tries).unwrap().lines().count();
     let start = async || {
         let request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
-        h.runtime.start(request).await.unwrap_err().to_string()
+        h.runtime.start(request).await.unwrap_err().with_advice()
     };
     let mut why = String::new();
     for _ in 0..6 {
@@ -1919,4 +1919,225 @@ async fn an_agent_that_does_not_open_a_session_is_given_up_on() {
         lock(&runtime.processes).is_empty(),
         "its process is stopped"
     );
+}
+
+/// The next one that fails is the first again.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_that_starts_again_has_all_its_tries_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let tries = dir.path().join("tries");
+    // Only the third start works.
+    let script = format!(
+        "echo try >> {0}; [ $(wc -l < {0}) -eq 3 ] || exit 7\n{FAKE_ADAPTER}",
+        tries.display()
+    );
+    let h = scripted(&dir, &script, Duration::from_secs(60));
+    let start = || h.start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
+    for works in [false, false, true, false, false, false] {
+        assert_eq!(start().await.is_ok(), works);
+        if works {
+            h.close(&SessionId::new("h1")).await.unwrap();
+        }
+    }
+    let tried = std::fs::read_to_string(&tries).unwrap().lines().count();
+    assert_eq!(tried, 6);
+}
+
+/// A start can renew the sign-in and still fail, which is no new sign-in.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_that_writes_its_sign_in_and_fails_is_still_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let tries = dir.path().join("tries");
+    let script = format!(
+        "echo try >> {0}; wc -l < {0} > $CODEX_HOME/auth.json; sleep 0.02; exit 7",
+        tries.display()
+    );
+    let h = scripted(&dir, &script, Duration::from_secs(60));
+    let env = [("CODEX_HOME", dir.path().to_str().unwrap())];
+    for _ in 0..6 {
+        let request = start_request("h1", ProviderKind::Codex, launch("x", &env));
+        h.start(request).await.unwrap_err();
+    }
+    let tried = std::fs::read_to_string(&tries).unwrap().lines().count();
+    assert_eq!(tried, 3);
+}
+
+/// Several chats ask for the same agent at once.
+#[cfg(unix)]
+#[tokio::test]
+async fn starts_at_the_same_time_do_not_get_around_the_limit() {
+    let (h, tries) = broken_agent();
+    let mut starts = tokio::task::JoinSet::new();
+    for n in 0..10 {
+        let runtime = Arc::clone(&h.runtime);
+        let request = start_request(&format!("h{n}"), ProviderKind::Codex, launch("x", &[]));
+        starts.spawn(async move { runtime.start(request).await });
+    }
+    while let Some(started) = starts.join_next().await {
+        started.unwrap().unwrap_err();
+    }
+    let tried = std::fs::read_to_string(&tries).unwrap().lines().count();
+    assert!(tried <= 3, "{tried}");
+}
+
+/// With ACP v2 on, one start can be two processes.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_offered_acp_v2_is_left_alone_as_well() {
+    let dir = tempfile::tempdir().unwrap();
+    let tries = dir.path().join("tries");
+    let script = format!("echo try >> {}; exit 7", tries.display());
+    let mut h = scripted(&dir, &script, Duration::from_secs(60));
+    h.config.acp_v2 = true;
+    let tried = || std::fs::read_to_string(&tries).unwrap().lines().count();
+    let start = || h.start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
+    for _ in 0..3 {
+        start().await.unwrap_err();
+    }
+    let before = tried();
+    let why = start().await.unwrap_err().to_string();
+    assert!(why.contains("3 times"), "{why}");
+    assert_eq!(tried(), before);
+}
+
+#[cfg(unix)]
+fn scripted(dir: &tempfile::TempDir, script: &str, open_timeout: Duration) -> AcpProviderRuntime {
+    scripted_with_events(dir, script, open_timeout).0
+}
+
+#[cfg(unix)]
+fn scripted_with_events(
+    dir: &tempfile::TempDir,
+    script: &str,
+    open_timeout: Duration,
+) -> (AcpProviderRuntime, mpsc::Receiver<ProviderEvent>) {
+    let file = dir.path().join("agent.sh");
+    std::fs::write(&file, script).unwrap();
+    let config = ProviderConfig {
+        codex: LaunchSpec {
+            command: "sh".into(),
+            args: vec![file.to_string_lossy().into_owned()],
+            env: BTreeMap::new(),
+        },
+        open_timeout,
+        shutdown_grace: Duration::from_millis(500),
+        ..ProviderConfig::default()
+    };
+    let (sink, events) = mpsc::channel(256);
+    (AcpProviderRuntime::new(config, sink), events)
+}
+
+/// The agent opens the session after the host gave up on it. Nobody has it
+/// then, so it is closed, and its history goes to nobody.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_that_opens_too_late_is_closed() {
+    for how in ["load", "resume", "fork"] {
+        let dir = tempfile::tempdir().unwrap();
+        let closed = dir.path().join("closed");
+        let mut script = FAKE_ADAPTER
+            .replace("    session/load)\n", "    session/load)\n      sleep 1\n")
+            .replace(
+                "    session/close)\n",
+                &format!(
+                    "    session/fork) ok \"$id\" '{{\"sessionId\":\"s-late\"}}' ;;\n    session/resume) sleep 1; ok \"$id\" '{{}}' ;;\n    session/close)\n      sid_of \"$line\" >> {}; echo >> {0}\n",
+                    closed.display()
+                ),
+            )
+            .replace("\\\"list\\\":{}", "\\\"list\\\":{},\\\"resume\\\":{},\\\"fork\\\":{}");
+        if how == "resume" {
+            script = script.replace("\\\"loadSession\\\":true,", "");
+        }
+        let (h, mut events) = scripted_with_events(&dir, &script, Duration::from_millis(300));
+        // Another session keeps the agent running.
+        let other = start_request("other", ProviderKind::Codex, launch("x", &[]));
+        h.start(other).await.unwrap();
+        let mut request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+        if how == "fork" {
+            request.fork = Some(ForkPoint {
+                provider_session_id: "s-1".into(),
+                cursor_id: None,
+            });
+        } else {
+            request.resume = Some("s-late".into());
+        }
+        let why = h.start(request).await.unwrap_err().to_string();
+        assert!(why.contains("did not open the session"), "{how}: {why}");
+        let gone = || std::fs::read_to_string(&closed).is_ok_and(|ids| ids.contains("s-late"));
+        for _ in 0..300 {
+            if gone() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(gone(), "{how}: closed");
+        let mut heard = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let ProviderEvent::Notification {
+                session_id,
+                method,
+                params,
+            } = event
+                && session_id == SessionId::new("h1")
+                && method != OFFERS_METHOD
+            {
+                heard.push((method, params));
+            }
+        }
+        let over = (HISTORY_LOADED_METHOD.to_owned(), json!({"failed": true}));
+        assert_eq!(heard.last(), Some(&over), "{how}: {heard:?}");
+        assert!(
+            !heard.contains(&(HISTORY_LOADED_METHOD.to_owned(), json!({}))),
+            "{how}: {heard:?}"
+        );
+        h.shutdown().await;
+    }
+}
+
+/// Who tries again gets its own history, not also what still came of the first.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_load_does_not_end_with_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    // Only the first one is slow.
+    let script = FAKE_ADAPTER.replace(
+        "    session/load)\n",
+        "    session/load)\n      [ $late ] || sleep 1; late=1\n",
+    );
+    let (h, mut events) = scripted_with_events(&dir, &script, Duration::from_millis(700));
+    let other = start_request("other", ProviderKind::Codex, launch("x", &[]));
+    h.start(other).await.unwrap();
+    let load = || {
+        let mut request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+        request.resume = Some("s-late".into());
+        h.start(request)
+    };
+    load().await.unwrap_err();
+    load().await.unwrap();
+    let mut heard = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let ProviderEvent::Notification {
+            session_id, method, ..
+        } = event
+            && session_id == SessionId::new("h1")
+            && [
+                HISTORY_STARTED_METHOD,
+                HISTORY_LOADED_METHOD,
+                "session/update",
+            ]
+            .contains(&method.as_str())
+        {
+            heard.push(method);
+        }
+    }
+    let again = [
+        HISTORY_STARTED_METHOD,
+        "session/update",
+        HISTORY_LOADED_METHOD,
+    ];
+    assert!(heard.ends_with(&again.map(str::to_owned)), "{heard:?}");
+    let ends = heard.iter().filter(|said| *said == HISTORY_LOADED_METHOD);
+    assert_eq!(ends.count(), 2, "{heard:?}");
 }

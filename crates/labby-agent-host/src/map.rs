@@ -95,6 +95,9 @@ const CANCEL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Says that [`CANCEL_TIMEOUT`] is over for a turn.
 const CANCEL_OVERDUE_METHOD: &str = "_labby/cancel_overdue";
 
+/// Says that the session of an agent that hangs is closed.
+const HUNG_CLOSED_METHOD: &str = "_labby/hung_closed";
+
 /// How long an unfinished tool call keeps such a turn open without output. A
 /// quiet tool can take long, but one whose end the agent never reports must
 /// not lock the chat for good.
@@ -250,6 +253,8 @@ struct Live {
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
     cancelled: Option<String>,
+    /// The agent did not answer that in time, so its session is being closed.
+    hangs: bool,
     /// A turn started before that answer came, or before the agent took the
     /// settings changed ahead of it or went back to an earlier point: its prompt
     /// waits, so the cancelled turn's last output cannot land in it and it runs
@@ -350,7 +355,7 @@ impl Live {
 
     /// Whether a new prompt has to wait for something the agent still does.
     fn holds_prompts(&self) -> bool {
-        self.cancelled.is_some() || self.is_changing() || self.rewinding.is_some()
+        self.cancelled.is_some() || self.hangs || self.is_changing() || self.rewinding.is_some()
     }
 
     /// Whether the host may approve an MCP tool call: the agent's mode is one
@@ -2013,30 +2018,66 @@ impl AcpMapper {
     }
 
     /// An agent that did not end the stopped turn `prompt` hangs. Its session is
-    /// closed as if the agent had exited, so the next message starts it again.
-    async fn cancel_overdue<P>(&self, context: &MapContext<'_, P>, prompt: Option<&str>)
+    /// closed, and [`Self::hung_closed`] goes on from there: every session's
+    /// events wait behind this one.
+    fn cancel_overdue<P>(&self, context: &MapContext<'_, P>, prompt: Option<&str>)
     where
         P: ProviderRuntime + Clone + 'static,
     {
-        let session = context.session;
-        let hangs = self.with(session, |live| {
-            live.cancelled.is_some() && live.cancelled.as_deref() == prompt
+        let hangs = self.with(context.session, |live| {
+            let hangs = live.cancelled.is_some() && live.cancelled.as_deref() == prompt;
+            hangs && !std::mem::replace(&mut live.hangs, true)
         });
         if !hangs {
             return;
         }
-        let closed = context.provider.close(session).await;
-        tracing::warn!(
-            surface = "agent_host",
-            action = "cancel_overdue",
-            %session,
-            waited_ms = self.cancel_timeout.as_millis(),
-            error = closed.err().map(tracing::field::display),
-            "the agent did not end a stopped turn; closed its session"
-        );
+        let (provider, session) = (context.provider.clone(), context.session.clone());
+        let (events, waited) = (self.events.clone(), self.cancel_timeout);
+        tokio::spawn(async move {
+            let closed = provider.close(&session).await;
+            // One that is not there, or being closed, needs it no more.
+            let failed = closed
+                .err()
+                .filter(|error| !matches!(error, crate::AgentHostError::NotFound(_)));
+            let outcome = if failed.is_none() {
+                "closed its session"
+            } else {
+                "it did not confirm that its session is closed"
+            };
+            tracing::warn!(
+                surface = "agent_host",
+                action = "cancel_overdue",
+                %session,
+                waited_ms = waited.as_millis(),
+                error = failed.as_ref().map(tracing::field::display),
+                outcome,
+                "the agent did not end a stopped turn"
+            );
+            let closed = ProviderEvent::Notification {
+                session_id: session,
+                method: HUNG_CLOSED_METHOD.to_owned(),
+                params: json!({"closed": failed.is_none()}),
+            };
+            if events.send(closed).await.is_err() {
+                tracing::debug!(surface = "agent_host", "provider event sink closed");
+            }
+        });
+    }
+
+    /// The session of an agent that hung is closed: go on as if the agent had
+    /// exited, unless it did meanwhile. The next message starts it again.
+    fn hung_closed(&self, session: &SessionId, closed: bool) {
+        if !self.with(session, |live| live.hangs) {
+            return;
+        }
+        let reason = if closed {
+            "the agent did not stop when it was asked to, so Labby closed it; send a message to start it again"
+        } else {
+            "the agent did not stop when it was asked to and did not let Labby close the chat, so it may still be working on the message that was stopped; if it goes on, start a new session"
+        };
         let exited = ProviderEvent::Exited {
             session_id: session.clone(),
-            reason: "the agent did not stop when it was asked to, so Labby closed it; send the message again".to_owned(),
+            reason: reason.to_owned(),
         };
         self.send_after(Duration::ZERO, exited);
     }
@@ -3021,14 +3062,7 @@ where
                 self.publish(context.dispatcher, context.session, actions);
                 self.settle_cursors(context.dispatcher, context.session);
                 self.watch_quiet(context.session, None, self.quiet_after);
-                if let Err(error) = context
-                    .provider
-                    .notify(context.session, "session/cancel", json!({}))
-                    .await
-                {
-                    undelivered(context.session, "a stop", &error);
-                }
-                self.sync_background(context.dispatcher, context.session);
+                // First: one that reads nothing more can hold up the next step.
                 let prompt = self.with(context.session, |live| live.cancelled.clone());
                 if let Some(prompt) = prompt {
                     let overdue = ProviderEvent::Notification {
@@ -3038,6 +3072,14 @@ where
                     };
                     self.send_after(self.cancel_timeout, overdue);
                 }
+                if let Err(error) = context
+                    .provider
+                    .notify(context.session, "session/cancel", json!({}))
+                    .await
+                {
+                    undelivered(context.session, "a stop", &error);
+                }
+                self.sync_background(context.dispatcher, context.session);
             }
             StateAction::ChatToolCallConfirmed(confirmed) => {
                 self.confirm(
@@ -3259,11 +3301,17 @@ impl AcpMapper {
         match event {
             ProviderEvent::Notification { method, params, .. } => match method.as_str() {
                 HISTORY_STARTED_METHOD => self.with(session, |live| {
-                    live.root.history = Some(History::new(ChatMapper::new(true)));
-                    live.replaced_cursors = std::mem::take(&mut live.cursors);
+                    let begun = History::new(ChatMapper::new(true));
+                    let cursors = std::mem::take(&mut live.cursors);
+                    if live.root.history.replace(begun).is_none() {
+                        live.replaced_cursors = cursors;
+                    }
                 }),
                 CANCEL_OVERDUE_METHOD => {
-                    self.cancel_overdue(context, text(&params, "turnId")).await;
+                    self.cancel_overdue(context, text(&params, "turnId"));
+                }
+                HUNG_CLOSED_METHOD => {
+                    self.hung_closed(session, field(&params, "closed") == &json!(true));
                 }
                 QUIET_METHOD => self.end_quiet(dispatcher, session, text(&params, "child")),
                 HISTORY_LOADED_METHOD => {

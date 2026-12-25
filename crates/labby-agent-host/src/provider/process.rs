@@ -151,8 +151,11 @@ pub(super) enum Follow {
     Nothing,
     /// For `session/new` and `session/fork`: route the answer's `sessionId` to this host session.
     Register(SessionId, OwnerId),
-    /// For `session/load`: tell this host session that its replay is over.
-    Replay(SessionId),
+    /// For `session/load` of the agent session of this id: tell this host
+    /// session that its replay is over.
+    Replay(SessionId, String),
+    /// For `session/resume` of the agent session of this id.
+    Resume(String),
     /// Tell this host session the answer as a notification of this name, in
     /// order with what the agent sends next.
     Tell(SessionId, &'static str),
@@ -160,6 +163,10 @@ pub(super) enum Follow {
     /// agent answers with the message it took it as.
     Prompt(SessionId, String),
 }
+
+/// How many of its last lines say why an agent did not start: the very last one
+/// can be no more than a version.
+const LAST_WORDS: usize = 5;
 
 /// Where an adapter session's messages go.
 #[derive(Debug, Clone)]
@@ -185,8 +192,8 @@ struct Routing {
     routes: HashMap<String, Route>,
     /// Open agent requests, keyed by [`rpc::request_key`].
     inbound: HashMap<String, InboundRequest>,
-    /// The last line it wrote to stderr before that, for why it did not start.
-    last_words: Option<String>,
+    /// The last lines it wrote to stderr before that, for why it did not start.
+    last_words: Vec<String>,
     /// It was asked for a session, with its MCP servers and instructions, so what
     /// it says can hold those and parts of a chat.
     had_session: bool,
@@ -634,11 +641,13 @@ impl AdapterProcess {
         true
     }
 
-    /// Whether a host session's history is still being replayed.
+    /// Whether a host session's history is still being replayed. One that its
+    /// caller gave up on is not.
     fn is_replaying(&self, session_id: &SessionId) -> bool {
-        lock(&self.pending)
-            .values()
-            .any(|pending| matches!(&pending.follow, Follow::Replay(id) if id == session_id))
+        lock(&self.pending).values().any(|pending| {
+            matches!(&pending.follow, Follow::Replay(id, _) if id == session_id)
+                && !pending.reply.is_closed()
+        })
     }
 
     /// Hold the process open while an operation is in flight; see
@@ -761,9 +770,11 @@ impl AdapterProcess {
     /// How it ended, and the last it said, when it never got to a session.
     pub(super) fn why_not_started(&self) -> Option<String> {
         let exit = self.exit.borrow().clone()?;
-        Some(match &lock(&self.routing).last_words {
-            Some(said) => format!("{exit}; it said: {said}"),
-            None => exit,
+        let said = lock(&self.routing).last_words.join(" / ");
+        Some(if said.is_empty() {
+            exit
+        } else {
+            format!("{exit}; it said: {said}")
         })
     }
 
@@ -1054,6 +1065,16 @@ async fn read_stdout(
                             process.register(&created, session_id.clone(), owner.clone());
                         }
                     }
+                    if let Some(PendingRequest {
+                        reply,
+                        follow: Follow::Replay(_, opened) | Follow::Resume(opened),
+                        ..
+                    }) = &pending
+                        && reply.is_closed()
+                        && outcome.is_ok()
+                    {
+                        abandoned = Some(opened.clone());
+                    }
                     (pending, abandoned)
                 };
                 let Some(pending) = pending else {
@@ -1070,17 +1091,22 @@ async fn read_stdout(
                     (Asked::Setup(asked), Ok(result)) => v2::setup(asked.as_deref(), result),
                     _ => None,
                 };
-                if let Follow::Replay(session_id) = &pending.follow {
-                    let params = match &outcome {
-                        Ok(_) => json!({}),
-                        Err(_) => json!({"failed": true}),
+                if let Follow::Replay(session_id, _) = &pending.follow {
+                    let (method, params) = match &outcome {
+                        // The caller gave up on this one. What came of it until
+                        // now is not part of a later load of the same session.
+                        _ if pending.reply.is_closed() => (HISTORY_STARTED_METHOD, json!({})),
+                        Ok(_) => (HISTORY_LOADED_METHOD, json!({})),
+                        Err(_) => (HISTORY_LOADED_METHOD, json!({"failed": true})),
                     };
                     let over = ProviderEvent::Notification {
                         session_id: session_id.clone(),
-                        method: HISTORY_LOADED_METHOD.to_owned(),
+                        method: method.to_owned(),
                         params,
                     };
-                    send(&events, over).await;
+                    if method == HISTORY_LOADED_METHOD || process.is_replaying(session_id) {
+                        send(&events, over).await;
+                    }
                 }
                 if let (Follow::Prompt(session_id, turn), Asked::Prompt(_), Ok(result)) =
                     (&pending.follow, &pending.asked, &outcome)
@@ -1344,7 +1370,10 @@ async fn read_stderr(
         {
             let mut routing = lock(&process.routing);
             if !routing.had_session {
-                routing.last_words = Some(line.clone());
+                routing.last_words.push(line.clone());
+                if routing.last_words.len() > LAST_WORDS {
+                    routing.last_words.remove(0);
+                }
             }
         }
         broadcast(
