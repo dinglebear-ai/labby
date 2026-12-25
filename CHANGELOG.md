@@ -165,6 +165,9 @@ identifiers were removed. Commit links remain the authoritative historical recor
   promptly after every upstream call has completed.
 - **stdio:** log child PID, connection generation, exit code or signal, redacted
   stderr tail, and the exact in-flight requests invalidated by child termination.
+- **gateway:** move a `config.runtime.json` that is not valid UTF-8 aside, as
+  already done for invalid JSON, so that server changes and reloads work again
+  on the next attempt instead of failing until the file is deleted by hand.
 
 
 ### Licensing
