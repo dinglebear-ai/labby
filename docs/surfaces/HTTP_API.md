@@ -1,12 +1,35 @@
 ---
 title: "HTTP API Surface"
 created: "2026-08-27"
-updated: "2026-10-03"
+updated: "2026-12-25"
 ---
 
 # HTTP API
 
 The generated route inventory is in [`../generated/api-routes.md`](../generated/api-routes.md). This document records hand-authored transport contracts that are not evident from the route list.
+
+## Web console response headers
+
+These headers apply to the web console, whether it is embedded or served from
+`LABBY_WEB_ASSETS_DIR`, and to the standalone `/apps` and `/apps/server-logs`
+pages:
+
+| Response | Header | Effect |
+| --- | --- | --- |
+| Every HTML page | `Content-Security-Policy: frame-ancestors 'none'; object-src 'none'` | No page, on the same origin or another, can show the console in a frame. The page cannot load `<object>` or `<embed>` content. |
+| Every page and asset | `X-Content-Type-Options: nosniff` | A browser uses the declared content type and does not guess another. |
+
+The policy sets no limit on scripts, styles, images, fonts, connections, frames,
+forms or the `<base>` element. The static export starts from inline scripts that
+differ on every page, and `srcdoc` and `blob:` frames inherit the policy of the
+page that opens them: a script limit on the console page would also stop the
+inline scripts of an MCP App shown in the Code Mode inspector. Such a frame
+inherits the `object-src` limit; `frame-ancestors` does not apply to it. Console
+pages declare the `no-referrer` policy in their own markup.
+
+A reverse proxy may add a stricter policy. Browsers enforce every policy they
+receive, so a proxy cannot loosen this one by adding another; it would have to
+replace the header.
 
 ## Palette capability routes
 
