@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{
-    AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, QUIET_METHOD, STEER_RESULT_METHOD,
+    AcpMapper, CONFIG_RESULT_METHOD, LOGIN_REFUSED, PROMPT_RESULT_METHOD, QUIET_METHOD,
+    STEER_RESULT_METHOD,
 };
 use crate::host::{Connection, Host, Limits, MapContext, Mapper, Unset};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
