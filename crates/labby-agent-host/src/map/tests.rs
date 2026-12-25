@@ -269,7 +269,8 @@ impl ProviderRuntime for Adapter {
     ) -> Result<()> {
         self.record(
             "respond",
-            json!({"id": request_id, "outcome": outcome.unwrap_or_default()}),
+            json!({"id": request_id,
+                "outcome": outcome.unwrap_or_else(|error| json!({"error": error}))}),
         );
         if self
             .holding_answers
@@ -1611,7 +1612,8 @@ async fn titles_map_and_everything_else_passes_through() {
     assert_eq!(f.acp_meta()["params"]["update"]["currentModeId"], "plan");
     f.ask(3, "fs/read_text_file", json!({"path": "/etc/hosts"}))
         .await;
-    assert_eq!(f.acp_meta()["requestId"], 3);
+    f.eventually(|f| f.acp_meta()["params"]["requestId"] == 3)
+        .await;
 }
 
 #[test]
@@ -4219,6 +4221,7 @@ mod approvals;
 /// Orderings that once left a question unseen or a turn open.
 mod edges;
 mod reports;
+mod unshown;
 mod usage;
 
 fn exited(f: &Fixture) -> ProviderEvent {
@@ -4745,13 +4748,14 @@ async fn a_link_that_is_no_web_address_is_not_offered() {
     f.start_turn("t1").await;
     let params = json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": "l1",
         "message": "Open me", "url": "javascript://x/%0aalert(1)"});
-    f.ask(9, "elicitation/create", params.clone()).await;
+    f.ask(9, "elicitation/create", params).await;
     assert_eq!(asked(&f), Vec::<Value>::new());
-    assert_eq!(f.adapter.calls("respond"), Vec::<Value>::new());
-    // The agent waits, so clients at least hear of it.
+    // No client can answer it, so the host does.
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
     assert_eq!(
-        f.acp_meta(),
-        json!({"method": "elicitation/create", "params": params, "requestId": 9})
+        f.adapter.calls("respond"),
+        [json!({"id": 9, "outcome": {"action": "cancel"}})]
     );
 }
 

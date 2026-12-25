@@ -5,7 +5,8 @@
 //! `chat/turnStarted` a `session/prompt`, `chat/turnCancelled` a
 //! `session/cancel`, a steering `chat/pendingMessageSet` a
 //! `_session/steering`, `chat/toolCallConfirmed` and `chat/inputCompleted`
-//! answers to the agent's permission and form requests.
+//! answers to the agent's permission and form requests. The host itself answers
+//! a request that no chat can show, since AHP has no action that would.
 //! Adapter messages become chat actions through a per-session `ChatMapper`, and
 //! state changes always go through the `ahp` crate's reducers. Anything
 //! without a mapping reaches clients verbatim under the session's
@@ -2310,8 +2311,16 @@ impl AcpMapper {
             method.as_str(),
             "session/request_permission" | "elicitation/create"
         );
+        // Whether a chat has a form for it, now or once its history is in.
+        let has_form = match method.as_str() {
+            "session/request_permission" => {
+                text(field(&params, "toolCall"), "toolCallId").is_some()
+            }
+            "elicitation/create" => elicitation::plan(&params, "").is_some(),
+            _ => false,
+        };
         let hold = self.with(session, |live| {
-            (child.is_some() || asks)
+            has_form
                 && live.held_requests.len() < MAX_HELD_REQUESTS
                 && live.lane(child).is_some_and(|lane| lane.history.is_some())
         });
@@ -2341,7 +2350,7 @@ impl AcpMapper {
                     .get_mut(id)
                     .is_some_and(|child| child.lane.mapper().is_silenced()),
             });
-        if asks && !cancelled {
+        if has_form && !cancelled {
             self.open_for_request(dispatcher, session, child);
         }
         if asks
@@ -2404,40 +2413,76 @@ impl AcpMapper {
             }
             _ => false,
         };
-        let late = !shown && cancelled;
-        if late {
-            // Sent before the agent saw the cancel, after the runtime
-            // settled what was open: ACP has the client answer it as
-            // cancelled, or the cancelled prompt never ends.
-            let answer = crate::provider::cancelled_answer(&method);
-            let settled = crate::provider::settled_params(&request_id, &method, &answer);
-            let provider = context.provider.clone();
-            let (dispatcher, session) = (dispatcher.clone(), session.clone());
-            // Every session's events wait behind this one.
-            run_apart(async move {
-                match provider.respond(&session, request_id, answer).await {
-                    Ok(()) => pass_through(
-                        &dispatcher,
-                        &session,
-                        json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
-                    ),
-                    // NotFound: the runtime settled it already. Anything else
-                    // leaves the cancelled prompt waiting on the agent.
-                    Err(error) => undelivered(
-                        &session,
-                        "the answer to a request of a stopped turn",
-                        &error,
-                    ),
-                }
-            })
-            .await;
-        } else if !shown {
+        if !shown {
+            let request = HeldRequest {
+                request_id,
+                method,
+                params,
+            };
+            self.answer_unshown(context, request, cancelled).await;
+        }
+    }
+
+    /// Answer what no chat shows: AHP gives clients no other way to answer it,
+    /// and the agent waits. Clients hear of the request and of its answer,
+    /// `late` ones, that came after the turn was stopped, only of the answer.
+    async fn answer_unshown<P>(&self, context: &MapContext<'_, P>, request: HeldRequest, late: bool)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let (dispatcher, session) = (context.dispatcher.clone(), context.session.clone());
+        let HeldRequest {
+            request_id,
+            method,
+            params,
+        } = request;
+        // A late one is sent before the agent saw the cancel, after the runtime
+        // settled what was open: ACP has the client answer it as cancelled, or
+        // the cancelled prompt never ends.
+        let (kind, answer) = match method.as_str() {
+            asked @ ("session/request_permission" | "elicitation/create") => {
+                (asked, crate::provider::cancelled_answer(asked))
+            }
+            _ => (
+                "other",
+                Err(crate::provider::rpc_error_object(
+                    -32601,
+                    "Method not found",
+                )),
+            ),
+        };
+        if !late {
+            tracing::info!(surface = "agent_host", %session, kind,
+                "an agent asked something that no chat can show, so the host answered it");
             pass_through(
-                dispatcher,
-                session,
+                &dispatcher,
+                &session,
                 json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
             );
         }
+        let settled = crate::provider::settled_params(&request_id, &method, &answer);
+        let provider = context.provider.clone();
+        // Every session's events wait behind this one.
+        run_apart(async move {
+            match provider.respond(&session, request_id, answer).await {
+                Ok(()) => pass_through(
+                    &dispatcher,
+                    &session,
+                    json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
+                ),
+                // NotFound: the runtime settled it already. Anything else
+                // leaves the agent waiting.
+                Err(error) => {
+                    let what = if late {
+                        "the answer to a request of a stopped turn"
+                    } else {
+                        "the answer to a request no chat shows"
+                    };
+                    undelivered(&session, what, &error);
+                }
+            }
+        })
+        .await;
     }
 
     /// The answer to Codex's question whether a tool of an MCP server may run,
@@ -2588,8 +2633,10 @@ impl AcpMapper {
             let turn_id = lane.mapper().active_turn_id()?.to_owned();
             if let Some(open) = lane.parked.get_mut(call_id)
                 && open.turn_id == turn_id
-                && open.next.len() < MAX_HELD_REQUESTS
             {
+                if open.next.len() >= MAX_HELD_REQUESTS {
+                    return None;
+                }
                 open.next.push(HeldRequest {
                     request_id: request_id.clone(),
                     method: "session/request_permission".to_owned(),
@@ -2814,7 +2861,8 @@ impl AcpMapper {
                     flushed = lane.mapper.as_mut()?.note_form(false);
                     let form = lane.forms.remove(&key)?;
                     let mut answer = json!({"action": "accept"});
-                    if !form.plan.fields.is_empty() {
+                    // Only a link has nothing to fill in.
+                    if form.plan.request.get("url").is_none() {
                         answer["content"] = Value::Object(content);
                     }
                     return Some(Ok((form.request_id, answer)));
@@ -3719,23 +3767,14 @@ impl AcpMapper {
                     let failed = params.get("failed").and_then(Value::as_bool) == Some(true);
                     self.finish_history(dispatcher, session, failed);
                     let held = self.with(session, |live| std::mem::take(&mut live.held_requests));
-                    for HeldRequest {
-                        request_id,
-                        method,
-                        params,
-                    } in held
-                    {
-                        if failed {
-                            // The adapter session it belongs to never opened.
-                            pass_through(
-                                dispatcher,
-                                session,
-                                json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
-                            );
-                        } else {
-                            self.agent_request(context, request_id, method, params)
-                                .await;
+                    if failed {
+                        // Its session may never have opened, but a fork goes on
+                        // without the history.
+                        for request in held {
+                            self.answer_unshown(context, request, false).await;
                         }
+                    } else {
+                        self.ask_next(context, held).await;
                     }
                     self.send_rewind(context.provider, dispatcher, session)
                         .await;

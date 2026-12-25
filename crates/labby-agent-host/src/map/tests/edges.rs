@@ -134,12 +134,19 @@ async fn a_client_cannot_dispose_of_a_subagents_chat() {
 }
 
 #[tokio::test]
-async fn a_question_whose_chat_is_gone_is_passed_through() {
+async fn a_question_whose_chat_is_gone_is_answered() {
     let mut f = Fixture::new().await;
     let gone = f.call("disposeChat", json!({"channel": f.chat})).await;
     assert!(gone.get("error").is_none(), "{gone}");
     ask_permission(&f, 7, "acp-s1", "c").await;
-    assert_eq!(f.acp_meta()["requestId"], 7);
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond"),
+        [json!({"id": 7, "outcome": {"outcome": {"outcome": "cancelled"}}})]
+    );
+    f.eventually(|f| f.acp_meta()["params"]["requestId"] == 7)
+        .await;
 }
 
 #[tokio::test]

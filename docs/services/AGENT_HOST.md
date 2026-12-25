@@ -930,7 +930,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnResume` | `session/prompt` again with the turn's message, after the host reattached the agent |
 | `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one |
 | `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over, and as a call of its own when the call was refused or has ended. One about a client's tool that was refused gets the same answer again |
-| `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
+| `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. A form without properties comes as its `message` alone, and `accept` sends it back with empty `content`. A form with a property of a kind that AHP cannot ask, one with neither properties nor a message, and another kind of address are [answered by the host](#requests-no-chat-can-show) with `cancel`. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
@@ -965,7 +965,27 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `subscribe` with `view.turns`, `turnsNextCursor` and `fetchTurns` | nothing: the host has the whole chat. See [Old turns in pages](#old-turns-in-pages) |
-| `session/metaChanged` `_meta.acp` | everything else, including any other agent request, which stays open for a client |
+| `session/metaChanged` `_meta.acp` | everything else, including any agent request that [no chat can show](#requests-no-chat-can-show), and the answer the host gave it |
+
+### Requests no chat can show
+
+AHP gives a client no action to answer a request that no chat shows, and the
+agent waits for each answer. So the host answers such a request at once, also
+during the replay of a history, and the turn goes on:
+
+| the agent sends | it gets |
+| --- | --- |
+| `elicitation/create` with a property whose type AHP has no question for, with neither properties nor a message, or with a link that is not `http` or `https` | `{"action": "cancel"}` |
+| `session/request_permission` without a `toolCall.toolCallId` | the outcome `cancelled` |
+| either of them for a chat that is gone, during a replay that then failed, or past 64 that wait behind a question about the same tool call or for the replay | the same |
+| any other request, such as an extension's | the error -32601, Method not found |
+
+Clients hear of both under `_meta.acp`: first the request, as
+`{"method", "params", "requestId"}`, then the answer, with `method`
+`_labby/request_settled` and `params` `{"requestId", "method", "answer"}`, where
+`answer` has a `result` or an `error`. The log has a line for each at `info`. A
+question that comes after its turn was stopped is answered the same way, and
+only its answer is shown.
 
 ### Old turns in pages
 
@@ -1790,9 +1810,10 @@ with `flowControl`.
   it all the same, since nothing should keep a person from saying no.
 - **The host never auto-approves**, with one exception: calls to Labby's own tools, in a Codex session whose client asked for it when the session started, and never in read-only or plan mode.
   See [Tool calls without a client](#tool-calls-without-a-client). All other
-  permission requests, and elicitations, go to clients and wait for an answer.
-  A full-access mode, in which an agent does not ask, is something a client
-  picks.
+  permission requests, and elicitations, go to clients and wait for an answer,
+  but for those that [no chat can show](#requests-no-chat-can-show), which the
+  host never answers with a yes. A full-access mode, in which an agent does not
+  ask, is something a client picks.
 - **Admin only.** An agent session is a shell on a real machine, and so is a
   [terminal](#terminals). The route
   requires Labby authentication with `lab:admin`, and it is never
