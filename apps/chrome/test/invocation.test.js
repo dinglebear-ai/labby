@@ -91,6 +91,7 @@ test("a throwing page tool is reported as failed whatever its error says", async
   let acted = 0;
   for (const thrown of [
     new Error("stale_catalog"), new Error("tool_not_found"), new Error("webmcp_unavailable"),
+    new Error("result_too_large"), new Error("AbortError"),
     new Error("browser_call_capacity_exhausted: reload this page before invoking another tool"),
     new Error("No tab with id"), new Error("x".repeat(100_000)), "tool_not_found", undefined
   ]) {
@@ -105,6 +106,46 @@ test("a throwing page tool is reported as failed whatever its error says", async
       );
     }
   }
-  assert.equal(acted, 16);
+  assert.equal(acted, 20);
+  delete globalThis.document;
+});
+
+test("a result that throws while it is read is reported as failed", async () => {
+  const tool = {name: "act", inputSchema: {}};
+  const catalog = stableStringify(normalizeTools([tool]));
+  const fails = () => { throw new Error("stale_catalog"); };
+  const results = [
+    {get value() { return fails(); }},
+    [{nested: {get value() { return fails(); }}}],
+    new Proxy({}, {ownKeys: fails})
+  ];
+  for (const [index, result] of results.entries()) {
+    globalThis.document = {modelContext: {getTools: async () => [tool], executeTool: async () => result}};
+    assert.deepEqual(
+      await invokeWebMcp("act", {}, `unreadable-${index}`, catalog, true),
+      {__webby_execution_v1__: true, ok: false, error: "tool_failed"}
+    );
+  }
+  for (const [index, result] of ["x".repeat(131_073), {text: "x".repeat(131_073)}, undefined].entries()) {
+    globalThis.document = {modelContext: {getTools: async () => [tool], executeTool: async () => result}};
+    assert.deepEqual(
+      await invokeWebMcp("act", {}, `oversized-${index}`, catalog, true),
+      {__webby_execution_v1__: true, ok: false, error: "result_too_large"}
+    );
+  }
+  delete globalThis.document;
+});
+
+test("a cancelled page tool keeps its abort as the reported failure", async () => {
+  const tool = {name: "act", inputSchema: {}};
+  const catalog = stableStringify(normalizeTools([tool]));
+  globalThis.document = {modelContext: {getTools: async () => [tool], executeTool: async () => {
+    cancelWebMcp("cancelled-call");
+    throw new Error("AbortError");
+  }}};
+  assert.deepEqual(
+    await invokeWebMcp("act", {}, "cancelled-call", catalog, true),
+    {__webby_execution_v1__: true, ok: false, error: "AbortError"}
+  );
   delete globalThis.document;
 });
