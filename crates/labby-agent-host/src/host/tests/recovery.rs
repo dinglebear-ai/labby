@@ -196,3 +196,88 @@ async fn requests_wait_while_a_client_leaves_its_answers() {
     }
     assert!(late.conn.dropped.get().is_none());
 }
+
+/// A client whose further requests wait because it left two answers.
+async fn behind(host: &TestHost) -> Client {
+    let mut late = Client::new(host, "alice");
+    late.initialize("c2").await;
+    for id in 101..=103 {
+        let asked = json!({"channel": SESSION});
+        late.send(json!({"jsonrpc": "2.0", "id": id, "method": "subscribe", "params": asked}))
+            .await;
+    }
+    soon(|| late.conn.outbound.len() >= 2).await;
+    late
+}
+
+#[tokio::test]
+async fn a_client_that_goes_while_its_requests_wait_is_forgotten() {
+    let limits = Limits {
+        outbound_bytes: 15_000,
+        ..Limits::default()
+    };
+    let (host, _store, _provider, mut alice) = ready(limits).await;
+    let long = "x".repeat(10_000);
+    alice.dispatch(SESSION, 1, titled(&long)).await;
+    alice
+        .wait(|m| m["params"]["action"]["title"] == long.as_str())
+        .await;
+    let Client { conn, .. } = behind(&host).await;
+    drop(conn.outbound);
+    tokio::time::timeout(Duration::from_secs(5), conn.inbound.closed())
+        .await
+        .expect("the connection is over");
+}
+
+#[tokio::test]
+async fn an_action_waits_its_turn_behind_unread_answers() {
+    let limits = Limits {
+        outbound_bytes: 15_000,
+        ..Limits::default()
+    };
+    let (host, _store, _provider, mut alice) = ready(limits).await;
+    let long = "x".repeat(10_000);
+    alice.dispatch(SESSION, 1, titled(&long)).await;
+    alice
+        .wait(|m| m["params"]["action"]["title"] == long.as_str())
+        .await;
+    let mut late = behind(&host).await;
+    late.dispatch(SESSION, 1, titled("late")).await;
+    for id in 101..=103 {
+        late.wait(|m| m["id"] == id).await;
+    }
+    late.wait(|m| m["params"]["action"]["title"] == "late")
+        .await;
+    assert!(late.conn.dropped.get().is_none());
+}
+
+/// Each is larger than all that may wait.
+#[tokio::test]
+async fn a_client_that_reads_gets_every_message_above_the_limit() {
+    let limits = Limits {
+        outbound_bytes: 25_000,
+        ..Limits::default()
+    };
+    let (host, _store, _provider, mut alice) = ready(limits).await;
+    let root = json!({"channel": "ahp-root://"});
+    let mut silent = Client::new(&host, "alice");
+    silent.initialize("c2").await;
+    silent.call("subscribe", json!({"channel": SESSION})).await;
+    for client in [&alice, &silent] {
+        client
+            .send(json!({"jsonrpc": "2.0", "method": "unsubscribe", "params": root}))
+            .await;
+    }
+    silent.call("ping", json!({})).await;
+    let long = "x".repeat(60_000);
+    for seq in 1..=5 {
+        let title = format!("{seq}{long}");
+        alice.dispatch(SESSION, seq, titled(&title)).await;
+        alice
+            .wait(|m| m["params"]["action"]["title"] == title.as_str())
+            .await;
+        // The second one that waits is too much.
+        assert_eq!(silent.conn.dropped.get().is_some(), seq > 1);
+    }
+    assert!(alice.conn.dropped.get().is_none());
+}

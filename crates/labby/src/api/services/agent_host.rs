@@ -747,9 +747,13 @@ async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future
     } = connection;
     let (mut sink, mut source) = socket.split();
     let writer = async {
+        let mut pace = peers::Pace::default();
         while let Some(message) = outbound.recv().await {
             let bytes = message.len();
-            if !peers::sent(bytes, sink.send(Message::Text(message.into()))).await {
+            if !pace
+                .sent(bytes, sink.send(Message::Text(message.into())))
+                .await
+            {
                 break;
             }
         }
@@ -1324,7 +1328,7 @@ mod tests {
             .unwrap_err();
         assert!(!to_client.is_closed());
         tokio::time::pause();
-        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        tokio::time::sleep(std::time::Duration::from_mins(15)).await;
         assert!(to_client.is_closed());
         assert!(from_client.recv().await.is_none());
         server.abort();
