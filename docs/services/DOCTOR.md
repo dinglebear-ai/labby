@@ -1,7 +1,7 @@
 ---
 title: "Doctor Service"
 created: "2026-08-18"
-updated: "2026-08-23"
+updated: "2026-12-25"
 ---
 
 # Doctor Service
@@ -35,7 +35,21 @@ post-commit retention pass could not converge (more than 10 copies or more than
 the active configuration, and follow the recovery procedure in
 [Configuration](../runtime/CONFIG.md); doctor never deletes backups.
 
-`system.checks` also includes `config:startup-validation`. It runs the same offline `labby serve` config validations as the `setup check` `config` check. A fatal problem is a failure; a problem that would leave Artifact services unavailable, or disable one configured Artifact source on every path, is a warning. When doctor runs inside a serving process, each subsystem that started degraded appears as a failed `subsystem:<code>` finding (for example `subsystem:artifacts_unavailable`) with the full startup error chain. The public `/ready` probe reports only the codes.
+`system.checks` also includes `config:startup-validation`. It runs the same offline `labby serve` config validations as the `setup check` `config` check. A fatal problem is a failure; a problem that would leave Artifact services unavailable, or disable one configured Artifact source on every path, is a warning. When doctor runs inside a serving process, each subsystem that started degraded appears as a failed `capability:<code>` finding (for example `capability:artifacts_unavailable`) with the full startup error chain. The log file and the state volume are watched while the process runs, so `log_file_unavailable` and `state_storage_unwritable` come and go with the problem. The public `/ready` probe reports only the codes.
+
+`system.checks` measures the volumes that hold the installation root, the logs,
+File Stash, and Code Mode artifacts. `disk:<name>` warns from 90% use, and
+`disk:<name>:write` fails when a small nameless test file cannot be written and
+stored. A directory on the same volume as the installation root is not listed
+again.
+
+`system.checks` also opens the files that `labby serve` opens at startup:
+`installation-id`, the auth store, `usage.db`, `task-routes.db`,
+`codemode_journal.db`, the agent inbox, and the File Stash database. They are
+opened read-only, and nothing is created or repaired. A damaged file, or one from
+a newer Labby, is a failed `state:<file>` finding with its path and what does not
+work without it. `setup check` includes the same result as its `state_files`
+check. Damage inside a table is not detected.
 
 ## Access-store health
 

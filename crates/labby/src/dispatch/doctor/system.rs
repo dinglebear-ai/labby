@@ -776,6 +776,10 @@ pub async fn run_system_checks() -> Vec<Finding> {
         )
         .await,
     );
+    if let Some(install_root) = install_root {
+        findings.extend(super::storage::findings(install_root).await);
+        findings.extend(super::state_files::installed_findings().await);
+    }
     findings.extend(run_capability_checks());
     findings.push(log_size_finding(
         crate::dispatch::server_logs::oversized_log_files(),
@@ -850,7 +854,7 @@ fn config_startup_findings() -> Vec<Finding> {
         .collect()
 }
 
-/// Project subsystems this process recorded as degraded at startup.
+/// Project subsystems this process recorded as degraded.
 ///
 /// Only a serving process records degradations; a standalone CLI run reports
 /// none here and relies on `config:startup-validation` instead.
@@ -862,7 +866,7 @@ fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Fi
             service: "lab".into(),
             check: format!("capability:{code}"),
             severity: Severity::Fail,
-            message: format!("Unavailable since startup: {detail}"),
+            message: format!("Unavailable: {detail}"),
         })
         .collect()
 }

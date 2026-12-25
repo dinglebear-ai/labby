@@ -90,7 +90,7 @@ fn run_for_paths_with(
     access_store: PathBuf,
     config_candidates: Option<&[PathBuf]>,
 ) -> Result<SetupReport, ToolError> {
-    let mut checks = Vec::with_capacity(4);
+    let mut checks = Vec::with_capacity(5);
     let mut changed = false;
 
     checks.push(check_lab_home(mode, &lab_home, &mut changed)?);
@@ -98,6 +98,7 @@ fn run_for_paths_with(
     checks.push(check_access_store(&access_store));
     if let Some(candidates) = config_candidates {
         checks.push(check_config(candidates));
+        checks.push(check_state_files(&lab_home));
     }
 
     let blocking_failures = checks
@@ -165,6 +166,32 @@ fn check_config(candidates: &[PathBuf]) -> SetupCheck {
                 })
                 .collect::<Vec<_>>()
                 .join("; ")
+        }),
+    }
+}
+
+/// Open the other files that `labby serve` needs at startup.
+fn check_state_files(lab_home: &Path) -> SetupCheck {
+    use crate::dispatch::doctor::state_files;
+    let problems = crate::installation::InstallationPaths::from_root(lab_home)
+        .map(|paths| state_files::problems(&paths, state_files::installed_auth().as_ref()))
+        .unwrap_or_default();
+    SetupCheck {
+        name: "state_files",
+        ok: problems.is_empty(),
+        severity: if problems.iter().any(|problem| problem.blocks_serve) {
+            SetupSeverity::Blocking
+        } else {
+            SetupSeverity::Advisory
+        },
+        path: lab_home.display().to_string(),
+        repaired: None,
+        message: (!problems.is_empty()).then(|| {
+            problems
+                .iter()
+                .map(|problem| problem.message.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
         }),
     }
 }

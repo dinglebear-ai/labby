@@ -193,8 +193,11 @@ codes are:
   whose store is blocked. While its startup recovery runs, `/ready` is 503;
 - the codes recorded when a subsystem failed during startup, which are defined
   in `crates/labby/src/runtime_health.rs`, for example `artifacts_unavailable`,
-  `access_unavailable`, `usage_telemetry_unavailable`, and
-  `gateway_import_degraded`.
+  `access_unavailable`, `usage_telemetry_unavailable`,
+  `browser_sessions_unavailable`, `agent_notifications_unavailable`,
+  `log_file_unavailable`, and `gateway_import_degraded`;
+- `state_storage_unwritable`, which is checked while the server runs and clears
+  once the state directories accept writes again.
 
 `curl -f` accepts a degraded process. A gate that must refuse degraded deploys
 checks `status == "ready"`. For the cause, run `doctor system.checks`
