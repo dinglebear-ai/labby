@@ -452,6 +452,9 @@ struct Client {
     /// Its file requests, which run in order beside its other messages.
     #[cfg(unix)]
     files: mpsc::Sender<super::resources::Call>,
+    /// For the changesets it subscribes to.
+    #[cfg(unix)]
+    desk: super::resources::Files,
 }
 
 async fn run_connection<S, P, A, M>(
@@ -477,18 +480,19 @@ async fn run_connection<S, P, A, M>(
             Arc::clone(writes.entry(owner).or_default())
         })
         .unwrap_or_default();
+    #[cfg(unix)]
+    let desk = super::resources::Files {
+        dispatcher: inner.dispatcher.clone(),
+        workspaces: inner.workspaces.get().cloned(),
+        private: inner.private.get().cloned(),
+        writes,
+    };
     let client = Client {
         conn,
         #[cfg(unix)]
-        files: super::resources::serve(
-            super::resources::Files {
-                dispatcher: inner.dispatcher.clone(),
-                workspaces: inner.workspaces.get().cloned(),
-                private: inner.private.get().cloned(),
-                writes,
-            },
-            conn,
-        ),
+        files: super::resources::serve(desk.clone(), conn),
+        #[cfg(unix)]
+        desk,
     };
     while let Some(text) = inbound.recv().await {
         handle_message(&inner, &client, &text).await;
@@ -592,6 +596,10 @@ where
         return;
     }
     let outcome = command(inner, conn, &method, &raw).await;
+    #[cfg(unix)]
+    if matches!(method.as_str(), "initialize" | "reconnect" | "subscribe") {
+        super::resources::changesets::follow(&client.desk);
+    }
     let close =
         matches!(&outcome, Err(error) if error.code == ahp_codes::UNSUPPORTED_PROTOCOL_VERSION);
     let mut core = inner.dispatcher.lock();
