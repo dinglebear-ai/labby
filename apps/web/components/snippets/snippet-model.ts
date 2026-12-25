@@ -75,6 +75,14 @@ export function withSnippetDescription(body: string, description: string): strin
   return withTopLevelField(body, 'description', description)
 }
 
+/** Give a source declared under `from` its new name; one that declares another name is left as it is. */
+export function withRenamedSource(body: string, from: string, to: string): string {
+  const names = (FRONTMATTER_RE.exec(body)?.[0] ?? '').split(/\r?\n/).filter((line) => topLevelKey(line) === 'name')
+  // The last top-level duplicate wins; the native parser accepts quotes around it.
+  const declared = names.at(-1)?.slice(names.at(-1)!.indexOf(':') + 1).trim().replace(/^"+|"+$/g, '')
+  return from !== to && declared === from ? withTopLevelField(body, 'name', to) : body
+}
+
 /** The key a frontmatter line declares; the native parser skips two-space-indented lines. */
 function topLevelKey(line: string): string | undefined {
   const colon = line.indexOf(':')

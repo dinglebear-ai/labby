@@ -1734,3 +1734,136 @@ test('an action the server refuses reports its error under its own snippet', asy
     assert.equal(buttonNamed('Validate').disabled, false)
   } finally { await view.unmount() }
 })
+
+/** Opens the saved workflow `flow` in the builder, against a store that saves by the native create action's rules. */
+async function savedWorkflows(run: (store: Map<string, string>, writes: Array<Record<string, unknown>>) => Promise<void>) {
+  const flow = await draftSnippet()
+  const store = new Map([['flow', flow.body], ['taken', 'async () => "theirs"']])
+  const writes: Array<Record<string, unknown>> = []
+  const digest = (name: string) => `digest of ${store.get(name)}`
+  const snippet = (name: string) => ({ ...flow, name, path: `/${name}.md`, body: store.get(name)!, content_digest: digest(name) })
+  const refuse = (kind: string, message: string) => new Response(JSON.stringify({ kind, message }), { status: kind === 'conflict' ? 409 : 422, headers: { 'content-type': 'application/json' } })
+  const view = await remediationPage((async (_url, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [...store.keys()].map(snippet) })
+    if (action === 'snippets.get') return jsonResponse(snippet(params.name))
+    if (action === 'snippets.validate' || action === 'snippets.create') {
+      const declared = /^---\n[^]*?^name: (.*)$/m.exec(params.body)?.[1]
+      if (declared !== undefined && declared !== params.name) return refuse('invalid_param', `frontmatter name \`${declared}\` does not match snippet name \`${params.name}\``)
+    }
+    if (action === 'snippets.create') {
+      writes.push(params)
+      if (store.has(params.name) && !params.force) return refuse('conflict', `user snippet \`${params.name}\` already exists`)
+      if (params.expected_digest !== undefined && (!store.has(params.name) || digest(params.name) !== params.expected_digest))
+        return refuse('conflict', `snippet \`${params.name}\` changed since it was read; reload before editing`)
+      store.set(params.name, params.body)
+      return jsonResponse(snippet(params.name))
+    }
+    return jsonResponse({ valid: true, receipts: [] })
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+    await run(store, writes)
+  } finally { await view.unmount() }
+}
+const draftText = () => document.body.querySelector('[role="dialog"]')?.textContent ?? ''
+const startFromCode = async () => {
+  await press('Back')
+  await act(async () => Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!.click())
+  await press('Use this pattern')
+  await press('Review code')
+}
+
+test('a workflow saved under a new name becomes a copy and the original stays', async () => {
+  await savedWorkflows(async (store, writes) => {
+    const original = store.get('flow')!
+    assert.doesNotMatch(draftText(), /copy/)
+    await setField('snippet-name', ' flow-copy ')
+    assert.match(draftText(), /Saves a copy as flow-copy\. flow stays unchanged\./)
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.equal(store.get('flow'), original)
+    assert.equal(store.get('flow-copy'), original.replace('name: flow', 'name: flow-copy').replace('---\n\n```', 'tools:\n  - "host::read"\n---\n\n```'))
+    assert.equal('force' in writes[0]! || 'expected_digest' in writes[0]!, false)
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Created flow-copy/))
+  })
+})
+
+test('a workflow copy never replaces the snippet that has the name', async () => {
+  await savedWorkflows(async (store) => {
+    const before = [...store]
+    await setField('snippet-name', 'taken')
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.match(document.body.querySelector('[role="dialog"] [role="alert"]')?.textContent ?? '', /`taken` already exists/))
+    assert.deepEqual([...store], before)
+    await press('Back')
+    await setField('snippet-name', 'free')
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.deepEqual([...store.keys()], ['flow', 'taken', 'free'])
+    assert.deepEqual([...store].slice(0, 2), before)
+  })
+})
+
+test('a workflow that gets its own name back is saved over the original', async () => {
+  await savedWorkflows(async (store, writes) => {
+    await setField('snippet-name', 'other')
+    await press('Build draft')
+    await press('Back')
+    await setField('snippet-name', 'flow')
+    await setField('snippet-description', 'Changed')
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.equal(writes[0]!.force, true)
+    assert.match(store.get('flow')!, /description: Changed/)
+    assert.deepEqual([...store.keys()], ['flow', 'taken'])
+  })
+})
+
+test('a copy started from the saved source follows the workflow name', async () => {
+  await savedWorkflows(async (store) => {
+    const original = store.get('flow')!
+    await setField('snippet-name', 'taken')
+    await startFromCode()
+    await press('Validate and save')
+    await waitFor(() => assert.match(draftText(), /`taken` already exists/))
+    await press('Back')
+    await setField('snippet-name', 'free')
+    await press('Review code')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.equal(store.get('free'), original.replace('name: flow', 'name: free'))
+    assert.equal(store.get('flow'), original)
+  })
+})
+
+test('typed code that is kept follows a new workflow name, but a name typed in the source is left alone', async () => {
+  await savedWorkflows(async (store) => {
+    const original = store.get('flow')!
+    await press('Build draft')
+    await press('Edit code')
+    await typeSource(`${source()!.value}\n\nMy note.`)
+    await press('Back')
+    await setField('snippet-name', 'copy')
+    await press('Build draft')
+    await press('Keep my code')
+    await press('Back')
+    await press('Build draft')
+    assert.ok(discardQuestion(), 'the kept code still counts as typed')
+    await press('Keep my code')
+    assert.match(source()!.value, /^---\nname: copy\n[^]*My note\.$/)
+    await typeSource(source()!.value.replace('name: copy', 'name: mine'))
+    await press('Back')
+    await setField('snippet-name', 'flow')
+    await press('Build draft')
+    await press('Keep my code')
+    await press('Validate and save')
+    await waitFor(() => assert.match(draftText(), /name `mine` does not match snippet name `flow`/))
+    assert.equal(store.get('flow'), original)
+  })
+})
