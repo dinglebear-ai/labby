@@ -273,6 +273,7 @@ directory is used.
 | `none` auth | Adds no application authentication. Intended for explicit loopback use such as `--local --auth none`. |
 | random port | Chooses an unused external Serve port from the configured range, with collision retries. |
 | fixed port | Uses the numeric `proxy.port` or one-run `--port`; startup fails rather than replacing an existing mapping. |
+| port with `local` exposure | A fixed port is the loopback port; `random` lets the operating system choose. `--local` ignores a `proxy.port` saved for `tailscale` or `funnel` exposure. |
 
 One-run examples:
 
@@ -328,7 +329,7 @@ shutdown_grace_ms = 3000
 | `proxy.exposure` | `tailscale`, `funnel`, or `local`; default `tailscale`. |
 | `proxy.auth` | `tailnet`, `bearer`, `oauth`, or `none`; default `tailnet`. `local` plus `tailnet` is rejected. |
 | `proxy.path` | Absolute, non-root path without query, fragment, `.` segments, or `..` segments; default `/mcp`. |
-| `proxy.port` | `"random"` or a nonzero integer. It is the external HTTPS port for Tailscale publication. |
+| `proxy.port` | `"random"` or a nonzero integer. It is the external HTTPS port for Tailscale publication, and the loopback port for `local` exposure. |
 | `proxy.port_range_start` | First random candidate; default `49152`, minimum `1024`. |
 | `proxy.port_range_end` | Last random candidate; default `65535`, and not below the start. |
 | `proxy.bearer_token_env` | Valid environment-variable name containing the bearer secret; default `LABBY_PROXY_BEARER_TOKEN`. |
