@@ -1078,6 +1078,10 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
     right: calc(10px + env(safe-area-inset-right)) !important;
     grid-template-columns: auto minmax(44px, 1fr) auto !important;
   }
+  /* Opens under the name: 10px edge, 32px mark and 12px gap from the left, 10px kept on the right. */
+  .orbit-brand [data-scopemenu] > [role='menu'] {
+    max-width: calc(100vw - 64px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  }
   .orbit-chrome [data-hide-mobile] {
     display: none !important;
   }
