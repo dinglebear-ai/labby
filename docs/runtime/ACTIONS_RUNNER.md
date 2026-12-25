@@ -20,8 +20,8 @@ No product CI, release, or gate job uses a self-hosted runner or a custom runner
 label. The one exception is `farm-runner-smoke.yml`, a manual infrastructure
 probe that runs on a single self-hosted Linux X64 runner named at dispatch. See
 [Manual Farm acceptance exception](CICD.md#manual-farm-acceptance-exception).
-`scripts/ci/check_workflow_policy.py` rejects a self-hosted runner in any other
-workflow.
+`scripts/ci/check_workflow_policy.py` rejects the `self-hosted` label and `ci-pool-`
+labels in any other workflow.
 
 Fleet policy and the repository contract execute in local hosted jobs;
 the latter checks out an immutable organization-owned checker implementation.

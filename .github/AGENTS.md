@@ -11,12 +11,13 @@ details there and keep this file focused on rules for editing `.github/`.
   release builds. macOS jobs use native GitHub-hosted runners.
   `farm-runner-smoke.yml` is the only exception: a manual, credentialless probe
   of one self-hosted runner. `scripts/ci/check_workflow_policy.py` pins its
-  exact shape and rejects a self-hosted runner in every other workflow.
+  exact shape and rejects the `self-hosted` label and `ci-pool-` labels in every
+  other workflow.
 - Rust compilation uses `.github/actions/setup-rust-kache` in credentialless
   GitHub-cache mode. Repository-level shared MinIO credentials are forbidden:
   same-repository pull requests can edit workflow content and must never be
   able to name a repository secret that grants shared-cache access.
-- Binary/container candidate builds, stateful upgrade qualification, signing,
+- Binary candidate builds, stateful upgrade qualification, signing,
   and attestations start from immutable stable-version tag pushes on
   GitHub-hosted runners. The GitHub release remains draft until the final
   qualification job promotes it. The registry publisher is a callable gate
@@ -71,8 +72,7 @@ details there and keep this file focused on rules for editing `.github/`.
 | manual Farm runner acceptance (`farm-runner-smoke.yml`) | one self-hosted runner named at dispatch |
 
 `ci.yml` uses `scripts/ci/changed_paths.py` to route work. Scheduled and manual
-runs enable all categories. Required CI validates container and release source
-contracts.
+runs enable all categories. Required CI validates release source contracts.
 Fleet policy and repository-contract jobs run on GitHub-hosted runners in
 this repository. The contract checks out an immutable central implementation
 and invokes the narrow AGENTS-first adapter in `scripts/ci/check_repository_contract.py`.

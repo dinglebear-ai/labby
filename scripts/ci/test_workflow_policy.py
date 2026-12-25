@@ -131,7 +131,7 @@ class WorkflowDocumentationTests(unittest.TestCase):
     def setUp(self):
         self.workflows = {
             path.name: yaml.load(path.read_text(), Loader=yaml.BaseLoader)
-            for path in (ROOT / ".github/workflows").glob("*.yml")
+            for path in (ROOT / ".github/workflows").glob("*.y*ml")
         }
         self.contract = " ".join((ROOT / "docs/runtime/CICD.md").read_text().split())
 
