@@ -129,11 +129,15 @@ so a command they run there can still reach `~/.claude` and `~/.codex`. Give
 - It is an account to pick by name. It becomes the default only with
   `labby auth account default`, and no session falls back to it.
 - Labby never reads, copies, replaces or removes the login. Of the folder it
-  reads only Claude Code's list of open chats, so that no chat is opened twice.
+  reads only Claude Code's list of open chats, so that no chat is opened twice,
+  and the file of a Codex chat that a pool moves on to its next account.
   Removing the account leaves the machine signed in, and signing in again is
   done on the machine, with `claude auth login` or `codex login`.
 - The agent program refreshes the login in place, as it does for two terminals
   open at once.
+- Labby does not notice when somebody signs in again on the machine. After a
+  limit, the time at which a pool says this login can be tried again can then be
+  too late, by about 5 hours at most.
 - `usage` does not ask Codex on this login, because that starts one more Codex
   which could be stopped while it refreshes. Claude's limits show as usual.
 - Labby follows `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when its own environment
