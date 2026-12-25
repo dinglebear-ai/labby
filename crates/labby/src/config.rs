@@ -2652,13 +2652,13 @@ pub(crate) fn retired_service_references(config: &LabConfig) -> Vec<(String, Str
 /// Top-level names older releases wrote and this one ignores. They are arrays,
 /// so without this list the extension rule below would stop an upgraded
 /// installation from starting. Config writes leave them in the file.
-const RETIRED_TOP_LEVEL_KEYS: &[&str] = &["virtual_servers", "quarantined_virtual_servers"];
+const LEGACY_VIRTUAL_SERVER_KEYS: &[&str] = &["virtual_servers", "quarantined_virtual_servers"];
 
 fn validate_top_level_extension_boundary(raw: &str) -> Result<()> {
     let table = raw.parse::<toml::Table>()?;
     for (key, value) in table {
         if !OWNED_TOP_LEVEL_KEYS.contains(&key.as_str())
-            && !RETIRED_TOP_LEVEL_KEYS.contains(&key.as_str())
+            && !LEGACY_VIRTUAL_SERVER_KEYS.contains(&key.as_str())
             && !value.is_table()
         {
             anyhow::bail!("unknown top-level scalar `{key}`; extensions must use a named table")
@@ -3888,6 +3888,40 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             ignored("[mcp]\nport = 8765\n\n[gateway]\nupstream_request_timeout_ms = 300000\n"),
             ["gateway.upstream_request_timeout_ms"]
         );
+    }
+
+    /// A gateway reload checks the file against the gateway's own slice, so a
+    /// section only the full config reads must never count as retired there.
+    #[test]
+    fn sections_labby_reads_are_never_reported_as_removed() {
+        #[derive(serde::Deserialize)]
+        struct ReadsNothing {}
+
+        let rendered = toml::to_string(&LabConfig::default()).expect("render defaults");
+        let written = rendered.parse::<toml::Table>().expect("defaults parse");
+        let names = written
+            .keys()
+            .map(String::as_str)
+            .chain(OWNED_TOP_LEVEL_KEYS.iter().copied());
+        for name in names {
+            assert_eq!(
+                labby_runtime::gateway_config::ignored_config_keys::<ReadsNothing>(
+                    &format!("[{name}]\nanything = 1\n"),
+                    &[],
+                ),
+                Vec::<String>::new(),
+                "{name}"
+            );
+        }
+        for name in LEGACY_VIRTUAL_SERVER_KEYS {
+            assert_eq!(
+                labby_runtime::gateway_config::ignored_config_keys::<LabConfig>(
+                    &format!("[[{name}]]\nid = \"plex\"\n"),
+                    OWNED_TOP_LEVEL_KEYS,
+                ),
+                [*name]
+            );
+        }
     }
 
     #[test]

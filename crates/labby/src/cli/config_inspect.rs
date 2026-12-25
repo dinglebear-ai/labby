@@ -121,6 +121,17 @@ mod tests {
     }
 
     #[test]
+    fn check_warns_about_a_retired_section_but_not_a_foreign_table() {
+        assert_eq!(
+            ignored_key_warnings("[phoenix]\nenabled = true\n\n[vendor.example]\nenabled = true\n"),
+            [json!({
+                "key": "phoenix",
+                "message": "config.toml section `phoenix` was removed and is ignored",
+            })]
+        );
+    }
+
+    #[test]
     fn check_names_the_bad_key_without_echoing_its_value() {
         let error =
             crate::config::parse_snapshot("[mcp]\nport = \"unique-secret-looking-value\"\n")

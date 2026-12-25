@@ -64,6 +64,14 @@ remain accepted and are preserved by supported gateway/settings mutations.
 `setup check` and Doctor report each one as a non-fatal `config_key_ignored`
 problem.
 
+The same warnings report retired sections left in an upgraded config:
+`[dev_containers]`, `[phoenix]`, `[tailcat]`, `[workspace]`,
+`[[virtual_servers]]`, and `[[quarantined_virtual_servers]]`. Labby leaves them
+in the file. An empty `virtual_servers = []` or
+`quarantined_virtual_servers = []`, which older releases wrote by themselves,
+is not reported. A `[[virtual_servers]]` entry that hid a built-in service is an
+error, not a warning; see [Supported Sections](#supported-sections).
+
 A value of the wrong type, a missing required field or an unknown enum value
 fails with the dotted key, its line and column, and the expected type, for
 example ``key `mcp.port` (line 2, column 8): wrong type, expected u16``.
@@ -293,7 +301,7 @@ skills, and last sync result; `skill_sources.sync` fetches now;
 Phoenix runs on the [agent host](../services/AGENT_HOST.md) and has no
 configuration section of its own. `[phoenix]` configured the retired Codex App
 Server and OpenAI-compatible backends; a config file that still has the table
-loads, and Labby ignores it.
+loads, and Labby ignores it with a [warning](#files-and-precedence).
 
 ## Artifact Sources
 
