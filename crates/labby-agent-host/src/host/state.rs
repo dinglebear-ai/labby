@@ -58,12 +58,15 @@ pub(super) type ConnId = u64;
 pub(super) struct RpcError {
     pub(super) code: i32,
     pub(super) message: String,
+    /// The details AHP defines for this code, if any.
+    pub(super) data: Option<Value>,
 }
 
 pub(super) fn rpc_error(code: i32, message: impl Into<String>) -> RpcError {
     RpcError {
         code,
         message: message.into(),
+        data: None,
     }
 }
 
@@ -261,6 +264,8 @@ pub(super) struct Core {
     terminals: HashMap<String, TerminalEntry>,
     /// The serverSeq of the last change to each owner's list of terminals.
     terminals_changed: HashMap<OwnerId, u64>,
+    /// The serverSeq of the last change to each owner's number of sessions.
+    sessions_changed: HashMap<OwnerId, u64>,
     /// Every shell's follower holds a clone of the sender until its shell has
     /// stopped. `None` once the host opens no more terminals.
     shells: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -311,8 +316,8 @@ impl Core {
             touch: 0,
             root: RootState {
                 agents,
-                // Not published: a count over every owner's sessions would
-                // tell each owner about sessions it cannot see.
+                // Each owner gets a count of its own from `root_for`: one over
+                // every owner's sessions would tell of sessions it cannot see.
                 active_sessions: None,
                 terminals: None,
                 config: None,
@@ -325,6 +330,7 @@ impl Core {
             changesets: HashMap::new(),
             terminals: HashMap::new(),
             terminals_changed: HashMap::new(),
+            sessions_changed: HashMap::new(),
             shells: Some(mpsc::channel(1)),
             ring,
             clients: HashMap::new(),
@@ -678,12 +684,21 @@ impl Core {
                     record.subs.insert(uri.clone(), *info);
                 }
             }
-            let actions: Vec<Value> = self
+            let mut actions: Vec<Value> = self
                 .ring
                 .since(&floors)
                 .iter()
                 .filter_map(|text| serde_json::from_str(text).ok())
                 .collect();
+            let root = floors.get(ahp_types::common::ROOT_RESOURCE_URI);
+            if let Some(changed) = self.sessions_changed.get(&key.0)
+                && root.is_some_and(|floor| changed > floor)
+            {
+                // The ring is every owner's, so it does not hold this one's
+                // count. The last one replaces those before it.
+                let at = actions.partition_point(|a| a["serverSeq"].as_u64() < Some(*changed));
+                actions.insert(at, self.session_count_envelope(&key.0, *changed));
+            }
             json!({"type": "replay", "actions": actions, "missing": missing})
         } else {
             let snapshots: Vec<Value> = subs
@@ -1085,8 +1100,16 @@ impl Core {
         if let Some(key) = resuming {
             self.resumed.insert(key, (uri.to_owned(), owner.clone()));
         }
-        let receiver =
-            self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
+        let receiver = self.insert_session(
+            uri,
+            owner.clone(),
+            provider,
+            state,
+            created_at,
+            modified_at,
+            None,
+        );
+        self.publish_session_count(&owner);
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.extras = extras;
         }
@@ -1102,6 +1125,7 @@ impl Core {
         records: Vec<(SessionRecord, SessionExtras)>,
     ) -> Vec<(String, mpsc::UnboundedReceiver<Job>)> {
         let mut queues = Vec::new();
+        let mut owners = HashSet::new();
         for (record, extras) in records {
             let uri = dispatchable::session_uri(record.id.as_str());
             if self.sessions.contains_key(&uri)
@@ -1132,6 +1156,7 @@ impl Core {
             }
             let owner = record.owner.clone();
             let provider = record.provider;
+            owners.insert(owner.clone());
             let jobs = self.insert_session(
                 &uri,
                 owner,
@@ -1169,6 +1194,9 @@ impl Core {
             // Its agent stopped with an earlier Labby, before it was told.
             self.settle_archive(&uri);
             queues.push((uri, jobs));
+        }
+        for owner in owners {
+            self.publish_session_count(&owner);
         }
         queues
     }
@@ -1506,6 +1534,7 @@ impl Core {
                     c.subs.remove(uri);
                 }
             }
+            self.publish_session_count(&entry.owner);
         }
         self.release_watches(None);
     }
@@ -2370,16 +2399,45 @@ impl Core {
         let Some(owner) = self.sessions.get(session).map(|s| s.owner.clone()) else {
             return;
         };
-        let message = notification(method, params);
-        let targets: Vec<ConnId> = self
+        self.send_root(&owner, &notification(method, params));
+    }
+
+    /// Send a message to an owner's clients that follow the root channel.
+    fn send_root(&mut self, owner: &OwnerId, message: &str) {
+        let watching: Vec<ConnId> = self
             .root_subs
             .iter()
             .copied()
-            .filter(|conn| self.conns.get(conn).is_some_and(|c| c.owner == owner))
+            .filter(|conn| self.conns.get(conn).is_some_and(|c| &c.owner == owner))
             .collect();
-        for conn in targets {
-            self.send(conn, message.clone());
+        for conn in watching {
+            self.send(conn, message.to_owned());
         }
+    }
+
+    /// How many sessions `owner` has here, as `listSessions` lists them.
+    fn session_count(&self, owner: &OwnerId) -> i64 {
+        let count = self.sessions.values().filter(|s| &s.owner == owner).count();
+        i64::try_from(count).unwrap_or(i64::MAX)
+    }
+
+    fn session_count_envelope(&self, owner: &OwnerId, seq: u64) -> Value {
+        json!({
+            "channel": ahp_types::common::ROOT_RESOURCE_URI,
+            "action": {
+                "type": "root/activeSessionsChanged",
+                "activeSessions": self.session_count(owner),
+            },
+            "serverSeq": seq,
+        })
+    }
+
+    /// Send an owner's clients their number of sessions.
+    fn publish_session_count(&mut self, owner: &OwnerId) {
+        self.seq += 1;
+        self.sessions_changed.insert(owner.clone(), self.seq);
+        let envelope = self.session_count_envelope(owner, self.seq);
+        self.send_root(owner, &notification("action", envelope));
     }
 
     /// Remove a client from a session's active clients, failing the tool

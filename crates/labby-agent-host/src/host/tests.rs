@@ -2888,6 +2888,7 @@ mod archive;
 mod changesets;
 mod going_back;
 mod manage;
+mod official;
 mod paging;
 #[cfg(unix)]
 mod resources;
