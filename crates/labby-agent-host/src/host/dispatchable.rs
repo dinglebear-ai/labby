@@ -12,8 +12,9 @@ use std::collections::HashMap;
 
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
-    ChatInteractivity, ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState,
-    SessionLifecycle, SessionState, ToolCallContributor, ToolCallState, TurnState,
+    ChatInputRequest, ChatInteractivity, ChatState, PendingMessage, PendingMessageKind,
+    ResponsePart, RootState, SessionLifecycle, SessionState, ToolCallContributor, ToolCallState,
+    TurnState,
 };
 
 use serde_json::Value;
@@ -250,8 +251,13 @@ pub(crate) fn takes(cursor: &Value, method: &str) -> bool {
 /// `None` when the host should accept the action, otherwise the reason it
 /// rejects it.
 pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Option<String> {
-    if matches!(action, StateAction::Unknown(_)) {
-        return Some("unknown action type".to_owned());
+    if let StateAction::Unknown(raw) = action {
+        // An answer that lacks its value ends up here too.
+        return env
+            .chat
+            .filter(|_| kind == Kind::Chat)
+            .and_then(|chat| input_refusal(chat, raw))
+            .or_else(|| Some("unknown action type".to_owned()));
     }
     let action_type = type_of(action);
     if !CLIENT_DISPATCHABLE.contains(&action_type.as_str()) {
@@ -480,10 +486,9 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                 }
             })
         }
-        StateAction::ChatInputAnswerChanged(change) => (!open_input(chat, &change.request_id))
-            .then(|| format!("no open input request {}", change.request_id)),
-        StateAction::ChatInputCompleted(complete) => (!open_input(chat, &complete.request_id))
-            .then(|| format!("no open input request {}", complete.request_id)),
+        StateAction::ChatInputAnswerChanged(_) | StateAction::ChatInputCompleted(_) => {
+            input_refusal(chat, &serde_json::to_value(action).unwrap_or_default())
+        }
         // Without the agent going back too, it would go on answering with
         // history the chat no longer shows.
         StateAction::ChatTruncated(_) if active.is_some() => {
@@ -572,13 +577,143 @@ fn client_tool(
     }
 }
 
-fn open_input(chat: &ChatState, request_id: &str) -> bool {
-    chat.active_turn.as_ref().is_some_and(|turn| {
-        turn.response_parts.iter().any(|part| {
-            matches!(part, ResponsePart::InputRequest(input)
-                if input.response.is_none() && input.request.id == request_id)
-        })
+fn open_input<'a>(chat: &'a ChatState, request_id: &str) -> Option<&'a ChatInputRequest> {
+    let parts = &chat.active_turn.as_ref()?.response_parts;
+    parts.iter().find_map(|part| match part {
+        ResponsePart::InputRequest(input)
+            if input.response.is_none() && input.request.id == request_id =>
+        {
+            Some(&input.request)
+        }
+        _ => None,
     })
+}
+
+/// Why a client's `chat/inputAnswerChanged` or `chat/inputCompleted` is refused.
+/// It says what a valid answer looks like, and never repeats the one given.
+fn input_refusal(chat: &ChatState, action: &Value) -> Option<String> {
+    let completes = match action["type"].as_str()? {
+        "chat/inputAnswerChanged" => false,
+        "chat/inputCompleted" => true,
+        _ => return None,
+    };
+    let Some(request_id) = action["requestId"].as_str() else {
+        return Some("requestId is required, the `id` of an open input request".to_owned());
+    };
+    let Some(request) = open_input(chat, request_id) else {
+        return Some(format!("no open input request {request_id}"));
+    };
+    let questions = serde_json::to_value(&request.questions).unwrap_or_default();
+    let questions = questions.as_array().map_or(&[][..], Vec::as_slice);
+    if !completes {
+        let Some(id) = action["questionId"].as_str() else {
+            return Some("questionId is required, the `id` of one of the questions".to_owned());
+        };
+        // Without an answer, the draft is cleared.
+        return match action.get("answer") {
+            Some(answer) => answer_refusal(questions, id, answer),
+            None => None,
+        };
+    }
+    let response = action["response"].as_str();
+    if !matches!(response, Some("accept" | "decline" | "cancel")) {
+        return Some("response must be \"accept\", \"decline\" or \"cancel\"".to_owned());
+    }
+    let answers = match action.get("answers") {
+        None => &serde_json::Map::new(),
+        Some(Value::Object(answers)) => answers,
+        Some(_) => return Some("answers must be an object of answers by question id".to_owned()),
+    };
+    if let Some(refusal) = answers
+        .iter()
+        .find_map(|(id, answer)| answer_refusal(questions, id, answer))
+    {
+        return Some(refusal);
+    }
+    if response != Some("accept") {
+        return None;
+    }
+    let had = serde_json::to_value(&request.answers).unwrap_or_default();
+    questions
+        .iter()
+        .filter(|question| question["required"] == true)
+        .find_map(|question| {
+            let id = question["id"].as_str()?;
+            let answer = answers.get(id).unwrap_or(&had[id]);
+            (answer["state"] != "submitted").then(|| {
+                format!(
+                    "the required question {id:?} has no submitted answer; {}",
+                    valid_answer(question)
+                )
+            })
+        })
+}
+
+/// Why `answer` is none for the question `id`.
+fn answer_refusal(questions: &[Value], id: &str, answer: &Value) -> Option<String> {
+    let Some(question) = questions.iter().find(|question| question["id"] == id) else {
+        let ids: Vec<&Value> = questions.iter().map(|question| &question["id"]).collect();
+        return Some(format!(
+            "no question {id:?} in this input request; it asks {}",
+            Value::from_iter(ids.into_iter().cloned())
+        ));
+    };
+    let value = &answer["value"];
+    let wrong = match answer["state"].as_str() {
+        Some("skipped") => return None,
+        Some("draft" | "submitted") if value.is_null() => "has no value",
+        Some("draft" | "submitted") => {
+            let given = &value["value"];
+            let options = question["options"].as_array();
+            let listed = |given: &Value| {
+                options.is_some_and(|options| options.iter().any(|option| option["id"] == *given))
+            };
+            let own_words = question["allowFreeformInput"] == true
+                && value["freeformValues"]
+                    .as_array()
+                    .is_some_and(|own| !own.is_empty());
+            let (kind, fits, offered) = match question["kind"].as_str() {
+                Some("text") => ("text", given.is_string(), true),
+                Some("number" | "integer") => ("number", given.is_number(), true),
+                Some("boolean") => ("boolean", given.is_boolean(), true),
+                Some("single-select") => {
+                    ("selected", given.is_string(), listed(given) || own_words)
+                }
+                Some("multi-select") => {
+                    let given = given.as_array();
+                    let texts = given.is_some_and(|given| given.iter().all(Value::is_string));
+                    let offered = given.is_some_and(|given| given.iter().all(listed));
+                    ("selected-many", texts, offered)
+                }
+                _ => return None,
+            };
+            if value["kind"] != kind || !fits {
+                "has a value of the wrong kind"
+            } else if !offered {
+                "picks something that is not one of its options"
+            } else {
+                return None;
+            }
+        }
+        _ => "has no valid state",
+    };
+    Some(format!(
+        "the answer to question {id:?} {wrong}; {}",
+        valid_answer(question)
+    ))
+}
+
+/// What an answer to `question` looks like.
+fn valid_answer(question: &Value) -> String {
+    let value = match question["kind"].as_str() {
+        Some("text") => r#"{"kind": "text", "value": "<text>"}"#,
+        Some("number") => r#"{"kind": "number", "value": <number>}"#,
+        Some("integer") => r#"{"kind": "number", "value": <whole number>}"#,
+        Some("boolean") => r#"{"kind": "boolean", "value": <true or false>}"#,
+        Some("single-select") => r#"{"kind": "selected", "value": "<option id>"}"#,
+        _ => r#"{"kind": "selected-many", "value": ["<option id>"]}"#,
+    };
+    format!(r#"a valid one is {{"state": "submitted", "value": {value}}}"#)
 }
 
 /// A pending message's kind, where absent means queued.
@@ -715,5 +850,127 @@ mod tests {
                 "{action:?}"
             );
         }
+    }
+
+    /// Why the host refuses `action` in a chat that asks three questions.
+    fn refused(action: Value) -> Option<String> {
+        let root = RootState {
+            agents: vec![],
+            active_sessions: None,
+            terminals: None,
+            config: None,
+            meta: None,
+        };
+        let chat: ChatState = serde_json::from_value(serde_json::json!({
+            "resource": "ahp-chat:/c", "title": "", "status": 0, "modifiedAt": "", "turns": [],
+            "activeTurn": {
+                "id": "t1", "startedAt": "2026-12-25T00:00:00Z",
+                "message": {"text": "hi", "origin": {"kind": "user"}},
+                "responseParts": [{"kind": "inputRequest", "request": {
+                    "id": "r1",
+                    "questions": [
+                        {"kind": "text", "id": "name", "message": "Name?", "required": true},
+                        {"kind": "single-select", "id": "color", "message": "Color?",
+                            "options": [{"id": "red", "label": "Red"}]},
+                        {"kind": "multi-select", "id": "tags", "message": "Tags?",
+                            "options": [{"id": "a", "label": "A"}], "allowFreeformInput": true},
+                    ],
+                }}],
+            },
+        }))
+        .unwrap();
+        let env = Env {
+            client_id: "c",
+            root: &root,
+            session: None,
+            agent: None,
+            chat: Some(&chat),
+            cancellable: false,
+            rewinding: false,
+            partial: false,
+            cuts: None,
+        };
+        let action: StateAction = serde_json::from_value(action).unwrap();
+        validate(Kind::Chat, &env, &action)
+    }
+
+    #[test]
+    fn an_answer_that_does_not_fit_its_question_is_refused_with_what_would() {
+        let change = |id: &str, answer: Value| {
+            refused(serde_json::json!({
+                "type": "chat/inputAnswerChanged", "requestId": "r1", "questionId": id, "answer": answer,
+            }))
+        };
+        let answer = |kind: &str, value: Value| serde_json::json!({"state": "submitted", "value": {"kind": kind, "value": value}});
+        let text = r#"a valid one is {"state": "submitted", "value": {"kind": "text", "value": "<text>"}}"#;
+        for (state, value) in [("submitted", None), ("draft", Some(Value::Null))] {
+            let mut empty = serde_json::json!({"state": state});
+            if let Some(value) = value {
+                empty["value"] = value;
+            }
+            assert_eq!(
+                change("name", empty).unwrap(),
+                format!(r#"the answer to question "name" has no value; {text}"#)
+            );
+        }
+        let wrong =
+            format!(r#"the answer to question "name" has a value of the wrong kind; {text}"#);
+        assert_eq!(change("name", answer("number", 77.into())).unwrap(), wrong);
+        assert_eq!(change("name", answer("text", 77.into())).unwrap(), wrong);
+        let bare = serde_json::json!({"state": "submitted", "value": {"kind": "text"}});
+        assert_eq!(change("name", bare).unwrap(), wrong);
+        let unlisted = change("color", answer("selected", "secret".into())).unwrap();
+        assert!(unlisted.contains("not one of its options"), "{unlisted}");
+        assert!(!unlisted.contains("secret"), "{unlisted}");
+        let unknown = change("other", answer("text", "secret".into())).unwrap();
+        assert_eq!(
+            unknown,
+            r#"no question "other" in this input request; it asks ["name","color","tags"]"#
+        );
+
+        for (id, fits) in [
+            ("name", answer("text", "Ada".into())),
+            ("color", answer("selected", "red".into())),
+            ("color", serde_json::json!({"state": "skipped"})),
+            (
+                "tags",
+                serde_json::json!({"state": "draft", "value": {
+                    "kind": "selected-many", "value": [], "freeformValues": ["mine"],
+                }}),
+            ),
+        ] {
+            assert_eq!(change(id, fits), None, "{id}");
+        }
+        let cleared = serde_json::json!({
+            "type": "chat/inputAnswerChanged", "requestId": "r1", "questionId": "name",
+        });
+        assert_eq!(refused(cleared), None);
+    }
+
+    #[test]
+    fn a_form_is_accepted_only_with_its_required_answers_submitted() {
+        let complete = |response: &str, answers: Value| {
+            refused(serde_json::json!({
+                "type": "chat/inputCompleted", "requestId": "r1", "response": response, "answers": answers,
+            }))
+        };
+        let name = |state: &str| serde_json::json!({"name": {"state": state, "value": {"kind": "text", "value": "Ada"}}});
+        let missing = r#"the required question "name" has no submitted answer; a valid one is {"state": "submitted", "value": {"kind": "text", "value": "<text>"}}"#;
+        assert_eq!(complete("accept", serde_json::json!({})).unwrap(), missing);
+        assert_eq!(complete("accept", name("draft")).unwrap(), missing);
+        assert_eq!(complete("accept", name("submitted")), None);
+        assert_eq!(complete("decline", serde_json::json!({})), None);
+        let lacking = complete(
+            "accept",
+            serde_json::json!({"name": {"state": "submitted"}}),
+        )
+        .unwrap();
+        assert!(lacking.contains("has no value"), "{lacking}");
+        let odd = complete("maybe", serde_json::json!({})).unwrap();
+        assert_eq!(odd, r#"response must be "accept", "decline" or "cancel""#);
+        let gone = refused(serde_json::json!({
+            "type": "chat/inputCompleted", "requestId": "r0", "response": "accept",
+        }));
+        assert_eq!(gone.as_deref(), Some("no open input request r0"));
     }
 }

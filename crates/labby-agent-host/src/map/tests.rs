@@ -713,14 +713,15 @@ async fn a_form_question_is_asked_again_until_its_answers_fit() {
     assert_eq!(first["questions"][1]["kind"], "integer");
     let id = first["id"].as_str().unwrap().to_owned();
     let color = json!({"state": "submitted", "value": {"kind": "selected", "value": "blue"}});
+    let count = json!({"state": "submitted", "value": {"kind": "number", "value": 0}});
     f.dispatch(json!({
         "type": "chat/inputCompleted", "requestId": id, "response": "accept",
-        "answers": {"color": color},
+        "answers": {"color": color, "count": count},
     }))
     .await;
     f.eventually(|f| request(f)["id"] != id).await;
     let again = request(&f);
-    assert_eq!(again["message"], "The question count needs an answer.");
+    assert_eq!(again["message"], "Please fix: count must be at least 1.");
     assert_eq!(again["answers"]["color"]["state"], "draft");
     let count = json!({"state": "submitted", "value": {"kind": "number", "value": 3}});
     f.dispatch(json!({
