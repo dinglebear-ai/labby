@@ -25,6 +25,9 @@ const MAX_ID: usize = 512;
 /// How far a turn's cost may be outside of what its tokens can cost, for what
 /// an agent does beside them, such as a search.
 const PRICE_SLACK: f64 = 1.4;
+/// Fast mode costs this many times as much, and nothing says which turns ran
+/// in it: neither this one nor those that a price was learned from.
+const FAST_MODE: f64 = 2.0;
 /// Chats whose last cost reading is kept in memory.
 const MAX_COSTS: usize = 20_000;
 
@@ -786,7 +789,8 @@ fn can_cost(prices: &Prices, row: &UsageRow) -> (f64, f64) {
             most += price.1 * weight.1;
         }
     }
-    (least / PRICE_SLACK, most * PRICE_SLACK)
+    let slack = PRICE_SLACK * FAST_MODE;
+    (least / slack, most * slack)
 }
 
 /// Learn what a model's tokens cost from a turn that used hardly any other.
