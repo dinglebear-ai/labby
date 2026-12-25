@@ -97,12 +97,13 @@ impl InboundProviderKind {
         matches!(self, Self::Authelia | Self::Oidc)
     }
 
-    /// Whether only configured administrators may be granted `:admin` scopes.
+    /// Whether somebody the product made an administrator may hold an `:admin`
+    /// scope here. At the others only the configured administrators may.
     #[cfg(feature = "http-axum")]
-    pub(crate) const fn reserves_admin_scope(self) -> bool {
+    pub(crate) const fn admits_durable_administrators(self) -> bool {
         match self {
-            Self::Linear | Self::Oidc => true,
-            Self::Google | Self::Authelia => false,
+            Self::Google | Self::Authelia => true,
+            Self::Linear | Self::Oidc => false,
         }
     }
 }

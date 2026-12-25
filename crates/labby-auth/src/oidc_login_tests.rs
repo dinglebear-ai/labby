@@ -798,6 +798,72 @@ async fn a_company_address_is_no_reason_to_hand_out_admin_scope() {
     assert!(admin.oauth("lab:admin").await.contains_key("code"));
 }
 
+/// The rule does not depend on which login vouches for the person.
+#[tokio::test]
+async fn an_authelia_teammate_is_refused_admin_scope_too() {
+    let login = authelia_login().await;
+    for scope in ["lab:admin", "lab lab:admin"] {
+        assert_eq!(login.oauth(scope).await["error"], "access_denied");
+    }
+    let code = login.oauth("lab").await["code"].clone();
+    let member = login.redeem(&code).await.refresh_token.unwrap();
+    assert_eq!(login.refresh(&member).await.0, StatusCode::OK);
+    login
+        .state
+        .store
+        .upsert_refresh_token(RefreshTokenRow {
+            refresh_token: "admin-refresh".into(),
+            client_id: "client".into(),
+            subject: SUBJECT.into(),
+            resource: "https://lab.example.com/mcp".into(),
+            scope: "lab lab:admin".into(),
+            provider_refresh_token: None,
+            created_at: now_unix(),
+            expires_at: now_unix() + 3600,
+        })
+        .await
+        .unwrap();
+    assert_ne!(login.refresh("admin-refresh").await.0, StatusCode::OK);
+}
+
+/// Where anyone can have an account, the configured administrators are the only
+/// ones with an admin scope, and they keep it through every step.
+#[tokio::test]
+async fn at_an_open_login_admin_scope_is_for_configured_administrators() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let durable = Login::answering(json!({})).await;
+    durable.gate.administrator.store(true, Relaxed);
+    assert_eq!(durable.oauth("lab:admin").await["error"], "access_denied");
+
+    let admin = Login::answering(json!({"email": "Admin@corp.example"})).await;
+    let code = admin.oauth("lab lab:admin").await["code"].clone();
+    let first = admin.redeem(&code).await;
+    assert_eq!(first.scope, "lab lab:admin");
+    let (status, body) = admin.refresh(&first.refresh_token.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let second: TokenResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(second.scope, "lab lab:admin");
+}
+
+/// Somebody the product made a platform administrator is one at the
+/// organization's own login, until the product says otherwise.
+#[tokio::test]
+async fn a_durable_administrator_holds_admin_scope_until_it_is_revoked() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let login = authelia_login().await;
+    assert!(login.state.set_sign_in_gate(login.gate.clone()));
+    login.gate.administrator.store(true, Relaxed);
+    let code = login.oauth("lab lab:admin").await["code"].clone();
+    let first = login.redeem(&code).await.refresh_token.unwrap();
+    let (status, body) = login.refresh(&first).await;
+    assert_eq!(status, StatusCode::OK);
+    let second: TokenResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(second.scope, "lab lab:admin");
+    login.gate.administrator.store(false, Relaxed);
+    let (status, _) = login.refresh(&second.refresh_token.unwrap()).await;
+    assert_ne!(status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn a_sign_in_renews_by_itself_until_the_person_loses_access() {
     let login = Login::answering(json!({})).await;
@@ -880,6 +946,7 @@ async fn a_sign_in_ends_when_the_login_has_not_been_asked_for_too_long() {
 struct Gate {
     refuses: std::sync::Mutex<Option<AuthError>>,
     asked: std::sync::Mutex<Vec<(crate::PrincipalLink, String)>>,
+    administrator: std::sync::atomic::AtomicBool,
 }
 
 impl SignInGate for Gate {
@@ -894,6 +961,16 @@ impl SignInGate for Gate {
             .push((identity.principal_link().clone(), email.to_owned()));
         let refusal = self.refuses.lock().unwrap().clone();
         Box::pin(async move { refusal.map_or(Ok(()), Err) })
+    }
+
+    fn is_administrator<'a>(
+        &'a self,
+        _identity: &'a crate::VerifiedIdentity,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, AuthError>> + Send + 'a>> {
+        let answer = self
+            .administrator
+            .load(std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move { Ok(answer) })
     }
 }
 
@@ -926,11 +1003,8 @@ async fn without_a_gate_nobody_gets_in() {
     assert_ne!(login.refresh(&token).await.0, StatusCode::OK);
 }
 
-/// Authelia is the organization's own, so people get in there without the gate.
-/// With one, it hears of them like of everybody else, and somebody it refuses
-/// does not get in.
-#[tokio::test]
-async fn an_authelia_sign_in_asks_the_gate_but_does_not_need_it() {
+/// The same gateway with Authelia as its login, and no gate yet.
+async fn authelia_login() -> Login {
     let mut login = Login::answering(json!({})).await;
     let (authelia, server) =
         mock_public_login(&crate::util::oauth_provider_nonce(STATE), json!({})).await;
@@ -947,6 +1021,15 @@ async fn an_authelia_sign_in_asks_the_gate_but_does_not_need_it() {
     let provider = InboundProviderRuntime::Authelia(Box::new(authelia));
     login.state = with_provider(&login.state, config, "authelia", provider).await;
     login.server = server;
+    login
+}
+
+/// Authelia is the organization's own, so people get in there without the gate.
+/// With one, it hears of them like of everybody else, and somebody it refuses
+/// does not get in.
+#[tokio::test]
+async fn an_authelia_sign_in_asks_the_gate_but_does_not_need_it() {
+    let login = authelia_login().await;
     assert!(login.oauth("lab").await.contains_key("code"));
     login.browser().await.unwrap();
     assert!(login.state.set_sign_in_gate(login.gate.clone()));
