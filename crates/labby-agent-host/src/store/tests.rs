@@ -220,6 +220,7 @@ fn extras() -> SessionExtras {
             serde_json::json!({"KEY": "made-up-secret"}),
         )]),
         approve_mcp_servers: Some(vec!["browser".into()]),
+        own_server: Some("labby_0123456789abcdef".into()),
         instructions_delivered: true,
         settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
         archived: true,
@@ -504,7 +505,7 @@ async fn a_damaged_automation_does_not_take_the_others_with_it() {
         .await
         .unwrap();
     // Here and not on the store's thread, whose lines the test cannot read.
-    let (records, runs) = super::automations::load(&store.db.lock().unwrap()).unwrap();
+    let (records, runs) = automations::load(&store.db.lock().unwrap()).unwrap();
     assert_eq!(records, [record]);
     assert_eq!(runs, []);
     log.line(&["ERROR", "resource=r", "create it again"]);

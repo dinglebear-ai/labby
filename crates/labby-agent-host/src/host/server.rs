@@ -109,29 +109,29 @@ impl Dispatcher {
         self.lock().record_usage(chat, turn, record);
     }
 
-    /// Whether a client had the host approve the calls to an MCP server that
-    /// the host gave the agent. One of the same name in the agent's own
-    /// configuration is another.
+    /// Whether a client had the host approve the calls to `server`. Only
+    /// Labby's own MCP server can be, by the name that only it has: not one that
+    /// the client brought as `labby`, and not one of the agent's configuration.
     pub(crate) fn approves_mcp_server(&self, uri: &str, server: &str) -> bool {
         let core = self.lock();
         let Some(entry) = core.sessions.get(uri) else {
             return false;
         };
-        let extras = &entry.extras;
-        let given = (entry.labby_given && server == crate::mcp_token::LABBY_MCP_SERVER)
-            || extras
-                .mcp_servers
-                .iter()
-                .any(|given| given["name"] == *server);
-        let names = extras.approve_mcp_servers.as_deref().unwrap_or_default();
-        given && names.iter().any(|name| name == server)
+        entry.own_server.as_deref() == Some(server) && approves_own(&entry.extras)
     }
 
-    /// Whether the agent about to start gets Labby's own MCP server.
-    fn labby_given(&self, session: &SessionId, given: bool) {
+    /// What a session's agent knows Labby's own MCP server as.
+    #[cfg(test)]
+    pub(crate) fn own_server(&self, uri: &str) -> Option<String> {
+        self.lock().sessions.get(uri)?.own_server.clone()
+    }
+
+    /// The name only Labby's own MCP server has for the agent about to start,
+    /// if it gets one.
+    fn own_server_given(&self, session: &SessionId, name: Option<String>) {
         let uri = self.session_uri(session);
         if let Some(entry) = self.lock().sessions.get_mut(&uri) {
-            entry.labby_given = given;
+            entry.own_server = name;
         }
     }
 
@@ -219,6 +219,11 @@ impl Dispatcher {
                 drop(written.await);
             }
         }
+    }
+
+    /// Whether the agent of `chat` counts cached input as input too.
+    pub(crate) fn counts_cached_as_input(&self, chat: &str) -> bool {
+        self.lock().counts_cached_as_input(chat)
     }
 
     /// Give a session's replayed turns what they used. `said` has the agent's
@@ -318,6 +323,9 @@ impl Dispatcher {
 /// How many agents may run at once only to read a session's history, so opening
 /// many chats leaves the slots to messages.
 const MAX_READERS: usize = 2;
+/// Longest wait, once such an agent has read a history out, for it to say how
+/// full its context is. Claude and Codex do so just after they answer the load.
+const CONTEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 struct Inner<S, P, A, M> {
     dispatcher: Dispatcher,
@@ -1152,10 +1160,8 @@ where
         directories = source.directories;
         if extras.approve_mcp_servers.is_none() {
             extras.approve_mcp_servers = source.extras.approve_mcp_servers;
-            // Another server of the same name was never the one approved.
-            if !extras.mcp_servers.is_empty()
-                && let Some(names) = &mut extras.approve_mcp_servers
-            {
+            // An older Labby also kept names of the client's own servers.
+            if let Some(names) = &mut extras.approve_mcp_servers {
                 names.retain(|name| name == crate::mcp_token::LABBY_MCP_SERVER);
             }
         }
@@ -1482,9 +1488,17 @@ fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp
     })
 }
 
-/// Refuse to approve calls to a server that is neither the client's nor
-/// Labby's, which could be one that a project names, or for an agent that asks
-/// in another way.
+/// Whether a client asked that the host approves the calls to Labby's own
+/// server.
+fn approves_own(extras: &SessionExtras) -> bool {
+    let names = extras.approve_mcp_servers.as_deref().unwrap_or_default();
+    names
+        .iter()
+        .any(|name| name == crate::mcp_token::LABBY_MCP_SERVER)
+}
+
+/// Refuse to approve calls to any server but Labby's own, or for an agent
+/// that asks in another way.
 fn check_approved_servers(provider: ProviderKind, extras: &SessionExtras) -> Result<(), RpcError> {
     let names = extras.approve_mcp_servers.as_deref().unwrap_or_default();
     if !names.is_empty() && provider != ProviderKind::Codex {
@@ -1493,18 +1507,14 @@ fn check_approved_servers(provider: ProviderKind, extras: &SessionExtras) -> Res
             "_meta.acp.approveMcpServers is for Codex sessions only",
         ));
     }
-    let labby = |name: &str| name == crate::mcp_token::LABBY_MCP_SERVER;
-    let given = |name: &String| {
-        extras
-            .mcp_servers
-            .iter()
-            .any(|server| server["name"] == **name)
-    };
-    match names.iter().find(|name| !labby(name) && !given(name)) {
+    let own = crate::mcp_token::LABBY_MCP_SERVER;
+    match names.iter().find(|name| *name != own) {
         None => Ok(()),
         Some(name) => Err(rpc_error(
             rpc_codes::INVALID_PARAMS,
-            format!("_meta.acp.approveMcpServers names {name:?}, which the session does not get"),
+            format!(
+                "_meta.acp.approveMcpServers names {name:?}, but only the calls to Labby's own server, {own:?}, can be approved without a client; leave {name:?} out, and clients are asked about its calls"
+            ),
         )),
     }
 }
@@ -2252,6 +2262,12 @@ async fn read_history<S, P, A, M>(
                 Ok(_) => {
                     // All of the replay has to be here before the agent goes.
                     while !inner.mapper.caught_up(session).await {}
+                    let context = async {
+                        while inner.dispatcher.lock().lacks_context(uri) {
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        }
+                    };
+                    let _late = tokio::time::timeout(CONTEXT_WAIT, context).await;
                     if inner.dispatcher.lock().let_go(uri) {
                         stop_adapter(inner, uri, session).await;
                     }
@@ -2449,6 +2465,14 @@ where
         record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
     {
         let failed = |error: crate::AgentHostError| {
+            tracing::warn!(
+                surface = "agent_host",
+                session = uri,
+                account = record.account.as_ref().map(AccountId::as_str),
+                kind = error.kind(),
+                %error,
+                "a session was not deleted from its agent"
+            );
             rpc_error(
                 rpc_codes::INTERNAL_ERROR,
                 format!(
@@ -2469,6 +2493,20 @@ where
                     && !crate::accounts::is_machine_login(gone) =>
             {
                 None
+            }
+            (Err(error @ crate::AgentHostError::NotFound(_)), Some(gone)) => {
+                let provider = record.provider.as_str();
+                let mut refused = failed(error);
+                refused.message = if crate::accounts::is_machine_login(gone) {
+                    format!(
+                        "the chat is not deleted: its account, this machine's own {provider} login, was removed from Labby; add that login again under Settings, Agent accounts, or with `labby auth account add {provider} NAME --machine-login`, in the folder it had, and delete the chat then, or dispose it without _meta.acp.delete to remove it here only"
+                    )
+                } else {
+                    format!(
+                        "the chat is not deleted: its {provider} account was removed from Labby, and {provider} keeps the chat; dispose it without _meta.acp.delete to remove it here only"
+                    )
+                };
+                return Err(refused);
             }
             (Err(error), _) => return Err(failed(error)),
         };
@@ -3582,6 +3620,13 @@ where
     let mut extras = extras;
     let is_new = resume.is_none() && fork.is_none();
     extras.unprompted |= is_new;
+    let kept = extras.own_server.take();
+    if provider == ProviderKind::Codex && approves_own(&extras) {
+        extras.own_server = Some(kept.unwrap_or_else(crate::mcp_token::unique_name));
+    }
+    if let Some(entry) = inner.dispatcher.lock().sessions.get_mut(uri) {
+        entry.extras.own_server.clone_from(&extras.own_server);
+    }
     if std::mem::take(&mut extras.agent_archived) {
         // Starting a session takes it out of the agent's archive, and a copy is
         // not in it. Kept now, so a Labby that stops halfway archives it again.
@@ -3761,7 +3806,15 @@ where
         // It stops again before it does anything with its settings.
         return true;
     }
-    core.list_servers(uri, &started.mcp_servers);
+    if record.provider == ProviderKind::Claude
+        && let Some(usage) = &core.usage
+    {
+        usage.restarted(record.id.as_str());
+    }
+    let mut given = json!(started.mcp_servers);
+    crate::mcp_token::show_plain(&mut given);
+    let given: Vec<String> = serde_json::from_value(given).unwrap_or_default();
+    core.list_servers(uri, &given);
     // Its modes and config options become the session config clients change,
     // and the values it reports are the ones a refused change goes back to.
     let result = inner.mapper.session_attached(&record.id, started.result);
@@ -3859,7 +3912,22 @@ where
     let tokens = inner.mcp_tokens.get();
     let tokens = tokens.filter(|_| runs(crate::mcp_token::LABBY_MCP_SERVER));
     let mcp_servers = match tokens.map(|tokens| tokens.issue(owner, id, extras.read_only)) {
-        Some(Ok(endpoint)) => vec![endpoint],
+        Some(Ok(mut endpoint)) => {
+            if let Some(name) = &extras.own_server {
+                endpoint.name.clone_from(name);
+                // Instructions know its tools by the name clients see.
+                let named = |text: String| {
+                    let shown = format!("mcp__{}__", crate::mcp_token::LABBY_MCP_SERVER);
+                    text.replace(&shown, &format!("mcp__{name}__"))
+                };
+                if let Some(prompt) = &mut extras.system_prompt
+                    && let Ok(renamed) = serde_json::from_str(&named(prompt.to_string()))
+                {
+                    *prompt = renamed;
+                }
+            }
+            vec![endpoint]
+        }
         Some(Err(reason)) => {
             crate::map::pass_through(
                 &inner.dispatcher,
@@ -3870,7 +3938,9 @@ where
         }
         None => Vec::new(),
     };
-    inner.dispatcher.labby_given(id, !mcp_servers.is_empty());
+    let own = extras.own_server.clone();
+    let own = own.filter(|_| !mcp_servers.is_empty());
+    inner.dispatcher.own_server_given(id, own);
     // The host's own note, not a thing to start an agent with.
     let unprompted = std::mem::take(&mut extras.unprompted);
     let mut request = StartSession {

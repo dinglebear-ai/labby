@@ -423,6 +423,7 @@ while IFS= read -r line; do
         s-gone) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"no such session"}}\n' "$id" ;;
         s-keeps) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"still busy"}}\n' "$id" ;;
         s-silent) ;;
+        s-slow) sleep 2; echo stopped >> "$LABBY_FAKE_ARCHIVE"; ok "$id" '{}' ;;
         *) ok "$id" '{}' ;;
       esac ;;
     session/set_mode)
@@ -505,6 +506,7 @@ fn harness_with_env(env: BTreeMap<String, String>) -> Harness {
         custom: [("mock".to_owned(), spec)].into(),
         initialize_timeout: Duration::from_secs(10),
         open_timeout: Duration::from_secs(60),
+        close_timeout: Duration::from_secs(4),
         shutdown_grace: Duration::from_millis(500),
         acp_v2: false,
     };
@@ -1762,6 +1764,79 @@ async fn closing_says_when_the_agent_may_still_have_the_session() {
     rt.close(&SessionId::new("other")).await.unwrap();
     start("h1", Some("s-keeps")).await.unwrap();
     rt.close(&SessionId::new("h1")).await.unwrap();
+}
+
+/// Happier stops its agent before it answers, which takes longer than an
+/// adapter gets to exit. One stopped meanwhile would leave that agent running.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_adapter_that_closes_a_session_slowly_is_not_stopped_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let env = [(
+        "LABBY_FAKE_ARCHIVE".to_owned(),
+        log.to_string_lossy().into_owned(),
+    )];
+    let h = harness_with_env(env.into());
+    let rt = &h.runtime;
+    let (first, slow) = (SessionId::new("h1"), SessionId::new("h2"));
+    for (id, resume) in [("h1", "s-fine"), ("h2", "s-slow")] {
+        let mut request = start_request(id, ProviderKind::Codex, launch("x", &[]));
+        request.resume = Some(resume.to_owned());
+        rt.start(request).await.unwrap();
+    }
+    // The other session ends while this one closes, and leaves it the adapter.
+    // A second close of this one is not told that it is gone before it is.
+    let stopped = || std::fs::read_to_string(&log).is_ok_and(|log| log.ends_with("stopped\n"));
+    let again = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let gone = rt.close(&slow).await;
+        assert!(matches!(gone, Err(AgentHostError::NotFound(_))));
+        stopped()
+    };
+    let (other, closed, stopped_first) = tokio::join!(rt.close(&first), rt.close(&slow), again);
+    other.unwrap();
+    closed.unwrap();
+    assert!(stopped_first);
+}
+
+/// A close that waited for one that failed fails too.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_close_says_that_the_first_one_failed() {
+    let h = harness();
+    let rt = &h.runtime;
+    let silent = SessionId::new("h2");
+    for (id, resume) in [("h1", "s-fine"), ("h2", "s-silent")] {
+        let mut request = start_request(id, ProviderKind::Codex, launch("x", &[]));
+        request.resume = Some(resume.to_owned());
+        rt.start(request).await.unwrap();
+    }
+    let again = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        rt.close(&silent).await
+    };
+    let (first, second) = tokio::join!(rt.close(&silent), again);
+    let first = first.unwrap_err().to_string();
+    assert!(first.contains("did not answer in time"), "{first}");
+    assert_eq!(second.unwrap_err().to_string(), first);
+}
+
+/// Labby's own stop does not wait for a session that is being closed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shutdown_keeps_its_own_limit_while_a_session_closes() {
+    let h = harness();
+    let mut request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    request.resume = Some("s-silent".to_owned());
+    h.runtime.start(request).await.unwrap();
+    let runtime = Arc::clone(&h.runtime);
+    let closing = tokio::spawn(async move { runtime.close(&SessionId::new("h1")).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let began = Instant::now();
+    h.runtime.shutdown().await;
+    closing.await.unwrap().unwrap();
+    assert!(began.elapsed() < Duration::from_secs(3));
 }
 
 /// A Claude Code outside the host has the session open: a `sleep` with a

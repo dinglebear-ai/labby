@@ -813,7 +813,7 @@ async fn copies_that_claim_too_much_are_refused_as_a_whole() {
         with(|row| row.machine = "here".into()),
         with(|row| row.owner = "bob".into()),
         with(|row| row.account_home = Some("here".into())),
-        with(|row| row.updated_ms = i64::MAX),
+        with(|row| row.updated_ms = row.started_ms - 1),
         with(|row| row.rev = i64::MAX),
         with(|row| row.cost_micros = Some(-1)),
         with(|row| row.models[0].counts.input = Some(u64::MAX)),
@@ -918,6 +918,220 @@ fn a_clock_set_back_counts_no_cost_twice() {
     })
     .unwrap();
     assert_eq!(spent, 4_000_000, "the chat cost $4 in all");
+}
+
+/// Real turns, one of them written while its machine's clock was years ahead.
+#[tokio::test]
+async fn a_copy_from_the_future_counts_as_used_now() {
+    let folder = folder();
+    let usage = started(folder.path()).await;
+    let owner = OwnerId::new("ann");
+    let now = now_ms();
+    let rows = vec![row("a", "ann", now), row("b", "ann", now + 400 * DAY)];
+    let nobody = HashSet::new();
+    let saved = usage.save_copies("there", &owner, &nobody, rows).await;
+    assert_eq!(saved.unwrap(), 2);
+    assert_eq!(totals(&usage).await.turns, 2);
+}
+
+/// Claude's total goes on from what it saved when it stopped, or from zero.
+#[test]
+fn a_new_claude_counts_a_turn_in_full_whatever_it_counts_from() {
+    let who = Who::new("alice", ProviderKind::Claude);
+    let usd = |amount: f64| json!({"amount": amount, "currency": "USD"});
+    // $3 a million tokens. `new` is true when Claude started before it.
+    let run = |turns: &[(bool, u64, f64)]| {
+        let mut recorder = Recorder::new("here".into());
+        recorder.fresh("s1", 1);
+        for (n, (new, thousands, total)) in turns.iter().enumerate() {
+            let turn = n.to_string();
+            let at = who.at(Some(&turn));
+            if *new {
+                recorder.restarted("s1");
+            }
+            recorder.started(&at, 1);
+            recorder.cost(&at, &usd(*total), 1);
+            let used = claude(&[("big", thousands * 1000, 0, 0, 0)]);
+            recorder.answered(&at, &used, false, 1);
+            recorder.ended(&at, Ending::Complete, 1);
+        }
+        let mut rows = recorder.batch().rows;
+        rows.sort_by_key(|row| row.turn.clone());
+        let costs = rows.iter().map(|row| row.cost_micros);
+        costs.collect::<Vec<_>>()
+    };
+    let cents = |cents: i64| Some(cents * 10_000);
+    let first = (true, 100, 0.3);
+    // It stopped by itself, and goes on.
+    let costs = run(&[first, (true, 50, 0.45), (false, 100, 0.75)]);
+    assert_eq!(costs, [cents(30), cents(15), cents(30)]);
+    // It was killed: from zero, below the last total, the same, and above it.
+    for (thousands, total) in [(50, 0.15), (100, 0.3), (120, 0.36)] {
+        let costs = run(&[first, (true, thousands, total), (false, 100, total + 0.3)]);
+        assert_eq!(costs[1], cents(i64::try_from(thousands).unwrap() * 3 / 10));
+        assert_eq!(costs[2], cents(30));
+    }
+    // Killed after it went on from 3.00, so it goes on from there again.
+    let costs = run(&[(true, 1000, 3.0), (true, 100, 3.3), (true, 110, 3.33)]);
+    assert_eq!(costs, [cents(300), cents(30), cents(33)]);
+    // It fits nothing: not known, and the next turn is.
+    let costs = run(&[first, (true, 1, 9.0), (false, 100, 9.3)]);
+    assert_eq!(costs, [cents(30), None, cents(30)]);
+}
+
+/// A turn: whether Claude started before it, its tokens by model, and the
+/// chat's totals it reports.
+type Turn<'a> = (bool, &'a [(&'a str, u64, u64, u64, u64)], &'a [f64]);
+
+/// What each turn is said to cost, in cents.
+fn cents(recorder: &mut Recorder, turns: &[Turn<'_>]) -> Vec<Option<i64>> {
+    let who = Who::new("alice", ProviderKind::Claude);
+    let first = recorder.live().len();
+    for (n, (new, models, totals)) in turns.iter().enumerate() {
+        let turn = (first + n).to_string();
+        let at = who.at(Some(&turn));
+        if *new {
+            recorder.restarted("s1");
+        }
+        recorder.started(&at, 1);
+        for total in *totals {
+            let total = json!({"amount": total, "currency": "USD"});
+            recorder.cost(&at, &total, 1);
+        }
+        recorder.answered(&at, &claude(models), false, 1);
+        recorder.ended(&at, Ending::Complete, 1);
+    }
+    let mut rows = recorder.batch().rows;
+    rows.sort_by_key(|row| row.turn.clone());
+    let costs = rows.iter().map(|row| row.cost_micros);
+    costs.map(|cost| cost.map(|cost| cost / 10_000)).collect()
+}
+
+fn fresh() -> Recorder {
+    let mut recorder = Recorder::new("here".into());
+    recorder.fresh("s1", 1);
+    recorder
+}
+
+#[test]
+fn a_new_claude_is_priced_by_each_model_it_used() {
+    let big = ("big", 100_000, 0, 0, 0);
+    let small = ("small", 1_000_000, 0, 0, 0);
+    let more = ("small", 4_000_000, 0, 0, 0);
+    let turns: [Turn<'_>; 3] = [
+        (true, &[big], &[0.5]),
+        (false, &[more], &[4.5]),
+        (true, &[big, small], &[6.0]),
+    ];
+    assert_eq!(
+        cents(&mut fresh(), &turns),
+        [Some(50), Some(400), Some(150)]
+    );
+}
+
+/// Claude was killed and starts from zero, or goes on: both could be.
+#[test]
+fn the_cost_of_a_model_with_no_known_price_is_unknown_after_a_restart() {
+    let one = [("big", 100_000, 0, 0, 0)];
+    let other = [("other", 200_000, 0, 0, 0)];
+    let turns: [Turn<'_>; 3] = [
+        (true, &one, &[0.3]),
+        (true, &other, &[0.6]),
+        (false, &other, &[1.2]),
+    ];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(30), None, Some(60)]);
+}
+
+/// $4 a million input, twice that to write the cache for an hour, a twentieth
+/// to read it, and $20 a million output.
+#[test]
+fn a_cost_that_two_totals_fit_is_unknown() {
+    let first = [("big", 0, 0, 30_000, 0)]; // $0.24
+    let second = [("big", 0, 1_000_000, 0, 2_000)]; // $0.20 + $0.04
+    let turns: [Turn<'_>; 2] = [(true, &first, &[0.24]), (true, &second, &[0.48])];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(24), None]);
+    // In a longer chat only one fits.
+    let turns: [Turn<'_>; 3] = [
+        (true, &first, &[0.24]),
+        (false, &[("big", 0, 0, 1_250_000, 0)], &[10.24]),
+        (true, &second, &[10.48]),
+    ];
+    let costs = cents(&mut fresh(), &turns);
+    assert_eq!(costs, [Some(24), Some(1000), Some(24)]);
+}
+
+/// Nothing says which turns ran in fast mode, at twice the price.
+#[test]
+fn a_cost_that_fast_mode_could_explain_is_unknown() {
+    // $0.40 in fast mode. Then Claude goes on, and $0.40 at standard speed.
+    let first = [("big", 0, 0, 0, 10_000)];
+    let second = [("big", 0, 0, 0, 20_000)];
+    let turns: [Turn<'_>; 2] = [(true, &first, &[0.4]), (true, &second, &[0.8])];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(40), None]);
+    // $0.40 at standard speed. Then Claude is killed, and $0.80 in fast mode.
+    let turns: [Turn<'_>; 2] = [(true, &second, &[0.4]), (true, &second, &[0.8])];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(40), None]);
+}
+
+/// Claude goes on, and says its old total once before the turn cost anything.
+#[test]
+fn an_old_total_said_again_first_stays_a_start() {
+    let one = [("big", 100_000, 0, 0, 0)];
+    let turns: [Turn<'_>; 3] = [
+        (true, &one, &[0.3]),
+        (false, &[("big", 1_000_000, 0, 0, 0)], &[3.3]),
+        (true, &one, &[3.3, 3.6]),
+    ];
+    let costs = cents(&mut fresh(), &turns);
+    assert_eq!(costs, [Some(30), Some(300), Some(30)]);
+    let new = [("other", 100_000, 0, 0, 0)];
+    let turns: [Turn<'_>; 2] = [(true, &one, &[0.3]), (true, &new, &[0.3, 0.6])];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(30), None]);
+}
+
+/// The first turn after a start leaves out what its subagents used.
+#[test]
+fn a_new_claude_with_a_subagent_can_have_cost_more_than_its_tokens() {
+    let one = [("big", 100_000, 0, 0, 0)];
+    let mut recorder = fresh();
+    cents(
+        &mut recorder,
+        &[(true, &one, &[0.3]), (false, &one, &[0.6])],
+    );
+    recorder.restarted("s1");
+    let worker = Who {
+        chat: "ahp-chat:/worker",
+        subagent: true,
+        ..Who::new("alice", ProviderKind::Claude)
+    };
+    recorder.started(&worker.at(Some("w")), 1);
+    // $0.30 of its own and $0.80 of the subagent, from $0.60 or from zero.
+    let costs = cents(&mut recorder, &[(false, &one, &[1.7])]);
+    assert_eq!(costs, [Some(30), Some(30), None]);
+}
+
+/// What Claude can have started from outlasts Labby.
+#[test]
+fn a_restart_of_labby_does_not_forget_where_a_killed_claude_started() {
+    let folder = folder();
+    let mut store = store::open(&folder.path().join("usage.sqlite3")).unwrap();
+    let one = [("big", 100_000, 0, 0, 0)];
+    let mut before = fresh();
+    // The second goes on from $3.60 and is killed later.
+    let turns: [Turn<'_>; 3] = [
+        (true, &[("big", 1_000_000, 0, 0, 0)], &[3.0]),
+        (false, &[("big", 200_000, 0, 0, 0)], &[3.6]),
+        (true, &one, &[3.9]),
+    ];
+    assert_eq!(cents(&mut before, &turns), [Some(300), Some(60), Some(30)]);
+    store::save(&mut store, &before.batch()).unwrap();
+    let costs = store::begin(&mut store, "here", &Batch::default(), &HashSet::new()).unwrap();
+    let mut after = Recorder::new("here".into());
+    after.load_costs(costs);
+    after.load_prices(&store::priced(&store).unwrap());
+    // From $3.60 again, not from $3.90.
+    let turns: [Turn<'_>; 1] = [(true, &[("big", 110_000, 0, 0, 0)], &[3.93])];
+    assert_eq!(cents(&mut after, &turns), [Some(33)]);
 }
 
 /// Keeps a login as it is.

@@ -190,6 +190,15 @@ impl Device {
     fn is_at(&self, host: &str, id: Option<&str>) -> bool {
         self.ssh == host || (id.is_some() && self.labby.as_deref() == id)
     }
+
+    /// Whether another of DEVICES is this machine: somebody else here may use
+    /// the same Labby there.
+    fn is_shared(&self, devices: &[Self]) -> bool {
+        devices.iter().any(|other| {
+            other.is_at(&self.ssh, self.labby.as_deref())
+                && !(other.owner == self.owner && other.name == self.name)
+        })
+    }
 }
 
 /// The installation's devices.
@@ -681,11 +690,7 @@ impl Devices {
                 existing_id: name.to_string(),
             });
         }
-        // Somebody else here may use the same Labby there.
-        let shared = devices.iter().any(|other| {
-            other.is_at(&device.ssh, device.labby.as_deref())
-                && !device.is(&OwnerId::new(&other.owner), &other.name)
-        });
+        let shared = device.is_shared(&devices);
         let mut next = devices.clone();
         if forget || shared {
             next.retain(|device| !device.is(owner, name));
@@ -719,9 +724,14 @@ impl Devices {
     }
 
     async fn uninstall(&self, owner: &OwnerId, device: &Device) {
-        let removed = self
-            .setup(&device.ssh, SETUP, &["remove"], REMOVE_LIMIT, |_| {})
-            .await;
+        let removed = match self.is_last(owner, device).await {
+            Ok(true) => {
+                self.setup(&device.ssh, SETUP, &["remove"], REMOVE_LIMIT, |_| {})
+                    .await
+            }
+            Ok(false) => Ok(()),
+            Err(error) => Err(error),
+        };
         tracing::info!(
             service = SERVICE,
             device = device.name,
@@ -742,6 +752,41 @@ impl Devices {
         if let Err(error) = done.await {
             tracing::error!(service = SERVICE, device = device.name, %error, "a removed device was not forgotten");
         }
+    }
+
+    /// Whether no other device here is the machine of DEVICE, which is being
+    /// removed; if one is, only the record of DEVICE goes. The machine says which
+    /// one it is: a setup that failed did not learn that, and another SSH name
+    /// can have worked since.
+    async fn is_last(&self, owner: &OwnerId, device: &Device) -> Result<bool, ToolError> {
+        let id = self.reach(&device.ssh, None).await?;
+        let mut devices = self.lock();
+        // A first setup knows its machine only at its end.
+        if device.labby.is_none()
+            && devices
+                .iter()
+                .any(|other| other.state == State::Installing && other.labby.is_none())
+        {
+            return Err(ToolError::Conflict {
+                message: "another device is being set up, which can be the same machine: remove this one when that is done".into(),
+                existing_id: device.name.clone(),
+            });
+        }
+        let Some(kept) = devices
+            .iter_mut()
+            .find(|other| other.is(owner, &device.name))
+        else {
+            return Ok(false);
+        };
+        // An `add` of the same machine waits for this from here on.
+        kept.labby = id.or(kept.labby.take());
+        let kept = kept.clone();
+        let shared = kept.is_shared(&devices);
+        if shared {
+            // At once, or two that go together each leave the Labby to the other.
+            devices.retain(|other| !other.is(owner, &device.name));
+        }
+        Ok(!shared)
     }
 
     /// OWNER's device NAME, once its Labby is there.

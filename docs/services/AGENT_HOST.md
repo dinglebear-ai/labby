@@ -93,6 +93,21 @@ An account belongs to the sign-in that added it. A command that uses the
 server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
 a person who signs in does not see it, and says so.
 
+Removing an account keeps its chats in the list, but they can no longer go on once
+their agent stops:
+
+- **Codex**: their history in the account's `CODEX_HOME` goes with it. A chat that
+  a [pool](#pools) moved here keeps its copy with the account it came from.
+- **Claude**: it keeps their history, but Labby can no longer delete it there, also
+  not after the login is added again: that is a new account, and nothing proves
+  that it is the same login. A client can delete them first, with
+  `_meta.acp.delete`; Labby's own page only takes a chat out of the list.
+- **This machine's own login**: added again, it is the same account and has its
+  chats back, as long as Labby finds it in the same folder for the same owner. It
+  is in no pool then, and not the default, until you say so again. An automation
+  that names it works again. While Labby finds the login in another folder than
+  when it was added, the account is refused, since other chats are there.
+
 ### This machine's own login
 
 A machine that already has `claude` or `codex` signed in, for the user Labby
@@ -182,7 +197,7 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.accounts.sign_in_finish` | `sign_in_id`, `code` (Claude only) | hands over the code, or waits up to 20 seconds for approval; answers `{"status": "waiting"}` or `{"status": "done", "account": ...}` |
 | `agent_host.accounts.sign_in_cancel` | `sign_in_id` | stops a sign-in that is still waiting |
 | `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only), `machine_login` | adds an account, or with `machine_login` `true` [this machine's own login](#this-machines-own-login); a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
-| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive); this machine's own login stays |
+| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive), so that its chats can no longer go on; this machine's own login stays, and gets them back when it is added again |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
 | `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
@@ -272,7 +287,8 @@ nothing hides it from the provider. Codex keeps a session's file in its
 account's `CODEX_HOME`, so Labby copies that file to the next account's,
 with the one it was forked from. The first account keeps its file until the
 chat is deleted: that deletes it from every account that has it. Two copies can
-stay, each until its account is removed: one that a fork there needs or may need, and
+stay, each until its account is removed, or for good with this machine's own
+login: one that a fork there needs or may need, and
 one with an account that cannot be used at that moment. The log names both. A
 chat whose fork is with the same account can only be deleted after that fork. The files of the chat's
 subagents stay behind. Codex can refuse to go on with a
@@ -296,6 +312,13 @@ another person named an account, a pool or a chat.
   call and gives no cost. Claude reports each prompt with its subagents, by
   model, and an estimate of the cost at API prices, which a plan does not
   charge.
+- **Cost after a restart.** Claude reports a chat's total, and each turn gets
+  what it added. A Claude that was stopped goes on from its total; one that
+  crashed, and versions before about 2.1.300, start from an older total or from
+  zero. Labby compares each with what the turn's tokens can cost, going by
+  earlier turns with the same model. When not exactly one fits, that first
+  turn's cost is unknown, which is common in short chats. The turns after it are
+  counted.
 - **What is not known is not zero.** A turn whose agent did not say what it used
   is counted as a turn, and its tokens are `null` in the API and `unknown`
   elsewhere. `turns_unknown`, `turns_partial`, `turns_without_cost` and
@@ -304,10 +327,17 @@ another person named an account, a pool or a chat.
 - **Each turn counts once,** also after a restart, when an agent reads a chat's
   history out again, and when rows are saved a second time. A chat that moves to
   another account in a turn gets a row for each.
+- **Clocks.** Use that a linked Labby sends with a time still to come counts as
+  used when it arrives. The log says so when that clock is more than five
+  minutes ahead.
 - **Old turns keep their numbers.** A chat opened after a restart shows again
   what each turn used and cost. The chat waits at most half a second for that,
   and opens without it when the record cannot be read. A
   [fork](#starting-a-session)'s older turns show none: they ran in another chat.
+  The numbers are those the turn showed when it ended, and count every model it
+  used, also a small one that the agent runs beside the main one.
+  A turn that a client stopped shows them only after a restart: the agent counts
+  it once it is closed.
 - **What is stored.** Counts, times and ids, with the agent's own id of the
   turn's last message. No prompt, reply, title or path.
 - **When saving fails,** chats go on. Labby keeps the rows in memory and in
@@ -496,7 +526,7 @@ somebody's access here (`auth.allowed_user.remove`) also forgets their sign-ins.
 
 Turning a link off (`enabled = false`) refuses new connections and sign-ins to it. Within a
 few seconds of a link being turned off, removed, or given another address or credential,
-its open connections close with the reason, terminals included.
+its open connections close with the reason, those to its terminals included. A shell there keeps running until its owner comes back or nobody has watched it for 30 minutes.
 
 A link with one credential for everybody (`bearer_token_env`, a machine grant or the
 central Google login) opens no person's sessions. Only a caller that uses this Labby's
@@ -585,7 +615,9 @@ accept an SSH key of the OS user this Labby runs as. The
   suspended person. With the other logins a suspended person keeps the grants
   they have, so remove their address too. A token without a grant to renew, such
   as a machine client's or one from before this version, holds a connection only
-  until it expires. Code 1013 means that Labby could not check: open the
+  until it expires. A new connection or account action with a sign-in that is
+  over is refused at once, with `auth_failed`, although its access token has not
+  expired. Code 1013 means that Labby could not check: open the
   connection again.
 - **Removing it** closes its connections and removes the programs and the
   service. Chats, accounts, settings and the token in `~/.labby-device` stay,
@@ -763,8 +795,8 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
-| `session/metaChanged` `_meta.acpContext` | `{"used", "size"}` of a `usage_update` with no turn open, as the agents send after a replay. Newer than any turn's `_meta.context`; it goes when a turn reports its own |
-| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. When no `token_usage` names its model, as with codex-acp, the model comes with the turn's end, from the answer's `_meta.quota.model_usage` if that lists one model. A turn that a client cancelled, and the parts of a turn before a steering message, have no model then. An agent that reads its history out after a restart leaves out what each turn used, so those turns get it from the [record of token use](#token-use), with the turn's own cost as `_meta.turnCost` (`amount`, `currency`). A turn that the record does not have, or not all of, comes without |
+| `session/metaChanged` `_meta.acpContext` | `{"used", "size"}` of a `usage_update` with no turn open, as the agents send just after a replay; one that runs only to read a history out is given up to a second for it before it is closed. Newer than any turn's `_meta.context`; it goes when a turn reports its own |
+| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. Without `token_usage` the counts come with the turn's end, from every model in the answer's `_meta.quota.model_usage`, or from its `usage` when it lists none. When no `token_usage` names its model, as with codex-acp, the model comes with the turn's end, from the answer's `_meta.quota.model_usage` if that lists one model. A turn that a client cancelled, and the parts of a turn before a steering message, have no model then. An agent that reads its history out after a restart leaves out what each turn used, so those turns get it from the [record of token use](#token-use), with the turn's own cost as `_meta.turnCost` (`amount`, `currency`). A turn that the record does not have, or not all of, comes without |
 | `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes (of up to 1,024 that the host keeps), each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat |
 | `chat/truncated` from a client | `session/rewind`, `session/fork` or `session/new`: see [Going back](#going-back) |
 | `chat/truncated` from the host | `session_rewound`, when the agent goes back by itself, as after its own undo command |
@@ -773,7 +805,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/titleChanged` from the host, so without an `origin` in its envelope | `session_info_update` title, and the title the agent stored when it differs from the one it was given |
 | `session/titleChanged` from a client | `session/set_title`, when the agent offers it, one at a time so that the last title stays. The host keeps the title for every agent. When no agent of that kind has run since Labby started, the host cannot know what it offers, so the title waits for the session's next start. A title that the agent gave before a client's, or that it gives while the client's is on its way, does not come back; a new one after that shows. When the host knew of no title from the agent, one that a replay tells before the agent has the client's counts as given before. A refusal reaches clients under `_meta.acp` with `method` `session/titleChanged` |
 | `disposeSession` with `_meta.acp.delete` `true` | `session/delete`: the agent removes its own history of the session too. A plain `disposeSession` only takes the session out of Labby. If the agent cannot delete, refuses or takes over 10 seconds, for a moved Codex chat with each account, the command fails with that reason and the session stays. Asking again is safe: a session the agent no longer has counts as deleted. A client that disconnects meanwhile does not stop it |
-| `disposeSession` with `_meta.acp.wait` `true` | `session/close`: a plain `disposeSession` is answered at once, and with this it is answered once the agent has closed the session, so that something else can go on with it. The session leaves Labby either way. If the agent refuses or does not answer `session/close` within 3 seconds, or all of it takes over 30 seconds, as when the agent is still starting, the command fails and says that the agent may still have the session open |
+| `disposeSession` with `_meta.acp.wait` `true` | `session/close`: a plain `disposeSession` is answered at once, and with this it is answered once the agent has closed the session, so that something else can go on with it. The session leaves Labby either way. If the agent refuses or does not answer `session/close` within 10 seconds, or all of it takes over 30 seconds, as when the agent is still starting, the command fails and says that the agent may still have the session open |
 | `session/metaChanged` `_meta.acpOffers` | which of `fork`, `delete` and `title` this session's agent takes, so a client can show only what works. Missing means none, or not known yet: the host learns it when the session starts, and again after Labby restarts |
 | `session/metaChanged` `_meta.acpAuth` | the answer to `auth/status`, asked at each start when the agent offers it, then `auth/status_update`. Not asked for a Claude account whose token Labby gives each session: the process's own login says nothing about it. An agent process that sessions of several owners share is not asked either, and what its first owner was shown goes away when a second one joins |
 | `session/metaChanged` `_meta.acpQuota` | `quota/status` and `quota/status_update`, the same way |
@@ -971,7 +1003,7 @@ A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
 | `_meta.acp.agentOptions` | the agent's own options, under its adapter's names. Claude: the Claude Agent SDK's `additionalDirectories`, `allowedTools`, `disallowedTools`, `plugins`, `settingSources` and `strictMcpConfig`, `enabledPlugins` and `fastMode` in `settings`, and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and `CLAUDE_CODE_PROMPT_CACHE_TTL` in `env`. Codex: the `config.toml` tables `features`, `mcp_servers`, `memories`, `plugins`, `projects`, `sandbox_workspace_write` and `skills`, and `compact_prompt`, `model_auto_compact_token_limit`, `model_post_turn_compact_threshold_percent` and `tool_output_token_limit`. Any other option, and any at all for another agent, is refused with invalid params, since it could pick another session, login or program than the host's. Codex's replace the same top-level keys of a `CODEX_CONFIG` in the provider's `env`. codex-acp reads them once, so sessions with different options run in processes of their own. They are in that process's environment, where the agent and other programs of the same user can read them, so put no secret there. A fork that gives none, or an empty object, takes over the original's |
-| `_meta.acp.approveMcpServers` | names of MCP servers whose tool calls the host approves itself, Codex only; see [Tool calls without a client](#tool-calls-without-a-client). Each must be `labby`, which has no effect while Labby gives the session no such server, or one of the session's `mcpServers`; any other name, and any at all for another agent, is refused with invalid params. A fork that does not give the field takes over the original's, but not for a server it replaces with its own `mcpServers`; an empty list takes over none |
+| `_meta.acp.approveMcpServers` | `["labby"]` has the host approve the tool calls to Labby's own MCP server itself, Codex only; see [Tool calls without a client](#tool-calls-without-a-client). It has no effect while Labby gives the session no such server. Any other name, and any at all for another agent, is refused with invalid params. A fork that does not give the field takes over the original's; an empty list approves nothing |
 
 The servers, the system prompt and the options are sent on every reattach. A server's
 headers or environment, or an option, can hold secrets, so they are never in the session
@@ -1059,12 +1091,26 @@ The host still asks clients:
 - in every mode but `workspace-write` and `agent`, from the moment a client
   picks it, and in Codex's plan mode. A permission profile of the person's Codex
   configuration is a mode too, and the host can't tell whether it may write;
-- about anything else: commands, file changes, other servers' tools, and what a
-  server itself asks during a call.
+- about anything else: commands, file changes, the tools of every other server,
+  those that the client itself brought included, and what a server asks during
+  a call.
+
+Codex uses a server of its own configuration before one of the same name that a
+host gives it. So that another `labby`, in the person's or a project's
+`config.toml`, is never taken for Labby's own, Codex gets Labby's server in such
+a session under a name that only that session has, `labby_` and 16 hex digits.
+Clients see `labby` all the same, and instructions that name its tools as
+`mcp__labby__…` reach Codex with the right name. A `labby` of the configuration
+is there beside it, and clients are asked about its calls. A server behind Labby
+can't send a question marked as Codex's own whether a tool may run: Labby takes
+the mark off.
+
+Each call approved this way is in Labby's log with the session and the tool's
+name, never with what the call contained.
 
 Claude has `allowedTools` in `_meta.acp.agentOptions` for the same purpose.
 Codex's own `default_tools_approval_mode` for a server also stops the questions,
-but in `read-only` as well. The list is fixed for the session.
+but in `read-only` as well, and it does not reach Labby's server under that name. The list is fixed for the session.
 
 ### A Claude session open elsewhere
 
@@ -1477,10 +1523,11 @@ with `flowControl`.
   The `reasonMessage` of a denied tool call is shown to people, but ACP has no
   place for it: the agent only learns that the call was denied. The host takes
   it all the same, since nothing should keep a person from saying no.
-- **The host approves nothing by its own choice.** Permission requests and
-  elicitations go to clients and wait for an answer. Full-access modes, and
-  [tool calls approved without a client](#tool-calls-without-a-client), are
-  something a client asks for.
+- **The host never auto-approves**, with one exception: calls to Labby's own tools, in a Codex session whose client asked for it when the session started, and never in read-only or plan mode.
+  See [Tool calls without a client](#tool-calls-without-a-client). All other
+  permission requests, and elicitations, go to clients and wait for an answer.
+  A full-access mode, in which an agent does not ask, is something a client
+  picks.
 - **Admin only.** An agent session is a shell on a real machine, and so is a
   [terminal](#terminals). The route
   requires Labby authentication with `lab:admin`, and it is never

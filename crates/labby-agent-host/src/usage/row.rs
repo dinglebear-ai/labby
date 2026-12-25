@@ -11,8 +11,6 @@ use crate::{AgentHostError, Result};
 const MAX_TEXT: usize = 512;
 /// The most money one turn can cost, in millionths of a dollar.
 pub(super) const MAX_MICROS: i64 = 1_000_000_000_000;
-/// How far ahead of this machine's clock a row may be.
-const CLOCK_SKEW_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// How a turn stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,8 +107,18 @@ impl UsageRow {
         self.models.iter().any(|model| model.counts.is_known())
     }
 
+    /// Put a time that is still to come at `now_ms`: one of the two machines'
+    /// clocks is wrong, and the use is real all the same. Returns by how much
+    /// it was ahead.
+    pub(super) fn not_after(&mut self, now_ms: i64) -> i64 {
+        let ahead = self.updated_ms.saturating_sub(now_ms).max(0);
+        self.updated_ms = self.updated_ms.min(now_ms);
+        self.started_ms = self.started_ms.min(now_ms);
+        ahead
+    }
+
     /// Refuse a row that another machine could not have written in earnest.
-    pub(super) fn check(&self, now_ms: i64) -> Result<()> {
+    pub(super) fn check(&self) -> Result<()> {
         let refuse = |why: &str| {
             Err(AgentHostError::InvalidRequest(format!(
                 "a usage row {why}, so none of these rows were saved"
@@ -135,9 +143,8 @@ impl UsageRow {
         if !texts.iter().flatten().all(is_text) {
             return refuse("has an empty or overlong id");
         }
-        let latest = now_ms.saturating_add(CLOCK_SKEW_MS);
-        if self.started_ms <= 0 || self.updated_ms < self.started_ms || self.updated_ms > latest {
-            return refuse("has a time that cannot be right; check both machines' clocks");
+        if self.started_ms <= 0 || self.updated_ms < self.started_ms {
+            return refuse("has a time that cannot be right");
         }
         if self.rev < 1 || self.rev > i64::MAX / 2 {
             return refuse("has no valid revision");

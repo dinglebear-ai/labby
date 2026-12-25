@@ -178,8 +178,9 @@ pub(super) struct SessionEntry {
     pub(super) extras_unsaved: bool,
     /// A [`Job::PersistExtras`] waits that will keep what they are by then.
     extras_queued: bool,
-    /// This run of the agent has Labby's own MCP server.
-    pub(super) labby_given: bool,
+    /// Labby's own MCP server under the name only it has, once this run of the
+    /// agent was given it. See [`SessionExtras::own_server`].
+    pub(super) own_server: Option<String>,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,
     /// The agent is being told one.
@@ -1308,7 +1309,7 @@ impl Core {
                 extras_queued: false,
                 extras_unread: false,
                 extras_unsaved: false,
-                labby_given: false,
+                own_server: None,
                 renamed: None,
                 renaming: false,
                 agent_title: None,
@@ -3483,6 +3484,20 @@ impl Core {
         entry.attached = false;
         self.stopping += 1;
         true
+    }
+
+    /// Whether a running agent has yet to say how full its context is, in a chat
+    /// that has messages. A turn that waits to start will say so itself.
+    pub(super) fn lacks_context(&self, uri: &str) -> bool {
+        let Some(entry) = self.sessions.get(uri).filter(|entry| entry.attached) else {
+            return false;
+        };
+        let state = &entry.state;
+        let chat = state.default_chat.as_ref();
+        let chat = chat.and_then(|chat| self.chats.get(chat));
+        let meta = state.meta.as_ref();
+        chat.is_some_and(|chat| !chat.state.turns.is_empty() && chat.state.active_turn.is_none())
+            && !meta.is_some_and(|meta| meta.contains_key(crate::map::CONTEXT_KEY))
     }
 
     /// Another process went on with the session: the adapter lets go of it, and
