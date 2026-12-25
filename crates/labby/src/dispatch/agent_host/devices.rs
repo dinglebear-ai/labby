@@ -3,7 +3,7 @@
 //! The one thing done beforehand is that this Labby's OS user can sign in to
 //! the machine with an SSH key (see `docs/design/AGENT_HOST_DEVICES.md`).
 //! Installing, removing and every connection go through the system `ssh`
-//! ([`ssh`]); the Labby there listens on loopback only. The key is already a
+//! (`ssh`); the Labby there listens on loopback only. The key is already a
 //! full shell there, so no other credential is stored: each connection reads
 //! that Labby's own token and forgets it.
 //!
