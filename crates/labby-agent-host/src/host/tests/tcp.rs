@@ -474,7 +474,6 @@ async fn closing_before_both_ends_are_known_drops_what_was_accepted() {
     let eof = json!({"channel": T1});
     // Only the client's direction ended.
     let mut destination = narrow(&mut alice, ROOM).await;
-    let snapshot = size(&raw(&mut alice).await.unwrap());
     stall(&mut alice, T1).await;
     notify(&alice, "tcp/eof", eof.clone()).await;
     notify(&alice, "unsubscribe", eof.clone()).await;
@@ -485,10 +484,14 @@ async fn closing_before_both_ends_are_known_drops_what_was_accepted() {
     alice.wait(|m| m["method"] == "tcp/eof").await;
     stall(&mut alice, T1).await;
     notify(&alice, "unsubscribe", eof.clone()).await;
+    alice.call("ping", json!({"channel": "ahp-root://"})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let held = host.dispatcher().lock().tcp_held(&OwnerId::new("alice"));
+    assert_eq!(held, 0, "aborted at once");
     assert!(rest(&mut destination).await.is_err(), "reset");
     // Both did, but the snapshot fills the client's window, so the
     // destination's end is still waiting.
-    let mut destination = narrow(&mut alice, (snapshot, snapshot)).await;
+    let mut destination = narrow(&mut alice, (1, 1024)).await;
     destination.shutdown().await.unwrap();
     stall(&mut alice, T1).await;
     notify(&alice, "tcp/eof", eof.clone()).await;
