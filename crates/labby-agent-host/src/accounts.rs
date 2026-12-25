@@ -146,8 +146,8 @@ pub struct Accounts {
     sealer: Arc<dyn SecretSealer>,
     sign_ins: sign_in::SignIns,
     claude_reports: usage::ClaudeReports,
-    /// When an account last refused a turn at a limit.
-    refused: Arc<Mutex<HashMap<AccountId, Instant>>>,
+    /// Accounts that refused a turn at a limit their usage does not show.
+    refused: Arc<Mutex<HashMap<AccountId, pools::Refused>>>,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -350,6 +350,7 @@ impl Accounts {
     /// this is what its chats last reported.
     pub async fn usage(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountUsage> {
         let record = self.owned(owner, account).await?;
+        let asked = Instant::now();
         let ((windows, message), hidden) = match record.account.provider {
             ProviderKind::Claude => (self.claude_reports.read(account), false),
             ProviderKind::Codex => {
@@ -359,6 +360,7 @@ impl Accounts {
                 // login, and a stop before it is saved signs the account out.
                 tokio::spawn(async move {
                     let reading = usage::codex(&accounts.codex_program, &home).await;
+                    let reading = accounts.claude_reports.or_last(&account, asked, reading);
                     if let Err(gone @ AgentHostError::NotFound(_)) =
                         accounts.owned(&owner, &account).await
                     {
@@ -561,10 +563,15 @@ impl AccountResolver for Accounts {
                 env: BTreeMap::new(),
             });
         }
+        let mut why = "asked for";
         let record = if let Some(requested) = requested {
             let picked = self.picked(owner, requested).await?;
+            if picked != *requested {
+                why = "active in its pool";
+            }
             self.owned(owner, &picked).await?
         } else {
+            why = "the default";
             let (owner, chosen) = (owner.clone(), owner.clone());
             let default = self
                 .blocking(move |connection| store::default_for(connection, &owner, provider))
@@ -599,6 +606,14 @@ impl AccountResolver for Accounts {
                 );
             }
         }
+        tracing::info!(
+            surface = "agent_host",
+            provider = provider.as_str(),
+            account = %record.account.id,
+            requested = requested.map(AccountId::as_str),
+            why,
+            "picked an account"
+        );
         Ok(AccountLaunch {
             account_id: record.account.id,
             env,

@@ -35,6 +35,7 @@ impl AccountResolver for Pool {
             pool: "main".into(),
             next: (account.as_str() != "personal")
                 .then(|| (AccountId::new("personal"), "Personal".into())),
+            first_free: None,
         }))
     }
 }

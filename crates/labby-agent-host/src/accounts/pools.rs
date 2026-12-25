@@ -5,15 +5,42 @@
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
 
 use super::{Accounts, store, valid_label};
 use crate::{AccountId, AgentHostError, LimitReached, OwnerId, ProviderKind, Result};
 
-/// How long an account that refused a turn is left alone. What a provider says
-/// of its limits does not always show why it refused.
-const REFUSED_FOR: Duration = Duration::from_hours(1);
+/// How long an account is left alone that refused a turn at a limit its usage
+/// does not show. Each refusal after such a wait doubles it, up to the longest.
+const FIRST_WAIT: Duration = Duration::from_mins(15);
+const LONGEST_WAIT: Duration = Duration::from_hours(4);
+
+/// An account that is left alone for a while.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Refused {
+    pub(super) until: Timestamp,
+    /// How often it refused before, each time after its wait.
+    pub(super) again: u32,
+}
+
+impl Refused {
+    /// `random` spreads the end, so that not all chats come back at once.
+    fn after(before: Option<Self>, now: Timestamp, random: u32) -> Self {
+        let again = match before {
+            // Another chat's turn was refused too.
+            Some(before) if now < before.until => return before,
+            Some(before) => before.again.saturating_add(1),
+            None => 0,
+        };
+        let wait = LONGEST_WAIT.min(FIRST_WAIT.saturating_mul(1 << again.min(8)));
+        Self {
+            until: now + wait + wait.mul_f64(0.2 * f64::from(random) / f64::from(u32::MAX)),
+            again,
+        }
+    }
+}
 
 /// Created beside the accounts without a new schema version: a Labby from
 /// before pools refuses a version it does not know, but leaves tables alone.
@@ -97,7 +124,7 @@ impl Accounts {
                     provider.as_str(),
                     label,
                     accounts[0].as_str(),
-                    jiff::Timestamp::now().to_string(),
+                    Timestamp::now().to_string(),
                 ],
             )
             .map_err(|error| taken(error, &label))?;
@@ -208,13 +235,37 @@ impl Accounts {
                 account: label(account),
                 next: Some((account.clone(), label(account))),
                 pool: pool.label,
+                first_free: None,
             }));
         }
+        let now = Timestamp::now();
+        // A limit that its usage shows ends when the provider says.
+        let shown = match self.usage(owner, account).await {
+            Ok(usage) if usage.limit_reached => Some(usage.free_from()),
+            _ => None,
+        };
         let refused = {
             let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-            refused.retain(|_, at| at.elapsed() < REFUSED_FOR);
-            refused.insert(account.clone(), Instant::now());
+            refused.retain(|_, refused| now < refused.until + LONGEST_WAIT);
+            if shown.is_some() {
+                refused.remove(account);
+            } else {
+                let before = refused.get(account).copied();
+                let random = uuid::Uuid::new_v4().as_fields().0;
+                refused.insert(account.clone(), Refused::after(before, now, random));
+            }
             refused.clone()
+        };
+        let waits = |id: &AccountId| {
+            let until = refused.get(id).map(|refused| refused.until);
+            until.filter(|until| now < *until)
+        };
+        let mut free = Vec::new();
+        if let Some(at) = shown.flatten().or_else(|| waits(account)) {
+            free.push((at, account));
+        }
+        let passed = |id: &AccountId, why: &str| {
+            tracing::info!(surface = "agent_host", pool = %pool.id, account = %id, why, "passed over an account");
         };
         // The active one first, where another chat may have gone already, then
         // the ones after `account`, round to it.
@@ -223,18 +274,29 @@ impl Accounts {
         let mut others: Vec<_> = after
             .iter()
             .chain(before)
-            .filter(|id| !refused.contains_key(*id))
+            .filter(|id| *id != account)
             .collect();
         others.sort_by_key(|id| pool.active.as_ref() != Some(*id));
         let mut next = None;
         for id in others {
-            if !self.check(owner, id).await.is_ok_and(|health| health.ready) {
+            if let Some(until) = waits(id) {
+                passed(id, "it refused a turn not long ago");
+                free.push((until, id));
                 continue;
             }
-            let usage = match self.usage(owner, id).await {
-                Ok(usage) if !usage.limit_reached => usage,
-                _ => continue,
+            if !self.check(owner, id).await.is_ok_and(|health| health.ready) {
+                passed(id, "it is not signed in");
+                continue;
+            }
+            let Ok(usage) = self.usage(owner, id).await else {
+                passed(id, "its usage could not be looked up");
+                continue;
             };
+            if usage.limit_reached {
+                passed(id, "it is at its limit");
+                free.extend(usage.free_from().map(|at| (at, id)));
+                continue;
+            }
             let used_up = usage.windows.iter().any(|window| window.limit_reached);
             let known = !usage.windows.is_empty();
             if !used_up && (known || pool.active.as_ref() == Some(id)) {
@@ -252,7 +314,19 @@ impl Accounts {
             };
             self.update_pool(owner, &pool.id, change).await?;
         }
+        let first = free.into_iter().min_by_key(|(at, _)| *at);
+        tracing::info!(
+            surface = "agent_host",
+            pool = %pool.id,
+            account = %account,
+            next = next.map(AccountId::as_str),
+            first_free = first.map(|(at, _)| at.to_string()),
+            "an account has reached its limit"
+        );
         Ok(Some(LimitReached {
+            first_free: first
+                .filter(|_| next.is_none())
+                .map(|(at, id)| (label(id), at)),
             account: label(account),
             next: next.map(|id| (id.clone(), label(id))),
             pool: pool.label,

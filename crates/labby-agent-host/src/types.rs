@@ -729,6 +729,9 @@ pub struct LimitReached {
     /// The account the chat goes on under, and its name. `None` when no other
     /// one of the pool can take it.
     pub next: Option<(AccountId, String)>,
+    /// Without a `next`: the name of the account that can be tried again first,
+    /// and when, if that is known.
+    pub first_free: Option<(String, jiff::Timestamp)>,
 }
 
 /// Chooses the account a session runs under. Implemented by accounts; the

@@ -2398,8 +2398,16 @@ async fn switch_account<S, P, A, M>(
         };
         let mut title = format!("{} has reached its limit", limit.account);
         let Some((to, name)) = limit.next else {
+            let then = match limit.first_free {
+                Some((name, at)) => format!(
+                    "The first one to try again is {name}, from {}.",
+                    at.strftime("%b %-d, %H:%M UTC")
+                ),
+                None => "It is not known when one can. The settings show what is left in each."
+                    .to_owned(),
+            };
             let more = format!(
-                "No other account in the pool {} can take this chat now.",
+                "No other account in the pool {} can take this chat now. {then}",
                 limit.pool
             );
             return Ok(Some((title, more)));
@@ -2501,6 +2509,13 @@ where
     };
     moved.account = Some(to);
     inner.store.put_session(&moved).await?;
+    tracing::info!(
+        surface = "agent_host",
+        session = uri,
+        from = record.account.as_ref().map(AccountId::as_str),
+        to = moved.account.as_ref().map(AccountId::as_str),
+        "moved a session to another account"
+    );
     let mut core = inner.dispatcher.lock();
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);

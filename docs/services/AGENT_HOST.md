@@ -132,7 +132,13 @@ which limits there are.
 `limit_reached` means that limit is used up. A provider that sells more on top
 of the plan can still take work.
 
-A limit that is not known is said to be unknown, never shown as unused.
+A limit that is not known is said to be unknown, never shown as unused. When
+Codex cannot be asked, Labby shows its last answer without the limits that have
+started over since, and `message` says that this is the last known use.
+
+Labby logs which account each session gets and why, each account of a pool that
+is passed over with the reason, and each move. The logs have the ids of accounts,
+pools and sessions, never their names or logins.
 
 ### Pools
 
@@ -161,12 +167,15 @@ provider refuses a turn because the account's plan is used up:
 - the pool's next account that is signed in and has some left becomes the
   active one, so new sessions use it too. One whose use is not known, or that is
   used up for one model only, is taken when no other has some left for sure. An
-  account that refused is left alone for an hour, or until it is signed in
-  again;
+  account at a limit is left alone until the time its provider gives. One that
+  refused for a reason its usage does not show is left alone for 15 to 18
+  minutes, then for twice as long after each new refusal, up to 4 hours. Signing
+  in to it again ends that wait;
 - the chat goes on under that account with its history, and a notice in it says
   so. The refused message is not sent again, since part of its work may be done;
 - with no account left, or when the move fails, the chat stays where it is and
-  the notice says that. An agent that began another turn by itself meanwhile
+  the notice says that, with the account that can be tried again first and when,
+  if that is known. An agent that began another turn by itself meanwhile
   is not stopped: the next refusal moves the chat. Work it still has running in
   the background, such as a subagent, ends with the move.
 

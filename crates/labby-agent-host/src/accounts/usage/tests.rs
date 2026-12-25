@@ -509,3 +509,71 @@ async fn codex_that_is_not_there_or_not_signed_in_is_said() {
     let usage = accounts.usage(&jake, &account.id).await.unwrap();
     assert!(usage.message.unwrap().contains("not installed"));
 }
+
+/// A reading that fails goes on with the last one, and says so.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_last_known_use_stands_in_when_codex_cannot_say() {
+    let (_dir, accounts, id, home) = answering(r#"cat "$CODEX_HOME/answer""#).await;
+    let jake = owner("user-jake");
+    let resets = in_an_hour();
+    let answer = json!({"id": 2, "result": {"rateLimits": {
+        "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": resets},
+        "secondary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 1},
+    }}});
+    std::fs::write(home.join("answer"), format!("{answer}\n")).unwrap();
+    let read = accounts.usage(&jake, &id).await.unwrap();
+    assert_eq!((read.windows.len(), &read.message), (2, &None));
+
+    std::fs::write(home.join("answer"), "{\"id\":2,\"error\":{\"code\":1}}\n").unwrap();
+    let last = accounts.usage(&jake, &id).await.unwrap();
+    // The weekly one has started over since.
+    assert_eq!(last.windows, read.windows[..1]);
+    assert!(last.limit_reached);
+    assert_eq!(last.free_from().unwrap().as_second(), resets);
+    assert!(
+        last.message
+            .unwrap()
+            .ends_with("this is the last known use")
+    );
+
+    // Another login can be another plan.
+    accounts.claude_reports.forget(&id);
+    let last = accounts.usage(&jake, &id).await.unwrap();
+    assert_eq!(last.windows, []);
+    assert!(!last.message.unwrap().contains("last known"));
+    // Nor does an answer count that was asked for before that.
+    let asked = Instant::now();
+    accounts.claude_reports.forget(&id);
+    let late = Ok(((read.windows, None), false));
+    accounts.claude_reports.or_last(&id, asked, late);
+    let last = accounts.usage(&jake, &id).await.unwrap();
+    assert_eq!(last.windows, []);
+}
+
+#[test]
+fn an_account_is_free_when_its_last_used_up_limit_starts_over() {
+    let limit = |limit_reached, one_model, resets: Option<i64>| UsageWindow {
+        name: "w".into(),
+        used_percent: None,
+        limit_reached,
+        one_model,
+        resets_at: resets.map(|at| jiff::Timestamp::from_second(at).unwrap()),
+        read_at: jiff::Timestamp::now(),
+    };
+    let free = |windows| {
+        let usage = AccountUsage {
+            account_id: account(),
+            windows,
+            limit_reached: true,
+            message: None,
+        };
+        usage.free_from().map(jiff::Timestamp::as_second)
+    };
+    let (soon, later) = (limit(true, false, Some(5)), limit(true, false, Some(9)));
+    let others = [limit(false, false, Some(20)), limit(true, true, Some(30))];
+    let all = [&[later.clone(), soon.clone()], &others[..]].concat();
+    assert_eq!(free(all), Some(9));
+    assert_eq!(free(vec![soon, limit(true, false, None)]), None);
+    assert_eq!(free(Vec::new()), None);
+}
