@@ -95,7 +95,7 @@ function RoutesPageView({ routes, isLoading, error, pendingRestartCount, pending
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem disabled={route.pending_operation === 'remove'} onClick={() => startEdit(route)}>Edit</DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" disabled={pendingAction === `remove:${route.name}` || route.pending_operation === 'remove'} onClick={() => void remove(route)}>Remove protected route</DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" disabled={pendingAction === `remove:${route.name}` || route.pending_operation === 'remove'} onClick={() => remove(route)}>Remove protected route</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
