@@ -132,6 +132,14 @@ fn a_refused_turn_says_that_the_limit_is_reached() {
     let params = json!({ "error": { "data": { "errorKind": "rate_limit", "rateLimit": limit } } });
     reports.note(&account(), Instant::now(), &params);
     assert!(reports.read(&account()).0[0].limit_reached);
+
+    assert!(refused_at_limit(&params));
+    assert!(refused_at_limit(&json!({ "error": { "code": -32003 } })));
+    let warned = json!({ "status": "allowed_warning" });
+    assert!(!refused_at_limit(
+        &json!({ "error": { "code": -32603, "data": { "rateLimit": warned } } })
+    ));
+    assert!(!refused_at_limit(&json!({ "stopReason": "end_turn" })));
 }
 
 #[test]

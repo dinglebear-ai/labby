@@ -383,3 +383,71 @@ async fn a_chat_does_not_go_back_to_an_account_that_just_refused() {
         assert_eq!(limit.next.as_ref().map(|(id, _)| id), to);
     }
 }
+
+#[tokio::test]
+async fn chats_at_a_limit_go_where_the_first_one_went() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let mut ids = Vec::new();
+    for label in ["a", "b", "c"] {
+        ids.push(claude(&accounts, &jake, label).await);
+        used(&accounts, &ids[ids.len() - 1], "allowed");
+    }
+    let pool = accounts
+        .create_pool(&jake, "main", ids.clone())
+        .await
+        .unwrap();
+    let change = PoolChange {
+        active: Some(ids[2].clone()),
+        ..switching()
+    };
+    accounts.update_pool(&jake, &pool.id, change).await.unwrap();
+    let limit = accounts.after_limit(&jake, &ids[0]).await.unwrap().unwrap();
+    assert_eq!(limit.next.unwrap().0, ids[2]);
+}
+
+/// What Codex says counts, also where no window shows it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_codex_account_that_cannot_work_is_passed_over() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (dir, accounts) = fixture();
+    let fake = dir.path().join("fake-codex");
+    let script = r#"#!/bin/sh
+[ "$1" = login ] && exec test ! -e "$CODEX_HOME/expired"
+read -r line; echo '{"id":1,"result":{}}'
+read -r line; read -r line; cat "$CODEX_HOME/answer"
+"#;
+    std::fs::write(&fake, script).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let accounts = accounts.with_codex_program(&fake);
+    let jake = owner("user-jake");
+    let left = r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":12}}}}"#;
+    let blocked = r#"{"id":2,"result":{"ordinaryUsageAllowed":false,"rateLimits":{"primary":{"usedPercent":12}}}}"#;
+    let mut ids = Vec::new();
+    for (label, answer) in [
+        ("full", blocked),
+        ("expired", left),
+        ("blocked", blocked),
+        ("good", left),
+    ] {
+        let (account, login) = accounts.add_codex(&jake, label).await.unwrap();
+        std::fs::write(login.codex_home.join("auth.json"), "{}").unwrap();
+        std::fs::write(login.codex_home.join("answer"), format!("{answer}\n")).unwrap();
+        if label == "expired" {
+            std::fs::write(login.codex_home.join("expired"), "").unwrap();
+        }
+        ids.push(account.id);
+    }
+    let pool = accounts
+        .create_pool(&jake, "main", ids.clone())
+        .await
+        .unwrap();
+    accounts
+        .update_pool(&jake, &pool.id, switching())
+        .await
+        .unwrap();
+    let limit = accounts.after_limit(&jake, &ids[0]).await.unwrap().unwrap();
+    assert_eq!(limit.next.unwrap().1, "good");
+}
