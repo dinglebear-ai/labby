@@ -1633,3 +1633,148 @@ test('stopping guided verification aborts only the test and leaves a saved-serve
     }
   }
 })
+
+async function pressEscape(window: Window) {
+  await act(async () => {
+    (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+}
+
+function buttonNamed(name: string, within: ParentNode = document) {
+  return [...within.querySelectorAll('button')].find((button) => (
+    button.getAttribute('aria-label') === name || button.textContent?.trim() === name
+  )) as HTMLButtonElement | undefined
+}
+
+async function clickNamed(name: string, within: ParentNode = document) {
+  const button = buttonNamed(name, within)
+  assert.ok(button, `missing ${name}`)
+  await act(async () => {
+    button.click()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+}
+
+const discardDialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+
+/** Mount the dialog with a quiet backend and record what it asks its owner to do. */
+async function withGatewayDialog(
+  gateway: Gateway | null,
+  run: (context: {
+    window: Window
+    closed: boolean[]
+    saves: Array<CreateGatewayInput | UpdateGatewayInput>
+    toasts: string[]
+    unmount: () => Promise<void>
+  }) => Promise<void>,
+  { onSave = async () => {}, protectedRoutes = [] }: { onSave?: () => Promise<void>; protectedRoutes?: ProtectedMcpRoute[] } = {},
+) {
+  const window = installGatewayDialogDom()
+  const { toast } = await import('sonner')
+  const originalFetch = globalThis.fetch
+  const originals = { success: toast.success, error: toast.error }
+  const closed: boolean[] = []
+  const saves: Array<CreateGatewayInput | UpdateGatewayInput> = []
+  const toasts: string[] = []
+  toast.success = (message) => { toasts.push(String(message)); return 'toast' }
+  toast.error = (message) => { toasts.push(String(message)); return 'toast' }
+  globalThis.fetch = (async (input, init) => (
+    String(input) === '/v1/gateway' ? gatewayActionResponse(init, { protectedRoutes }) : jsonResponse({ upstream: 'x', url: 'x', oauth_discovered: false })
+  )) as typeof fetch
+  let view: Awaited<ReturnType<typeof renderOpenGatewayDialog>> | undefined
+  const unmount = async () => { await view?.unmount(); view = undefined }
+  try {
+    view = await renderOpenGatewayDialog(gateway, async (input) => { saves.push(input); await onSave() }, (open) => { closed.push(open) })
+    await run({ window, closed, saves, toasts, unmount })
+  } finally {
+    await unmount()
+    globalThis.fetch = originalFetch
+    Object.assign(toast, originals)
+  }
+}
+
+test('the closed JSON drawer takes no focus, and closing it from inside returns to its toggle', async () => {
+  await withGatewayDialog(null, async () => {
+    const drawer = () => document.querySelector<HTMLElement>('[data-gateway-json-drawer]')!
+    assert.equal(drawer().hasAttribute('inert'), true)
+    await clickNamed('JSON')
+    assert.equal(drawer().hasAttribute('inert'), false)
+    assert.equal(buttonNamed('JSON')?.getAttribute('aria-expanded'), 'true')
+    buttonNamed('Close JSON editor')!.focus()
+    await clickNamed('Close JSON editor')
+    assert.equal(drawer().hasAttribute('inert'), true)
+    assert.equal(document.activeElement === buttonNamed('JSON'), true)
+  })
+})
+
+for (const editing of [false, true]) test(`${editing ? 'an edit' : 'an add'} in progress cannot be cancelled, only awaited`, async () => {
+  let finish: () => void = () => {}
+  const commit = new Promise<void>((resolve) => { finish = resolve })
+  await withGatewayDialog(editing ? gatewayFixture('tools') : null, async ({ window, closed, saves, toasts }) => {
+    await setInputValue(window, document.querySelector<HTMLInputElement>('#display_name')!, 'Slow one')
+    if (!editing) await setInputValue(window, document.querySelector<HTMLInputElement>('#url')!, 'https://slow.example/mcp')
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    assert.equal(buttonNamed('Cancel')?.disabled, true)
+    assert.equal(buttonNamed('Close') === undefined, true)
+    await pressEscape(window)
+    assert.equal(discardDialog(), null)
+    assert.deepEqual(closed, [])
+    await act(async () => { finish() })
+    await waitFor(() => assert.deepEqual(closed, [false]))
+    assert.deepEqual(toasts, [editing ? 'Server updated successfully' : 'Server created successfully'])
+  }, { onSave: () => commit })
+})
+
+test('leaving the page during a save still reports the saved server', async () => {
+  let finish: () => void = () => {}
+  const commit = new Promise<void>((resolve) => { finish = resolve })
+  await withGatewayDialog(gatewayFixture('tools'), async ({ closed, saves, toasts, unmount }) => {
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    await unmount()
+    await act(async () => { finish(); await new Promise((resolve) => setTimeout(resolve, 10)) })
+    assert.deepEqual(toasts, ['Server updated successfully'])
+    assert.deepEqual(closed, [])
+  }, { onSave: () => commit })
+})
+
+test('a changed form asks before it is discarded and an untouched one closes at once', async () => {
+  await withGatewayDialog(null, async ({ window, closed }) => {
+    const url = () => document.querySelector<HTMLInputElement>('#url')!
+    await setInputValue(window, url(), 'https://typed.example/mcp')
+    await pressEscape(window)
+    assert.deepEqual(closed, [])
+    assert.match(discardDialog()?.textContent ?? '', /Discard/)
+    await clickNamed('Keep editing', discardDialog()!)
+    assert.equal(discardDialog(), null)
+    assert.equal(url().value, 'https://typed.example/mcp')
+
+    await clickNamed('Cancel')
+    await clickNamed('Discard changes', discardDialog()!)
+    assert.deepEqual(closed, [false])
+  })
+  await withGatewayDialog(null, async ({ window, closed }) => {
+    await pressEscape(window)
+    assert.equal(discardDialog(), null)
+    assert.deepEqual(closed, [false])
+  })
+})
+
+test('hydrating a saved server and its route is not an unsaved change, and undoing an edit clears one', async () => {
+  const existing = gatewayFixture('tools')
+  existing.config.bearer_token_env = 'TOOLS_TOKEN'
+  await withGatewayDialog(existing, async ({ window, closed }) => {
+    await waitFor(() => assert.equal(document.querySelector<HTMLInputElement>('#protected-public-path')?.value, 'old'))
+    const label = document.querySelector<HTMLInputElement>('#display_name')!
+    await setInputValue(window, label, 'Renamed')
+    await clickNamed('Cancel')
+    assert.ok(discardDialog())
+    await clickNamed('Keep editing', discardDialog()!)
+    await setInputValue(window, label, '')
+    await clickNamed('Cancel')
+    assert.equal(discardDialog(), null)
+    assert.deepEqual(closed, [false])
+  }, { protectedRoutes: [protectedRouteFixture('old-route', '/old', 'tools')] })
+})
