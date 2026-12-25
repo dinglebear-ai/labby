@@ -18,6 +18,7 @@
 //! later phase.
 
 mod codex;
+mod login;
 mod machine;
 mod pools;
 mod sign_in;
@@ -38,6 +39,7 @@ use crate::{
 };
 
 pub use codex::CodexLogin;
+pub(crate) use login::login_refused;
 pub(crate) use machine::{OTHER_LOGIN_ENV, is as is_machine_login};
 pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
@@ -251,6 +253,12 @@ impl Accounts {
             store::insert(connection, &row)
         })
         .await
+        .inspect(|account| {
+            log(
+                account,
+                "added this machine's own login as an agent account",
+            )
+        })
     }
 
     /// Add a Claude account from a `claude setup-token` token.
@@ -272,6 +280,7 @@ impl Accounts {
         };
         self.blocking(move |connection| store::insert(connection, &row))
             .await
+            .inspect(|account| log(account, "added an agent account from a token"))
     }
 
     /// Add a Codex account: make its `CODEX_HOME` and return how to sign in.
@@ -294,7 +303,10 @@ impl Accounts {
             .blocking(move |connection| store::insert(connection, &row))
             .await;
         match inserted {
-            Ok(account) => Ok((account, CodexLogin::new(&self.codex_program, home))),
+            Ok(account) => {
+                log(&account, "added an agent account that is not signed in yet");
+                Ok((account, CodexLogin::new(&self.codex_program, home)))
+            }
             Err(error) => {
                 // Best effort: the row was never written, so nothing points here.
                 tokio::fs::remove_dir_all(&home).await.ok();
@@ -319,6 +331,7 @@ impl Accounts {
         let (owner, account) = (owner.clone(), account.clone());
         self.blocking(move |connection| store::set_default(connection, &owner, &account))
             .await
+            .inspect(|account| log(account, "made an agent account the default"))
     }
 
     /// Remove an account, its sealed token and, for Codex, its home. The
@@ -344,6 +357,7 @@ impl Accounts {
             let home = codex::home(&self.codex_root, account)?;
             crate::remove_tree(&home).await.ok();
         }
+        log(&removed, "removed an agent account");
         Ok(removed)
     }
 
@@ -352,10 +366,11 @@ impl Accounts {
         let record = self.owned(owner, account).await?;
         refuse_machine_login(&record.account)?;
         if record.account.provider != ProviderKind::Codex {
-            return Err(AgentHostError::InvalidRequest(
-                "only Codex accounts sign in through Labby; replace a Claude token by adding it again"
-                    .into(),
-            ));
+            return Err(AgentHostError::InvalidRequest(format!(
+                "only Codex has a login command to run on Labby's host; for the Claude account `{}`, {}",
+                record.account.label,
+                login::sign_in_again(&record.account)
+            )));
         }
         Ok(CodexLogin::new(
             &self.codex_program,
@@ -386,10 +401,7 @@ impl Accounts {
                     true,
                     "token stored; Claude validates it at session start".into(),
                 ),
-                Err(_) => (
-                    false,
-                    "stored token cannot be opened; add the account again".into(),
-                ),
+                Err(error) => (false, error.to_string()),
             },
             ProviderKind::Codex => {
                 codex::status(
@@ -401,6 +413,16 @@ impl Accounts {
             // The store holds no accounts for custom agents.
             ProviderKind::Custom(_) => (false, "custom agents bring their own login".into()),
         };
+        // `message` can name the account's folder, never its login.
+        tracing::info!(
+            surface = "agent_host",
+            provider = provider.as_str(),
+            account = %account,
+            label = record.account.label,
+            ready,
+            message,
+            "checked an agent account"
+        );
         Ok(AccountHealth {
             account_id: account.clone(),
             ready,
@@ -526,7 +548,7 @@ impl Accounts {
         let record = self
             .blocking(move |connection| store::get(connection, &id))
             .await?
-            .ok_or_else(|| AgentHostError::NotFound(format!("account {account}")))?;
+            .ok_or_else(|| store::no_account(account))?;
         if &record.account.owner != owner {
             return Err(AgentHostError::Forbidden);
         }
@@ -547,9 +569,28 @@ impl Accounts {
 
     fn claude_token(&self, record: &store::StoredAccount) -> Result<SecretValue> {
         let sealed = record.sealed.as_deref().ok_or_else(|| {
-            AgentHostError::NotFound(format!("token for account {}", record.account.id))
+            AgentHostError::Conflict(format!(
+                "the Claude account `{}` has no stored token; {}",
+                record.account.label,
+                login::sign_in_again(&record.account)
+            ))
         })?;
-        self.sealer.open(&aad(&record.account.id), sealed)
+        self.sealer
+            .open(&aad(&record.account.id), sealed)
+            .map_err(|error| {
+                tracing::warn!(
+                    surface = "agent_host",
+                    account = %record.account.id,
+                    label = record.account.label,
+                    kind = error.kind(),
+                    "a stored agent token could not be opened"
+                );
+                AgentHostError::Conflict(format!(
+                    "Labby cannot read the stored token of the Claude account `{}`, as when its encryption key was replaced; {}",
+                    record.account.label,
+                    login::sign_in_again(&record.account)
+                ))
+            })
     }
 
     async fn blocking<T: Send + 'static>(
@@ -614,6 +655,18 @@ impl AccountResolver for Accounts {
             .map_err(join_error)?
     }
 
+    async fn login_refused(&self, owner: &OwnerId, account: &AccountId) -> Option<String> {
+        let account = self.owned(owner, account).await.ok()?.account;
+        tracing::warn!(
+            surface = "agent_host",
+            provider = account.provider.as_str(),
+            account = %account.id,
+            label = account.label,
+            "the provider did not accept an account's login"
+        );
+        Some(login::refused(&account))
+    }
+
     fn note_update(&self, account: &AccountId, began: Instant, params: &serde_json::Value) {
         self.claude_reports.note(account, began, params);
     }
@@ -648,7 +701,8 @@ impl AccountResolver for Accounts {
                 .await?
                 .ok_or_else(|| {
                     AgentHostError::NotFound(format!(
-                        "no default {} account for {chosen}; add one or pick one",
+                        "no default {} account for {chosen}; pick an account for this chat, or add one under Settings, Agent accounts, or with `labby auth account add {} NAME`",
+                        provider.as_str(),
                         provider.as_str()
                     ))
                 })?;
@@ -656,8 +710,8 @@ impl AccountResolver for Accounts {
         };
         if record.account.provider != provider {
             return Err(AgentHostError::InvalidRequest(format!(
-                "account {} is a {} account, not {}",
-                record.account.id,
+                "account `{}` is a {} account, not {}; pick another",
+                record.account.label,
                 record.account.provider.as_str(),
                 provider.as_str()
             )));
@@ -693,6 +747,18 @@ impl AccountResolver for Accounts {
 
 fn aad(id: &AccountId) -> Vec<u8> {
     format!("labby-agent-host-account/v1/{id}").into_bytes()
+}
+
+/// Log what happened to `account`. Its label is the owner's own name for it.
+fn log(account: &Account, what: &str) {
+    tracing::info!(
+        surface = "agent_host",
+        provider = account.provider.as_str(),
+        account = %account.id,
+        label = account.label,
+        machine_login = account.machine_login,
+        "{what}"
+    );
 }
 
 /// Labby must not replace the login the machine's other programs use.

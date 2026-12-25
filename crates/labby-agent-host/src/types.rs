@@ -832,6 +832,16 @@ pub trait AccountResolver: Send + Sync {
         async { Ok(None) }
     }
 
+    /// The provider did not take the login of `account`. Answers with what to
+    /// tell `owner`; `None` keeps the agent's own words.
+    fn login_refused(
+        &self,
+        _owner: &OwnerId,
+        _account: &AccountId,
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+
     /// Let the agent find `session`, its own id for a stopped session, when it
     /// starts under `to` instead of `from`.
     fn copy_session(
@@ -873,6 +883,14 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         began: Instant,
     ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
         (**self).after_limit(owner, account, began)
+    }
+
+    fn login_refused(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+    ) -> impl Future<Output = Option<String>> + Send {
+        (**self).login_refused(owner, account)
     }
 
     fn copy_session(

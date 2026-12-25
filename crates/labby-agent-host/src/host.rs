@@ -85,6 +85,10 @@ enum Job {
     /// A turn was refused at a limit of this account, by an agent that began to
     /// start then: move the session to the next account of its pool.
     AtLimit(AccountId, std::time::Instant),
+    /// The provider refused this account's login, to an agent that began to start
+    /// then: stop it, so that the next message starts one with the login the
+    /// account has by then.
+    LoginRefused(AccountId, std::time::Instant),
     /// A client opened the chat of a session that has not run since the host
     /// started: read its history from the agent. Only a few sessions are read
     /// at a time, and this one may go ahead once it holds a permit.

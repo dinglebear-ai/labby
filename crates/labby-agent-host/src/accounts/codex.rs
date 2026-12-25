@@ -273,10 +273,21 @@ pub(super) async fn signed_in(
         Ok(Ok(_)) => (false, refused.to_owned()),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => (
             false,
-            format!("`{program}` is not installed or not on PATH"),
+            format!(
+                "`{program}` is not installed, or not on the PATH of the user Labby runs as; install it there, then check again"
+            ),
         ),
-        Ok(Err(_)) => (false, format!("could not run `{program}`")),
-        Err(_) => (false, format!("`{program}` did not answer in time")),
+        Ok(Err(error)) => (
+            false,
+            format!(
+                "could not run `{program}` on Labby's host: {}",
+                error.kind()
+            ),
+        ),
+        Err(_) => (
+            false,
+            format!("`{program}` did not answer in time; check again in a moment"),
+        ),
     }
 }
 
@@ -295,7 +306,7 @@ fn private_dir(path: &Path, may_exist: bool) -> Result<()> {
     }
 }
 
-fn shell_quote(value: &str) -> String {
+pub(super) fn shell_quote(value: &str) -> String {
     if !value.is_empty()
         && value
             .chars()

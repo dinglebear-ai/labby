@@ -525,6 +525,7 @@ where
                         continue;
                     }
                 }
+                let event = name_refused_login(&inner, &uri, event).await;
                 let context = MapContext {
                     provider: &inner.provider,
                     dispatcher: &inner.dispatcher,
@@ -1876,6 +1877,9 @@ async fn run_session<S, P, A, M>(
             Job::AtLimit(account, began) => {
                 switch_account(&inner, &uri, &session, &account, began).await;
             }
+            Job::LoginRefused(account, began) => {
+                drop_login(&inner, &uri, &session, &account, began).await;
+            }
             Job::ReadHistory(permit) => read_history(&inner, &uri, &session, permit).await,
             Job::Archive => sync_archive(&inner, &uri).await,
             Job::Rename => {
@@ -2523,6 +2527,112 @@ where
     }
 }
 
+/// Wait for the end of a turn whose refusal got here before it. `false` when it
+/// goes on after all; the next refusal tries again.
+async fn turn_is_over<S, P, A, M>(inner: &Inner<S, P, A, M>, session: &SessionId) -> bool
+where
+    P: ProviderRuntime,
+    M: Mapper<P>,
+{
+    for _ in 0..100 {
+        if !inner.mapper.is_working(session) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    !inner.mapper.is_working(session)
+}
+
+/// When a prompt failed because the provider refused the account's login, say in
+/// its error which account that is and how to sign in to it again.
+async fn name_refused_login<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    uri: &str,
+    mut event: ProviderEvent,
+) -> ProviderEvent
+where
+    A: AccountResolver,
+{
+    let ProviderEvent::Notification { method, params, .. } = &mut event else {
+        return event;
+    };
+    if method != crate::map::PROMPT_RESULT_METHOD {
+        return event;
+    }
+    // ACP v2 has the reason in an answer that is no error itself.
+    let said = match (params.get("error"), params.pointer("/result/error")) {
+        (Some(error), _) => error.as_str().map(str::to_owned),
+        (None, Some(error)) => Some(error.to_string()),
+        (None, None) => None,
+    };
+    if !said.is_some_and(|said| crate::accounts::login_refused(&said)) {
+        return event;
+    }
+    let running = {
+        let core = inner.dispatcher.lock();
+        let owner = core.sessions.get(uri).and_then(|entry| {
+            let record = entry.record.as_ref()?;
+            Some(record.owner.clone())
+        });
+        owner.zip(core.account_of(uri))
+    };
+    let Some((owner, (account, began))) = running else {
+        return event;
+    };
+    let Some(told) = inner.accounts.login_refused(&owner, &account).await else {
+        return event;
+    };
+    tracing::warn!(
+        surface = "agent_host",
+        session = uri,
+        account = %account,
+        "a turn ended because its account has to be signed in to again"
+    );
+    match params.pointer_mut("/result/error/message") {
+        Some(message) => *message = json!(told),
+        None => params["error"] = json!(told),
+    }
+    // In line before the turn ends, as for a limit.
+    let job = Job::LoginRefused(account, began);
+    inner.dispatcher.lock().enqueue(uri, job);
+    event
+}
+
+/// Stop the agent of a session whose login the provider refused: it read that
+/// login when it started, so signing in again would not reach it.
+async fn drop_login<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    session: &SessionId,
+    account: &AccountId,
+    began: Instant,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    if !turn_is_over(inner, session).await {
+        return;
+    }
+    let chat = {
+        let core = inner.dispatcher.lock();
+        // Not one that has started again since, or that could not go on.
+        core.sessions
+            .get(uri)
+            .filter(|entry| entry.reopens && !entry.rewinding)
+            .filter(|_| core.account_of(uri).as_ref() == Some(&(account.clone(), began)))
+            .map(|entry| entry.state.default_chat.clone().unwrap_or_default())
+    };
+    let Some(chat) = chat else {
+        return;
+    };
+    let why = "the chat's account has to be signed in to again";
+    // It logs a failure itself. The next refusal tries again.
+    drop(let_go(inner, uri, &chat, PROVIDER_UNAVAILABLE, why).await);
+    inner.dispatcher.lock().settle_archive(uri);
+}
+
 /// Move a session whose turn was refused at a limit of `account` to the next
 /// account of its pool, if the pool does that, and say so in the chat. Its next
 /// message starts the agent there. The refused one is not sent again: part of
@@ -2539,15 +2649,8 @@ async fn switch_account<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    // The refusal gets here before the turn it ends is over.
-    let mut tries = 0;
-    while inner.mapper.is_working(session) {
-        if tries == 100 {
-            // It goes on after all. The next refusal tries again.
-            return;
-        }
-        tries += 1;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    if !turn_is_over(inner, session).await {
+        return;
     }
     let record = {
         let core = inner.dispatcher.lock();
@@ -3335,7 +3438,17 @@ where
     let launch = inner
         .accounts
         .resolve(owner, provider, account.as_ref())
-        .await?;
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(
+                surface = "agent_host",
+                session = id.as_str(),
+                provider = provider.as_str(),
+                account = account.as_ref().map(AccountId::as_str),
+                kind = error.kind(),
+                "no account to start an agent under"
+            );
+        })?;
     let account_id = launch.account_id.clone();
     tracing::info!(
         surface = "agent_host",
@@ -3395,7 +3508,18 @@ where
         request.resume = None;
         started = inner.provider.start(request).await;
     }
-    let started = started.inspect_err(|_| inner.revoke_mcp(id))?;
+    let started = match started {
+        Ok(started) => started,
+        Err(error) => {
+            inner.revoke_mcp(id);
+            if crate::accounts::login_refused(&error.to_string())
+                && let Some(told) = inner.accounts.login_refused(owner, &account_id).await
+            {
+                return Err(told.into());
+            }
+            return Err(error.into());
+        }
+    };
     Ok((account_id, started))
 }
 

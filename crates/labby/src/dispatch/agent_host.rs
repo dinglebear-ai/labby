@@ -609,36 +609,45 @@ pub async fn installation_host(
         let accounts = installation_accounts(preferences).await?;
         let sealer = installation_sealer().await?;
         let store = tokio::task::spawn_blocking(|| {
-            let paths =
-                crate::installation::InstallationPaths::resolve().map_err(|_| host_unavailable())?;
+            let paths = crate::installation::InstallationPaths::resolve().map_err(host_failed)?;
             let database = paths.root().join("agent-host").join("sessions.sqlite3");
             #[cfg(unix)]
             crate::dispatch::helpers::create_db_file_0600(&database);
             SqliteSessionStore::open_at(&database)
                 .map(|store| store.with_sealer(sealer))
-                .map_err(|error| {
-                    tracing::warn!(service = SERVICE, kind = error.kind(), error = %error, "agent host session store failed");
-                    host_unavailable()
-                })
+                .map_err(host_failed)
         })
         .await
-        .map_err(|_| host_unavailable())??;
+        .map_err(host_failed)??;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
         let mut custom = std::collections::BTreeMap::new();
         for (provider, agent) in &preferences.agents {
             let name = provider.as_str();
             let label = agent.label.as_deref().unwrap_or(name);
-            let description = agent.description.clone().unwrap_or_else(|| format!("{label} over ACP"));
-            agents.extend(labby_agent_host::host::agent_info(*provider, label, &description));
-            custom.insert(name.to_owned(), labby_agent_host::provider::LaunchSpec {
-                command: agent.command.clone(),
-                args: agent.args.clone(),
-                env: agent.env.clone(),
-            });
+            let description = agent
+                .description
+                .clone()
+                .unwrap_or_else(|| format!("{label} over ACP"));
+            agents.extend(labby_agent_host::host::agent_info(
+                *provider,
+                label,
+                &description,
+            ));
+            custom.insert(
+                name.to_owned(),
+                labby_agent_host::provider::LaunchSpec {
+                    command: agent.command.clone(),
+                    args: agent.args.clone(),
+                    env: agent.env.clone(),
+                },
+            );
         }
         let config = ProviderConfig {
-            claude: preferences.claude.clone().unwrap_or(defaults.claude.clone()),
+            claude: preferences
+                .claude
+                .clone()
+                .unwrap_or(defaults.claude.clone()),
             codex: preferences.codex.clone().unwrap_or(defaults.codex.clone()),
             custom,
             acp_v2: preferences.acp_v2,
@@ -692,12 +701,19 @@ pub async fn shutdown_installation_host() {
     }
 }
 
-fn host_unavailable() -> ToolError {
+/// The agent host could not start: the cause goes to the log.
+fn host_failed(error: impl std::fmt::Display) -> ToolError {
+    tracing::warn!(service = SERVICE, error = %error, "the agent host could not start");
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: "the agent host could not start".into(),
+        message: format!(
+            "Labby's agent host could not start, because its session store did not open. {SEE_LOG}"
+        ),
     }
 }
+
+/// What to do about a file of Labby's own that it cannot use.
+const SEE_LOG: &str = "Labby's log has the cause. Check the free space and the permissions of `agent-host` in Labby's folder on its host, then try again.";
 
 /// The installation's at-rest sealer for the agent host: the accounts' key,
 /// which also seals what clients add to sessions (with its own AAD).
@@ -808,7 +824,7 @@ async fn claude_token(token: &str) -> Result<SecretValue, ToolError> {
     let reference = token.to_owned();
     let read = tokio::task::spawn_blocking(move || crate::config::onepassword::read(&reference))
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(open_failed)?;
     read.map(SecretValue::new).map_err(onepassword_error)
 }
 
@@ -833,7 +849,7 @@ fn onepassword_error(error: crate::config::onepassword::OnePasswordError) -> Too
 fn unavailable() -> ToolError {
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: "agent host accounts are unavailable".into(),
+        message: format!("Labby could not open or change its stored agent accounts. {SEE_LOG}"),
     }
 }
 
