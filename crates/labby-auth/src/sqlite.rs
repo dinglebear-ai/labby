@@ -48,6 +48,91 @@ const SQLITE_POOL_SIZE: usize = 4;
 const SQLITE_PENDING_LIMIT: usize = 64;
 static SQLITE_OPEN_LOCK: Mutex<()> = Mutex::new(());
 
+/// One more pending sign-in: who asks for it and how many there may be of
+/// everybody together.
+pub struct PendingAdmission {
+    requested_from: String,
+    limit: usize,
+}
+
+impl PendingAdmission {
+    /// An IPv6 caller is its /64, the least that a single subscriber has.
+    #[must_use]
+    pub fn new(from: std::net::IpAddr, limit: usize) -> Self {
+        let requested_from = match from.to_canonical() {
+            std::net::IpAddr::V4(address) => address.to_string(),
+            std::net::IpAddr::V6(address) => {
+                let network = std::net::Ipv6Addr::from_bits(address.to_bits() >> 64 << 64);
+                format!("{network}/64")
+            }
+        };
+        Self {
+            requested_from,
+            limit,
+        }
+    }
+
+    /// Start the transaction that adds the sign-in, with room for it. At the
+    /// limit the caller with the most pending sign-ins loses its oldest one,
+    /// unless nobody has more than the one who asks: then the answer is no. So
+    /// nobody can use up the limit for the others.
+    fn begin<'a>(&self, conn: &'a mut Connection) -> Result<rusqlite::Transaction<'a>, AuthError> {
+        const PENDING: &str = "WITH pending(source, state, requested_from, created_at) AS (
+               SELECT 'authorization_requests', state, requested_from, created_at
+                 FROM authorization_requests WHERE expires_at > ?1
+               UNION ALL
+               SELECT 'browser_login_states', state, requested_from, created_at
+                 FROM browser_login_states WHERE expires_at > ?1)";
+        let now = now_unix();
+        let transaction = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sqlite_error)?;
+        let (pending, own): (i64, i64) = transaction
+            .query_row(
+                &format!(
+                    "{PENDING} SELECT COUNT(*) + (SELECT COUNT(*) FROM native_authorization_results
+                                                   WHERE expires_at > ?1),
+                            COUNT(*) FILTER (WHERE requested_from = ?2)
+                       FROM pending"
+                ),
+                params![now, self.requested_from],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sqlite_error)?;
+        if usize::try_from(pending).unwrap_or(usize::MAX) < self.limit {
+            return Ok(transaction);
+        }
+        let largest: Option<(String, String, i64)> = transaction
+            .query_row(
+                &format!(
+                    "{PENDING} SELECT source, state, held
+                       FROM pending JOIN (SELECT requested_from, COUNT(*) AS held
+                                            FROM pending GROUP BY requested_from)
+                      USING (requested_from)
+                      ORDER BY held DESC, created_at LIMIT 1"
+                ),
+                params![now],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(sqlite_error)?;
+        let Some((source, state, _)) = largest.filter(|(_, _, held)| *held > own) else {
+            return Err(AuthError::RateLimited {
+                message: "too many pending authorization requests".to_string(),
+                retry_after_ms: 5_000,
+            });
+        };
+        transaction
+            .execute(&format!("DELETE FROM {source} WHERE state = ?1"), [state])
+            .map_err(sqlite_error)?;
+        tracing::warn!(
+            limit = self.limit,
+            "pending sign-in limit reached; the caller with the most lost its oldest one"
+        );
+        Ok(transaction)
+    }
+}
+
 #[derive(Clone)]
 pub struct SqliteStore {
     conns: Arc<Vec<Arc<tokio::sync::Mutex<Connection>>>>,
@@ -272,25 +357,48 @@ impl SqliteStore {
         &self,
         request: AuthorizationRequestRow,
         binding: crate::types::ProviderBinding,
+        admission: PendingAdmission,
     ) -> Result<(), AuthError> {
         self.with_conn(move |conn| {
-            let count = conn.execute(
-                "INSERT INTO authorization_requests (
+            let transaction = admission.begin(conn)?;
+            let count = transaction
+                .execute(
+                    "INSERT INTO authorization_requests (
                     state, client_id, redirect_uri, client_state, resource, scope,
                     provider_code_verifier, code_challenge, code_challenge_method,
-                    created_at, expires_at, native_poll_token_hash, identity_issuer, provider_generation)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14
+                    created_at, expires_at, native_poll_token_hash, identity_issuer,
+                    provider_generation, requested_from)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
                   WHERE EXISTS (SELECT 1 FROM inbound_identity_provider
                     WHERE singleton = 1 AND issuer = ?13 AND generation = ?14)",
-                params![request.state, request.client_id, request.redirect_uri, request.client_state,
-                    request.resource, request.scope, request.provider_code_verifier,
-                    request.code_challenge, request.code_challenge_method, request.created_at,
-                    request.expires_at, request.native_poll_token_hash, binding.identity_issuer,
-                    binding.provider_generation],
-            ).map_err(sqlite_error)?;
-            if count == 1 { Ok(()) } else { Err(AuthError::InvalidGrant(
-                "inbound provider runtime is no longer active".into())) }
-        }).await
+                    params![
+                        request.state,
+                        request.client_id,
+                        request.redirect_uri,
+                        request.client_state,
+                        request.resource,
+                        request.scope,
+                        request.provider_code_verifier,
+                        request.code_challenge,
+                        request.code_challenge_method,
+                        request.created_at,
+                        request.expires_at,
+                        request.native_poll_token_hash,
+                        binding.identity_issuer,
+                        binding.provider_generation,
+                        admission.requested_from
+                    ],
+                )
+                .map_err(sqlite_error)?;
+            if count == 1 {
+                transaction.commit().map_err(sqlite_error)
+            } else {
+                Err(AuthError::InvalidGrant(
+                    "inbound provider runtime is no longer active".into(),
+                ))
+            }
+        })
+        .await
     }
 
     pub async fn take_authorization_request(
@@ -770,14 +878,16 @@ impl SqliteStore {
         &self,
         login: BrowserLoginStateRow,
         binding: crate::types::ProviderBinding,
+        admission: PendingAdmission,
     ) -> Result<(), AuthError> {
         self.with_conn(move |conn| {
-            let count = conn
+            let transaction = admission.begin(conn)?;
+            let count = transaction
                 .execute(
                     "INSERT INTO browser_login_states (
                     state, return_to, provider_code_verifier, created_at, expires_at,
-                    identity_issuer, provider_generation)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+                    identity_issuer, provider_generation, requested_from)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
                   WHERE EXISTS (SELECT 1 FROM inbound_identity_provider
                     WHERE singleton = 1 AND issuer = ?6 AND generation = ?7)",
                     params![
@@ -787,49 +897,18 @@ impl SqliteStore {
                         login.created_at,
                         login.expires_at,
                         binding.identity_issuer,
-                        binding.provider_generation
+                        binding.provider_generation,
+                        admission.requested_from
                     ],
                 )
                 .map_err(sqlite_error)?;
             if count == 1 {
-                Ok(())
+                transaction.commit().map_err(sqlite_error)
             } else {
                 Err(AuthError::InvalidGrant(
                     "inbound provider runtime is no longer active".into(),
                 ))
             }
-        })
-        .await
-    }
-
-    pub async fn count_pending_oauth_states(&self) -> Result<usize, AuthError> {
-        let now = now_unix();
-        self.with_conn(move |conn| {
-            let authorization_requests: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM authorization_requests WHERE expires_at > ?1",
-                    params![now],
-                    |row| row.get(0),
-                )
-                .map_err(sqlite_error)?;
-            let browser_login_states: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM browser_login_states WHERE expires_at > ?1",
-                    params![now],
-                    |row| row.get(0),
-                )
-                .map_err(sqlite_error)?;
-            let native_authorization_results: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM native_authorization_results WHERE expires_at > ?1",
-                    params![now],
-                    |row| row.get(0),
-                )
-                .map_err(sqlite_error)?;
-            Ok(
-                (authorization_requests + browser_login_states + native_authorization_results)
-                    as usize,
-            )
         })
         .await
     }

@@ -6,7 +6,7 @@ use tracing::{info, warn};
 use super::{add_column_if_missing, hash_token, sqlite_error};
 use crate::error::AuthError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 21;
+pub(crate) const SCHEMA_VERSION: i64 = 22;
 
 pub(super) fn run_migrations(conn: &Connection) -> Result<(), AuthError> {
     run_migrations_inner(conn, None)
@@ -456,6 +456,18 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
                    ON registered_clients(created_at) WHERE used_at IS NULL;
                  PRAGMA user_version = 21;",
             )
+            .map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+    }
+    if current < 22 {
+        // v22: a pending sign-in names the network it came from, so callers
+        // can share the limit on them fairly.
+        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        for table in ["authorization_requests", "browser_login_states"] {
+            add_column_if_missing(&transaction, table, "requested_from", "TEXT")?;
+        }
+        transaction
+            .execute_batch("PRAGMA user_version = 22;")
             .map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
     }

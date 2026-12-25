@@ -1,4 +1,5 @@
-//! What callers who have not signed in may leave in the auth database.
+//! What callers who have not signed in may leave in the auth database, and that
+//! one of them cannot keep the others from signing in.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -65,6 +66,10 @@ fn authorize(client_state: &str) -> axum::http::request::Builder {
     ))
 }
 
+fn login() -> axum::http::request::Builder {
+    Request::builder().uri("/auth/login")
+}
+
 async fn register(state: &AuthState, redirect_uris: &[String]) -> (StatusCode, serde_json::Value) {
     send_body(
         state,
@@ -85,8 +90,10 @@ fn count(state: &AuthState, query: &str) -> i64 {
         .unwrap()
 }
 
-async fn with_client() -> AuthState {
-    let state = test_auth_state_with_config(test_auth_config()).await;
+async fn limited_to(max_pending_oauth_states: usize) -> AuthState {
+    let mut config = test_auth_config();
+    config.max_pending_oauth_states = max_pending_oauth_states;
+    let state = test_auth_state_with_config(config).await;
     state
         .store
         .register_client(client("client", now_unix()))
@@ -94,6 +101,9 @@ async fn with_client() -> AuthState {
         .unwrap();
     state
 }
+
+const PENDING: &str = "SELECT (SELECT COUNT(*) FROM authorization_requests)
+                            + (SELECT COUNT(*) FROM browser_login_states)";
 
 #[tokio::test]
 async fn registrations_nobody_signed_in_with_are_bounded() {
@@ -175,6 +185,8 @@ async fn an_upgrade_keeps_clients_in_use_and_pending_sign_ins() {
         .execute_test_statement(
             "DROP INDEX idx_registered_clients_unused;
              ALTER TABLE registered_clients DROP COLUMN used_at;
+             ALTER TABLE authorization_requests DROP COLUMN requested_from;
+             ALTER TABLE browser_login_states DROP COLUMN requested_from;
              PRAGMA user_version = 20;",
         )
         .await
@@ -202,7 +214,7 @@ async fn an_upgrade_keeps_clients_in_use_and_pending_sign_ins() {
 
 #[tokio::test]
 async fn a_registration_holds_a_bounded_amount_of_data() {
-    let state = with_client().await;
+    let state = limited_to(5).await;
     let long = |n: usize| format!("http://127.0.0.1:7777/{}", "a".repeat(n));
     let (status, _) = register(&state, &[long(2000), long(2000)]).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -211,4 +223,82 @@ async fn a_registration_holds_a_bounded_amount_of_data() {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"], "invalid_client_metadata");
     }
+}
+
+#[tokio::test]
+async fn one_caller_cannot_use_up_every_pending_sign_in() {
+    let state = limited_to(5).await;
+    for n in 0..5 {
+        let status = send(&state, "192.0.2.1", authorize(&n.to_string())).await;
+        assert_eq!(status, StatusCode::FOUND, "{n}");
+    }
+    let status = send(&state, "192.0.2.1", authorize("6")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    // Others still get in, by browser and by client, and the limit holds.
+    assert_eq!(send(&state, "192.0.2.2", login()).await, StatusCode::FOUND);
+    let status = send(&state, "192.0.2.3", authorize("other")).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(count(&state, PENDING), 5);
+    // The first caller holds the most, so it is the one that made room, and it
+    // cannot take the room back.
+    for request in [authorize("7"), login()] {
+        let status = send(&state, "192.0.2.1", request).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(
+        count(
+            &state,
+            "SELECT COUNT(*) FROM authorization_requests WHERE client_state = 'other'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&state, "SELECT COUNT(*) FROM browser_login_states"),
+        1
+    );
+}
+
+/// A single IPv6 subscriber has a whole /64 to send from.
+#[tokio::test]
+async fn an_ipv6_network_counts_as_one_caller() {
+    let state = limited_to(2).await;
+    for (from, expected) in [
+        ("2001:db8:0:1::1", StatusCode::FOUND),
+        ("2001:db8:0:1::2", StatusCode::FOUND),
+        ("2001:db8:0:1:ffff::3", StatusCode::TOO_MANY_REQUESTS),
+        ("2001:db8:0:2::1", StatusCode::FOUND),
+        // The same IPv4 caller on a dual-stack listener.
+        ("::ffff:192.0.2.1", StatusCode::TOO_MANY_REQUESTS),
+        ("192.0.2.1", StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        if from == "::ffff:192.0.2.1" {
+            state
+                .store
+                .execute_test_statement("DELETE FROM browser_login_states")
+                .await
+                .unwrap();
+            for _ in 0..2 {
+                assert_eq!(send(&state, "192.0.2.1", login()).await, StatusCode::FOUND);
+            }
+        }
+        assert_eq!(send(&state, from, login()).await, expected, "{from}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn callers_at_the_same_moment_stay_inside_the_limit() {
+    let state = limited_to(5).await;
+    let mut tasks = tokio::task::JoinSet::new();
+    for n in 0..30 {
+        let state = state.clone();
+        tasks.spawn(async move { send(&state, &format!("192.0.2.{n}"), login()).await });
+    }
+    while let Some(status) = tasks.join_next().await {
+        assert!(matches!(
+            status.unwrap(),
+            StatusCode::FOUND | StatusCode::TOO_MANY_REQUESTS
+        ));
+    }
+    assert_eq!(count(&state, PENDING), 5);
 }

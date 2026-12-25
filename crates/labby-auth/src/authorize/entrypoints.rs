@@ -25,7 +25,6 @@ pub async fn browser_login(
     Query(query): Query<BrowserLoginQuery>,
 ) -> Result<axum::response::Response, AuthError> {
     state.check_authorize_rate_limit(remote_ip(addr)).await?;
-    state.ensure_pending_oauth_state_capacity().await?;
     let return_to = sanitize_return_to(&state, query.return_to.as_deref());
     let provider_code_verifier = random_token(32)?;
     let provider_code_challenge =
@@ -43,6 +42,7 @@ pub async fn browser_login(
                 expires_at: now_unix() + AUTH_REQUEST_TTL_SECS,
             },
             state.inbound_provider_binding(),
+            state.pending_admission(remote_ip(addr)),
         )
         .await?;
     let location = state

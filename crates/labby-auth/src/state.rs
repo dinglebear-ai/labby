@@ -870,16 +870,10 @@ impl AuthState {
             .viewer_domain_for_verified_email(Some(&email), Some(true)))
     }
 
-    /// Rejects new OAuth state rows when the pending count exceeds `max_pending_oauth_states`.
-    pub async fn ensure_pending_oauth_state_capacity(&self) -> Result<(), AuthError> {
-        let count = self.store.count_pending_oauth_states().await?;
-        if count >= self.config.max_pending_oauth_states {
-            return Err(AuthError::RateLimited {
-                message: "too many pending authorization requests".to_string(),
-                retry_after_ms: 5_000,
-            });
-        }
-        Ok(())
+    /// Asks for one more pending sign-in on behalf of the caller at `from`.
+    #[cfg(feature = "http-axum")]
+    pub(crate) fn pending_admission(&self, from: IpAddr) -> crate::sqlite::PendingAdmission {
+        crate::sqlite::PendingAdmission::new(from, self.config.max_pending_oauth_states)
     }
 
     /// Consume a signed assertion identifier once in the durable auth store.

@@ -88,7 +88,6 @@ pub async fn authorize(
     Query(query): Query<AuthorizeQuery>,
 ) -> Result<Response, AuthError> {
     state.check_authorize_rate_limit(remote_ip(addr)).await?;
-    state.ensure_pending_oauth_state_capacity().await?;
     let client_state_id = secret_diagnostic_id("authorize.client_state.v1", &query.state);
     let client = crate::cimd::resolve_client(&state, &query.client_id)
         .await?
@@ -217,6 +216,7 @@ pub async fn authorize(
                 expires_at: now_unix() + AUTH_REQUEST_TTL_SECS,
             },
             state.inbound_provider_binding(),
+            state.pending_admission(remote_ip(addr)),
         )
         .await?;
 
