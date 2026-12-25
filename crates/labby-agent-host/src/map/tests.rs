@@ -255,7 +255,10 @@ impl ProviderRuntime for Adapter {
         {
             std::future::pending::<()>().await;
         }
-        Ok(())
+        match self.answers.lock().unwrap().get("respond") {
+            Some(refused) => Err(AgentHostError::Provider(refused.to_string())),
+            None => Ok(()),
+        }
     }
     async fn close(&self, _: &SessionId) -> Result<()> {
         self.record("close", Value::Null);

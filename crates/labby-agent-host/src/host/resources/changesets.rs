@@ -276,12 +276,7 @@ async fn catch_up(files: &Files, source: &Source) {
             }
             if Instant::now() >= deadline {
                 for conn in behind {
-                    tracing::warn!(
-                        surface = "agent_host",
-                        action = "connection.overflow",
-                        "dropping an AHP client that does not take a changeset's files"
-                    );
-                    core.close(conn);
+                    core.drop_slow(conn, "does not take a changeset's files");
                 }
                 return;
             }

@@ -388,36 +388,45 @@ pub async fn installation_host(
         let accounts = installation_accounts().await?;
         let sealer = installation_sealer().await?;
         let store = tokio::task::spawn_blocking(|| {
-            let paths =
-                crate::installation::InstallationPaths::resolve().map_err(|_| host_unavailable())?;
+            let paths = crate::installation::InstallationPaths::resolve().map_err(host_failed)?;
             let database = paths.root().join("agent-host").join("sessions.sqlite3");
             #[cfg(unix)]
             crate::dispatch::helpers::create_db_file_0600(&database);
             SqliteSessionStore::open_at(&database)
                 .map(|store| store.with_sealer(sealer))
-                .map_err(|error| {
-                    tracing::warn!(service = SERVICE, kind = error.kind(), error = %error, "agent host session store failed");
-                    host_unavailable()
-                })
+                .map_err(|error| host_failed(error.with_advice()))
         })
         .await
-        .map_err(|_| host_unavailable())??;
+        .map_err(host_failed)??;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
         let mut custom = std::collections::BTreeMap::new();
         for (provider, agent) in &preferences.agents {
             let name = provider.as_str();
             let label = agent.label.as_deref().unwrap_or(name);
-            let description = agent.description.clone().unwrap_or_else(|| format!("{label} over ACP"));
-            agents.extend(labby_agent_host::host::agent_info(*provider, label, &description));
-            custom.insert(name.to_owned(), labby_agent_host::provider::LaunchSpec {
-                command: agent.command.clone(),
-                args: agent.args.clone(),
-                env: agent.env.clone(),
-            });
+            let description = agent
+                .description
+                .clone()
+                .unwrap_or_else(|| format!("{label} over ACP"));
+            agents.extend(labby_agent_host::host::agent_info(
+                *provider,
+                label,
+                &description,
+            ));
+            custom.insert(
+                name.to_owned(),
+                labby_agent_host::provider::LaunchSpec {
+                    command: agent.command.clone(),
+                    args: agent.args.clone(),
+                    env: agent.env.clone(),
+                },
+            );
         }
         let config = ProviderConfig {
-            claude: preferences.claude.clone().unwrap_or(defaults.claude.clone()),
+            claude: preferences
+                .claude
+                .clone()
+                .unwrap_or(defaults.claude.clone()),
             codex: preferences.codex.clone().unwrap_or(defaults.codex.clone()),
             custom,
             acp_v2: preferences.acp_v2,
@@ -471,10 +480,12 @@ pub async fn shutdown_installation_host() {
     }
 }
 
-fn host_unavailable() -> ToolError {
+/// Why the agent host did not start, for the log and for the owner who asked.
+fn host_failed(error: impl std::fmt::Display) -> ToolError {
+    tracing::warn!(service = SERVICE, %error, "the agent host could not start");
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: "the agent host could not start".into(),
+        message: format!("the agent host could not start: {error}"),
     }
 }
 
@@ -566,7 +577,7 @@ fn tool_error(error: AgentHostError) -> ToolError {
                 error = %error,
                 "agent host account store failed"
             );
-            unavailable()
+            unavailable(error.with_advice())
         }
         other => ToolError::Sdk {
             sdk_kind: other.kind().into(),
@@ -583,7 +594,13 @@ async fn claude_token(token: &str) -> Result<SecretValue, ToolError> {
     let reference = token.to_owned();
     let read = tokio::task::spawn_blocking(move || crate::config::onepassword::read(&reference))
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|error| {
+            tracing::error!(service = SERVICE, %error, "reading a 1Password reference broke off");
+            ToolError::Sdk {
+                sdk_kind: "internal_error".into(),
+                message: "reading the token from 1Password broke off; try again".into(),
+            }
+        })?;
     read.map(SecretValue::new).map_err(onepassword_error)
 }
 
@@ -605,21 +622,21 @@ fn onepassword_error(error: crate::config::onepassword::OnePasswordError) -> Too
     }
 }
 
-fn unavailable() -> ToolError {
+fn unavailable(why: impl std::fmt::Display) -> ToolError {
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: "agent host accounts are unavailable".into(),
+        message: format!("agent host accounts are unavailable: {why}"),
     }
 }
 
-/// [`unavailable`], logging why the account store could not open.
+/// [`unavailable`], also logging why the account store could not open.
 fn open_failed(error: impl std::fmt::Display) -> ToolError {
     tracing::warn!(
         service = SERVICE,
         error = %error,
         "agent host account store could not open"
     );
-    unavailable()
+    unavailable(error)
 }
 
 fn unknown_action(action: &str) -> ToolError {
@@ -913,11 +930,13 @@ mod tests {
         crate::test_support::rebuild_tracing_interest_cache();
 
         let opened = open_accounts(&file.join("agent-host"));
-        assert!(
-            matches!(&opened, Err(ToolError::Sdk { sdk_kind, .. }) if sdk_kind == "service_unavailable"),
-            "{:?}",
-            opened.err()
-        );
+        let Err(ToolError::Sdk { sdk_kind, message }) = opened else {
+            panic!("it opened inside a file");
+        };
+        assert_eq!(sdk_kind, "service_unavailable");
+        // The owner who asked learns why too.
+        assert!(message.contains("accounts are unavailable: "), "{message}");
+        assert!(message.contains("os error"), "{message}");
         let output = crate::test_support::captured_logs(&logs);
         assert!(
             output.contains("agent host account store could not open"),

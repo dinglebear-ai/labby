@@ -440,6 +440,21 @@ impl Core {
         self.conns.get(&conn).map(|c| c.owner.clone())
     }
 
+    /// End the connection of a client that does not keep up.
+    pub(super) fn drop_slow(&mut self, conn: ConnId, why: &str) {
+        tracing::warn!(
+            surface = "agent_host",
+            action = "connection.overflow",
+            client = self
+                .conns
+                .get(&conn)
+                .and_then(|entry| entry.client_id.as_deref()),
+            why,
+            "dropping an AHP client; it can connect again"
+        );
+        self.close(conn);
+    }
+
     /// Send a message to a connection. A connection whose queue is full has
     /// fallen too far behind and is dropped, as go-ahp's outbound byte bound
     /// does.
@@ -451,12 +466,7 @@ impl Core {
             return;
         };
         if tx.try_send(message).is_err() {
-            tracing::warn!(
-                surface = "agent_host",
-                action = "connection.overflow",
-                "dropping an AHP client that fell too far behind"
-            );
-            self.close(conn);
+            self.drop_slow(conn, "fell too far behind");
         }
     }
 
@@ -2831,7 +2841,7 @@ impl Core {
         };
         for action in edit(&entry.state) {
             if let Err(error) = self.dispatch_server(chat, action) {
-                tracing::warn!(surface = "agent_host", error, "chat edit skipped");
+                tracing::warn!(surface = "agent_host", chat, error, "chat edit skipped");
             }
         }
     }

@@ -1265,11 +1265,11 @@ impl AcpMapper {
         }
         // The commands also pass through below, for clients that show them all.
         if text(update, "sessionUpdate") == Some("available_commands_update") {
-            let commands = offers::commands(update);
+            let commands = offers::commands(session, update);
             self.with(session, |live| live.commands = commands);
         }
         if text(update, "sessionUpdate") == Some("prompt_suggestions_update") {
-            suggest(dispatcher, session, offers::suggestions(update));
+            suggest(dispatcher, session, offers::suggestions(session, update));
             if update.get("_meta").is_some() || params.get("_meta").is_some() {
                 pass_through(
                     dispatcher,
@@ -2184,12 +2184,10 @@ impl AcpMapper {
                     ),
                     // NotFound: the runtime settled it already. Anything else
                     // leaves the cancelled prompt waiting on the agent.
-                    Err(error) => tracing::warn!(
-                        surface = "agent_host",
-                        session = %session,
-                        method = %method,
-                        kind = error.kind(),
-                        "could not answer a request that reached a cancelled turn"
+                    Err(error) => undelivered(
+                        &session,
+                        "the answer to a request of a stopped turn",
+                        &error,
                     ),
                 }
             })

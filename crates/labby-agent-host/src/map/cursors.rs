@@ -63,12 +63,13 @@ impl Cursors {
         place: Option<(String, Side)>,
         depth: Option<(usize, bool)>,
         update: &Value,
+        session: &SessionId,
     ) -> bool {
         let Some(id) = text(update, "cursorId") else {
             return false;
         };
         if update.to_string().len() > MAX_CURSOR_BYTES {
-            tracing::warn!(surface = "agent_host", "a session cursor is too long");
+            tracing::warn!(surface = "agent_host", %session, "a session cursor is too long");
             return false;
         }
         let known = self
@@ -321,7 +322,8 @@ impl AcpMapper {
                 })
             });
             let (place, depth) = place.unzip();
-            live.cursors.update(child, place, depth.flatten(), update)
+            live.cursors
+                .update(child, place, depth.flatten(), update, session)
         });
         if taken {
             self.show_cursors(dispatcher, session);
