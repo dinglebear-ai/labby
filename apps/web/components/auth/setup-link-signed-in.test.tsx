@@ -90,6 +90,22 @@ for (const [name, session] of [
   })
 }
 
+test('a setup link opened after signing out is redeemed again', async () => {
+  const view = await openPage('/settings/', signedIn)
+  try {
+    await act(async () => { __setBrowserSessionStateForTests({ status: 'unauthenticated' }) })
+    await act(async () => {
+      window.location.hash = link
+      window.dispatchEvent(new window.Event('hashchange'))
+    })
+    await settle()
+    assert.equal(address(), '/settings/')
+    assert.deepEqual(requests, ['/auth/session', '/auth/setup-handoff/redeem'])
+  } finally {
+    await view.unmount()
+  }
+})
+
 test('a page section opened while signed in stays in the address bar', async () => {
   const view = await openPage('/settings/#part-2', signedIn)
   try {
