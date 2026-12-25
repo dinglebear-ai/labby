@@ -888,6 +888,12 @@ impl LiveGateway {
         self.team_id.as_deref()
     }
 
+    /// Whether requests carry a credential.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn has_credential(&self) -> bool {
+        self.token.is_some()
+    }
+
     #[must_use]
     pub fn allows_local_fallback(&self) -> bool {
         !self.explicit
@@ -1098,6 +1104,13 @@ impl LiveGateway {
         params: Value,
     ) -> Result<Value, ToolError> {
         self.dispatch_surface_action_with("v1/agent-host", action, params, true)
+            .await
+    }
+
+    /// Dispatch one `doctor` action, so the daemon reports its own state.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn dispatch_doctor_action(&self, action: &str) -> Result<Value, ToolError> {
+        self.dispatch_surface_action("v1/doctor", action, Value::Object(Default::default()))
             .await
     }
 
