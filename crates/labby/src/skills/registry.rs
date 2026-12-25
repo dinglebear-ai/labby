@@ -22,11 +22,12 @@ use labby_runtime::skills::{
 };
 
 pub(crate) use super::admission::AdmissionLimits as GenerationLimits;
-use super::admission::AdmissionTotals;
+use super::admission::{AdmissionTotals, AdmissionViolation};
 #[cfg(test)]
 use super::local::load_local_skills_bounded;
 use super::local::{
-    LocalLoadCounters, LocalLoadLimits, LocalSkillRejection, SkillRoot, load_skill_roots_bounded,
+    LocalLoadCounters, LocalLoadLimit, LocalLoadLimits, LocalSkill, LocalSkillRejection, SkillRoot,
+    load_skill_roots_bounded,
 };
 #[cfg(test)]
 use super::providers::CollisionRejection;
@@ -93,6 +94,36 @@ pub(crate) enum RefreshRejection {
         actual: usize,
     },
     Verification,
+}
+
+impl std::fmt::Display for RefreshRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            #[cfg(test)]
+            Self::Stale { expected, actual } => {
+                write!(f, "generation {expected} was expected, {actual} is live")
+            }
+            Self::Limit {
+                kind,
+                limit,
+                actual,
+            } => write!(
+                f,
+                "the {kind} limit would be exceeded: {limit} allowed, at least {actual} needed"
+            ),
+            Self::Verification => f.write_str("the skill listing could not be verified"),
+        }
+    }
+}
+
+impl From<&LocalLoadLimit> for RefreshRejection {
+    fn from(limit: &LocalLoadLimit) -> Self {
+        Self::Limit {
+            kind: limit.kind,
+            limit: limit.limit,
+            actual: limit.actual,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -417,16 +448,66 @@ impl FirstPartyGenerationManager {
     /// Blocking: reads the directories. Call it off the async runtime. The
     /// scan runs outside the publication lock; only the cheap merge and swap
     /// hold it. Rescans run one at a time.
+    ///
+    /// Git sources are admitted in order after the operator directory and the
+    /// active Artifacts. One that breaks a limit is refused whole and listed in
+    /// the generation's rejections; the rest is published.
     pub(crate) fn rescan_local_skills(&self) -> LocalRescanOutcome {
-        let _serial = self
-            .rescan
+        let _serial = self.serialize_rescans();
+        self.rescan_serialized(None)
+    }
+
+    /// Scan `roots` in place of the current git source checkouts and publish
+    /// the result only if `source` itself is admitted. Otherwise the previous
+    /// checkouts stay installed and nothing is published, so a new commit that
+    /// does not fit never takes the skills of the old one away.
+    pub(crate) fn publish_source_update(
+        &self,
+        roots: Vec<SkillRoot>,
+        source: &str,
+    ) -> LocalRescanOutcome {
+        let _serial = self.serialize_rescans();
+        let previous = self.source_roots.swap(Arc::new(roots));
+        let outcome = self.rescan_serialized(Some(source));
+        if matches!(outcome, LocalRescanOutcome::Rejected(_)) {
+            self.source_roots.store(previous);
+        }
+        outcome
+    }
+
+    fn serialize_rescans(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.rescan
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let loaded = match scan_local_skills(&self.roots(), self.limits) {
-            Ok(loaded) => loaded,
-            Err((rejection, _)) => return LocalRescanOutcome::Rejected(rejection),
-        };
-        self.local.republish(loaded, self.limits)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn rescan_serialized(&self, required: Option<&str>) -> LocalRescanOutcome {
+        // Sources that fit the scan but not beside the active Artifacts. Each
+        // round adds at least one, so the loop ends. Scanning again lets a
+        // later source provide a name the refused one had taken.
+        let mut refused = BTreeMap::<String, LocalLoadLimit>::new();
+        loop {
+            let mut roots = self.roots();
+            roots.retain(|root| {
+                root.source
+                    .as_ref()
+                    .is_none_or(|source| !refused.contains_key(source))
+            });
+            let mut loaded = match scan_local_skills(&roots, self.limits) {
+                Ok(loaded) => loaded,
+                Err((rejection, _)) => return LocalRescanOutcome::Rejected(rejection),
+            };
+            for (source, limit) in &refused {
+                loaded.refuse_source(source, limit.clone());
+            }
+            if let Some(limit) = required.and_then(|source| loaded.refused.get(source)) {
+                return LocalRescanOutcome::Rejected(limit.into());
+            }
+            match self.local.republish(loaded, &roots, self.limits) {
+                Republished::Done(outcome) => return outcome,
+                Republished::Refuse(sources) => refused.extend(sources),
+            }
+        }
     }
 
     // Directory-only refresh is intentionally test-only. Production publication
@@ -730,16 +811,7 @@ fn scan_local_skills(
             bundled_resources,
         }),
     )
-    .map_err(|limit| {
-        (
-            RefreshRejection::Limit {
-                kind: limit.kind,
-                limit: limit.limit,
-                actual: limit.actual,
-            },
-            limit.counters,
-        )
-    })
+    .map_err(|limit| (RefreshRejection::from(&limit), limit.counters))
 }
 
 /// Digest of the exact entries a generation publishes.
@@ -776,6 +848,14 @@ pub(crate) enum LocalRescanOutcome {
     Rejected(RefreshRejection),
 }
 
+/// What became of one scan handed to [`LocalSkillPublication::republish`].
+enum Republished {
+    Done(LocalRescanOutcome),
+    /// Nothing was published: these git sources do not fit beside the active
+    /// Artifacts and must be left out of the scan.
+    Refuse(BTreeMap<String, LocalLoadLimit>),
+}
+
 /// The single place a first-party generation becomes visible to readers.
 ///
 /// Artifact activations and directory rescans both publish through here, under
@@ -806,8 +886,9 @@ impl LocalSkillPublication {
     fn republish(
         &self,
         loaded: super::local::LocalSkillLoad,
+        roots: &[SkillRoot],
         caps: GenerationLimits,
-    ) -> LocalRescanOutcome {
+    ) -> Republished {
         let _activation = self
             .activation
             .lock()
@@ -820,13 +901,13 @@ impl LocalSkillPublication {
         // against the generation's Artifact set, so a directory skill comes back
         // when that Artifact is deactivated.
         let rejected = loaded.rejections;
-        let skills = loaded.skills.into_values().collect::<Vec<_>>();
-        let providers = FirstPartySkillProviders::from_local_skills(skills);
+        let providers =
+            FirstPartySkillProviders::from_local_skills(loaded.skills.values().cloned());
         let Some(digest) = listing_digest(&providers) else {
-            return LocalRescanOutcome::Rejected(RefreshRejection::Verification);
+            return Republished::Done(LocalRescanOutcome::Rejected(RefreshRejection::Verification));
         };
         if digest == previous.digest && rejected == previous.rejected {
-            return LocalRescanOutcome::Unchanged;
+            return Republished::Done(LocalRescanOutcome::Unchanged);
         }
         let layer = LocalSkillLayer {
             epoch: previous.epoch + 1,
@@ -834,19 +915,21 @@ impl LocalSkillPublication {
             providers,
             rejected,
         };
-        let candidate = rebase_onto_layer(&layer, current);
-        let (skills, bytes, max_skill_bytes, resources) = candidate.providers.admission_totals();
-        if let Some(violation) = caps.first_violation(AdmissionTotals {
-            skills,
-            bytes,
-            max_skill_bytes,
-            resources,
-        }) {
-            return LocalRescanOutcome::Rejected(RefreshRejection::Limit {
-                kind: violation.kind,
-                limit: violation.limit,
-                actual: violation.actual,
-            });
+        let candidate = rebase_onto_layer(&layer, Arc::clone(&current));
+        if let Some(violation) = violation_of(&candidate.providers, caps) {
+            let refused =
+                sources_over_limit(&loaded.skills, &loaded.skill_sources, roots, |skills| {
+                    violation_of(&beside_artifacts(&current.providers, skills), caps)
+                });
+            if refused.is_empty() {
+                // The operator directory itself does not fit.
+                return Republished::Done(LocalRescanOutcome::Rejected(RefreshRejection::Limit {
+                    kind: violation.kind,
+                    limit: violation.limit,
+                    actual: violation.actual,
+                }));
+            }
+            return Republished::Refuse(refused);
         }
         let outcome = LocalRescanOutcome::Published {
             skills: layer.providers.discover().len(),
@@ -854,8 +937,82 @@ impl LocalSkillPublication {
         };
         self.layer.store(Arc::new(layer));
         self.cell.store(candidate);
-        outcome
+        Republished::Done(outcome)
     }
+}
+
+fn violation_of(
+    providers: &FirstPartySkillProviders,
+    caps: GenerationLimits,
+) -> Option<AdmissionViolation> {
+    let (skills, bytes, max_skill_bytes, resources) = providers.admission_totals();
+    caps.first_violation(AdmissionTotals {
+        skills,
+        bytes,
+        max_skill_bytes,
+        resources,
+    })
+}
+
+/// What would be published for `skills` beside the Artifacts in `active`. A
+/// skill with an Artifact's name is left out, as it is when published.
+fn beside_artifacts(
+    active: &FirstPartySkillProviders,
+    skills: Vec<LocalSkill>,
+) -> FirstPartySkillProviders {
+    let artifacts = active.artifact_skills();
+    let manifests = artifacts
+        .iter()
+        .map(|(skill, _)| skill.entry.uri.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    FirstPartySkillProviders::from_local_skills(
+        skills
+            .into_iter()
+            .filter(|skill| !manifests.contains(&skill.entry.uri)),
+    )
+    .with_artifact_skills(artifacts)
+}
+
+/// Admit git sources one by one, in root order, on top of the operator's own
+/// skills and return those that break a limit. Empty when the operator's own
+/// skills already do.
+fn sources_over_limit(
+    skills: &BTreeMap<String, LocalSkill>,
+    skill_sources: &BTreeMap<String, String>,
+    roots: &[SkillRoot],
+    violation: impl Fn(Vec<LocalSkill>) -> Option<AdmissionViolation>,
+) -> BTreeMap<String, LocalLoadLimit> {
+    let from = |source: Option<&String>| {
+        skills
+            .iter()
+            .filter(|(name, _)| skill_sources.get(*name) == source)
+            .map(|(_, skill)| skill.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut refused = BTreeMap::new();
+    let mut admitted = from(None);
+    if violation(admitted.clone()).is_some() {
+        return refused;
+    }
+    for source in roots.iter().filter_map(|root| root.source.as_ref()) {
+        let mut next = admitted.clone();
+        next.extend(from(Some(source)));
+        match violation(next.clone()) {
+            None => admitted = next,
+            Some(violation) => {
+                refused.insert(
+                    source.clone(),
+                    LocalLoadLimit {
+                        kind: violation.kind,
+                        limit: violation.limit,
+                        actual: violation.actual,
+                        counters: LocalLoadCounters::default(),
+                    },
+                );
+            }
+        }
+    }
+    refused
 }
 
 /// Rebuild a generation's directory skills from the layer, keeping its
@@ -951,12 +1108,12 @@ pub(crate) struct ArtifactSkillMaterializationCache {
 #[derive(Default)]
 struct ArtifactSkillMaterializationState {
     retained_bytes: usize,
-    entries: BTreeMap<ArtifactRevisionKey, Arc<super::local::LocalSkill>>,
+    entries: BTreeMap<ArtifactRevisionKey, Arc<LocalSkill>>,
     recency: VecDeque<ArtifactRevisionKey>,
 }
 
 impl ArtifactSkillMaterializationCache {
-    fn get(&self, key: &ArtifactRevisionKey) -> Option<Arc<super::local::LocalSkill>> {
+    fn get(&self, key: &ArtifactRevisionKey) -> Option<Arc<LocalSkill>> {
         let mut state = self
             .state
             .lock()
@@ -967,11 +1124,7 @@ impl ArtifactSkillMaterializationCache {
         Some(skill)
     }
 
-    fn insert(
-        &self,
-        key: ArtifactRevisionKey,
-        skill: Arc<super::local::LocalSkill>,
-    ) -> Arc<super::local::LocalSkill> {
+    fn insert(&self, key: ArtifactRevisionKey, skill: Arc<LocalSkill>) -> Arc<LocalSkill> {
         let mut state = self
             .state
             .lock()
@@ -1003,7 +1156,7 @@ impl ArtifactSkillMaterializationCache {
         artifact_id: &str,
         name: &str,
         revision_id: &str,
-    ) -> Result<Arc<super::local::LocalSkill>, ArtifactError> {
+    ) -> Result<Arc<LocalSkill>, ArtifactError> {
         let key = (artifact_id.to_owned(), revision_id.to_owned());
         if let Some(skill) = self.get(&key) {
             return Ok(skill);
@@ -1020,7 +1173,7 @@ impl ArtifactSkillMaterializationCache {
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         Ok(self.insert(
             key,
-            Arc::new(super::local::LocalSkill {
+            Arc::new(LocalSkill {
                 entry: materialized.skill.entry,
                 files: Arc::new(text_files),
             }),
@@ -1906,7 +2059,7 @@ mod tests {
             .collect()
     }
 
-    fn artifact_skill(name: &str) -> (super::super::local::LocalSkill, ArtifactSkillAccess) {
+    fn artifact_skill(name: &str) -> (LocalSkill, ArtifactSkillAccess) {
         use labby_runtime::artifacts::{
             LibraryActorId, LibraryOwnership, LibraryTenantId, SkillVisibility,
         };
@@ -1914,7 +2067,7 @@ mod tests {
         let manifest = format!("skill://labby/{name}/SKILL.md");
         let body = format!("---\nname: {name}\ndescription: artifact\n---\n\nbody\n");
         (
-            super::super::local::LocalSkill {
+            LocalSkill {
                 entry: SkillEntry {
                     uri: manifest.clone(),
                     frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(&body).unwrap(),
@@ -2311,5 +2464,156 @@ mod tests {
         ));
         // Startup/repair reconstruction is not refused.
         assert!(manager.finalize_candidate(deactivated, false).is_ok());
+    }
+
+    fn git_root(path: &Path, source: &str) -> SkillRoot {
+        SkillRoot {
+            path: path.to_path_buf(),
+            source: Some(source.into()),
+        }
+    }
+
+    /// A manager that has room for `extra` skills beside the bundled ones.
+    fn manager_with_room(root: &Path, extra: usize) -> FirstPartyGenerationManager {
+        let bundled = FirstPartySkillProviders::from_local_skills([])
+            .discover()
+            .len();
+        FirstPartyGenerationManager::new(
+            root.to_path_buf(),
+            GenerationLimits {
+                active_skills: bundled + extra,
+                ..GenerationLimits::default()
+            },
+        )
+    }
+
+    fn serves(manager: &FirstPartyGenerationManager, name: &str) -> bool {
+        names(&manager.generation()).contains(&format!("skill://labby/{name}/SKILL.md"))
+    }
+
+    fn source_refused(manager: &FirstPartyGenerationManager, source: &str) -> bool {
+        manager
+            .generation()
+            .rejected
+            .iter()
+            .any(|rejection| rejection.skill == format!("<source:{source}>"))
+    }
+
+    #[test]
+    fn an_operator_skill_is_admitted_before_a_git_source_that_no_longer_fits() {
+        let operator = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let last = tempfile::tempdir().unwrap();
+        write_skill(first.path(), "first-a", "x");
+        write_skill(last.path(), "last-a", "x");
+        write_skill(last.path(), "last-b", "x");
+        let manager = manager_with_room(operator.path(), 3);
+        manager.set_source_roots(vec![
+            git_root(first.path(), "first"),
+            git_root(last.path(), "last"),
+        ]);
+        manager.rescan_local_skills();
+        assert!(serves(&manager, "first-a") && serves(&manager, "last-b"));
+
+        write_skill(operator.path(), "mine", "x");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(serves(&manager, "mine") && serves(&manager, "first-a"));
+        assert!(!serves(&manager, "last-a") && !serves(&manager, "last-b"));
+        assert!(source_refused(&manager, "last") && !source_refused(&manager, "first"));
+        assert_eq!(manager.rescan_local_skills(), LocalRescanOutcome::Unchanged);
+
+        // Room again: the source comes back without a new commit.
+        fs::remove_dir_all(operator.path().join("mine")).unwrap();
+        manager.rescan_local_skills();
+        assert!(serves(&manager, "last-a") && serves(&manager, "last-b"));
+        assert!(!source_refused(&manager, "last"));
+    }
+
+    #[test]
+    fn active_artifacts_count_before_git_sources() {
+        let operator = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let last = tempfile::tempdir().unwrap();
+        for name in ["contested", "first-a", "first-b"] {
+            write_skill(first.path(), name, "x");
+        }
+        // `contested` gives way to the Artifact, so it takes no extra room.
+        write_skill(last.path(), "contested", "x");
+        let manager = manager_with_room(operator.path(), 3);
+        let coordinator = manager.activation_coordinator(0);
+        assert!(coordinator.reconcile(with_artifact(&manager.generation(), "contested"), 0));
+        manager.set_source_roots(vec![
+            git_root(first.path(), "first"),
+            git_root(last.path(), "last"),
+        ]);
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(serves(&manager, "first-b") && !source_refused(&manager, "first"));
+
+        write_skill(operator.path(), "mine", "x");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(serves(&manager, "mine") && serves(&manager, "contested"));
+        assert!(!serves(&manager, "first-a") && !serves(&manager, "first-b"));
+        assert!(source_refused(&manager, "first") && !source_refused(&manager, "last"));
+        assert_eq!(manager.rescan_local_skills(), LocalRescanOutcome::Unchanged);
+
+        // The operator's own skills over the limit still change nothing.
+        let live = manager.generation();
+        write_skill(operator.path(), "mine-two", "x");
+        write_skill(operator.path(), "mine-three", "x");
+        assert!(matches!(
+            manager.rescan_local_skills(),
+            LocalRescanOutcome::Rejected(RefreshRejection::Limit { .. })
+        ));
+        assert!(Arc::ptr_eq(&live, &manager.generation()));
+    }
+
+    #[test]
+    fn a_source_update_that_does_not_fit_leaves_the_served_commit_alone() {
+        let operator = tempfile::tempdir().unwrap();
+        let commits = tempfile::tempdir().unwrap();
+        let (old, new) = (commits.path().join("old"), commits.path().join("new"));
+        let other = commits.path().join("other");
+        write_skill(&old, "kept", "x");
+        for name in ["kept", "new-a", "new-b"] {
+            write_skill(&new, name, "x");
+        }
+        write_skill(&other, "neighbour", "x");
+        let manager = manager_with_room(operator.path(), 2);
+        let with = |path: &Path| vec![git_root(path, "team"), git_root(&other, "other")];
+        assert!(matches!(
+            manager.publish_source_update(with(&old), "team"),
+            LocalRescanOutcome::Published { .. }
+        ));
+        let live = manager.generation();
+        assert!(serves(&manager, "kept") && serves(&manager, "neighbour"));
+
+        assert!(matches!(
+            manager.publish_source_update(with(&new), "team"),
+            LocalRescanOutcome::Rejected(RefreshRejection::Limit {
+                kind: "active_skills",
+                ..
+            })
+        ));
+        assert!(Arc::ptr_eq(&live, &manager.generation()));
+        // A later rescan still reads the old commit.
+        assert_eq!(manager.rescan_local_skills(), LocalRescanOutcome::Unchanged);
+
+        // An update that fits is published even when a later source has to go.
+        fs::remove_dir_all(new.join("new-b")).unwrap();
+        assert!(matches!(
+            manager.publish_source_update(with(&new), "team"),
+            LocalRescanOutcome::Published { .. }
+        ));
+        assert!(serves(&manager, "new-a") && !serves(&manager, "neighbour"));
+        assert!(source_refused(&manager, "other"));
     }
 }
