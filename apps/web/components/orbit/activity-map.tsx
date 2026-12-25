@@ -82,6 +82,7 @@ export function ActivityMap() {
   const shell = useOptionalConsoleShell()
   /** Scrub the map to an hour and inspect it, as the prototype does. */
   const scrub = (next: number) => {
+    if (!buckets[next]) return
     setSelected(next)
     const at = buckets[next]?.ts
     if (typeof at === 'number') shell?.setInspector(<HourInspector key={at} since={at} onClose={() => shell.setInspector(null)} />)

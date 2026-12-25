@@ -118,6 +118,10 @@ test('Activity shows an unknown total and asks for each source only once when re
   const page = await mount(mapHost('gateway', true), () => undefined)
   assert.equal(page.query('.orbit-timeline-total')?.textContent, '—')
   assert.doesNotMatch(page.text(), /No servers configured|Add a server/)
+  // Without hours there is nothing to scrub to, and no hour may stay selected.
+  const slider = page.query('[role="slider"]')!
+  await act(async () => { slider.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }) as unknown as Event) })
+  assert.equal(slider.getAttribute('aria-valuenow'), '0')
   const settled = page.actions.length
   await page.settle()
   await page.settle()
