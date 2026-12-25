@@ -194,8 +194,9 @@ directory exists; platforms without a native watcher poll every five seconds).
 After a burst of file events settles, it rescans the directory under the same
 limits as startup and, if the skill set changed, publishes a new generation and
 sends `notifications/resources/list_changed` to subscribed MCP clients, because
-skill manifests are listed as resources. A rescan that breaks a limit keeps the
-previous directory Skills live and logs the limit. A directory Skill whose name
+skill manifests are listed as resources. When the Skills in `$LABBY_HOME/skills`
+themselves break a limit, the rescan keeps the previous directory and git source
+Skills live and logs the limit. A directory Skill whose name
 matches an active Artifact Skill is held back while that Artifact is active;
 the Artifact stays served, and the directory Skill returns when it is deactivated.
 The published generation is composed from bundled Skills, the latest directory scan,
@@ -212,6 +213,10 @@ Skills from configured git repositories (`[[skills.sources]]`, see
 [Runtime Configuration](../runtime/CONFIG.md#git-skill-sources)) are scanned
 after the directory, in configured order, as part of the same directory layer;
 each fetched commit that changes them triggers the same rescan and notification.
+The limits are spent in that order, after bundled and active Artifact Skills: a
+git source that breaks one is refused whole, and the directory and every source
+that fits are published without it. See
+[Limits](./SKILL_SOURCES.md#limits) for what a refused source serves.
 Idempotent receipt replay returns the terminal outcome without applying a second
 mutation. A configured but unavailable repository source cannot prevent
 local create, save, activate, restart recovery, list, get, or read.

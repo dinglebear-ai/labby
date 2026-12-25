@@ -253,6 +253,12 @@ removed upstream disappear. Skills from git sources share the `skill://labby/`
 namespace: a skill in `$LABBY_HOME/skills` wins a name collision, then
 sources in the order they are listed.
 
+The limits are shared and spent in the same order, so list the sources that
+matter most first. A source that breaks a limit is refused whole, with the
+reason in its status; it takes nothing from `$LABBY_HOME/skills`, active
+Artifact Skills, or the sources listed before it. See
+[Limits](../services/SKILL_SOURCES.md#limits).
+
 Credentials come from the host's git setup, such as a credential helper or SSH
 agent; never put a token in `url`. Git never prompts, runs no hooks, and may not
 use the `ext::` remote helper. A failed fetch logs a warning and keeps the last
