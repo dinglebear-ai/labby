@@ -26,6 +26,9 @@ pub(crate) fn config(scripts: &Path, transcripts: &Path) -> Result<String, Strin
         ("talker", "v1.py", talker()),
         ("asker", "v1.py", asker()),
         ("holder", "v1.py", json!({"hold_turn": true})),
+        // The sessions of an agent share its process, and there a cancel ends the
+        // newest turn, whosever it is. So the run that is cancelled has its own.
+        ("runner", "v1.py", json!({"hold_turn": true})),
         ("locked", "v1.py", locked()),
         ("crasher", "v2.py", crasher(&once)),
         ("rewinder", "v2.py", rewinder(&go)),

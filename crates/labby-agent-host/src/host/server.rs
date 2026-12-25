@@ -122,22 +122,23 @@ impl Dispatcher {
         self.lock().record_usage(chat, turn, record);
     }
 
-    /// Whether a client had the host approve the calls to an MCP server that
-    /// the host gave the agent. One of the same name in the agent's own
-    /// configuration is another.
+    /// Whether a client had the host approve the calls to `server`. Only
+    /// Labby's own MCP server can be: not one that the client brought, and not
+    /// one of the same name in the agent's own configuration.
     pub(crate) fn approves_mcp_server(&self, uri: &str, server: &str) -> bool {
         let core = self.lock();
         let Some(entry) = core.sessions.get(uri) else {
             return false;
         };
         let extras = &entry.extras;
-        let given = (entry.labby_given && server == crate::mcp_token::LABBY_MCP_SERVER)
-            || extras
+        let names = extras.approve_mcp_servers.as_deref().unwrap_or_default();
+        server == crate::mcp_token::LABBY_MCP_SERVER
+            && entry.labby_given
+            && !extras
                 .mcp_servers
                 .iter()
-                .any(|given| given["name"] == *server);
-        let names = extras.approve_mcp_servers.as_deref().unwrap_or_default();
-        given && names.iter().any(|name| name == server)
+                .any(|brought| brought["name"] == *server)
+            && names.iter().any(|name| name == server)
     }
 
     /// Whether the agent about to start gets Labby's own MCP server.
@@ -1175,10 +1176,8 @@ where
         directories = source.directories;
         if extras.approve_mcp_servers.is_none() {
             extras.approve_mcp_servers = source.extras.approve_mcp_servers;
-            // Another server of the same name was never the one approved.
-            if !extras.mcp_servers.is_empty()
-                && let Some(names) = &mut extras.approve_mcp_servers
-            {
+            // An older Labby also kept names of the client's own servers.
+            if let Some(names) = &mut extras.approve_mcp_servers {
                 names.retain(|name| name == crate::mcp_token::LABBY_MCP_SERVER);
             }
         }
@@ -1504,9 +1503,8 @@ fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp
     })
 }
 
-/// Refuse to approve calls to a server that is neither the client's nor
-/// Labby's, which could be one that a project names, or for an agent that asks
-/// in another way.
+/// Refuse to approve calls to any server but Labby's own, or for an agent
+/// that asks in another way.
 fn check_approved_servers(provider: ProviderKind, extras: &SessionExtras) -> Result<(), RpcError> {
     let names = extras.approve_mcp_servers.as_deref().unwrap_or_default();
     if !names.is_empty() && provider != ProviderKind::Codex {
@@ -1515,18 +1513,14 @@ fn check_approved_servers(provider: ProviderKind, extras: &SessionExtras) -> Res
             "_meta.acp.approveMcpServers is for Codex sessions only",
         ));
     }
-    let labby = |name: &str| name == crate::mcp_token::LABBY_MCP_SERVER;
-    let given = |name: &String| {
-        extras
-            .mcp_servers
-            .iter()
-            .any(|server| server["name"] == **name)
-    };
-    match names.iter().find(|name| !labby(name) && !given(name)) {
+    let own = crate::mcp_token::LABBY_MCP_SERVER;
+    match names.iter().find(|name| *name != own) {
         None => Ok(()),
         Some(name) => Err(rpc_error(
             rpc_codes::INVALID_PARAMS,
-            format!("_meta.acp.approveMcpServers names {name:?}, which the session does not get"),
+            format!(
+                "_meta.acp.approveMcpServers names {name:?}, but only the calls to Labby's own server, {own:?}, can be approved without a client; leave {name:?} out, and clients are asked about its calls"
+            ),
         )),
     }
 }

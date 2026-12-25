@@ -129,7 +129,7 @@ async fn a_client_that_did_not_ask_is_still_asked() {
 }
 
 #[tokio::test]
-async fn only_tool_calls_of_the_named_servers_are_approved() {
+async fn only_tool_calls_of_labbys_own_server_are_approved() {
     let f = codex("workspace-write", approving()).await;
     f.update(mcp_call("c1", "github")).await;
     asks(&f, 1, question("acp-s1", "c1")).await;
@@ -271,7 +271,9 @@ async fn read_only_counts_as_soon_as_the_state_shows_it() {
 async fn an_approval_is_in_the_log() {
     let log = crate::test_log::TestLog::start();
     let f = codex("workspace-write", approving()).await;
-    f.update(mcp_call("c1", "labby")).await;
+    let mut call = mcp_call("c1", "labby");
+    call["rawInput"]["arguments"] = json!({"code": "made-up-argument"});
+    f.update(call).await;
     asks(&f, 7, question("acp-s1", "c1")).await;
     log.line(&[
         "INFO",
@@ -280,6 +282,7 @@ async fn an_approval_is_in_the_log() {
         "\"labby\"",
         "codemode",
     ]);
+    assert!(!log.text().contains("made-up-argument"), "{}", log.text());
 }
 
 #[tokio::test]
