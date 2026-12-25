@@ -50,6 +50,9 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
   const [layers, setLayers] = React.useState<FleetLayers>({ devices: true, agents: true, servers: true })
   const [selection, setSelection] = React.useState<FleetSelection | null>(null)
   const [holding, setHolding] = React.useState(false)
+  // Escape closes the inspector in the shell; the node it described is let go with it.
+  const closed = shell !== null && !shell.inspector
+  React.useEffect(() => { if (closed) setSelection(null) }, [closed])
   const drift = useOrbitDrift(Boolean(selection) || holding)
   const layout = React.useMemo(() => layoutFleetMap(data.model, { width: mapWidth, height: mapHeight, layers, drift }), [data.model, mapWidth, mapHeight, layers, drift])
   const lit = React.useMemo(() => fleetHighlight(data.model, selection), [data.model, selection])
