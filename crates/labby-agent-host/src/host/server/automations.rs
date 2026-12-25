@@ -150,6 +150,7 @@ fn new_run(
             meta: None,
         },
         event: None,
+        answered: None,
     }
 }
 
@@ -162,7 +163,7 @@ fn ended(run: &RunRecord, end: RunEnd) -> Option<RunRecord> {
     };
     let completed_at = Timestamp::now().to_string();
     let lifecycle = match end {
-        RunEnd::Completed(usage) => {
+        RunEnd::Completed(usage, _) => {
             AutomationRunLifecycle::Completed(AutomationCompletedRunLifecycle {
                 started_at: started_at.unwrap_or_else(|| created_at.clone()),
                 created_at,
@@ -184,6 +185,7 @@ fn ended(run: &RunRecord, end: RunEnd) -> Option<RunRecord> {
     };
     let mut run = run.clone();
     run.state.lifecycle = lifecycle;
+    run.answered = None;
     Some(run)
 }
 
@@ -493,6 +495,7 @@ async fn start<S, P, A, M>(
         |(session, _)| session,
     );
     let event = run.event.take();
+    run.answered = event.as_ref().and_then(|event| event.answered.clone());
     if let AutomationRunLifecycle::Pending(pending) = &run.state.lifecycle {
         run.state.lifecycle = AutomationRunLifecycle::Running(AutomationRunningRunLifecycle {
             created_at: pending.created_at.clone(),
@@ -573,6 +576,10 @@ async fn settle<S, P, A, M>(
     let Some(before) = inner.dispatcher.lock().run(uri) else {
         return Ok(());
     };
+    let answer = match &end {
+        RunEnd::Completed(_, answer) => answer.clone(),
+        _ => String::new(),
+    };
     let Some(run) = ended(&before, end) else {
         return Ok(());
     };
@@ -593,6 +600,9 @@ async fn settle<S, P, A, M>(
     automations.waits_no_more(uri);
     log_ended(&run);
     inner.dispatcher.lock().set_run(&run);
+    if let Some(call) = before.answered.filter(|_| !answer.is_empty()) {
+        webhooks::call(automations, &run, "answered", call.with_answer(&answer));
+    }
     Ok(())
 }
 

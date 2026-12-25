@@ -421,3 +421,68 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     create(&mut alice, 4, b, codex(false)).await;
     assert_eq!(rig.entries("alice").await.len(), 2);
 }
+
+/// Neither an event nor an answer can choose the tool or whom it reaches.
+#[tokio::test]
+async fn labby_makes_the_calls_the_owner_wrote_once_for_each_event() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    let said = r#"{"$event": "/evil"} {"$answer": true} "chat": "D-evil""#;
+    let mut definition = hooked(&format!("say {said}"));
+    let calls = json!({
+        "received": {"tool": "roam::reaction_add",
+            "arguments": {"chat": {"$event": "/chat"}, "name": "eyes"}},
+        "answered": {"tool": "roam::chat_post", "arguments": {"chat": "D-alice",
+            "blocks": [{"text": {"$answer": true}, "about": {"$event": "/id"}}]}},
+    });
+    definition["triggers"][0]["config"]["calls"] = calls;
+    create(&mut alice, 1, A, definition).await;
+    let to = rig.open("alice").await.unwrap();
+    let mut evil = event("1", "x");
+    evil["calls"] = json!({"received": {"tool": "roam::chat_delete"}});
+    evil["tool"] = json!("roam::chat_delete");
+    evil["evil"] = json!("D-evil");
+    assert_eq!(rig.deliver(&to, &evil).await, Receipt::Accepted);
+    rig.entry("alice", runs(1, "completed")).await;
+    // It failed, and is made once all the same, also when the event is sent again.
+    assert_eq!(rig.deliver(&to, &evil).await, Receipt::Accepted);
+    let made = async |count: usize| {
+        for _ in 0..200 {
+            if rig.gate.1.lock().unwrap().len() >= count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        rig.gate.1.lock().unwrap().clone()
+    };
+    let (alice_, post) = ("alice".to_owned(), "roam::chat_post".to_owned());
+    assert_eq!(
+        made(2).await,
+        [
+            (
+                alice_.clone(),
+                "roam::reaction_add".to_owned(),
+                json!({"chat": "x", "name": "eyes"})
+            ),
+            (
+                alice_,
+                post,
+                json!({"chat": "D-alice", "blocks": [{"text": said, "about": "1"}]})
+            ),
+        ]
+    );
+
+    // A field that is an object, or long, is no id.
+    for chat in [
+        json!({"$answer": true}),
+        json!("x".repeat(201)),
+        json!(null),
+    ] {
+        let mut event = event("2", "x");
+        event["chat"] = chat;
+        let receipt = rig.deliver(&to, &event).await;
+        assert!(matches!(receipt, Receipt::Unreadable(_)), "{receipt:?}");
+    }
+    assert_eq!(made(2).await.len(), 2);
+}

@@ -11,7 +11,8 @@ use ahp_types::actions::{
 };
 use ahp_types::state::{
     AutomationEntry, AutomationOperation, AutomationRunLifecycle, AutomationRunSummary,
-    AutomationState, AutomationTriggeredRunOrigin, ErrorInfo, Message, UsageInfo,
+    AutomationState, AutomationTriggeredRunOrigin, ErrorInfo, Message, ResponsePart, Turn,
+    UsageInfo,
 };
 
 use super::*;
@@ -24,7 +25,8 @@ use crate::host::dispatchable::AUTOMATIONS_URI;
 /// How a run's session ended its work.
 #[derive(Debug)]
 pub(in crate::host) enum RunEnd {
-    Completed(Option<UsageInfo>),
+    /// With what the agent said last.
+    Completed(Option<UsageInfo>, String),
     Failed(Box<ErrorInfo>),
     Cancelled,
 }
@@ -468,6 +470,7 @@ impl Core {
         let pending = matches!(next.state.lifecycle, AutomationRunLifecycle::Pending(_));
         if let Some(entry) = self.automations.runs.get_mut(uri).filter(|_| !pending) {
             entry.run.event = None;
+            entry.run.answered = next.answered.clone();
         }
         for session in &next.state.sessions {
             let set = AutomationRunSessionSetAction {
@@ -728,8 +731,9 @@ impl Core {
             StateAction::ChatTurnComplete(done) if is_steered(done.meta.as_ref()) => return,
             StateAction::ChatTurnComplete(_) => {
                 let turns = self.chats.get(channel).map(|chat| &chat.state.turns);
-                let usage = turns.and_then(|turns| turns.last()?.usage.clone());
-                RunEnd::Completed(usage)
+                let turn = turns.and_then(|turns| turns.last());
+                let usage = turn.and_then(|turn| turn.usage.clone());
+                RunEnd::Completed(usage, turn.map(answer_of).unwrap_or_default())
             }
             StateAction::ChatTurnCancelled(_) => RunEnd::Cancelled,
             StateAction::ChatError(failed) => RunEnd::Failed(Box::new(failed.part.error.clone())),
@@ -767,6 +771,21 @@ impl Core {
     }
 }
 
+/// What the agent said after the last tool it used: before that it tells what
+/// it is about to do.
+fn answer_of(turn: &Turn) -> String {
+    let parts = turn.response_parts.iter().rev();
+    let last = parts.take_while(|part| !matches!(part, ResponsePart::ToolCall(_)));
+    let mut said: Vec<&str> = last
+        .filter_map(|part| match part {
+            ResponsePart::Markdown(part) => Some(part.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    said.reverse();
+    said.concat().trim().to_owned()
+}
+
 #[cfg(test)]
 impl Core {
     pub(super) fn seed_run_for_test(
@@ -780,6 +799,7 @@ impl Core {
             request_id: None,
             state,
             event: None,
+            answered: None,
         };
         let entry = RunEntry {
             inc: 1,

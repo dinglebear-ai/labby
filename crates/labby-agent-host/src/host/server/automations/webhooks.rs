@@ -8,11 +8,13 @@ use std::pin::Pin;
 
 use super::*;
 use crate::SecretValue;
-use crate::host::automations::webhook::{Signed, Verdict, judge, new_key};
+use crate::host::automations::webhook::{Call, Signed, Verdict, judge, new_key};
 use crate::store::Webhook;
 
 /// Most runs of one automation that are not over. More would only wait.
 const MOST_ACTIVE: usize = 100;
+/// How long a tool that a webhook has Labby call may take.
+const CALL_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 /// Longest address looked up.
 const MAX_ADDRESS: usize = 64;
 
@@ -196,7 +198,7 @@ async fn receive<S, P, A, M>(
         );
     };
     let now = Timestamp::now();
-    let event = match judge(&config, &webhook.key, &signed, body, now) {
+    let mut event = match judge(&config, &webhook.key, &signed, body, now) {
         Verdict::Run(event) => event,
         Verdict::Skip(why) => {
             refused("ignored", why);
@@ -276,16 +278,61 @@ async fn receive<S, P, A, M>(
         Some(request_id),
         now,
     );
-    run.event = Some(event);
+    let received = event.received.take();
+    run.event = Some(*event);
     // Answered only once it is stored: the sender does not send it again.
     if let Err(error) = automations.store.claim_run(&run, Some(&record)).await {
         return unavailable(automation, &error);
     }
     log_queued(&run);
+    if let Some(received) = received {
+        call(automations, &run, "received", received);
+    }
     let mut core = inner.dispatcher.lock();
     core.add_run(run, Some(record));
     core.signal(Signal::Wake);
     Receipt::Accepted
+}
+
+/// Make one of a webhook's calls beside everything else. It is made once: Labby
+/// cannot tell whether a tool that failed did its work, and a second try could
+/// send a message twice.
+pub(super) fn call(automations: &Automations, run: &RunRecord, when: &'static str, call: Call) {
+    let gate = Arc::clone(&automations.gate);
+    let owner = run.owner.clone();
+    let automation = last_part(&run.state.automation).to_owned();
+    let id = last_part(&run.state.resource).to_owned();
+    let session = run.state.primary_session.as_deref().map(last_part);
+    let session = session.map(str::to_owned);
+    tokio::spawn(async move {
+        let calling = gate.call(&owner, &call.tool, call.arguments);
+        let done = tokio::time::timeout(CALL_TIME, calling).await;
+        let done = done.unwrap_or_else(|_| Err("it took more than 30 seconds".to_owned()));
+        let (action, tool) = ("webhook.call", &call.tool);
+        match done {
+            Ok(()) => tracing::info!(
+                surface = "agent_host",
+                action,
+                automation,
+                run = id,
+                session,
+                when,
+                tool,
+                "a webhook's tool was called"
+            ),
+            Err(why) => tracing::warn!(
+                surface = "agent_host",
+                action,
+                automation,
+                run = id,
+                session,
+                when,
+                tool,
+                why,
+                "a webhook's tool failed and is not called again; the answer is in the run's session"
+            ),
+        }
+    });
 }
 
 fn unavailable(automation: &str, error: &crate::AgentHostError) -> Receipt {

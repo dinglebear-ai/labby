@@ -103,6 +103,130 @@ pub(crate) struct Config {
     /// turns it off, since others can write what an event says.
     #[serde(default = "yes")]
     read_only: bool,
+    #[serde(default)]
+    calls: Calls,
+}
+
+/// Tools that Labby itself calls for an event, since a session that only reads
+/// cannot react or send its answer.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Calls {
+    /// Once the event is stored.
+    received: Option<Call>,
+    /// Once its run completed, with what the agent said last.
+    answered: Option<Call>,
+}
+
+/// A call the owner wrote. In its arguments `{"$event": "/data/id"}` stands for
+/// a short field of the event and `{"$answer": true}` for the answer. Each is
+/// put in as one value and not looked at again, so neither can add an argument,
+/// change another or name the tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Call {
+    /// `upstream::tool`
+    pub(crate) tool: String,
+    #[serde(default)]
+    pub(crate) arguments: serde_json::Map<String, Value>,
+}
+
+const EVENT_MARK: &str = "$event";
+const ANSWER_MARK: &str = "$answer";
+const UNKNOWN_MARK: &str = "a name with `$` in a call's arguments must be `$event` or `$answer`, alone in the object that is an argument's value";
+
+/// The value of an object that holds `mark` and nothing else.
+fn marked<'a>(value: &'a Value, mark: &str) -> Option<&'a Value> {
+    let object = value.as_object().filter(|object| object.len() == 1)?;
+    object.get(mark)
+}
+
+/// `value` with what `put` gives for each part that it knows.
+fn filled(value: &Value, put: &impl Fn(&Value) -> Option<Value>) -> Value {
+    if let Some(new) = put(value) {
+        return new;
+    }
+    match value {
+        Value::Array(items) => items.iter().map(|item| filled(item, put)).collect(),
+        Value::Object(fields) => {
+            let fields = fields.iter();
+            let fields = fields.map(|(name, field)| (name.clone(), filled(field, put)));
+            Value::Object(fields.collect())
+        }
+        other => other.clone(),
+    }
+}
+
+impl Call {
+    fn fill(&self, put: &impl Fn(&Value) -> Option<Value>) -> Self {
+        let arguments = self.arguments.iter();
+        let arguments = arguments.map(|(name, value)| (name.clone(), filled(value, put)));
+        Self {
+            tool: self.tool.clone(),
+            arguments: arguments.collect(),
+        }
+    }
+
+    /// The call for `event`, or `None` when that lacks a field or has a long
+    /// one there.
+    fn about(&self, event: &Value) -> Option<Self> {
+        let missing = std::cell::Cell::new(false);
+        let call = self.fill(&|value| {
+            let at = marked(value, EVENT_MARK)?.as_str()?;
+            let field = event.pointer(at).filter(|field| match field {
+                Value::String(text) => text.len() <= MAX_ID,
+                Value::Number(_) => true,
+                _ => false,
+            });
+            missing.set(missing.get() || field.is_none());
+            Some(field.cloned().unwrap_or_default())
+        });
+        (!missing.get()).then_some(call)
+    }
+
+    /// The call with the agent's answer in it.
+    pub(crate) fn with_answer(&self, answer: &str) -> Self {
+        self.fill(&|value| marked(value, ANSWER_MARK).map(|_| answer.into()))
+    }
+
+    /// Refuse one that could never be made, and note the fields it names.
+    fn check(&self, answered: bool, pointers: &mut Vec<String>) -> Result<(), String> {
+        let named = self.tool.split_once("::");
+        if !named.is_some_and(|(upstream, tool)| {
+            !upstream.is_empty() && !tool.is_empty() && !tool.contains("::")
+        }) {
+            return Err(format!(
+                "{:?} is not a tool such as \"roam::chat_post\"",
+                self.tool
+            ));
+        }
+        if self.arguments.keys().any(|name| name.starts_with('$')) {
+            return Err(UNKNOWN_MARK.to_owned());
+        }
+        let wrong = std::cell::Cell::new(None);
+        let found = std::cell::RefCell::new(Vec::new());
+        self.fill(&|value| {
+            if let Some(at) = marked(value, EVENT_MARK) {
+                match at.as_str() {
+                    Some(at) => found.borrow_mut().push(at.to_owned()),
+                    None => wrong.set(Some("`$event` takes a JSON pointer")),
+                }
+            } else if let Some(on) = marked(value, ANSWER_MARK) {
+                if !answered {
+                    wrong.set(Some("`$answer` is only there for `answered`"));
+                } else if *on != Value::Bool(true) {
+                    wrong.set(Some("`$answer` takes only true"));
+                }
+            } else if let Some(object) = value.as_object()
+                && object.keys().any(|key| key.starts_with('$'))
+            {
+                wrong.set(Some(UNKNOWN_MARK));
+            }
+            None
+        });
+        pointers.append(&mut found.into_inner());
+        wrong.get().map_or(Ok(()), |wrong| Err(wrong.to_owned()))
+    }
 }
 
 const fn yes() -> bool {
@@ -159,6 +283,8 @@ pub(crate) fn definition() -> AutomationTriggerDefinition {
         "mostPerHour": {"type": "number", "title": "Most runs in an hour", "default": PER_HOUR},
         "readOnly": {"type": "boolean", "title": "Read only", "default": true,
             "description": "Sessions get Labby's read-only tools and web search, and nothing that changes anything. Claude only. Turn it off only when you alone write what the events say"},
+        "calls": {"type": "object", "title": "Calls",
+            "description": "Tools Labby calls itself, each {tool: \"upstream::tool\", arguments}: `received` when an event arrives and `answered` when its run completed. In arguments {\"$event\": pointer} is a field of the event, and {\"$answer\": true} what the agent said last"},
     }});
     AutomationTriggerDefinition {
         r#type: WEBHOOK.to_owned(),
@@ -208,10 +334,20 @@ impl Config {
     pub(crate) fn parse(config: Option<&serde_json::Map<String, Value>>) -> Result<Self, String> {
         let config = Value::Object(config.cloned().unwrap_or_default());
         let config: Self = serde_json::from_value(config).map_err(|error| error.to_string())?;
+        let mut called = Vec::new();
+        for (call, answered) in [
+            (&config.calls.received, false),
+            (&config.calls.answered, true),
+        ] {
+            if let Some(call) = call {
+                call.check(answered, &mut called)?;
+            }
+        }
         let mut pointers: Vec<&String> = config.only.keys().chain(config.never.keys()).collect();
         pointers.extend(config.matches.keys());
         pointers.extend(config.conversation.iter().flat_map(Field::pointers));
         pointers.extend(&config.event_id);
+        pointers.extend(&called);
         if pointers.len() > MAX_FIELDS {
             return Err(format!("it names more than {MAX_FIELDS} fields"));
         }
@@ -316,13 +452,18 @@ pub(crate) struct Event {
     pub(crate) conversation: Option<String>,
     /// Its session changes nothing.
     pub(crate) read_only: bool,
+    /// What to call now, which is not stored: it is not made up for later.
+    #[serde(skip)]
+    pub(crate) received: Option<Call>,
+    /// What to call with the answer.
+    pub(crate) answered: Option<Call>,
     pub(crate) body: Value,
 }
 
 /// What became of a request.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Verdict {
-    Run(Event),
+    Run(Box<Event>),
     /// Genuine, and not what the trigger asks for: why.
     Skip(&'static str),
     /// Not signed by the trigger's key, or too old.
@@ -388,12 +529,23 @@ pub(crate) fn judge(
         // A session that may change things never goes on with an event that may not.
         Some(hash([parts.as_slice(), &[u8::from(config.read_only)]]))
     };
-    Verdict::Run(Event {
+    let about = |call: &Option<Call>| match call {
+        None => Some(None),
+        Some(call) => call.about(&event).map(Some),
+    };
+    let (Some(received), Some(answered)) =
+        (about(&config.calls.received), about(&config.calls.answered))
+    else {
+        return Verdict::Unreadable("a field of the trigger's `calls` is not there or too long");
+    };
+    Verdict::Run(Box::new(Event {
         id,
         conversation,
         read_only: config.read_only,
+        received,
+        answered,
         body: event,
-    })
+    }))
 }
 
 impl Event {

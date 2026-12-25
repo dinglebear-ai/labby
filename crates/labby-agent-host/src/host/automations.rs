@@ -37,13 +37,24 @@ const MAX_DEFINITION_BYTES: usize = 32 << 10;
 /// An occurrence this late was missed.
 const LATE: SignedDuration = SignedDuration::from_secs(60);
 
-/// Whether an owner may still have agents started for them. A connection
-/// proves that; an automation runs without one.
+/// Whether an owner may still have agents started for them, and what is done
+/// for them besides. A connection proves the first; an automation runs without
+/// one.
 pub trait OwnerGate: Send + Sync {
     fn admits<'a>(
         &'a self,
         owner: &'a OwnerId,
     ) -> Pin<Box<dyn Future<Output = Admission> + Send + 'a>>;
+
+    /// Call an MCP tool, named `upstream::tool`, with the owner's access, for a
+    /// webhook of theirs. `Err` says why it failed, without what was sent or
+    /// returned.
+    fn call<'a>(
+        &'a self,
+        owner: &'a OwnerId,
+        tool: &'a str,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 }
 
 /// An [`OwnerGate`]'s answer.
@@ -82,6 +93,9 @@ pub(crate) struct RunRecord {
     pub(crate) state: AutomationRunState,
     /// The event it was made of, until it starts.
     pub(crate) event: Option<webhook::Event>,
+    /// What to call with its answer. Not stored: a run that a restart cuts off
+    /// has none.
+    pub(crate) answered: Option<webhook::Call>,
 }
 
 impl RunRecord {

@@ -137,6 +137,7 @@ impl SqliteSessionStore {
                                 request_id,
                                 state: serde_json::from_str(&state)?,
                                 event: event.transpose()?,
+                                answered: None,
                             })
                         },
                     )

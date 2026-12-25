@@ -14,7 +14,11 @@ const A: &str = "ahp-automation:/a";
 
 /// Answers `Yes`, but for the owners named here.
 #[derive(Default, Clone)]
-struct Gate(Arc<Mutex<HashMap<&'static str, Admission>>>);
+struct Gate(
+    Arc<Mutex<HashMap<&'static str, Admission>>>,
+    /// The tools it called: whose, which and with what.
+    Arc<Mutex<Vec<(String, String, Value)>>>,
+);
 
 impl OwnerGate for Gate {
     fn admits<'a>(
@@ -23,6 +27,17 @@ impl OwnerGate for Gate {
     ) -> std::pin::Pin<Box<dyn Future<Output = Admission> + Send + 'a>> {
         let answer = self.0.lock().unwrap().get(owner.as_str()).cloned();
         Box::pin(async { answer.unwrap_or(Admission::Yes) })
+    }
+
+    fn call<'a>(
+        &'a self,
+        owner: &'a OwnerId,
+        tool: &'a str,
+        arguments: serde_json::Map<String, Value>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send + 'a>> {
+        let call = (owner.to_string(), tool.to_owned(), Value::Object(arguments));
+        self.1.lock().unwrap().push(call);
+        Box::pin(async { Err("it is a test".to_owned()) })
     }
 }
 

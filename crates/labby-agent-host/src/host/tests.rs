@@ -373,6 +373,14 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
             let mut done = json!({
                 "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,
             });
+            // What it says between two uses of a tool.
+            if let Some(says) = start.message.text.strip_prefix("say ") {
+                let said = says.lines().next().unwrap_or_default();
+                let part = json!({"type": "chat/responsePart", "turnId": start.turn_id,
+                    "part": {"kind": "markdown", "id": "p1", "content": said}});
+                let part = serde_json::from_value(part).unwrap();
+                context.dispatcher.dispatch(channel, part).unwrap();
+            }
             if start.message.text == "fail" {
                 done["type"] = json!("chat/error");
                 done["part"] = json!({"kind": "error", "resumable": true,
