@@ -222,7 +222,20 @@ async fn an_agent_that_does_not_close_is_reported() {
     assert!(error.contains("no answer"), "{error}");
     let stop = server("Stop", "browser");
     assert_eq!(act(&mut alice, uri, 2, stop).await, None);
-    lists(&host, uri, &[("browser", "error")]).await;
+    // It took the list without the server all the same.
+    lists(&host, uri, &[("browser", "stopped")]).await;
+    alice
+        .wait(|m| action_of(m, "session/mcpServerStateChanged"))
+        .await;
+    for _ in 0..200 {
+        if said().0 == "session/mcpServerStopRequested" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (method, error) = said();
+    assert_eq!(method, "session/mcpServerStopRequested");
+    assert!(error.contains("no answer"), "{error}");
 }
 
 #[tokio::test]

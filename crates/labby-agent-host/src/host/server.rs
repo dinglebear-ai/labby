@@ -2026,8 +2026,9 @@ async fn reopen_agent<S, P, A, M>(
         crate::map::pass_through(&inner.dispatcher, session, acp);
     }
     if let Some((id, _)) = server {
-        // With no agent left, a server that was to stop has.
-        let failed = failed.filter(|_| starts || !down);
+        // An agent that opened the session again took the list it was given, and
+        // with none left, a server that was to stop has.
+        let failed = failed.filter(|_| starts && down);
         let mut core = inner.dispatcher.lock();
         core.show_server(uri, &id, failed.as_deref());
     }

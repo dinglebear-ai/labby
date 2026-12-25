@@ -411,8 +411,8 @@ these actions stop a running agent and open its session again with
   Labby could not give it.
 - **When the agent does not start again.** The reason is under `_meta.acp`, a
   server that was being started shows it as its `error`, and the next message
-  tries again. An agent that did not close its session is reported the same
-  way, also for a server that was to stop: it may still have that server.
+  tries again. An agent that did not confirm that it closed its session is
+  reported under `_meta.acp` too: it may still run what the session had before.
 - **Before the first message.** Claude and Codex know a session only once it
   had a message. When such an agent does not know a session without one, the
   host has it start a new one, since nothing is lost.
