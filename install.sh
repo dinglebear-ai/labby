@@ -573,7 +573,8 @@ install_binary_atomic() {
     require_runnable_binary "$activation_dir/new-binary" "$expected_release"
     write_receipt "$activation_dir/receipt" "$install_source" "$VERSION" "$resolved_version" "$digest" ||
         fail "cannot write the installation receipt"
-    if [ -f "$RECEIPT_PATH" ]; then
+    # Reinstalling the active binary keeps the older version for rollback.
+    if [ -f "$RECEIPT_PATH" ] && [ "$(receipt_field sha256 "$RECEIPT_PATH")" != "$digest" ]; then
         cp "$RECEIPT_PATH" "$activation_dir/new-previous" && chmod 600 "$activation_dir/new-previous" ||
             fail "cannot stage the previous installation receipt"
     fi
@@ -635,6 +636,9 @@ rollback_offline() {
     prior_identity=$(receipt_digest "$PREVIOUS_RECEIPT_PATH")
     [ "${#prior_identity}" -eq 64 ] || fail "invalid previous artifact identity"
     case "$prior_identity" in *[!0-9a-f]*) fail "invalid previous artifact identity" ;; esac
+    if [ -f "$INSTALL_DIR/labby" ] && [ "$(binary_sha256 "$INSTALL_DIR/labby")" = "$prior_digest" ]; then
+        fail "the only version kept for rollback, ${prior_resolved}, is already installed"
+    fi
     prior_artifact="$ARTIFACTS_DIR/$prior_identity/labby"
     [ -f "$prior_artifact" ] || fail "previous verified artifact is unavailable: $prior_digest"
     actual_digest=$(binary_sha256 "$prior_artifact")
