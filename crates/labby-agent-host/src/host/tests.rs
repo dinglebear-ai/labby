@@ -1741,9 +1741,11 @@ async fn a_session_folder_that_could_not_be_deleted_is_tried_again() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let aside = std::fs::read_dir(root.path()).unwrap().next();
-    let closed = aside.unwrap().unwrap().path().join("closed");
-    std::fs::set_permissions(&closed, mode(0o700)).unwrap();
+    // No folder is closed to root, whose first try has deleted it.
+    if let Some(aside) = std::fs::read_dir(root.path()).unwrap().next() {
+        let closed = aside.unwrap().path().join("closed");
+        std::fs::set_permissions(&closed, mode(0o700)).unwrap();
+    }
     assert!(emptied(root.path()).await);
 }
 
