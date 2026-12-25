@@ -247,7 +247,7 @@ async fn the_turn_after_a_crash_keeps_its_cost() {
     let mut r = Recorded::new().await;
     r.f.pump();
     r.f.adapter.hold_prompts();
-    // The first turn's cost is not known: the chat is older than the record.
+    r.usage.fresh("s1");
     for (at, input, output, cost) in [(0, 100, 20, 0.5), (1, 100, 20, 0.75), (2, 300, 60, 0.75)] {
         if at == 2 {
             let exited = ProviderEvent::Exited {
@@ -271,5 +271,5 @@ async fn the_turn_after_a_crash_keeps_its_cost() {
             .await;
     }
     let used = r.report(Dimension::Chat).await.totals;
-    assert_eq!((used.cost_usd, used.turns_without_cost), (Some(1.0), 1));
+    assert_eq!((used.cost_usd, used.turns_without_cost), (Some(1.5), 0));
 }

@@ -493,7 +493,10 @@ impl Usage {
         batch.rows.splice(0..0, left_behind.rows.iter().cloned());
         batch.lost.extend(left_behind.lost.iter().cloned());
         for (session, reading) in &left_behind.costs {
-            batch.costs.entry(session.clone()).or_insert(*reading);
+            batch
+                .costs
+                .entry(session.clone())
+                .or_insert_with(|| reading.clone());
         }
         if batch.is_empty() {
             return;

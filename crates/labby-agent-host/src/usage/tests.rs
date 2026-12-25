@@ -1010,34 +1010,145 @@ fn a_new_claude_counts_a_turn_in_full_whatever_it_counts_from() {
     assert_eq!(costs, [cents(30), None, cents(30)]);
 }
 
-/// A cheap model did most of the work of one turn, a dear one of the next.
-#[test]
-fn a_new_claude_is_priced_by_each_model_it_used() {
+/// A turn: whether Claude started before it, its tokens by model, and the
+/// chat's totals it reports.
+type Turn<'a> = (bool, &'a [(&'a str, u64, u64, u64, u64)], &'a [f64]);
+
+/// What each turn is said to cost, in cents.
+fn cents(recorder: &mut Recorder, turns: &[Turn<'_>]) -> Vec<Option<i64>> {
     let who = Who::new("alice", ProviderKind::Claude);
-    let usd = |amount: f64| json!({"amount": amount, "currency": "USD"});
-    let mut recorder = Recorder::new("here".into());
-    recorder.fresh("s1", 1);
-    let big = ("big", 100_000, 0, 0, 0);
-    let small = ("small", 1_000_000, 0, 0, 0);
-    let turns = [
-        (vec![big], 0.5),
-        (vec![small], 1.5),
-        (vec![big, small], 3.0),
-    ];
-    for (n, (models, total)) in turns.iter().enumerate() {
-        let turn = n.to_string();
+    let first = recorder.live().len();
+    for (n, (new, models, totals)) in turns.iter().enumerate() {
+        let turn = (first + n).to_string();
         let at = who.at(Some(&turn));
-        recorder.restarted("s1");
+        if *new {
+            recorder.restarted("s1");
+        }
         recorder.started(&at, 1);
-        recorder.cost(&at, &usd(*total), 1);
+        for total in *totals {
+            let total = json!({"amount": total, "currency": "USD"});
+            recorder.cost(&at, &total, 1);
+        }
         recorder.answered(&at, &claude(models), false, 1);
         recorder.ended(&at, Ending::Complete, 1);
     }
     let mut rows = recorder.batch().rows;
     rows.sort_by_key(|row| row.turn.clone());
-    // The second's model had no price yet: the total goes on, as it mostly does.
-    let costs: Vec<_> = rows.iter().map(|row| row.cost_micros).collect();
-    assert_eq!(costs, [Some(500_000), Some(1_000_000), Some(1_500_000)]);
+    let costs = rows.iter().map(|row| row.cost_micros);
+    costs.map(|cost| cost.map(|cost| cost / 10_000)).collect()
+}
+
+fn fresh() -> Recorder {
+    let mut recorder = Recorder::new("here".into());
+    recorder.fresh("s1", 1);
+    recorder
+}
+
+#[test]
+fn a_new_claude_is_priced_by_each_model_it_used() {
+    let big = ("big", 100_000, 0, 0, 0);
+    let small = ("small", 1_000_000, 0, 0, 0);
+    let turns: [Turn<'_>; 3] = [
+        (true, &[big], &[0.5]),
+        (false, &[small], &[1.5]),
+        (true, &[big, small], &[3.0]),
+    ];
+    assert_eq!(
+        cents(&mut fresh(), &turns),
+        [Some(50), Some(100), Some(150)]
+    );
+}
+
+/// Claude was killed and starts from zero, or goes on: both could be.
+#[test]
+fn the_cost_of_a_model_with_no_known_price_is_unknown_after_a_restart() {
+    let one = [("big", 100_000, 0, 0, 0)];
+    let other = [("other", 200_000, 0, 0, 0)];
+    let turns: [Turn<'_>; 3] = [
+        (true, &one, &[0.3]),
+        (true, &other, &[0.6]),
+        (false, &other, &[1.2]),
+    ];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(30), None, Some(60)]);
+}
+
+/// $4 a million input, twice that to write the cache for an hour, a twentieth
+/// to read it, and $20 a million output.
+#[test]
+fn a_cost_that_two_totals_fit_is_unknown() {
+    let first = [("big", 0, 0, 30_000, 0)]; // $0.24
+    let second = [("big", 0, 1_000_000, 0, 2_000)]; // $0.20 + $0.04
+    let turns: [Turn<'_>; 2] = [(true, &first, &[0.24]), (true, &second, &[0.48])];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(24), None]);
+    // In a longer chat only one fits.
+    let turns: [Turn<'_>; 3] = [
+        (true, &first, &[0.24]),
+        (false, &[("big", 0, 0, 1_250_000, 0)], &[10.24]),
+        (true, &second, &[10.48]),
+    ];
+    let costs = cents(&mut fresh(), &turns);
+    assert_eq!(costs, [Some(24), Some(1000), Some(24)]);
+}
+
+/// Claude goes on, and says its old total once before the turn cost anything.
+#[test]
+fn an_old_total_said_again_first_stays_a_start() {
+    let one = [("big", 100_000, 0, 0, 0)];
+    let turns: [Turn<'_>; 3] = [
+        (true, &one, &[0.3]),
+        (false, &[("big", 1_000_000, 0, 0, 0)], &[3.3]),
+        (true, &one, &[3.3, 3.6]),
+    ];
+    let costs = cents(&mut fresh(), &turns);
+    assert_eq!(costs, [Some(30), Some(300), Some(30)]);
+    let new = [("other", 100_000, 0, 0, 0)];
+    let turns: [Turn<'_>; 2] = [(true, &one, &[0.3]), (true, &new, &[0.3, 0.6])];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(30), None]);
+}
+
+/// The first turn after a start leaves out what its subagents used.
+#[test]
+fn a_new_claude_with_a_subagent_can_have_cost_more_than_its_tokens() {
+    let one = [("big", 100_000, 0, 0, 0)];
+    let mut recorder = fresh();
+    cents(
+        &mut recorder,
+        &[(true, &one, &[0.3]), (false, &one, &[0.6])],
+    );
+    recorder.restarted("s1");
+    let worker = Who {
+        chat: "ahp-chat:/worker",
+        subagent: true,
+        ..Who::new("alice", ProviderKind::Claude)
+    };
+    recorder.started(&worker.at(Some("w")), 1);
+    // $0.30 of its own and $0.80 of the subagent, from $0.60 or from zero.
+    let costs = cents(&mut recorder, &[(false, &one, &[1.7])]);
+    assert_eq!(costs, [Some(30), Some(30), None]);
+}
+
+/// What Claude can have started from outlasts Labby.
+#[test]
+fn a_restart_of_labby_does_not_forget_where_a_killed_claude_started() {
+    let folder = folder();
+    let mut store = store::open(&folder.path().join("usage.sqlite3")).unwrap();
+    let one = [("big", 100_000, 0, 0, 0)];
+    let mut before = fresh();
+    // The second goes on from $0.90 and is killed later.
+    let turns: [Turn<'_>; 3] = [
+        (true, &one, &[0.3]),
+        (false, &[("big", 200_000, 0, 0, 0)], &[0.9]),
+        (true, &one, &[1.2]),
+    ];
+    assert_eq!(cents(&mut before, &turns), [Some(30), Some(60), Some(30)]);
+    store::save(&mut store, &before.batch()).unwrap();
+    let costs = store::begin(&mut store, "here", &Batch::default(), &HashSet::new()).unwrap();
+    let mut after = Recorder::new("here".into());
+    after.load_costs(costs);
+    after.load_prices(&store::priced(&store).unwrap());
+    // From $0.90 again, which $1.20 and zero would have hidden.
+    let turns: [Turn<'_>; 1] = [(true, &[("big", 200_000, 0, 0, 0)], &[1.5])];
+    assert_eq!(cents(&mut after, &turns), [Some(60)]);
 }
 
 /// Keeps a login as it is.
