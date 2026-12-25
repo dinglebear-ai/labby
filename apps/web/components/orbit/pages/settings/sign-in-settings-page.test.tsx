@@ -40,3 +40,24 @@ for (const [server, methods, browser, bearer] of [
     assert.deepEqual(await open(methods), { browser, bearer })
   })
 }
+
+test('the mock preview, which never asks a server for a session, shows no way to sign in and nothing pending', async (t) => {
+  const mockData = process.env.NEXT_PUBLIC_MOCK_DATA
+  process.env.NEXT_PUBLIC_MOCK_DATA = 'true'
+  t.after(() => {
+    if (mockData === undefined) delete process.env.NEXT_PUBLIC_MOCK_DATA
+    else process.env.NEXT_PUBLIC_MOCK_DATA = mockData
+  })
+  let requests = 0
+  globalThis.fetch = async () => { requests += 1; return new Response('', { status: 404 }) }
+  const { renderClient } = await import('@/lib/testing/dom-test-utils')
+  const { __setBrowserSessionStateForTests } = await import('@/lib/auth/session')
+  const { AuthBootstrap } = await import('@/components/auth/auth-bootstrap')
+  const { SignInSettingsPage } = await import('./sign-in-settings-page')
+  __setBrowserSessionStateForTests({ status: 'loading' })
+  const view = await renderClient(<AuthBootstrap><SignInSettingsPage /></AuthBootstrap>)
+  const shown = [...view.container.querySelectorAll('.orbit-badge, .hs-value')].map((control) => control.textContent)
+  await view.unmount()
+  assert.equal(requests, 0)
+  assert.deepEqual(shown, ['Off', 'Off', 'Mock preview'])
+})

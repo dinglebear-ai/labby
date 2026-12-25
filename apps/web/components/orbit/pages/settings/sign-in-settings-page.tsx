@@ -23,11 +23,7 @@ export function SignInSettingsPage(): React.ReactElement {
         <SettingsRow
           label="Browser sign-in"
           description="OAuth sign-in for operators in this browser."
-          control={
-            session.status === 'loading'
-              ? <SettingsValue>Checking…</SettingsValue>
-              : <OrbitBadge tone={browserActive ? 'success' : 'neutral'}>{browserActive ? 'Active' : 'Off'}</OrbitBadge>
-          }
+          control={<OrbitBadge tone={browserActive ? 'success' : 'neutral'}>{browserActive ? 'Active' : 'Off'}</OrbitBadge>}
         />
         <SettingsRow
           label="Bearer break-glass"
