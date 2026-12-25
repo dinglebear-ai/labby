@@ -287,6 +287,14 @@ V1 git methods:
 - `git.log({ limit, cwd })`
 - `git.diff({ path, cwd })`
 
+When Git exits unsuccessfully, the call fails with kind `git_failed` and
+Git's own explanation in `message`: its stderr, or its stdout when stderr is
+empty. `git.commit` with nothing staged therefore reports, for example,
+`nothing to commit, working tree clean`. Credentials are redacted, stdout lines
+naming reserved workspace metadata are left out, and only the end of a long
+stdout explanation is kept. If Git prints nothing, `message` gives its exit
+status.
+
 V2 state methods add:
 
 - `state.appendFile({ path, content })`
