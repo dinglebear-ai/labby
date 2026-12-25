@@ -7,9 +7,9 @@ import type { SettingsFieldSpec, SettingsState, SettingsUpdateEntry } from '@/li
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setupApi, SetupApiError } from '@/lib/api/setup-client'
-import { readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
+import { readKeptDraft, updateKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { buildDirtyEntriesByBackend, collectFieldInputErrors, valueAsInputString } from '@/lib/settings/schema'
-import { collectUnsavedEdits, restoreUnsavedEdits, type UnsavedEdits } from '@/lib/settings/unsaved-edits'
+import { collectUnsavedEdits, restoreUnsavedEdits, withoutSavedEdits, type UnsavedEdits } from '@/lib/settings/unsaved-edits'
 import { SettingsCard, SettingsRowStrip } from './SettingsChrome'
 import { SettingsScalarField } from './SettingsScalarField'
 
@@ -43,6 +43,8 @@ export function SettingsScalarSection({
   const [restored] = useState(() => restoreUnsavedEdits(readKeptDraft<UnsavedEdits>(draftKey), fields, state))
   const [values, setValues] = useState<Record<string, unknown>>({ ...initialValues, ...restored.values })
   const [changedKeys, setChangedKeys] = useState<Set<string>>(new Set(Object.keys(restored.values)))
+  // The values restored edits were typed over, so that a setting changed meanwhile is named again on the next return.
+  const [typedOver, setTypedOver] = useState(restored.typedOver)
   const [confirmed, setConfirmed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>(restored.warnings)
@@ -51,8 +53,8 @@ export function SettingsScalarSection({
   const editedWhileSavingRef = useRef(new Set<string>())
   const loaded = useRef({ initialValues, sources: state.sources })
   const unsavedEdits = useMemo(
-    () => collectUnsavedEdits(fields, changedKeys, values, initialValues),
-    [fields, changedKeys, values, initialValues],
+    () => collectUnsavedEdits(fields, changedKeys, values, { ...initialValues, ...typedOver }),
+    [fields, changedKeys, values, initialValues, typedOver],
   )
   useKeptDraft(draftKey, unsavedEdits)
 
@@ -64,6 +66,7 @@ export function SettingsScalarSection({
     const kept = [...editedWhileSavingRef.current].filter((key) => !state.sources[key]?.overridden_by_env)
     editedWhileSavingRef.current = new Set()
     setValues((prev) => ({ ...initialValues, ...Object.fromEntries(kept.map((key) => [key, prev[key]])) }))
+    setTypedOver({})
     setChangedKeys(new Set(kept))
     setConfirmed(false)
     setErrors({})
@@ -101,6 +104,8 @@ export function SettingsScalarSection({
       let next = state
       if (envEntries.length > 0) next = await setupApi.settingsEnvUpdate(section, envEntries, confirmed)
       if (configEntries.length > 0) next = (await setupApi.settingsConfigUpdate(section, configEntries, confirmed)).state
+      // The page may have been left since: what was saved is no longer kept, what was typed later is.
+      updateKeptDraft<UnsavedEdits>(draftKey, (kept) => withoutSavedEdits(kept, unsavedEdits))
       onSaved(next)
     } catch (err) {
       editedWhileSavingRef.current = new Set()
@@ -167,7 +172,7 @@ export function SettingsScalarSection({
             Confirm settings write
           </label>
         ) : null}
-        <Button type="button" size="sm" variant="outline" disabled={saving || changedKeys.size === 0} onClick={() => { setValues(initialValues); setChangedKeys(new Set()); setConfirmed(false); setErrors({}) }}>
+        <Button type="button" size="sm" variant="outline" disabled={saving || changedKeys.size === 0} onClick={() => { setValues(initialValues); setTypedOver({}); setChangedKeys(new Set()); setConfirmed(false); setErrors({}) }}>
           Reset
         </Button>
         <Button data-visible-label type="button" size="sm" disabled={saving || changedKeys.size === 0 || !confirmed} onClick={() => void save()}>

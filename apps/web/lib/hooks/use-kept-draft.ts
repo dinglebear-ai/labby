@@ -27,8 +27,13 @@ export function readKeptDraft<T>(key: string): T | undefined {
   return ownDrafts()?.get(key) as T | undefined
 }
 
-export function dropKeptDraft(key: string): void {
-  ownDrafts()?.delete(key)
+/** Change the draft kept under `key`, if there is one; `null` lets it go. For what ends after the page was left. */
+export function updateKeptDraft<T>(key: string, update: (draft: T) => T | null): void {
+  const own = ownDrafts()
+  if (!own?.has(key)) return
+  const next = update(own.get(key) as T)
+  if (next === null) own.delete(key)
+  else own.set(key, next)
 }
 
 /**
@@ -38,7 +43,7 @@ export function dropKeptDraft(key: string): void {
  */
 export function useKeptDraft<T>(key: string, draft: T | null): void {
   useEffect(() => {
-    if (draft === null) dropKeptDraft(key)
+    if (draft === null) ownDrafts()?.delete(key)
     else ownDrafts()?.set(key, draft)
   }, [draft, key])
 

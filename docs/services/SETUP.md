@@ -329,8 +329,9 @@ pages that are not saved yet stay in the browser tab when you open another page,
 and are marked **Unsaved changes** when you come back. A setting that changed on
 the server meanwhile names its new value beside your edit. Unsaved edits are
 kept only in the tab's memory, for the signed-in person, and never in browser
-storage, so closing or reloading the tab loses them; the browser asks first. A
-typed secret is not kept when you leave the page.
+storage, so closing or reloading the tab loses them. The browser asks first
+while the page with the edits is open, not when you are on another page. A typed
+secret is not kept when you leave the page.
 
 The desktop app has been removed, along with `--desktop` and the
 `/auth/desktop/*` sign-in routes that only it used. Setup still accepts

@@ -18,17 +18,23 @@ let renderClient: typeof import('@/lib/testing/dom-test-utils').renderClient
 let SWRConfig: typeof import('swr').SWRConfig
 let setSession: typeof import('@/lib/auth/session-store').__setBrowserSessionStateForTests
 let snippetsApi: typeof import('@/lib/api/snippets-client').snippetsApi
+let setupApi: typeof import('@/lib/api/setup-client').setupApi
+let useSWRConfig: typeof import('swr').useSWRConfig
 
 test.before(async () => {
   ;({ SettingsScalarSection } = await import('./SettingsScalarSection'))
   ;({ CodeModePage } = await import('@/components/orbit/pages/gateway/code-mode-page'))
   ;({ CodeModeSearchSettings } = await import('@/components/gateway/code-mode-search-settings'))
   ;({ renderClient } = await import('@/lib/testing/dom-test-utils'))
-  ;({ SWRConfig } = await import('swr'))
+  ;({ SWRConfig, useSWRConfig } = await import('swr'))
   ;({ __setBrowserSessionStateForTests: setSession } = await import('@/lib/auth/session-store'))
   ;({ snippetsApi } = await import('@/lib/api/snippets-client'))
+  ;({ setupApi } = await import('@/lib/api/setup-client'))
   const { gatewayApi } = await import('@/lib/api/gateway-client')
-  gatewayApi.getCodeModeConfig = async () => served
+  gatewayApi.getCodeModeConfig = async () => {
+    if (unavailable) throw new Error('not reachable')
+    return served
+  }
 })
 
 const config: CodeModeConfig = {
@@ -36,6 +42,7 @@ const config: CodeModeConfig = {
   search: { sources: ['personal_labby'], kinds: ['tool', 'skill', 'command', 'prompt', 'subagent', 'snippet'] },
 }
 let served = config
+let unavailable = false
 
 // Each test is another person, so none starts with the text of the one before.
 let people = 0
@@ -62,7 +69,13 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 /** Open a page the way navigation does: a fresh mount. Leaving it is an unmount. */
 async function open(t: TestContext, element: React.ReactElement) {
   document.body.replaceChildren()
-  const view = await renderClient(<SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>{element}</SWRConfig>)
+  let revalidate = async () => {}
+  function Reloader() {
+    const { mutate } = useSWRConfig()
+    revalidate = async () => { await mutate(() => true) }
+    return null
+  }
+  const view = await renderClient(<SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}><Reloader />{element}</SWRConfig>)
   await settle()
   let left = false
   const leave = async () => { if (!left) { left = true; await view.unmount() } }
@@ -71,6 +84,8 @@ async function open(t: TestContext, element: React.ReactElement) {
   const button = (name: string) => [...view.container.querySelectorAll('button')].find((item) => item.textContent?.trim() === name || item.getAttribute('aria-label') === name)!
   return {
     leave, box, button,
+    /** Ask the server again, as SWR does when the window gets the focus back. */
+    reload: async () => { await act(async () => { await revalidate() }); await settle() },
     text: () => view.container.textContent ?? '',
     alerts: () => [...view.container.querySelectorAll('[role="alert"]')].map((item) => item.textContent),
     type: (name: string, text: string) => act(async () => {
@@ -280,4 +295,99 @@ test('Code Mode search choices are still there after another page was opened', a
   assert.equal(checked(saved), 'false')
   assert.match(saved.text(), /Saved settings apply/)
   assert.doesNotMatch(saved.text(), /changed while you were editing/)
+})
+
+test('settings saved after the page was left are no longer unsaved, whatever the server made of them', async (t) => {
+  signIn()
+  let finish = () => {}
+  t.mock.method(setupApi, 'settingsConfigUpdate', () => new Promise((resolve) => { finish = () => resolve({ state: stateWith(STORED) }) }))
+  const page = await open(t, settings(stateWith(STORED)))
+  await page.type('web.name', '')
+  await page.pressConfirm()
+  await page.press('Save changes')
+  await page.leave()
+  finish()
+  await settle()
+  // The server answers an emptied setting with its default.
+  const back = await open(t, settings(stateWith({ ...STORED, 'web.name': 'Default name' })))
+  assert.equal(back.box('web.name').value, 'Default name')
+  assert.deepEqual(back.alerts(), [])
+  assert.equal(back.button('Reset').disabled, true)
+  await back.leave()
+
+  // An edit made on a page opened again during the save is not the one that was saved.
+  const second = await open(t, settings(stateWith(STORED)))
+  await second.type('web.name', 'First')
+  await second.pressConfirm()
+  await second.press('Save changes')
+  await second.leave()
+  const third = await open(t, settings(stateWith(STORED)))
+  await third.type('web.name', 'Second')
+  await third.leave()
+  finish()
+  await settle()
+  const last = await open(t, settings(stateWith({ ...STORED, 'web.name': 'First' })))
+  assert.equal(last.box('web.name').value, 'Second')
+})
+
+test('a settings save that failed after the page was left keeps the edit', async (t) => {
+  signIn()
+  let fail = () => {}
+  t.mock.method(setupApi, 'settingsConfigUpdate', () => new Promise((_, reject) => { fail = () => reject(new Error('refused')) }))
+  const page = await open(t, settings(stateWith(STORED)))
+  await page.type('web.name', 'Home')
+  await page.pressConfirm()
+  await page.press('Save changes')
+  await page.leave()
+  fail()
+  await settle()
+  const back = await open(t, settings(stateWith(STORED)))
+  assert.equal(back.box('web.name').value, 'Home')
+})
+
+test('a setting that changed meanwhile is named on every return until the edit is saved or reset', async (t) => {
+  signIn()
+  const page = await open(t, settings(stateWith(STORED)))
+  await page.type('web.name', 'Home')
+  await page.leave()
+  const changed = stateWith({ ...STORED, 'web.name': 'Office' })
+  const warning = ['Changed to Office since you edited it. Saving replaces that value.']
+  for (let visit = 0; visit < 3; visit += 1) {
+    const back = await open(t, settings(changed))
+    assert.equal(back.box('web.name').value, 'Home')
+    assert.deepEqual(back.alerts(), warning)
+    if (visit === 2) {
+      await back.press('Reset')
+      await back.type('web.name', 'Again')
+    }
+    await back.leave()
+  }
+  const after = await open(t, settings(changed))
+  assert.deepEqual([after.box('web.name').value, after.alerts()], ['Again', []], 'typed over the new value')
+})
+
+test('an emptied setting that has no value is not an unsaved edit on return', async (t) => {
+  signIn()
+  const none = stateWith({ 'mcp.allowed_hosts': null, 'web.name': null } as unknown as Record<string, unknown>)
+  const page = await open(t, settings(stateWith(STORED)))
+  await page.type('web.name', '')
+  await page.type('mcp.allowed_hosts', '')
+  await page.leave()
+  const back = await open(t, settings(none))
+  assert.deepEqual(back.alerts(), [])
+  assert.equal(back.button('Reset').disabled, true)
+})
+
+test('after a script was saved, going back to the starter script leaves nothing to lose', async (t) => {
+  signIn()
+  t.mock.method(snippetsApi, 'validate', async () => ({ valid: true }))
+  t.mock.method(snippetsApi, 'create', async (input: { name: string }) => ({ name: input.name }))
+  const page = await open(t, <CodeModePage />)
+  await page.type(SCRIPT, 'async () => 1')
+  await page.press('Save as snippet')
+  await settle()
+  await page.type(SCRIPT, STARTER)
+  assert.equal(closingAsks(), false)
+  await page.type(SCRIPT, 'async () => 1')
+  assert.equal(closingAsks(), false, 'nor does the saved one')
 })

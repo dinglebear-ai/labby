@@ -12,7 +12,7 @@ import { CodeModeSearchSettings } from '@/components/gateway/code-mode-search-se
 import { OrbitBadge, OrbitBanner, OrbitButton, OrbitPageHead } from '@/components/orbit/orbit-page'
 import { snippetsApi } from '@/lib/api/snippets-client'
 import { useGatewayCodeModeConfig } from '@/lib/hooks/use-gateways'
-import { dropKeptDraft, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
+import { readKeptDraft, updateKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
 
 type Script = { name: string; body: string }
@@ -44,7 +44,7 @@ export function CodeModePage() {
   const shell = useOptionalConsoleShell()
   const [outcome, setOutcome] = React.useState<Outcome>(IDLE)
   const trimmed = name.trim()
-  useKeptDraft(DRAFT_KEY, sameScript(script, saved) ? null : script)
+  useKeptDraft(DRAFT_KEY, sameScript(script, saved) || sameScript(script, STARTER) ? null : script)
 
   const check = async () => {
     setBusy('check')
@@ -65,9 +65,8 @@ export function CodeModePage() {
       await snippetsApi.validate(trimmed, body)
       const created = await snippetsApi.create({ name: trimmed, body })
       setSaved(script)
-      // The page may have been left meanwhile, with this script kept for the next visit.
-      const kept = readKeptDraft<Script>(DRAFT_KEY)
-      if (kept && sameScript(kept, script)) dropKeptDraft(DRAFT_KEY)
+      // The page may have been left since, and this script or a later one kept.
+      updateKeptDraft<Script>(DRAFT_KEY, (kept) => sameScript(kept, script) ? null : kept)
       toast.success(`Saved as snippet ${created.name}`)
       setOutcome({ tone: 'success', status: 'Saved', meta: 'snippets.create', output: JSON.stringify(created, null, 2) })
     } catch (cause) {
