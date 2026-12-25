@@ -211,6 +211,10 @@ fn extras() -> SessionExtras {
         system_prompt: Some(
             serde_json::json!({"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]}),
         ),
+        agent_options: serde_json::Map::from_iter([(
+            "env".to_owned(),
+            serde_json::json!({"KEY": "made-up-secret"}),
+        )]),
         instructions_delivered: true,
         settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
         archived: true,
