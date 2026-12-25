@@ -387,6 +387,17 @@ impl UpstreamPool {
             );
             return Heartbeat::Reconnect { previous: None };
         };
+        // With every call slot taken, the listing would queue behind the calls
+        // and its timeout would count against a server that is only busy. The
+        // calls themselves report whether it answers.
+        if self
+            .upstream_call_semaphore(&config.name)
+            .await
+            .available_permits()
+            == 0
+        {
+            return Heartbeat::Stale;
+        }
         match catalog_pagination::list_tools(&observed.peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
             .await
         {
@@ -520,7 +531,8 @@ impl UpstreamPool {
 enum Heartbeat {
     /// The peer answered and its tool catalog was published.
     Published,
-    /// The peer answered, but the catalog it belonged to has been replaced.
+    /// Nothing to publish: the peer is busy with calls or rate limited, or the
+    /// catalog it belonged to has been replaced.
     Stale,
     /// No usable peer; reconnect unless `previous` is no longer current.
     Reconnect {
@@ -607,6 +619,28 @@ mod tests {
             .await
             .expect("heartbeat task")
             .expect("heartbeat succeeds");
+    }
+
+    /// Every call slot in use says the server is busy, not that it is gone: a
+    /// listing would only queue behind the calls and time out.
+    #[tokio::test(start_paused = true)]
+    async fn heartbeat_skips_a_server_whose_call_slots_are_all_in_use() {
+        let pool = catalog_pool_with_server("busy", SlowListToolsServer).await;
+        let slots = pool.upstream_call_semaphore("busy").await;
+        let calls = slots
+            .acquire_many(slots.available_permits() as u32)
+            .await
+            .unwrap();
+        let config = named_test_upstream_config("busy");
+        let started = tokio::time::Instant::now();
+        assert!(!pool.reprobe_tools_for_upstream(&config).await.unwrap());
+        assert!(
+            started.elapsed().is_zero(),
+            "nothing was sent or waited for"
+        );
+        assert_eq!(pool.upstream_last_error("busy").await, None);
+        drop(calls);
+        assert!(pool.reprobe_tools_for_upstream(&config).await.unwrap());
     }
 
     #[tokio::test]

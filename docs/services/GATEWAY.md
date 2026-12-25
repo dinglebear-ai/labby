@@ -806,12 +806,19 @@ every one of them and each answered HTTP 429. Tool calls still resolve the targe
 live, so a stale cache can only change which `codemode.*` helpers are offered,
 never what a call executes.
 
-The long-lived MCP Code Mode catalog refresh uses the same half-timeout
-wall-clock budget. If that budget expires, already healthy real upstreams remain
-available and unfinished upstreams are omitted for that run with a warning. If
-no real upstream is usable when the budget expires, proxy generation fails
-closed with `upstream_connect_error` instead of spending the sandbox's entire
-deadline or silently serving only builtin helpers.
+The long-lived MCP Code Mode catalog refresh, used while `auto_reconnect` is off
+or no upstream has tools yet, has the same half-timeout wall-clock budget but
+rarely waits that long. Once any real upstream has tools, a run waits only for an
+upstream it is the first to contact, up to that upstream's
+[discovery limit](UPSTREAM.md#discovery). Upstreams contacted before are
+re-checked for at most 250 ms; a check that takes longer finishes in the
+background and serves a later run. An upstream that fails is recorded with its
+`last_error`, named in a warning, and omitted; after three consecutive failures
+it is checked again only after 30 seconds, then at most every 60. While no real
+upstream has tools, every enabled one is tried and waited for within the budget;
+if none is usable at its end, proxy generation fails closed with
+`upstream_connect_error` instead of spending the sandbox's entire deadline or
+silently serving only builtin helpers.
 
 The local `GatewayManager` these CLI commands fall back to is built lazily --
 only if remote detection genuinely fails -- so a successful remote dispatch

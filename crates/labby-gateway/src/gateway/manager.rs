@@ -91,6 +91,7 @@ pub(super) struct CodeModeEmbeddingFlight {
 mod code_mode_discovery;
 mod code_mode_resolve;
 pub use code_mode_resolve::CodeModeExampleTool;
+mod code_mode_checks;
 mod code_mode_runtime;
 mod config_ops;
 mod config_transaction;
@@ -250,6 +251,8 @@ pub struct GatewayManager {
             std::collections::HashMap<CodeModeRefreshKey, std::sync::Weak<CodeModeRefreshFlight>>,
         >,
     >,
+    /// Upstream checks in progress for Code Mode runs.
+    code_mode_upstream_checks: Arc<code_mode_checks::UpstreamChecks>,
     /// Next time a warm live catalog may publish its healthy non-OAuth tools
     /// to the one-shot CLI cache without making discovery wait for disk I/O.
     pub(super) code_mode_cache_sync_after: Arc<Mutex<Option<(usize, Instant)>>>,

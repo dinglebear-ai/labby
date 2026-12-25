@@ -15,15 +15,21 @@ use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::gateway::code_mode::{
     CodeModeExecutionSource, CodeModeHistoryEntry, CodeModeSourceLookup,
 };
-use crate::upstream::pool::{ToolCatalogGeneration, UpstreamPool, connect_failure_kind};
+use crate::upstream::pool::{
+    CatalogKnowledge, ToolCatalogGeneration, UpstreamPool, connect_failure_kind,
+};
 use crate::upstream::types::{UpstreamCapability, UpstreamRuntimeOwner, UpstreamTool};
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::{CodeModeConfig, GatewayConfig, UpstreamConfig};
 
+use super::code_mode_checks::CodeModeReprobeFailure;
 use super::{CodeModeEmbeddingFlight, CodeModeRefreshFlight, CodeModeRefreshKey, GatewayManager};
 
 /// How long a waiter may reuse the successful refresh it waited behind.
 const CATALOG_REFRESH_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a run that has tools to offer waits for its re-check of upstreams
+/// it already knows. A prompt answer is still used by that run.
+const CATALOG_RECHECK_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 /// Limit the request-path OAuth probe; missing subjects continue warming in
 /// the background when a public catalog is already usable.
 const CODE_MODE_SUBJECT_ENUMERATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
@@ -114,14 +120,6 @@ async fn healthy_tools_with_generation(
         .map(|snapshot| snapshot.generation());
     let generation = if before == after { before } else { None };
     (tools, generation)
-}
-
-#[derive(Debug, Clone)]
-struct CodeModeReprobeFailure {
-    upstream: String,
-    message: String,
-    /// A 429 or a hold (`UpstreamPool::connect_rate_limit_applies`).
-    rate_limited: bool,
 }
 
 fn upstream_allowed(upstream: &str, allowed_upstreams: Option<&BTreeSet<String>>) -> bool {
@@ -325,14 +323,7 @@ impl GatewayManager {
                     .ensure_tools_for_upstream(upstream, subject, owner)
                     .await
                 {
-                    failures.push(CodeModeReprobeFailure {
-                        rate_limited: UpstreamPool::connect_rate_limit_applies(
-                            upstream,
-                            &err.to_string(),
-                        ),
-                        upstream: upstream.name.clone(),
-                        message: err.to_string(),
-                    });
+                    failures.push(CodeModeReprobeFailure::new(upstream, err.to_string()));
                 }
             }
             if !failures.is_empty() && no_real_upstream_tools(&pool, allowed_upstreams).await {
@@ -1079,8 +1070,15 @@ impl GatewayManager {
     ///
     /// This is intentionally a manager-level policy for cold catalogs and
     /// installations without background recovery. When auto-reconnect is on,
-    /// the pool's periodic probes keep a warm catalog current without making
-    /// each Code Mode request wait for the entire upstream fleet.
+    /// the pool's periodic probes keep a warm catalog current and requests skip
+    /// this refresh.
+    ///
+    /// Every enabled upstream is checked, but once any of them has tools to
+    /// offer, only an upstream this refresh is the first to contact is waited
+    /// for, up to its own discovery limit. Known upstreams get
+    /// `CATALOG_RECHECK_WAIT`; a check that needs longer finishes in the
+    /// background for a later run. One that keeps failing is checked again only
+    /// after a pause.
     ///
     /// **P-H1 improvements:**
     /// - Single-flight + TTL coalescing: while one refresh is in flight, a
@@ -1089,7 +1087,7 @@ impl GatewayManager {
     ///   This bounds the cost of bursty back-to-back `search` calls **without**
     ///   delaying a cold caller. The TTL suppresses redundant concurrent work;
     ///   the warm catalog path relies on the pool's background probes instead.
-    /// - Parallel reprobe: all enabled upstreams are probed concurrently, bounded by
+    /// - Parallel reprobe: enabled upstreams are probed concurrently, connects bounded by
     ///   `upstream_discovery_concurrency()` (default 3, env `LABBY_UPSTREAM_DISCOVERY_CONCURRENCY`).
     #[allow(dead_code)]
     pub async fn refresh_code_mode_catalog(
@@ -1157,75 +1155,90 @@ impl GatewayManager {
         };
         *flight.deadline.lock().await = None;
 
-        let concurrency = crate::upstream::pool::upstream_discovery_concurrency(
-            cfg.gateway.upstream_discovery_concurrency,
-        );
+        let connects = Arc::new(tokio::sync::Semaphore::new(
+            crate::upstream::pool::upstream_discovery_concurrency(
+                cfg.gateway.upstream_discovery_concurrency,
+            ),
+        ));
+        let mut enabled_upstreams = Vec::new();
+        for upstream in cfg.upstream.iter().filter(|u| {
+            u.enabled
+                && upstream_allowed(&u.name, allowed_upstreams)
+                && (u.oauth.is_none() || oauth_subject.is_some())
+        }) {
+            let knowledge = pool.catalog_knowledge(upstream, oauth_subject).await;
+            enabled_upstreams.push((upstream, knowledge));
+        }
+        // With nothing to offer yet, the run has every reason to wait for, and
+        // to retry, whatever upstream it can get.
+        let usable = enabled_upstreams.iter().any(|(upstream, knowledge)| {
+            upstream.oauth.is_some() && *knowledge == CatalogKnowledge::Serving
+        }) || !no_real_upstream_tools(&pool, allowed_upstreams).await;
 
-        // Clone context for async move blocks.
-        let owner_cloned = owner.cloned();
-        let oauth_subject_cloned = oauth_subject.map(ToOwned::to_owned);
-        let pool_arc = Arc::clone(&pool);
-
-        // Parallel reprobe — all enabled upstreams concurrently, bounded by concurrency.
-        let enabled_upstreams: Vec<_> = cfg
-            .upstream
-            .iter()
-            .filter(|u| {
-                u.enabled
-                    && upstream_allowed(&u.name, allowed_upstreams)
-                    && (u.oauth.is_none() || oauth_subject.is_some())
-            })
-            .cloned()
-            .collect();
-        let has_probes = !enabled_upstreams.is_empty();
-
-        let mut probes = Box::pin(
-            futures::stream::iter(enabled_upstreams)
-                .map(|upstream| {
-                    let pool = Arc::clone(&pool_arc);
-                    let owner = owner_cloned.clone();
-                    let oauth_subject = oauth_subject_cloned.clone();
-                    async move {
-                        let subject = upstream.oauth.as_ref().and(oauth_subject.as_deref());
-                        let outcome = if upstream.oauth.is_some() {
-                            pool.ensure_tools_for_upstream(&upstream, subject, owner.as_ref())
-                                .await
-                        } else {
-                            pool.reprobe_tools_for_upstream_as(&upstream, None, owner.as_ref())
-                                .await
-                        };
-                        (upstream, outcome)
-                    }
-                })
-                .buffer_unordered(concurrency),
-        );
+        let mut checks = futures::stream::FuturesUnordered::new();
+        let mut awaited = BTreeSet::new();
+        let mut known_failing = BTreeSet::new();
+        let mut unfinished = BTreeSet::new();
+        for (upstream, knowledge) in enabled_upstreams {
+            if usable && knowledge == CatalogKnowledge::CoolingDown {
+                tracing::debug!(
+                    surface = "dispatch",
+                    service = "gateway",
+                    action = "code_mode.refresh_catalog",
+                    upstream = %upstream.name,
+                    "upstream keeps failing; not checked again yet"
+                );
+                continue;
+            }
+            let (check, started_here) = self.code_mode_upstream_checks.start(
+                &pool,
+                upstream,
+                oauth_subject,
+                owner,
+                (knowledge != CatalogKnowledge::Serving).then(|| Arc::clone(&connects)),
+            );
+            if usable && !started_here {
+                continue;
+            }
+            if !usable || knowledge == CatalogKnowledge::Unknown {
+                awaited.insert(upstream.name.as_str());
+            }
+            if matches!(
+                knowledge,
+                CatalogKnowledge::Failed | CatalogKnowledge::CoolingDown
+            ) {
+                known_failing.insert(upstream.name.as_str());
+            }
+            unfinished.insert(upstream.name.as_str());
+            checks.push(async move { (upstream, check.await) });
+        }
 
         let mut failures = Vec::new();
         let mut cache_updates = Vec::new();
-        // Leave time for completed probes to be published even when another
-        // upstream hangs. Dropping the remaining futures cancels only those
-        // probes; successful results are retained below.
+        // Leave time for completed checks to be published even when another
+        // upstream hangs. Unfinished ones go on without this run.
         let deadline = started
             + catalog_connect_budget(&cfg.code_mode)
                 .saturating_sub(std::time::Duration::from_millis(250));
-        let mut timed_out = false;
-        loop {
-            let next = if has_probes {
-                match tokio::time::timeout_at(deadline, probes.next()).await {
-                    Ok(next) => next,
-                    Err(_) => {
-                        timed_out = true;
-                        break;
-                    }
-                }
+        let recheck_deadline = deadline.min(started + CATALOG_RECHECK_WAIT);
+        while !checks.is_empty() {
+            let wait_until = if awaited.is_empty() {
+                recheck_deadline
             } else {
-                probes.next().await
+                deadline
             };
-            let Some((upstream, outcome)) = next else {
+            let Ok(Some((upstream, outcome))) =
+                tokio::time::timeout_at(wait_until, checks.next()).await
+            else {
                 break;
             };
+            awaited.remove(upstream.name.as_str());
+            unfinished.remove(upstream.name.as_str());
             match outcome {
-                Ok(_) => {
+                Ok(()) => {
+                    // Something answered: stop waiting for those that did not
+                    // the last time either.
+                    awaited.retain(|upstream| !known_failing.contains(upstream));
                     // Keep the one-shot CLI catalog cache warm from the
                     // long-lived surface so `code run` rarely has to
                     // cold-connect upstreams for proxy generation.
@@ -1234,26 +1247,31 @@ impl GatewayManager {
                             crate::gateway::code_mode::catalog_cache::CatalogCacheUpdate {
                                 upstream_name: upstream.name.clone(),
                                 fingerprint: crate::gateway::code_mode::catalog_cache::fingerprint(
-                                    &upstream,
+                                    upstream,
                                 ),
                                 tools: pool.healthy_tools_for_upstream(&upstream.name).await,
                             },
                         );
                     }
                 }
-                Err(err) => {
-                    failures.push(CodeModeReprobeFailure {
-                        rate_limited: UpstreamPool::connect_rate_limit_applies(
-                            &upstream,
-                            &err.to_string(),
-                        ),
-                        upstream: upstream.name.clone(),
-                        message: err.to_string(),
-                    });
-                }
+                Err(failure) => failures.push(failure),
             }
         }
-        drop(probes);
+        drop(checks);
+        let timed_out = !awaited.is_empty();
+        if timed_out || !failures.is_empty() {
+            tracing::warn!(
+                surface = "dispatch",
+                service = "gateway",
+                action = "code_mode.refresh_catalog",
+                failed_upstreams = ?failures
+                    .iter()
+                    .map(|failure| failure.upstream.as_str())
+                    .collect::<Vec<_>>(),
+                unfinished_upstreams = ?awaited,
+                "Code Mode catalog may lack tools of upstreams that did not answer"
+            );
+        }
         // No negative entries from this path: the long-lived MCP surface keeps
         // its own reprobe state and re-probes per call, so cross-invocation
         // suppression here would only mask upstream recovery. The negative cache
@@ -1276,7 +1294,9 @@ impl GatewayManager {
         // still fire when every REAL upstream is unreachable, whether the
         // caller's tools come from the shared pool or an OAuth subject scope.
         let mut available = pool.healthy_tools_allowed(allowed_upstreams).await;
-        if let Some(subject) = oauth_subject {
+        if let Some(subject) = oauth_subject
+            && all_tools_are_in_process(&available)
+        {
             available.extend(
                 pool.subject_scoped_upstream_tools_allowed_with_deadline(
                     &cfg.upstream,
@@ -1288,19 +1308,27 @@ impl GatewayManager {
                 .await,
             );
         }
-        if (timed_out || !failures.is_empty()) && all_tools_are_in_process(&available) {
+        if (!unfinished.is_empty() || !failures.is_empty()) && all_tools_are_in_process(&available)
+        {
             let details = failures
                 .iter()
                 .map(|failure| format!("{}: {}", failure.upstream, failure.message))
+                .chain(
+                    unfinished
+                        .iter()
+                        .map(|upstream| format!("{upstream}: no answer yet")),
+                )
                 .collect::<Vec<_>>()
                 .join("; ");
             let message = if timed_out {
-                "Code Mode catalog refresh timed out before any real upstream was usable"
-                    .to_string()
+                format!(
+                    "Code Mode catalog refresh timed out before any real upstream was usable: \
+                     {details}"
+                )
             } else {
                 format!("failed to refresh Code Mode catalog: {details}")
             };
-            let sdk_kind = if timed_out {
+            let sdk_kind = if !unfinished.is_empty() {
                 "upstream_connect_error"
             } else {
                 connect_failure_kind(failures.iter().map(|failure| failure.rate_limited))

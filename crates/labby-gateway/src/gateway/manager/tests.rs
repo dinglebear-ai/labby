@@ -29,6 +29,7 @@ use super::{GatewayManager, GatewayRuntimeHandle};
 
 mod cleanup;
 mod code_mode;
+mod code_mode_checks;
 mod config_ops;
 mod enrichment;
 mod imports;

@@ -295,6 +295,7 @@ impl GatewayManager {
             code_mode_source_store: Arc::new(Mutex::new(CodeModeSourceStore::default())),
             in_process_connector: None,
             code_mode_refresh_flights: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            code_mode_upstream_checks: Arc::default(),
             code_mode_cache_sync_after: Arc::new(Mutex::new(None)),
             code_mode_warm_up_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
