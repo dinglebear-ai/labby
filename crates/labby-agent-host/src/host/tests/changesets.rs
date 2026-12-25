@@ -453,30 +453,40 @@ async fn a_review_mark_lasts_until_the_file_changes() {
 
 #[tokio::test]
 async fn a_changeset_follows_the_sessions_folder() {
-    let plain = tempfile::tempdir().unwrap();
-    let plain = file_uri(&plain.path().canonicalize().unwrap());
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let plain = |dir: &tempfile::TempDir| file_uri(&dir.path().canonicalize().unwrap());
     let mut desk = Desk::new().await;
-    desk.write("a.txt", "changed\n");
-    desk.shows("a.txt").await;
+    let kept = desk.changeset.clone();
+    let others = |listed: Vec<Value>| {
+        let uris = listed
+            .iter()
+            .map(|one| one["uriTemplate"].as_str().unwrap());
+        let others = uris.filter(|uri| *uri != kept).map(str::to_owned);
+        others.collect::<Vec<_>>()
+    };
+    let add = json!({"type": "session/workingDirectorySet", "directory": plain(&first)});
+    desk.alice.dispatch(SESSION, 1, add).await;
+    let changed = |m: &Value| action_of(m, "session/changesetsChanged");
+    desk.alice.wait(changed).await;
+    let before = others(catalogue(&mut desk.alice, SESSION).await);
+    assert_eq!(before.len(), 1, "{before:?}");
+    // A folder without a repository says so.
+    let failed = |state: &Value| state["status"] == "error";
+    let state = until(&mut desk.alice, &before[0], failed).await;
+    assert_ne!(state["error"]["message"], "");
+
     let replace = json!({
         "type": "session/workingDirectoryReplaced",
-        "directory": file_uri(&desk.top), "replacement": plain,
+        "directory": plain(&first), "replacement": plain(&second),
     });
-    desk.alice.dispatch(SESSION, 1, replace).await;
+    desk.alice.dispatch(SESSION, 2, replace).await;
     desk.alice.wait(|m| action_of(m, "changeset/cleared")).await;
-    desk.alice
-        .wait(|m| action_of(m, "session/changesetsChanged"))
-        .await;
-    let gone = json!({"channel": desk.changeset});
+    let gone = json!({"channel": before[0]});
     let answer = desk.alice.call("subscribe", gone).await;
     assert_eq!(answer["error"]["code"], ahp::NOT_FOUND, "{answer}");
-
-    // A folder without a repository says so.
-    let listed = catalogue(&mut desk.alice, SESSION).await;
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    let uri = listed[0]["uriTemplate"].as_str().unwrap();
-    let state = until(&mut desk.alice, uri, |state| state["status"] == "error").await;
-    assert_ne!(state["error"]["message"], "");
+    let after = others(catalogue(&mut desk.alice, SESSION).await);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_ne!(after, before);
 }
 
 #[tokio::test]

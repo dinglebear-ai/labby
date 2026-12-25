@@ -692,24 +692,20 @@ impl AcpMapper {
         });
         self.publish(context.dispatcher, context.session, actions);
         if let Some(blocks) = send {
-            self.send_prompt(context.provider, context.session, turn_id, blocks)
-                .await;
+            self.send_prompt(context, turn_id, blocks).await;
         }
     }
 
-    async fn send_prompt<P>(
-        &self,
-        provider: &P,
-        session: &SessionId,
-        turn_id: &str,
-        blocks: Vec<Value>,
-    ) where
+    async fn send_prompt<P>(&self, context: &MapContext<'_, P>, turn_id: &str, blocks: Vec<Value>)
+    where
         P: ProviderRuntime + Clone + 'static,
     {
-        self.with(session, |live| live.shown = true);
+        self.with(context.session, |live| live.shown = true);
+        let uri = context.dispatcher.session_uri(context.session);
+        context.dispatcher.prompted(&uri);
         self.spawn_request(
-            provider,
-            session,
+            context.provider,
+            context.session,
             "session/prompt",
             // The mark stays here: with it, the answer of an ACP v2 agent names
             // the message that opened this turn.
@@ -1002,7 +998,12 @@ impl AcpMapper {
         let Some((turn_id, blocks)) = deferred else {
             return;
         };
-        self.send_prompt(provider, session, &turn_id, blocks).await;
+        let context = MapContext {
+            provider,
+            dispatcher,
+            session,
+        };
+        self.send_prompt(&context, &turn_id, blocks).await;
         // A steer sent while the turn waited goes out behind its prompt.
         if let Some(chat) = self.chat_of(dispatcher, session) {
             let context = MapContext {
@@ -1074,6 +1075,8 @@ impl AcpMapper {
         }
         match prompt::to_acp_prompt(message) {
             Ok(blocks) => {
+                let uri = context.dispatcher.session_uri(context.session);
+                context.dispatcher.prompted(&uri);
                 self.spawn_request(
                     context.provider,
                     context.session,
@@ -3041,6 +3044,20 @@ where
             {
                 let message = serde_json::to_value(&pending.message).unwrap_or_default();
                 self.steer(&context, channel, &pending.id, &message).await;
+            }
+            // ACP cannot take one back.
+            StateAction::ChatPendingMessageRemoved(removed)
+                if removed.kind == PendingMessageKind::Steering
+                    && self.with(context.session, |live| {
+                        live.steering.contains_key(&removed.id)
+                    }) =>
+            {
+                pass_through(
+                    context.dispatcher,
+                    context.session,
+                    json!({"method": "chat/pendingMessageRemoved", "pendingId": removed.id,
+                        "error": "the agent already has this message"}),
+                );
             }
             _ => {}
         }

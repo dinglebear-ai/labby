@@ -78,6 +78,26 @@ impl SessionStore for Store {
     }
 }
 
+/// Wait until the stored extras are as `wanted` says.
+async fn keeps_extras(store: &Store, id: &str, wanted: impl Fn(&SessionExtras) -> bool) {
+    let id = SessionId::new(id);
+    for _ in 0..200 {
+        if store.1.lock().unwrap().get(&id).is_some_and(&wanted) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(store.1.lock().unwrap().get(&id).is_some_and(&wanted));
+}
+
+impl Store {
+    /// As if the session had a message, and so a history.
+    fn had_a_message(&self, id: &str) {
+        let mut extras = self.1.lock().unwrap();
+        extras.entry(SessionId::new(id)).or_default().unprompted = false;
+    }
+}
+
 #[derive(Default, Clone)]
 struct Provider(Arc<Mutex<Vec<String>>>, Arc<StartControl>);
 
@@ -206,6 +226,13 @@ impl ProviderRuntime for Provider {
             },
             result: modes_result(&request.session_id, &request.cwd),
             reopens: !request.session_id.as_str().starts_with("once"),
+            takes_directories: true,
+            mcp_servers: (request.mcp_servers.iter().map(|server| server.name.clone()))
+                .chain(
+                    (request.extras.mcp_servers.iter())
+                        .map(|one| one["name"].as_str().unwrap().to_owned()),
+                )
+                .collect(),
         })
     }
     async fn request(&self, _: &SessionId, _: &str, _: Value) -> Result<Value> {
@@ -364,6 +391,10 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     async fn client_action(&self, context: MapContext<'_, P>, channel: &str, action: &StateAction) {
         let kind = super::dispatchable::type_of(action);
         self.0.lock().unwrap().push(kind);
+        if matches!(action, StateAction::ChatTurnStarted(_)) {
+            let uri = context.dispatcher.session_uri(context.session);
+            context.dispatcher.prompted(&uri);
+        }
         if let StateAction::ChatTurnStarted(start) = action
             && start.message.text != "keep going"
         {
@@ -793,6 +824,7 @@ async fn restarted_with_a_chat(id: &str) -> (TestHost, Provider, Client, String)
     alice.initialize("c1").await;
     let session = format!("ahp-session:/{id}");
     ready_session(&mut alice, &session).await;
+    store.had_a_message(id);
     let host = Host::new(
         Limits::default(),
         store,
@@ -1728,6 +1760,8 @@ async fn a_session_keeps_its_own_folder_across_a_restart() {
     assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
     let notes = root.path().join("7331").join("notes.txt");
     std::fs::write(&notes, "work").unwrap();
+    first.dispatcher().prompted("ahp-session:/s1");
+    keeps_extras(&store, "s1", |extras| !extras.unprompted).await;
 
     let restarted = Host::new(
         Limits::default(),
@@ -2705,6 +2739,8 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(kept(&store).unwrap().instructions_delivered);
+    host.dispatcher().prompted("ahp-session:/s1");
+    keeps_extras(&store, "s1", |extras| !extras.unprompted).await;
 
     // A new host over the same store starts the agent with them again, to
     // read the history and for the message.
@@ -3095,6 +3131,7 @@ mod move_chat;
 mod official;
 mod paging;
 mod pools;
+mod reopen;
 #[cfg(unix)]
 mod resources;
 mod settings_search;

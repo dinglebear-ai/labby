@@ -299,3 +299,19 @@ async fn a_clients_message_takes_a_session_out_of_the_archive() {
         .unwrap();
     assert!(archived());
 }
+
+/// The same through the default chat, which stands for its session.
+#[tokio::test]
+async fn archiving_the_default_chat_is_kept_and_told_to_the_agent() {
+    let (host, store, provider, _) = host(quick());
+    let _reaper = host.run_reaper();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    let archive = json!({"type": "chat/isArchivedChanged", "isArchived": true});
+    alice.dispatch(&chat, 1, archive).await;
+    unwatch(&alice, "ahp-session:/s1").await;
+    saw_times(&provider, ARCHIVED, 1).await;
+    let kept = store.get_extras(&SessionId::new("s1")).await.unwrap();
+    assert!(kept.archived);
+}

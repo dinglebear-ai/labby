@@ -1214,7 +1214,8 @@ async fn the_old_messages_of_an_added_chat_are_read_from_its_own_agent() {
     let mut rig = rig(Limits::default()).await;
     created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
     let agent = last_agent(&rig.provider);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    ask(&mut rig.alice, "ahp-chat:/two", 1, "t1", "hello").await;
+    keeps_extras(&rig.store, &agent, |extras| !extras.unprompted).await;
     let again = restarted(&rig);
     let mut alice = Client::new(&again, "alice");
     alice.initialize("c1").await;

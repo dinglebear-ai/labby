@@ -72,6 +72,9 @@ enum Job {
     },
     /// A client cut the session's history: have the agent go back with it.
     Rewind(Rewind),
+    /// Stop the agent and start it again, for a change that ACP lets it take
+    /// only when it opens a session.
+    Reopen(Reopen),
     /// Every message accepted before one was held back has had its turn in the
     /// queue, so the ones after it were sent knowing why.
     EndHold,
@@ -93,6 +96,17 @@ enum Job {
     Archive,
     /// Tell the agent the title a client gave the session.
     Rename,
+}
+
+/// A client's change of a session's folders or MCP servers.
+#[derive(Debug)]
+struct Reopen {
+    /// The action's type, to name it when the agent does not start again.
+    method: String,
+    /// The id of the MCP server it starts, or stops when `false`.
+    server: Option<(String, bool)>,
+    /// It has waited for work that the agent began by itself.
+    waited: bool,
 }
 
 /// What is left of a `createChat` once the chat's agent runs, or does not.
