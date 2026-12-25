@@ -1377,8 +1377,51 @@ pub(crate) fn decode_public_key(value: &str) -> Result<Vec<u8>> {
         .map_err(|_| BrowserError::InvalidRequest("invalid public_key encoding".to_string()))
 }
 
+/// A starting child process holds copies of this process's open files, storage
+/// locks included, until it runs its own program. A test directory therefore
+/// keeps process starts out while it exists: otherwise a store that a test just
+/// closed could still look owned.
 #[cfg(test)]
-pub(crate) fn private_test_directory() -> tempfile::TempDir {
+static PROCESS_START: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Private directory for on-disk store tests.
+#[cfg(test)]
+pub(crate) struct PrivateTestDirectory {
+    directory: tempfile::TempDir,
+    _no_process_start: std::sync::RwLockReadGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl PrivateTestDirectory {
+    pub(crate) fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn private_test_directory() -> PrivateTestDirectory {
+    PrivateTestDirectory {
+        directory: unguarded_test_directory(),
+        _no_process_start: PROCESS_START.read().unwrap(),
+    }
+}
+
+/// Start a process while no [`PrivateTestDirectory`] exists. The caller must not
+/// hold one itself, so it uses [`unguarded_test_directory`].
+#[cfg(test)]
+fn start_test_process(command: &mut std::process::Command) -> std::process::Child {
+    loop {
+        // Never queue for the lock: a waiting writer would block a test that
+        // needs a second directory.
+        if let Ok(_guard) = PROCESS_START.try_write() {
+            return command.spawn().unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
+fn unguarded_test_directory() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     {
