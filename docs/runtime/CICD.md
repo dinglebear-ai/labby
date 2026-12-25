@@ -110,6 +110,11 @@ That classifier maps the changed file list into stable routing categories:
 `javascript_advisories`, `release`, `unraid`, and `verification`. Scheduled and manual runs enable every category so periodic/manual
 validation stays broad.
 
+The list holds every path the change adds, edits, or removes, spelled exactly as
+Git stores it. A moved file counts under both its old and its new path, so moving
+a file out of a routed tree runs that tree's jobs just as deleting it does. Names
+with non-ASCII or special characters route like any other name.
+
 The independent `tools/verification/` Cargo workspace has its own build, lint, test,
 and dependency-audit job. Changes under that tree enable `verification` without
 enabling the product Rust matrix. Its inherited `rust-toolchain.toml`,
