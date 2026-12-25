@@ -420,3 +420,26 @@ test('the notice that search settings changed goes when the server holds the edi
   assert.doesNotMatch(page.text(), /changed while you were editing/)
   assert.match(page.text(), /Unsaved changes/)
 })
+
+test('an edit made after a kept one was saved is typed over the saved value', async (t) => {
+  signIn()
+  const saved = stateWith({ ...STORED, 'web.name': 'Home' })
+  t.mock.method(setupApi, 'settingsConfigUpdate', async () => ({ state: saved }))
+  function SettingsPage() {
+    const [state, setState] = React.useState(stateWith({ ...STORED, 'web.name': 'Office' }))
+    return <SettingsScalarSection title="Surfaces" description="" section="surfaces" state={state} fields={[HOSTS, NAME]} onSaved={setState} />
+  }
+  const page = await open(t, settings(stateWith(STORED)))
+  await page.type('web.name', 'Home')
+  await page.leave()
+  const back = await open(t, <SettingsPage />)
+  assert.equal(back.alerts().length, 1)
+  await back.pressConfirm()
+  await back.press('Save changes')
+  await settle()
+  assert.deepEqual([back.box('web.name').value, back.alerts(), back.button('Reset').disabled], ['Home', [], true])
+  await back.type('web.name', 'Garden')
+  await back.leave()
+  const later = await open(t, settings(saved))
+  assert.deepEqual([later.box('web.name').value, later.alerts()], ['Garden', []])
+})
