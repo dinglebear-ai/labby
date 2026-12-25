@@ -1,7 +1,7 @@
 ---
 title: "Runtime Configuration"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Runtime Configuration
@@ -145,11 +145,13 @@ environment is an external override and stays authoritative until restart.
   host/port, Unix-socket path/mode/ownership and optional Linux peer-credential
   allowlists, allowed hosts, and the
   [files extension](../surfaces/MCP.md#files-extension-sep-3635) relay
-  (`[mcp.files]`).
+  (`[mcp.files]`). **Settings → Surfaces → Allowed hosts** in the web UI edits
+  `allowed_hosts`, one host per line or separated by commas.
 - `[proxy]`: foreground direct stdio-proxy exposure, auth, endpoint path,
   external port selection, bearer secret key name, OAuth scopes, explicit
   child-environment inheritance, and shutdown preference.
 - `[api]`: CORS preferences and the explicit trusted-forwarded-authority opt-in.
+  **Settings → Surfaces → CORS origins** edits `cors_origins` the same way.
 - `[web]`: exported asset location and development-only auth bypass.
 - `[gateway]`: upstream recovery, stdio spawn guard, and extra allowed commands.
 - `[code_mode]`: sandbox execution and result-envelope limits, plus
