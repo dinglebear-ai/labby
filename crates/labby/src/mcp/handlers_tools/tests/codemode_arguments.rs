@@ -29,21 +29,20 @@ async fn code_argument_errors_are_plain_sentences_on_every_code_mode_tool() {
         CODE_MODE_UI_TOOL_NAME,
     ] {
         for (args, message) in [
-            (json!({"code": 5}), "code must be a string"),
-            (json!({"code": [1]}), "code must be a string"),
-            (json!({"code": {"a": 1}}), "code must be a string"),
-            (json!({"code": null}), "code must be a string"),
-            (json!({}), "code must not be empty"),
-            (json!({"code": "  "}), "code must not be empty"),
-            (json!({"code": oversized.as_str()}), too_long.as_str()),
+            (Some(json!({"code": 5})), "code must be a string"),
+            (Some(json!({"code": [1]})), "code must be a string"),
+            (Some(json!({"code": {"a": 1}})), "code must be a string"),
+            (Some(json!({"code": null})), "code must be a string"),
+            (None, "code must not be empty"),
+            (Some(json!({})), "code must not be empty"),
+            (Some(json!({"code": "  "})), "code must not be empty"),
+            (Some(json!({"code": oversized.as_str()})), too_long.as_str()),
         ] {
+            let mut request = CallToolRequestParams::new(tool);
+            request.arguments = args.map(|args| args.as_object().unwrap().clone());
             let response = running
                 .service()
-                .call_tool(
-                    CallToolRequestParams::new(tool)
-                        .with_arguments(args.as_object().unwrap().clone()),
-                    scoped_context(running.peer().clone(), &["lab"]),
-                )
+                .call_tool(request, scoped_context(running.peer().clone(), &["lab"]))
                 .await
                 .unwrap();
             let CallToolResponse::Complete(result) = response else {
@@ -56,6 +55,8 @@ async fn code_argument_errors_are_plain_sentences_on_every_code_mode_tool() {
             assert_eq!(error["message"], message, "{tool}");
             assert_eq!(error["kind"], "invalid_param", "{tool}");
             assert_eq!(error["param"], "code", "{tool}");
+            assert_eq!(error["recovery"]["action"], "revise_and_retry", "{tool}");
+            assert_eq!(error["side_effects"], "none_expected", "{tool}");
             let text: Value =
                 serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
             assert_eq!(&text, envelope, "{tool}");
