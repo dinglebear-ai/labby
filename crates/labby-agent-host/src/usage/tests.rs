@@ -997,14 +997,14 @@ fn a_new_claude_counts_a_turn_in_full_whatever_it_counts_from() {
     let costs = run(&[first, (true, 50, 0.45), (false, 100, 0.75)]);
     assert_eq!(costs, [cents(30), cents(15), cents(30)]);
     // It was killed: from zero, below the last total, the same, and above it.
-    for (thousands, total) in [(50, 0.15), (100, 0.3), (200, 0.6)] {
+    for (thousands, total) in [(50, 0.15), (100, 0.3), (120, 0.36)] {
         let costs = run(&[first, (true, thousands, total), (false, 100, total + 0.3)]);
         assert_eq!(costs[1], cents(i64::try_from(thousands).unwrap() * 3 / 10));
         assert_eq!(costs[2], cents(30));
     }
-    // Killed after it went on from 0.30, so it goes on from there again.
-    let costs = run(&[first, (true, 100, 0.6), (true, 200, 0.9)]);
-    assert_eq!(costs, [cents(30), cents(30), cents(60)]);
+    // Killed after it went on from 3.00, so it goes on from there again.
+    let costs = run(&[(true, 1000, 3.0), (true, 100, 3.3), (true, 110, 3.33)]);
+    assert_eq!(costs, [cents(300), cents(30), cents(33)]);
     // It fits nothing: not known, and the next turn is.
     let costs = run(&[first, (true, 1, 9.0), (false, 100, 9.3)]);
     assert_eq!(costs, [cents(30), None, cents(30)]);
@@ -1048,14 +1048,15 @@ fn fresh() -> Recorder {
 fn a_new_claude_is_priced_by_each_model_it_used() {
     let big = ("big", 100_000, 0, 0, 0);
     let small = ("small", 1_000_000, 0, 0, 0);
+    let more = ("small", 4_000_000, 0, 0, 0);
     let turns: [Turn<'_>; 3] = [
         (true, &[big], &[0.5]),
-        (false, &[small], &[1.5]),
-        (true, &[big, small], &[3.0]),
+        (false, &[more], &[4.5]),
+        (true, &[big, small], &[6.0]),
     ];
     assert_eq!(
         cents(&mut fresh(), &turns),
-        [Some(50), Some(100), Some(150)]
+        [Some(50), Some(400), Some(150)]
     );
 }
 
@@ -1088,6 +1089,19 @@ fn a_cost_that_two_totals_fit_is_unknown() {
     ];
     let costs = cents(&mut fresh(), &turns);
     assert_eq!(costs, [Some(24), Some(1000), Some(24)]);
+}
+
+/// Nothing says which turns ran in fast mode, at twice the price.
+#[test]
+fn a_cost_that_fast_mode_could_explain_is_unknown() {
+    // $0.40 in fast mode. Then Claude goes on, and $0.40 at standard speed.
+    let first = [("big", 0, 0, 0, 10_000)];
+    let second = [("big", 0, 0, 0, 20_000)];
+    let turns: [Turn<'_>; 2] = [(true, &first, &[0.4]), (true, &second, &[0.8])];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(40), None]);
+    // $0.40 at standard speed. Then Claude is killed, and $0.80 in fast mode.
+    let turns: [Turn<'_>; 2] = [(true, &second, &[0.4]), (true, &second, &[0.8])];
+    assert_eq!(cents(&mut fresh(), &turns), [Some(40), None]);
 }
 
 /// Claude goes on, and says its old total once before the turn cost anything.
@@ -1134,21 +1148,21 @@ fn a_restart_of_labby_does_not_forget_where_a_killed_claude_started() {
     let mut store = store::open(&folder.path().join("usage.sqlite3")).unwrap();
     let one = [("big", 100_000, 0, 0, 0)];
     let mut before = fresh();
-    // The second goes on from $0.90 and is killed later.
+    // The second goes on from $3.60 and is killed later.
     let turns: [Turn<'_>; 3] = [
-        (true, &one, &[0.3]),
-        (false, &[("big", 200_000, 0, 0, 0)], &[0.9]),
-        (true, &one, &[1.2]),
+        (true, &[("big", 1_000_000, 0, 0, 0)], &[3.0]),
+        (false, &[("big", 200_000, 0, 0, 0)], &[3.6]),
+        (true, &one, &[3.9]),
     ];
-    assert_eq!(cents(&mut before, &turns), [Some(30), Some(60), Some(30)]);
+    assert_eq!(cents(&mut before, &turns), [Some(300), Some(60), Some(30)]);
     store::save(&mut store, &before.batch()).unwrap();
     let costs = store::begin(&mut store, "here", &Batch::default(), &HashSet::new()).unwrap();
     let mut after = Recorder::new("here".into());
     after.load_costs(costs);
     after.load_prices(&store::priced(&store).unwrap());
-    // From $0.90 again, which $1.20 and zero would have hidden.
-    let turns: [Turn<'_>; 1] = [(true, &[("big", 200_000, 0, 0, 0)], &[1.5])];
-    assert_eq!(cents(&mut after, &turns), [Some(60)]);
+    // From $3.60 again, not from $3.90.
+    let turns: [Turn<'_>; 1] = [(true, &[("big", 110_000, 0, 0, 0)], &[3.93])];
+    assert_eq!(cents(&mut after, &turns), [Some(33)]);
 }
 
 /// Keeps a login as it is.
