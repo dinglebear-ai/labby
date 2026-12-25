@@ -96,6 +96,16 @@ fn claude_login_goes_per_session_and_codex_env_per_process() {
     assert!(params.get("_meta").is_none());
 }
 
+/// What the agent program says of who is signed in goes to all of its process's
+/// sessions, so the machine's own login shares none with another account.
+#[test]
+fn the_machines_login_has_a_process_to_itself() {
+    let machine = launch("machine-1", &[]);
+    let (machine, _) = split_account(ProviderKind::Claude, &machine);
+    let own = launch("c1", &[("CLAUDE_CODE_OAUTH_TOKEN", "tok-a")]);
+    assert_ne!(machine, split_account(ProviderKind::Claude, &own).0);
+}
+
 fn with_extras(extras: crate::SessionExtras) -> StartSession {
     let mut request = start_request("h", ProviderKind::Codex, launch("x1", &[]));
     request.extras = extras;

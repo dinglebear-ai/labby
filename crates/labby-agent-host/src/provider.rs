@@ -14,7 +14,9 @@
 //!   `ANTHROPIC_API_KEY`) goes per session in
 //!   `_meta.claudeCode.options.env`, which the adapter applies to the Claude
 //!   Code process it starts for that session. Any other account variable,
-//!   such as `CLAUDE_CONFIG_DIR`, selects the process.
+//!   such as `CLAUDE_CONFIG_DIR`, selects the process. The machine's own login
+//!   has a process to itself, so what that one says of who is signed in reaches
+//!   no session of another account.
 //!
 //! Options a client gave the session go the same two ways: to Claude in
 //! `_meta.claudeCode.options`, and to Codex as its process's `CODEX_CONFIG`,
@@ -306,7 +308,7 @@ impl ProviderHealth {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ProcessKey {
     provider: ProviderKind,
-    /// Set for Codex: one process per account.
+    /// Set for Codex and for the machine's own login: one process per account.
     account: Option<AccountId>,
     /// Environment the process starts with, sorted.
     env: Vec<(String, String)>,
@@ -706,7 +708,18 @@ impl AcpProviderRuntime {
                 key.provider.as_str()
             ))
         })?;
-        let process = AdapterProcess::spawn(key.provider, spec, &key.env, self.events.clone())?;
+        let mut spec = spec.clone();
+        if key
+            .account
+            .as_ref()
+            .is_some_and(crate::accounts::is_machine_login)
+        {
+            let other = crate::accounts::OTHER_LOGIN_ENV;
+            spec.env.retain(|name, _| !other.contains(&name.as_str()));
+        }
+        let grace = self.config.shutdown_grace;
+        let events = self.events.clone();
+        let process = AdapterProcess::spawn(key.provider, &spec, &key.env, grace, events)?;
         // Stops the adapter if this future is dropped before initialize answers.
         let guard = SpawnGuard {
             process: Some(Arc::clone(&process)),
@@ -1686,7 +1699,9 @@ fn split_account(
             env.push((name.clone(), value.expose().to_owned()));
         }
     }
-    let account = (provider == ProviderKind::Codex).then(|| account.account_id.clone());
+    let own_process =
+        provider == ProviderKind::Codex || crate::accounts::is_machine_login(&account.account_id);
+    let account = own_process.then(|| account.account_id.clone());
     (
         ProcessKey {
             provider,

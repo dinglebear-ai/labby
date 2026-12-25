@@ -213,19 +213,25 @@ pub(super) fn remove_left_behind(root: &Path) {
     }
 }
 
-/// `program` for the account whose home is `home`, told nothing else of
-/// Labby's and with nobody to talk to.
-pub(super) fn command(program: &Path, home: &Path) -> tokio::process::Command {
+/// Codex for the account whose home is `home`.
+pub(super) fn command(codex: &Path, home: &Path) -> tokio::process::Command {
+    let mut command = program(codex, home);
+    command.env(super::CODEX_HOME_ENV, home);
+    command
+}
+
+/// An agent program that runs in `folder`, told nothing else of Labby's and
+/// with nobody to talk to.
+pub(super) fn program(program: &Path, folder: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     command
         // Labby's environment can hold secrets, or a key that changes the answer.
         .env_clear()
         .envs(crate::provider::inherited_env(std::env::vars()))
         .envs(super::network_env())
-        .env(super::CODEX_HOME_ENV, home)
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so it runs in its own home, not wherever Labby runs.
-        .current_dir(home)
+        .current_dir(folder)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -244,28 +250,33 @@ pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
             ),
         );
     }
-    let child = command(program, home)
-        .args(["login", "status"])
-        .stdout(Stdio::null())
-        .status();
+    let mut command = command(program, home);
+    command.args(["login", "status"]);
+    let refused = format!(
+        "Codex reports this login is not valid; sign in again, or run `{}` on Labby's host",
+        login()
+    );
+    signed_in(command, program, &refused).await
+}
+
+/// `(ready, message)` from a `command` of `program` that succeeds when it is
+/// signed in; `refused` is what to say when it is not.
+pub(super) async fn signed_in(
+    mut command: tokio::process::Command,
+    program: &Path,
+    refused: &str,
+) -> (bool, String) {
+    let child = command.stdout(Stdio::null()).status();
+    let program = program.to_string_lossy();
     match tokio::time::timeout(STATUS_TIMEOUT, child).await {
         Ok(Ok(status)) if status.success() => (true, "signed in".into()),
-        Ok(Ok(_)) => (
-            false,
-            format!(
-                "Codex reports this login is not valid; sign in again, or run `{}` on Labby's host",
-                login()
-            ),
-        ),
+        Ok(Ok(_)) => (false, refused.to_owned()),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => (
             false,
-            format!(
-                "`{}` is not installed or not on PATH",
-                program.to_string_lossy()
-            ),
+            format!("`{program}` is not installed or not on PATH"),
         ),
-        Ok(Err(_)) => (false, "could not run `codex login status`".into()),
-        Err(_) => (false, "`codex login status` did not answer in time".into()),
+        Ok(Err(_)) => (false, format!("could not run `{program}`")),
+        Err(_) => (false, format!("`{program}` did not answer in time")),
     }
 }
 

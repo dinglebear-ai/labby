@@ -149,7 +149,7 @@ async fn handle_action(
         |action, params| async move {
             let context = AgentHostDispatchContext {
                 owner,
-                accounts: accounts::installation_accounts().await?,
+                accounts: accounts::installation_accounts(&state.config.agent_host).await?,
                 links,
             };
             accounts::dispatch(&context, &action, params).await
