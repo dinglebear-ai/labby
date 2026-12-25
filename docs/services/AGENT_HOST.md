@@ -490,6 +490,10 @@ callback, `https://<this labby>/auth/upstream/callback`, in
 here, or if the link's `url` changes: a sign-in is never sent to another address. Removing
 somebody's access here (`auth.allowed_user.remove`) also forgets their sign-ins.
 
+Turning a link off (`enabled = false`) refuses new connections and sign-ins to it. Within a
+few seconds of a link being turned off, removed, or given another address or credential,
+its open connections close with the reason, terminals included.
+
 A link with one credential for everybody (`bearer_token_env`, a machine grant or the
 central Google login) opens no person's sessions. Only a caller that uses this Labby's
 static token can relay over a `bearer_token_env` link: it names nobody, and gets the
@@ -566,9 +570,19 @@ accept an SSH key of the OS user this Labby runs as. The
   it again, or 1008 when the device was removed; a close by the device's own
   Labby is passed on as it is. Labby's log has each change, each connection and each step of a
   setup.
-- **Open connections.** Removing a device closes them. Signing out here, or
-  losing `lab:admin`, does not: as with this host's own socket, an open one
-  lasts until it is closed.
+- **Open connections.** Removing a device closes them. So does signing out
+  here or losing `lab:admin`, within about 30 seconds, as for this host's own
+  socket and linked Labbys. The client gets code 1008, unless it has stopped
+  reading. Chats that run go on. An OAuth client keeps its connection when it
+  renews its token. It loses it when its grant is revoked or runs out, or when
+  this Labby would not renew it any more: the address is not allowed, or the
+  sign-in is too old. With Linear and OpenID Connect sign-in that includes
+  anyone who is no configured administrator, and with OpenID Connect also a
+  suspended person. With the other logins a suspended person keeps the grants
+  they have, so remove their address too. A token without a grant to renew, such
+  as a machine client's or one from before this version, holds a connection only
+  until it expires. Code 1013 means that Labby could not check: open the
+  connection again.
 - **Removing it** closes its connections and removes the programs and the
   service. Chats, accounts, settings and the token in `~/.labby-device` stay,
   and so do systemd's linger setting and the confirmed host key here. If

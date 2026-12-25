@@ -766,6 +766,7 @@ async fn complete_claimed_refresh(
         stored_resource.clone(),
         refreshed_scope.clone(),
         Some(replacement_refresh_token),
+        state.store.refresh_grant_family(refresh_token).await?,
         TokenIdentity::ExternalIssuer(state.inbound_provider.issuer().to_string()),
     )?;
     let response_ttl = i64::try_from(response.expires_in).unwrap_or(i64::MAX);
@@ -942,6 +943,7 @@ async fn complete_local_policy_refresh(
         stored_resource,
         stored.scope,
         Some(replacement_refresh_token),
+        state.store.refresh_grant_family(refresh_token).await?,
         TokenIdentity::ExternalIssuer(provider_binding.identity_issuer.clone()),
     )?;
     let replay_expires_at = now.saturating_add(
