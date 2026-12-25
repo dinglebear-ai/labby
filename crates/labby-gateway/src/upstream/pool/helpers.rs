@@ -394,37 +394,55 @@ pub(crate) fn classify_upstream_error(error: &str) -> &'static str {
 /// child's stderr can report both a missing helper and a rejected credential.
 fn without_missing_command_reports(lower: &str) -> String {
     let missing_file = names_missing_file(lower);
-    lower
-        .lines()
-        .map(|line| {
-            // The gateway's own wording, `resolve_stdio_program`; a path may
-            // hold spaces, so everything after it belongs to the executable.
-            if let Some((before, _)) = line.split_once("sandboxed stdio executable ") {
-                return before;
-            }
-            if reports_missing_command(line, missing_file) {
-                ""
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let node_dump = missing_file && lower.contains("syscall: 'spawn ");
+    let mut in_spawn_args = false;
+    let mut kept = Vec::new();
+    for line in lower.lines() {
+        // Node prints the arguments as an array, over several lines when long.
+        if in_spawn_args {
+            in_spawn_args = !line.trim_start().starts_with(']');
+            continue;
+        }
+        if node_dump && repeats_spawned_command(line) {
+            in_spawn_args = line.trim_end().ends_with('[');
+            continue;
+        }
+        // The gateway's own wording, `resolve_stdio_program`; a path may
+        // hold spaces, so everything after it belongs to the executable.
+        if let Some((before, _)) = line.split_once("sandboxed stdio executable ") {
+            kept.push(before);
+        } else if !reports_missing_command(line, missing_file) {
+            kept.push(line);
+        }
+    }
+    kept.join("\n")
+}
+
+/// The properties Node prints under an uncaught `spawn <command> ENOENT`.
+fn repeats_spawned_command(line: &str) -> bool {
+    let line = line.trim_start();
+    ["syscall: 'spawn ", "path: '", "spawnargs: ["]
+        .iter()
+        .any(|property| line.starts_with(property))
 }
 
 fn names_missing_file(lower: &str) -> bool {
     lower.contains("no such file or directory") || lower.contains("enoent")
 }
 
-/// Whether a shell, `env`, `execvp`, Node or uv says here that a command does
-/// not exist. `missing_file` tells whether any line of the error names a
+/// Whether a shell, `env`, `execvp`, Node, Go or uv says here that a command
+/// does not exist. `missing_file` tells whether any line of the error names a
 /// missing file, because uv puts that cause on the line after the command.
 fn reports_missing_command(line: &str, missing_file: bool) -> bool {
     let line = line.trim();
-    if line.contains(": command not found") || line.starts_with("zsh: command not found: ") {
+    if line.contains(": command not found")
+        || line.starts_with("zsh: command not found: ")
+        || line.contains("executable file not found in $path")
+    {
         return true;
     }
-    if missing_file && line.contains("failed to spawn") {
+    let uv = line.contains("failed to spawn: `") || line.contains("failed to spawn `");
+    if missing_file && uv {
         return true;
     }
     let mut segments = line.split(": ");
@@ -783,6 +801,15 @@ mod tests {
                 format!(
                     "error: Failed to spawn: `{name}`\n  Caused by: No such file or directory (os error 2)"
                 ),
+                format!(
+                    "docker: Error response from daemon: exec: \"{name}\": executable file not found in $PATH"
+                ),
+                format!(
+                    "Error: spawn {name} ENOENT\n    at onErrorNT (node:internal) {{\n  errno: -2,\n  code: 'ENOENT',\n  syscall: 'spawn {name}',\n  path: '{name}',\n  spawnargs: [ '--token', 'x' ]\n}}"
+                ),
+                format!(
+                    "Error: spawn {name} ENOENT\n  syscall: 'spawn {name}',\n  path: '{name}',\n  spawnargs: [\n    '--token',\n    'x'\n  ]\n}}"
+                ),
                 format!("failed to run `{name}`: No such file or directory (os error 2)"),
             ] {
                 let kind = classify_upstream_error(&error);
@@ -817,6 +844,18 @@ mod tests {
             (
                 "upstream stderr:\nsh: 1: token-helper: not found\nHTTP 403 Forbidden",
                 "auth_failed",
+            ),
+            (
+                "Failed to spawn session: 401 Unauthorized\nwarning: cache: No such file or directory",
+                "auth_failed",
+            ),
+            (
+                "Error: spawn helper ENOENT\n  syscall: 'spawn helper',\n  spawnargs: [\n    'x'\n  ]\n}\nHTTP 403 Forbidden",
+                "auth_failed",
+            ),
+            (
+                "Error: ENOENT: no such file or directory, open '/run/token'\n  syscall: 'open',\n  path: '/run/token'",
+                "auth_required",
             ),
             (
                 "HTTP 401 Unauthorized: sandboxed stdio executable x was not found on PATH",
