@@ -50,7 +50,7 @@ use crate::usage::{Ending, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 mod annotations;
-pub(super) mod canvases;
+pub(crate) mod canvases;
 mod past_use;
 pub(super) mod plugins;
 mod replies;

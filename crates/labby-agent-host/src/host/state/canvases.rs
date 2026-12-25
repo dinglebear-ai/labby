@@ -64,7 +64,7 @@ pub(in crate::host) fn is_address(uri: &str) -> bool {
 }
 
 /// Show what an agent asks for in its chat. The answer to its tool call.
-pub(in crate::host) async fn show(
+pub(crate) async fn show(
     dispatcher: &Dispatcher,
     session: &str,
     workspaces: Option<&Path>,

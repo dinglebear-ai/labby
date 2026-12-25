@@ -1070,14 +1070,20 @@ for changes opens its session again before the next message.
 
 **Plugins.** `customizations` list a client's
 [Open Plugins](https://open-plugins.com/). The host reads each one from its client
-with `resourceList` and `resourceRead`, of up to 512 files and 16 MiB and within
-20 seconds, and keeps a private copy in
-`agent-host/workspaces/.plugins/<session id in hex>/` while an agent uses it. Its
+with `resourceList` and `resourceRead`, up to 512 files and folders and 16 MiB
+each, and keeps a private copy in `agent-host/workspaces/.plugins/` while an agent
+may use it. A client can bring 64, and has 20 seconds to hand over what it brings;
+the session's next message waits for that. A plugin's
 `load` says how that went, and `children` what is in it. An agent gets a change
 before its next message, by opening its session again.
 `session/customizationToggled` turns one on or off for the session. Only Claude's
 adapter takes plugins; with another agent, `load` is an `error` that says so.
 A plugin runs code on the machine, as everything an agent does.
+
+While an agent works in the background it is not stopped, so a message sent then
+still goes to the agent as it is. What clients lent, or a new
+[sign-in](#sign-in-through-a-client), comes once that work is over. A chat that
+moves to another session gets what that one's clients lend.
 
 ### Artifacts
 

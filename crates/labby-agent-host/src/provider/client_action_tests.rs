@@ -719,3 +719,64 @@ async fn an_artifact_outside_the_sessions_folders_is_not_shown() {
     }
     std::fs::remove_file(link).unwrap();
 }
+
+fn looks() -> Value {
+    offer(json!({"tools": [{"name": "look", "inputSchema": {"type": "object"}}]}))
+}
+
+async fn runs(agent: &CustomAgent) {
+    eventually(|| shown(agent).contains("\"status\":\"running\"")).await;
+}
+
+#[tokio::test]
+async fn a_stopped_turn_ends_the_call_of_a_clients_tool() {
+    let mut agent = start(uses_tools(), json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(SESSION, looks()).await, None);
+    assert_eq!(agent.dispatch(&chat, says("t1", "look")).await, None);
+    runs(&agent).await;
+    let stop = json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1});
+    assert_eq!(agent.dispatch(&chat, stop).await, None);
+    ended_turns(&agent, 1).await;
+    // The next message is answered, and its call is a new one.
+    assert_eq!(agent.dispatch(&chat, says("t2", "look")).await, None);
+    runs(&agent).await;
+    let state = agent.dispatcher.chat_state(&chat).unwrap();
+    let parts = serde_json::to_value(state.active_turn.unwrap().response_parts).unwrap();
+    let call = parts.as_array().unwrap().iter();
+    let mut call = call.filter(|part| part["toolCall"]["status"] == "running");
+    let id = call.next().unwrap()["toolCall"]["toolCallId"].clone();
+    let done = json!({"type": "chat/toolCallComplete", "turnId": "t2", "toolCallId": id,
+        "result": {"success": true, "pastTenseMessage": "Looked",
+            "content": [{"type": "text", "text": "a heron"}]}});
+    assert_eq!(agent.dispatch(&chat, done.clone()).await, None);
+    // A second result is too late.
+    assert!(agent.dispatch(&chat, done).await.is_some());
+    ended_turns(&agent, 2).await;
+    let state = agent.dispatcher.chat_state(&chat).unwrap();
+    let turn = serde_json::to_string(&state.turns[1]).unwrap();
+    assert!(
+        turn.contains("a heron") && turn.contains("All done."),
+        "{turn}"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_shows_a_limited_number_of_artifacts() {
+    let folder = tempfile::tempdir_in("/tmp").unwrap();
+    let mut agent = start(uses_tools(), json!({})).await;
+    for number in 0..20 {
+        let file = folder.path().join(format!("{number}.txt"));
+        std::fs::write(&file, "x").unwrap();
+        let asked = json!({"arguments": {"path": file}});
+        let answer = crate::host::canvases::show(&agent.dispatcher, SESSION, None, &asked).await;
+        assert_eq!(answer["isError"], false, "{answer}");
+    }
+    let state = agent.dispatcher.chat_state(&agent.chat).unwrap();
+    let listed = state.canvases.unwrap();
+    assert_eq!(listed.len(), 16);
+    let last = agent
+        .call("subscribe", json!({"channel": listed[15].resource}))
+        .await;
+    assert!(last.to_string().contains("19.txt"), "{last}");
+}

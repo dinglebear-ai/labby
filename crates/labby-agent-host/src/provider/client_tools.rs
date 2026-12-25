@@ -249,8 +249,10 @@ mod tests {
 
         // Nor does it reach the tools of another agent's session.
         let list = json!({"serverId": servers[0], "requestId": "r", "method": "tools/list"});
-        let Taken::Answered(lines) = tools.take(2, &json!(6), &list, |_, _| true) else {
-            panic!("a list is answered");
+        let taken = tools.take(2, &json!(6), &list, |_, _| true);
+        let lines = match taken {
+            Taken::Answered(lines) => lines,
+            Taken::Call(_) => Vec::new(),
         };
         assert!(lines[0].contains("no such MCP server"), "{lines:?}");
         assert_eq!(tools.close(&sessions[0]).len(), 1);
