@@ -473,6 +473,7 @@ export function PhoenixAvailability() {
     setSessionId(undefined)
     sessionIdRef.current = undefined
     setTitle('Phoenix')
+    setEditingTitle(false)
     setNewThreadOnSend(false)
     setMessages([])
     setEvents([])
@@ -497,7 +498,7 @@ export function PhoenixAvailability() {
     const priorTitle = threadHistory.find((thread) => thread.session_id === sessionId)?.title || 'Phoenix'
     setTitle(nextTitle)
     setEditingTitle(false)
-    if (!activeSessionId) return
+    if (!activeSessionId || nextTitle === titleBeforeEditRef.current) return
     try {
       const renamed = await agentHost.rename(activeSessionId, nextTitle)
       if (!isCurrent()) return

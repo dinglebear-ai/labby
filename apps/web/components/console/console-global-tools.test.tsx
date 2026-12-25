@@ -1112,3 +1112,54 @@ test('a suggestion chip sends a turn, and the reply shows its tool calls and con
     __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   }
 })
+
+/** Phoenix with one answered chat open from its threads. */
+async function openChatCalled(title: string) {
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
+  const original = { ...phoenixTestHost }
+  const renamed: string[] = []
+  Object.assign(phoenixTestHost, {
+    status: async () => ({ available: true }),
+    models: async () => ({ models: [] }),
+    list: async () => ({ sessions: [{ session_id: 's1', title, preview: '', message_count: 2, turn_status: 'ready' }] }),
+    read: async () => ({ session_id: 's1', status: 'ready', messages: [{ role: 'user', text: 'go' }, { role: 'assistant', text: 'done' }], events: [], running: false }),
+    rename: async (session_id: string, name: string) => { renamed.push(name); return { session_id, title: name, preview: '', message_count: 0, turn_status: 'ready' } },
+  })
+  const { PhoenixAvailability } = await import('./console-global-tools.tsx')
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
+  const view = await renderClient(<PhoenixAvailability />)
+  const press = (label: string) => act(async () => {
+    [...document.querySelectorAll<HTMLElement>('[data-phoenix-panel] :is(button, h2)')].find((each) => each.textContent === label || each.getAttribute('aria-label') === label)!.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await act(async () => { openPhoenix(); await new Promise((resolve) => setTimeout(resolve, 0)) })
+  await press('Switch Phoenix thread')
+  await press(title)
+  const close = async () => {
+    await view.unmount()
+    Object.assign(phoenixTestHost, original)
+    __setBrowserSessionStateForTests({ status: 'unauthenticated' })
+  }
+  return { renamed, press, heading: () => document.querySelector('.phoenix-title')?.textContent, close }
+}
+
+test('a chat title is saved only when it was changed', async () => {
+  const chat = await openChatCalled('Weekly report')
+  const field = () => document.querySelector<HTMLInputElement>('[aria-label="Conversation title"]')!
+  const type = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(field(), value)
+    field().dispatchEvent(new window.InputEvent('input', { bubbles: true, data: value }) as unknown as Event)
+  })
+  try {
+    await chat.press('Weekly report')
+    await act(async () => field().blur())
+    assert.deepEqual(chat.renamed, [])
+    await chat.press('Weekly report')
+    await type('Monthly report')
+    await act(async () => field().blur())
+    assert.deepEqual(chat.renamed, ['Monthly report'])
+    assert.equal(chat.heading(), 'Monthly report')
+  } finally {
+    await chat.close()
+  }
+})
