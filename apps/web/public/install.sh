@@ -576,7 +576,10 @@ install_binary_atomic() {
     install -m 755 "$artifact" "$activation_dir/new-binary" || fail "cannot stage the new binary in $activation_dir"
     write_receipt "$activation_dir/receipt" "$install_source" "$VERSION" "$resolved_version" "$digest" ||
         fail "cannot write the installation receipt"
-    if [ -f "$RECEIPT_PATH" ]; then
+    # The older rollback version stays when the active binary is reinstalled, or
+    # when the current receipt names no stored artifact that could be restored.
+    if [ -f "$RECEIPT_PATH" ] && [ "$(receipt_field sha256 "$RECEIPT_PATH")" != "$digest" ] &&
+        [ -f "$ARTIFACTS_DIR/$(receipt_digest "$RECEIPT_PATH")/labby" ]; then
         cp "$RECEIPT_PATH" "$activation_dir/new-previous" && chmod 600 "$activation_dir/new-previous" ||
             fail "cannot stage the previous installation receipt"
     fi
@@ -638,6 +641,11 @@ rollback_offline() {
     prior_identity=$(receipt_digest "$PREVIOUS_RECEIPT_PATH")
     [ "${#prior_identity}" -eq 64 ] || fail "invalid previous artifact identity"
     case "$prior_identity" in *[!0-9a-f]*) fail "invalid previous artifact identity" ;; esac
+    # A changed binary or receipt is still repaired from the stored artifact.
+    if [ -f "$RECEIPT_PATH" ] && [ "$(receipt_field sha256 "$RECEIPT_PATH")" = "$prior_digest" ] &&
+        [ -f "$INSTALL_DIR/labby" ] && [ "$(binary_sha256 "$INSTALL_DIR/labby")" = "$prior_digest" ]; then
+        fail "the only version kept for rollback, ${prior_resolved}, is already installed; set LABBY_INSTALL_VERSION to install another release"
+    fi
     prior_artifact="$ARTIFACTS_DIR/$prior_identity/labby"
     [ -f "$prior_artifact" ] || fail "previous verified artifact is unavailable: $prior_digest"
     actual_digest=$(binary_sha256 "$prior_artifact")

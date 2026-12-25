@@ -1745,6 +1745,87 @@ test_temporary_directory_path_may_contain_spaces() {
     [ -z "$(ls -A "$case_root/My Files/tmp")" ] || fail "cleanup left temporary files behind"
 }
 
+expect_rollback_refused() {
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "rollback without an older version was reported as a restore"
+    fi
+    assert_contains "$case_root/err" "$1"
+}
+
+expect_no_missing_file_errors() {
+    ! grep "No such file" "$case_root/out" >&2 || fail "$1 read a file that does not exist"
+}
+
+expect_rollback_to_v1() {
+    cmp "$case_root/previous.before" "$metadata/previous-receipt" || fail "$1 replaced the rollback receipt"
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 2 ] || fail "$1 removed the rollback artifact"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "rollback after $1 did not restore the prior version"
+    assert_contains "$metadata/receipt" "resolved_version=v1.0.0"
+}
+
+test_reinstalling_the_active_version_keeps_the_rollback_version() {
+    local case_root fixtures fake_bin home metadata digest
+    prepare_upgraded_home reinstall
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1
+    cmp "$case_root/previous.before" "$metadata/previous-receipt" || fail "reinstall replaced the rollback receipt"
+    # The same bytes from another source are the same version as well.
+    cp "$home/bin/labby" "$case_root/local"
+    digest=$(shasum -a 256 "$case_root/local" | awk '{print $1}')
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 \
+        LABBY_INSTALL_LOCAL_BINARY="$case_root/local" LABBY_INSTALL_LOCAL_SHA256="$digest" >"$case_root/out" 2>&1
+    expect_rollback_to_v1 "a reinstall"
+}
+
+test_receipt_without_a_stored_artifact_keeps_the_rollback_version() {
+    local case_root fixtures fake_bin home metadata version
+    for version in v2.0.0 v3.0.0; do
+        prepare_upgraded_home "empty-receipt-$version"
+        make_release "$fixtures" v3.0.0 release-v3
+        : >"$metadata/receipt"
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION="$version" >"$case_root/out" 2>&1
+        expect_rollback_to_v1 "installing $version over an empty receipt"
+    done
+    prepare_upgraded_home missing-artifact
+    make_release "$fixtures" v3.0.0 release-v3
+    rm -rf "$metadata/artifacts/$(sed -n 's/^artifact_sha256=//p' "$metadata/receipt")"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>&1
+    expect_rollback_to_v1 "an upgrade from a version without its artifact"
+}
+
+test_rollback_never_reports_the_active_version_as_restored() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home rollback-target
+    # Older installers could retain the active version as its own rollback.
+    cp "$metadata/receipt" "$metadata/previous-receipt"
+    expect_rollback_refused "the only version kept for rollback, v2.0.0, is already installed"
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "a refused rollback changed the installed binary"
+    cmp "$case_root/receipt.before" "$metadata/receipt" || fail "a refused rollback changed the receipt"
+    # A changed or missing binary is repaired from the stored artifact.
+    printf '#!/bin/sh\necho changed\n' >"$home/bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "rollback did not repair a changed binary"
+    rm "$home/bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "rollback did not repair a missing binary"
+    expect_no_missing_file_errors "rollback without a binary"
+    # So is a receipt that does not describe the installed binary.
+    cp "$case_root/previous.before" "$metadata/receipt"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    assert_contains "$metadata/receipt" "resolved_version=v2.0.0"
+    rm "$metadata/receipt"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    assert_contains "$metadata/receipt" "resolved_version=v2.0.0"
+    expect_no_missing_file_errors "rollback without a receipt"
+
+    # Installing one version twice leaves nothing to go back to.
+    rm -rf "$home/bin"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1
+    expect_no_missing_file_errors "a first install"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1
+    expect_rollback_refused "no previous verified installation is available"
+}
+
 interrupt_installer() {
     # Run the installer in its own process group and send it signal $1 when it
     # reaches each of the named steps: download, cleanup, release.
@@ -1844,6 +1925,9 @@ test_directory_named_labby_is_refused
 test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
 test_temporary_directory_path_may_contain_spaces
+test_reinstalling_the_active_version_keeps_the_rollback_version
+test_receipt_without_a_stored_artifact_keeps_the_rollback_version
+test_rollback_never_reports_the_active_version_as_restored
 test_interrupted_download_leaves_no_files
 test_interrupted_lock_release_leaves_no_lock
 

@@ -190,7 +190,8 @@ LABBY_INSTALL_ROLLBACK=1 sh ./labby-install.sh
 
 Rollback switches only the installed executable and receipt. It does not
 downgrade or delete configuration, credentials, databases, or other durable
-state. Inspect the receipt at `<install-dir>/.labby-install/receipt`.
+state. When the retained version is already the installed one, rollback stops
+with an error. Inspect the receipt at `<install-dir>/.labby-install/receipt`.
 
 Release qualification can install an already-downloaded candidate without
 network or source fallback by setting `LABBY_INSTALL_LOCAL_BINARY` and its exact
@@ -204,8 +205,9 @@ installer stops and retains the journal for diagnosis.
 All Unix installer entry points share a process-level transaction lock and
 flush journal boundaries before advancing them. Successful activation retains
 only the current artifact and the immediately previous artifact required for
-offline rollback. An installer stopped by Ctrl-C, a hangup or `SIGTERM` removes
-its own temporary files and staging first; no other directory is touched.
+offline rollback. Reinstalling the active version keeps that previous artifact.
+An installer stopped by Ctrl-C, a hangup or `SIGTERM` removes its own temporary
+files and staging first; no other directory is touched.
 
 ### Automatic updates on macOS
 
