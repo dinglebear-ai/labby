@@ -31,7 +31,7 @@ import type {
 } from '@/lib/types/gateway'
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { cn, getErrorMessage } from '@/lib/utils'
-import { REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL, REMOVE_PROTECTED_ROUTE_TITLE, removeProtectedRouteDescription } from './gateway-confirmations'
+import { REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL, REMOVE_PROTECTED_ROUTE_TITLE, removeProtectedRouteDescription, type ProtectedRouteRemovalEffect } from './gateway-confirmations'
 
 type RouteDraft = {
   name: string
@@ -229,7 +229,7 @@ export type ProtectedMcpRoutesView = {
 }
 
 export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstreamNames?: string[]; renderPage?: (view: ProtectedMcpRoutesView) => ReactNode } = {}) {
-  const { data: routes = [], isLoading, error } = useProtectedMcpRoutes()
+  const { data: routes = [], isLoading, error, mutate: refreshRoutes } = useProtectedMcpRoutes()
   const { data: loadouts = [] } = useLoadouts()
   const {
     addProtectedRoute,
@@ -306,6 +306,12 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
     [draft, editingName, routes],
   )
 
+  /** Actions can overlap; one that ends must not unlock the controls of another. */
+  const releaseAction = (action: string) => setPendingAction((current) => current === action ? null : current)
+
+  /** A refusal can mean that the routes changed elsewhere; a retry needs their current state. */
+  const refreshAfterRefusal = () => { void refreshRoutes().catch(() => undefined) }
+
   const handleTest = async () => {
     if (!isRouteComplete(draft)) {
       setFormError('Name, public host, public path, and a Loadout, server upstream, or backend URL are required before testing.')
@@ -324,7 +330,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
       setFormError(message)
       toast.error(message)
     } finally {
-      setPendingAction(null)
+      releaseAction('test')
     }
   }
 
@@ -371,8 +377,9 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
       const message = getErrorMessage(error, 'Failed to save protected route')
       setFormError(message)
       toast.error(message)
+      refreshAfterRefusal()
     } finally {
-      setPendingAction(null)
+      releaseAction('save')
     }
   }
 
@@ -407,12 +414,19 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
       setFormError(message)
       toast.error(message)
     } finally {
-      setPendingAction(null)
+      releaseAction('smoke')
     }
   }
 
   const removalWaitsForRestart = (route: ProtectedMcpRoute) =>
     pendingRestartCount > 0 || route.target?.kind === 'gateway_subset' || route.restart_required === true
+
+  const removalEffect = (route: ProtectedMcpRoute): ProtectedRouteRemovalEffect => {
+    if (route.pending_operation === 'add') return pendingRestartCount > 1 ? 'never-mounted-with-others' : 'never-mounted'
+    if (route.restart_required) return 'pending-change'
+    if (!route.enabled) return 'disabled'
+    return removalWaitsForRestart(route) ? 'after-restart' : 'now'
+  }
 
   const requestRemove = (route: ProtectedMcpRoute) => {
     setRemoveError(null)
@@ -421,15 +435,22 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
 
   const handleRemove = async (route: ProtectedMcpRoute) => {
     const controller = new AbortController()
-    setPendingAction(`remove:${route.name}`)
+    const action = `remove:${route.name}`
+    // The dialog keeps describing what was confirmed while the list refreshes.
+    setRemoveTarget(route)
+    setPendingAction(action)
     setRemoveError(null)
     try {
       if (removalWaitsForRestart(route)) {
         const staged = await stageProtectedRouteRemove(route.name, controller.signal)
         toast.success(
-          staged.restart_required
-            ? 'Protected route removal saved. Restart Labby to apply it.'
-            : 'Staged protected route change cancelled; no restart is required.',
+          route.pending_operation === 'add'
+            ? staged.restart_required
+              ? 'Staged protected route change cancelled. Other route changes still wait for a restart.'
+              : 'Staged protected route change cancelled; no restart is required.'
+            : staged.restart_required
+              ? 'Protected route removal saved. Restart Labby to apply it.'
+              : 'Protected route removed; no restart is required.',
         )
       } else {
         await removeProtectedRoute(route.name, controller.signal)
@@ -441,8 +462,9 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
       setRemoveTarget(null)
     } catch (error) {
       setRemoveError(getErrorMessage(error, 'Failed to remove protected route'))
+      refreshAfterRefusal()
     } finally {
-      setPendingAction(null)
+      releaseAction(action)
     }
   }
 
@@ -649,22 +671,20 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
   )
 
   const editorDialog = <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{isEditing ? 'Edit route' : 'Add route'}</DialogTitle><DialogDescription>{upstreamNames ? 'Configure a protected MCP route for this server.' : 'Configure a protected MCP route.'}</DialogDescription></DialogHeader>{routeEditor}</DialogContent></Dialog>
-  const removeDialog = (
+  const removing = removeTarget !== null && pendingAction === `remove:${removeTarget.name}`
+  const removeRow = removing ? removeTarget : routes.find((route) => route.name === removeTarget?.name) ?? removeTarget
+  const removeDialog = removeRow ? (
     <ActionConfirmationDialog
-      open={removeTarget !== null}
+      open
       title={REMOVE_PROTECTED_ROUTE_TITLE}
-      description={removeTarget ? removeProtectedRouteDescription(
-        removeTarget.name,
-        routeResource(removeTarget),
-        removeTarget.pending_operation === 'add' ? 'never-mounted' : removalWaitsForRestart(removeTarget) ? 'after-restart' : 'now',
-      ) : ''}
+      description={removeProtectedRouteDescription(removeRow.name, routeResource(removeRow), removalEffect(removeRow))}
       confirmLabel={REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL}
-      busy={pendingAction?.startsWith('remove:')}
+      busy={removing}
       error={removeError ? { title: 'The route was not removed.', detail: removeError } : undefined}
       onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
-      onConfirm={() => { if (removeTarget) void handleRemove(removeTarget) }}
+      onConfirm={() => void handleRemove(removeRow)}
     />
-  )
+  ) : null
   if (renderPage) {
     return <div data-protected-routes-panel>{renderPage({ routes: sortedRoutes, isLoading, error, pendingRestartCount, pendingAction, startCreate, startEdit, remove: requestRemove, editorDialog })}{removeDialog}</div>
   }
@@ -707,7 +727,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
       <div className={upstreamNames ? "mt-3" : "mt-4 grid gap-4 xl:grid-cols-[minmax(22rem,0.7fr)_minmax(0,1fr)]"}>
         {upstreamNames ? <div className="space-y-3">
           {isLoading ? <p className="p-4 text-xs text-aurora-text-muted">Loading protected routes…</p> : error ? null : sortedRoutes.length ? sortedRoutes.map((route) => <article key={route.name} className="overflow-hidden rounded-xl border border-aurora-border-default" style={{ background: 'var(--gw1-0_62)' }}>
-            <div className="flex items-center justify-between gap-3 border-b border-aurora-border-subtle px-4 py-3"><div className="flex items-center gap-2"><ShieldCheck size={14} className="text-aurora-accent-strong"/><strong className="text-[13px]">{route.name}</strong><span className="text-[10px] text-aurora-text-muted">{route.enabled ? 'Enabled' : 'Disabled'}{route.restart_required ? ' · restart required' : ''}</span></div><div className="flex gap-3 text-[11px]"><button type="button" onClick={() => startEdit(route)}>Edit</button><button type="button" disabled={pendingAction !== null} onClick={() => requestRemove(route)} className="text-aurora-error">Remove</button></div></div>
+            <div className="flex items-center justify-between gap-3 border-b border-aurora-border-subtle px-4 py-3"><div className="flex items-center gap-2"><ShieldCheck size={14} className="text-aurora-accent-strong"/><strong className="text-[13px]">{route.name}</strong><span className="text-[10px] text-aurora-text-muted">{route.enabled ? 'Enabled' : 'Disabled'}{route.restart_required ? ' · restart required' : ''}</span></div><div className="flex gap-3 text-[11px]"><button type="button" disabled={route.pending_operation === 'remove'} aria-label={`Edit protected route ${route.name}`} onClick={() => startEdit(route)} className="disabled:opacity-50">Edit</button><button type="button" disabled={pendingAction !== null || route.pending_operation === 'remove'} aria-label={`Remove protected route ${route.name}`} onClick={() => requestRemove(route)} className="text-aurora-error disabled:opacity-50">Remove</button></div></div>
             <dl className="grid grid-cols-2 gap-4 px-4 py-3 lg:grid-cols-4">{[['Public endpoint', routeResource(route)], ['Upstream', route.upstream ?? route.backend_url ?? '—'], ['Scopes', route.scopes.join(', ') || 'None'], ['Health path', route.health_path ?? 'Not configured']].map(([label, value]) => <div key={label}><dt className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-aurora-text-muted">{label}</dt><dd className="break-all font-mono text-[11px]">{value}</dd></div>)}</dl>
           </article>) : <p className="rounded-xl border border-aurora-border-default p-8 text-center text-xs text-aurora-text-muted">No protected routes target this server.</p>}
         </div> : (        <div className="order-2 overflow-hidden rounded-lg border xl:order-2">
@@ -746,7 +766,18 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
                   >
                     <TableCell className="align-top">
                       <div className="min-w-0">
-                        <p className="font-medium text-aurora-text-primary">{route.name}</p>
+                        <button
+                          type="button"
+                          className="text-left font-medium text-aurora-text-primary"
+                          disabled={route.pending_operation === 'remove'}
+                          aria-label={`Edit protected route ${route.name}`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            startEdit(route)
+                          }}
+                        >
+                          {route.name}
+                        </button>
                         <p className="mt-1 break-all font-mono text-xs text-aurora-text-muted">{routeResource(route)}</p>
                         {route.scopes.length > 0 ? (
                           <div className="mt-2 flex flex-wrap gap-1">

@@ -43,9 +43,31 @@ export const REMOVE_PROTECTED_ROUTE_TITLE = 'Remove protected route?'
 /** Confirm-button label for the remove-route confirmation. */
 export const REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL = 'Remove route'
 
+/** When removing a protected route reaches its clients. */
+export type ProtectedRouteRemovalEffect =
+  | 'now'
+  | 'disabled'
+  | 'after-restart'
+  /** The route itself has a saved change, so only the backend knows whether a restart is still needed afterwards. */
+  | 'pending-change'
+  | 'never-mounted'
+  /** Never mounted, and dropping it can release the other saved changes from waiting. */
+  | 'never-mounted-with-others'
+
 /** Body copy naming the route and saying when clients lose it. */
-export function removeProtectedRouteDescription(name: string, resource: string, when: 'now' | 'after-restart' | 'never-mounted'): string {
-  if (when === 'never-mounted') return `This deletes the saved configuration of ${name}. ${resource} was not mounted yet, so no client uses it.`
-  if (when === 'after-restart') return `This deletes the configuration of ${name}. ${resource} stops answering after the next Labby restart, and its clients lose access.`
-  return `This deletes the configuration of ${name}. ${resource} stops answering immediately, and its clients lose access.`
+export function removeProtectedRouteDescription(name: string, resource: string, effect: ProtectedRouteRemovalEffect): string {
+  switch (effect) {
+    case 'never-mounted':
+      return `This deletes the saved configuration of ${name}. ${resource} was not mounted yet, so no client uses it.`
+    case 'never-mounted-with-others':
+      return `This deletes the saved configuration of ${name}, which was not mounted yet. If no other saved change needs a restart, the remaining route changes take effect immediately.`
+    case 'pending-change':
+      return `This deletes the configuration of ${name} (${resource}), which has a change saved for restart. Its clients lose access immediately, or after the next Labby restart if the saved changes still need one.`
+    case 'after-restart':
+      return `This deletes the configuration of ${name}. ${resource} stops answering after the next Labby restart, and its clients lose access.`
+    case 'disabled':
+      return `This deletes the configuration of ${name} (${resource}). The route is disabled, so no client loses access.`
+    case 'now':
+      return `This deletes the configuration of ${name}. ${resource} stops answering immediately, and its clients lose access.`
+  }
 }
