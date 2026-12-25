@@ -6,6 +6,7 @@ import { Bell, Server, ShieldCheck } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
 import { OrbitBadge, OrbitBanner, OrbitCellName, OrbitPageHead, OrbitTable, OrbitToolbar, type OrbitColumn, type OrbitTone } from '@/components/orbit/orbit-page'
+import { mapRead, mapReadBoth, type MapRead } from '@/components/orbit/use-gateway-map-data'
 import { doctorApi, type DoctorFinding } from '@/lib/api/doctor-client'
 import { listNotifications, type LabbyNotification } from '@/lib/api/notifications-client'
 import { isAbortError } from '@/lib/api/service-action-client'
@@ -16,6 +17,9 @@ import { useGatewayNotifications } from '@/lib/notification-acknowledgements'
 import { gatewaysNeedingAttention, type GatewayAttention } from './attention-model'
 
 type Chip = 'all' | 'offline' | 'degraded' | 'review'
+/** What the page reads beside the server list, each on its own. */
+type Source = 'capabilities' | 'notifications'
+type SourceRead = { state: MapRead; message?: string }
 
 export type AttentionItem = {
   id: string
@@ -79,29 +83,27 @@ export function AttentionPage(): React.ReactElement {
   const router = useRouter()
   const session = useBrowserSession()
   const admin = session.status === 'authenticated' && session.isAdmin === true
-  const { data: gateways, error: gatewaysError } = useGateways()
+  const { data: gateways, error: gatewaysError, runtimeError, runtimeUpdatedAt, isValidating } = useGateways()
   const { isDismissed } = useGatewayNotifications()
   const [findings, setFindings] = React.useState<DoctorFinding[]>([])
   const [events, setEvents] = React.useState<LabbyNotification[]>([])
-  const [errors, setErrors] = React.useState<string[]>([])
-  /** Sources beside the server list: waiting, or read except for these. */
-  const [others, setOthers] = React.useState<'loading' | ReadonlySet<'capabilities' | 'notifications'>>('loading')
+  const [reads, setReads] = React.useState<Record<Source, SourceRead>>({ capabilities: { state: 'loading' }, notifications: { state: 'loading' } })
   const [search, setSearch] = React.useState('')
   const [chip, setChip] = React.useState<Chip>('all')
 
   React.useEffect(() => {
     const controller = new AbortController()
-    const failures: string[] = []
-    const failed = new Set<'capabilities' | 'notifications'>()
-    const note = (label: string, source: 'capabilities' | 'notifications') => (reason: unknown) => {
-      if (controller.signal.aborted) return
-      failed.add(source)
-      if (!isAbortError(reason)) failures.push(`${label}: ${reason instanceof Error ? reason.message : 'unavailable'}`)
+    const read = <T,>(source: Source, request: Promise<T>, accept: (value: T) => void) => {
+      const settle = (result: SourceRead) => { if (!controller.signal.aborted) setReads((previous) => ({ ...previous, [source]: result })) }
+      request
+        .then((value) => { if (!controller.signal.aborted) accept(value) })
+        .then(() => settle({ state: 'ready' }), (reason: unknown) => settle({
+          state: 'failed',
+          message: isAbortError(reason) ? undefined : reason instanceof Error ? reason.message : 'unavailable',
+        }))
     }
-    Promise.all([
-      doctorApi.capabilityStatus(controller.signal).then((report) => { if (!controller.signal.aborted) setFindings(report.findings.filter((finding) => finding.severity !== 'ok')) }, note('Capability health', 'capabilities')),
-      admin ? listNotifications(controller.signal).then((items) => { if (!controller.signal.aborted) setEvents(items) }, note('Notifications', 'notifications')) : Promise.resolve(),
-    ]).then(() => { if (!controller.signal.aborted) { setErrors(failures); setOthers(failed) } })
+    read('capabilities', doctorApi.capabilityStatus(controller.signal), (report) => setFindings(report.findings.filter((finding) => finding.severity !== 'ok')))
+    if (admin) read('notifications', listNotifications(controller.signal), setEvents)
     return () => controller.abort()
   }, [admin])
 
@@ -115,17 +117,25 @@ export function AttentionPage(): React.ReactElement {
   const rows = items.filter((item) =>
     (chip === 'all' || item.severity.chip === chip)
     && (!query || `${item.title} ${item.detail} ${item.space}`.toLowerCase().includes(query)))
-  // A count is only known once every source that feeds it has been read.
-  const capabilitiesRead = others !== 'loading' && !others.has('capabilities')
-  const notificationsRead = others !== 'loading' && !others.has('notifications')
-  const known: Record<Chip, boolean> = {
-    all: Boolean(gateways) && capabilitiesRead && notificationsRead,
-    offline: Boolean(gateways),
-    degraded: Boolean(gateways) && capabilitiesRead,
-    review: notificationsRead,
+  // Stale processes come from the runtime read, which follows the server list. A list with no servers has none.
+  const serversRead = mapRead({ data: gateways, error: gatewaysError })
+  const runtimeRead: MapRead = runtimeUpdatedAt !== undefined || gateways?.length === 0 ? 'ready' : runtimeError ? 'failed' : isValidating ? 'loading' : 'ready'
+  const degradedRead = mapReadBoth(mapReadBoth(serversRead, runtimeRead), reads.capabilities.state)
+  // Only an admin can read notifications, so for anyone else nothing is waiting there.
+  const reviewRead: MapRead = admin ? reads.notifications.state : 'ready'
+  // A count is known only once every source that feeds it has been read.
+  const chipRead: Record<Chip, MapRead> = {
+    all: mapReadBoth(degradedRead, reviewRead),
+    offline: serversRead,
+    degraded: degradedRead,
+    review: reviewRead,
   }
-  const count = (id: Chip) => known[id] ? items.filter((item) => id === 'all' || item.severity.chip === id).length : undefined
-  const failed = Boolean(gatewaysError && !gateways) || (others !== 'loading' && others.size > 0)
+  const count = (id: Chip) => chipRead[id] === 'ready' ? items.filter((item) => id === 'all' || item.severity.chip === id).length : undefined
+  const unreadSources = [
+    ...(runtimeRead === 'failed' ? [`Server processes: ${runtimeError instanceof Error ? runtimeError.message : 'unavailable'}`] : []),
+    ...(reads.capabilities.message ? [`Capability health: ${reads.capabilities.message}`] : []),
+    ...(admin && reads.notifications.message ? [`Notifications: ${reads.notifications.message}`] : []),
+  ]
 
   const columns: OrbitColumn<AttentionItem>[] = [
     { id: 'item', label: 'Item', width: '1.8fr', render: (item) => <span title={item.detail}><OrbitCellName icon={ICON[item.kind]} tone={item.kind === 'event' ? 'accent' : 'protocol'}>{item.title}</OrbitCellName></span> },
@@ -139,8 +149,9 @@ export function AttentionPage(): React.ReactElement {
       <AppHeader breadcrumbs={[{ label: 'Needs attention' }]} />
       <div className="orbit-page" data-attention-page>
         <OrbitPageHead eyebrow="Home" title="Needs attention" sub="Everything degraded, failing or waiting on you, across every space." />
-        {gatewaysError ? <OrbitBanner title="The server list is unavailable.">Server incidents cannot be listed until it loads.</OrbitBanner> : null}
-        {errors.map((message) => <OrbitBanner key={message} title="Some sources could not be read.">{message}</OrbitBanner>)}
+        {serversRead === 'failed' ? <OrbitBanner title="The server list is unavailable.">Server incidents cannot be listed until it loads.</OrbitBanner>
+          : gatewaysError ? <OrbitBanner title="The server list could not be refreshed.">Server incidents are from the last time it was read.</OrbitBanner> : null}
+        {unreadSources.map((message) => <OrbitBanner key={message} title="Some sources could not be read.">{message}</OrbitBanner>)}
         <OrbitToolbar
           search={search}
           onSearch={setSearch}
@@ -161,8 +172,8 @@ export function AttentionPage(): React.ReactElement {
           rowLabel={(item) => `${item.title}, ${item.severity.label}`}
           onOpen={(item) => router.push(item.href)}
           minWidth={640}
-          empty={known[chip] ? items.length === 0 ? 'Nothing needs attention.' : undefined
-            : failed ? 'Not everything could be read, so this list may be missing something.'
+          empty={chipRead[chip] === 'ready' ? items.length === 0 && chipRead.all === 'ready' ? 'Nothing needs attention.' : undefined
+            : chipRead[chip] === 'failed' ? 'Not everything could be read, so this list may be missing something.'
             : 'Loading…'}
         />
       </div>

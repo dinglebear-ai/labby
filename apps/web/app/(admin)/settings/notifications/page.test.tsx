@@ -62,6 +62,8 @@ for (const staleStatus of [200, 503]) {
       try {
         view = await renderClient(<NotificationsSettingsPage />)
         assert.equal(pending.length, 1)
+        assert.match(view.container.textContent ?? '', /Loading notifications/)
+        assert.doesNotMatch(view.container.textContent ?? '', /No notifications recorded|could not be read/)
         const refresh = [...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Refresh'))
         assert.ok(refresh)
         await act(async () => {

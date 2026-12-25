@@ -749,7 +749,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
               ) : sortedRoutes.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={3} className="py-8 text-center text-aurora-text-muted">
-                    No protected routes configured
+                    {error ? 'Protected routes could not be read.' : 'No protected routes configured'}
                   </TableCell>
                 </TableRow>
               ) : (

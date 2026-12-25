@@ -18,20 +18,20 @@ const mounted: Array<() => Promise<void>> = []
 test.afterEach(async () => { for (const close of mounted.splice(0)) await close() })
 
 /** Mount one element with its own SWR cache and a gateway API that answers through `respond`. */
-async function mount(element: () => Promise<React.ReactElement>, respond: (action: string, url: string) => unknown) {
+async function mount(element: () => Promise<React.ReactElement>, respond: (action: string, url: string) => unknown, isAdmin = true) {
   const [{ SWRConfig }, { renderClient }, { ShellRoute }, { __setBrowserSessionStateForTests }] = await Promise.all([
     import('swr'),
     import('@/lib/testing/dom-test-utils.tsx'),
     import('@/components/console/orbit-shell.test-helpers.tsx'),
     import('@/lib/auth/session-store.ts'),
   ])
-  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'admin' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', isAdmin: true })
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'admin' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', isAdmin })
   const previousFetch = globalThis.fetch
   const actions: string[] = []
   globalThis.fetch = async (input, init) => {
     const action = init?.body ? String(JSON.parse(String(init.body)).action) : 'GET'
     actions.push(action)
-    const body = respond(action, String(input))
+    const body = await respond(action, String(input))
     return body === undefined
       ? new Response(JSON.stringify({ kind: 'internal_error', message: 'gateway API is failing' }), { status: 500, headers: { 'content-type': 'application/json' } })
       : new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -157,11 +157,21 @@ test('Sessions does not claim no agent called while its sources are unreadable',
   assert.doesNotMatch(page.text(), /No agent has called|0 live|All0|Live0/)
 })
 
+const attention = async () => {
+  const { AttentionPage } = await import('./pages/home/attention-page.tsx')
+  return <AttentionPage />
+}
+/** Every source of Needs attention answers with nothing to report, except those in `other`. */
+const calm = (other: Record<string, () => unknown> = {}) => (action: string, url: string) => {
+  const source = /notifications/.test(url) ? 'notifications' : /doctor/.test(url) ? 'doctor' : action
+  if (other[source]) return other[source]()
+  if (source === 'notifications') return { notifications: [] }
+  if (source === 'doctor') return { findings: [] }
+  return []
+}
+const never = () => new Promise(() => {})
+
 test('Needs attention is only all clear once every source has been read', async () => {
-  const attention = async () => {
-    const { AttentionPage } = await import('./pages/home/attention-page.tsx')
-    return <AttentionPage />
-  }
   const failing = await mount(attention, () => undefined)
   assert.match(failing.text(), /The server list is unavailable/)
   assert.doesNotMatch(failing.text(), /Nothing needs attention|All0|Offline0|Degraded0|Review0/)
@@ -170,6 +180,75 @@ test('Needs attention is only all clear once every source has been read', async 
   const partly = await mount(attention, (action) => (action === 'gateway.list' ? [] : undefined))
   assert.doesNotMatch(partly.text(), /Nothing needs attention|Degraded0|Review0/)
   assert.match(partly.text(), /Offline0/)
+  await press(partly.button('Offline0'))
+  assert.doesNotMatch(partly.text(), /Nothing needs attention/, 'a filter that was read says nothing about the sources that were not')
+  await partly.close()
+
+  const clear = await mount(attention, calm())
+  assert.match(clear.text(), /Nothing needs attention/)
+  assert.match(clear.text(), /All0Offline0Degraded0Review0/)
+})
+
+test('Needs attention lists and counts what it could read when another source fails', async () => {
+  const offline = { ...gatewayRow, connected: false }
+  const finding = { severity: 'warn', check: 'browser', message: 'Browser is degraded.' }
+  const event = { id: 'e1', createdAtUnixMs: 1, level: 'error', title: 'Disk is full', body: '', source: 'host', dedupeKey: 'e1' }
+  const all = await mount(attention, calm({ 'gateway.list': () => [offline], doctor: () => ({ findings: [finding, { severity: 'ok', message: 'fine' }] }), notifications: () => ({ notifications: [event] }) }))
+  assert.match(all.text(), /All3Offline1Degraded1Review1/)
+  assert.match(all.text(), /is offline/)
+  assert.match(all.text(), /browser is degraded/)
+  assert.match(all.text(), /Disk is full/)
+  await all.close()
+
+  const partly = await mount(attention, calm({ 'gateway.list': () => [offline], doctor: () => undefined, notifications: () => ({ notifications: [event] }) }))
+  assert.match(partly.text(), /is offline/)
+  assert.match(partly.text(), /Offline1/)
+  assert.match(partly.text(), /Review1/)
+  assert.doesNotMatch(partly.text(), /All\d|Degraded\d/)
+})
+
+test('Needs attention stays open while server processes are unread, since stale ones come from there', async () => {
+  const page = await mount(attention, calm({ 'gateway.list': () => [gatewayRow], 'gateway.mcp.list': () => undefined }))
+  assert.match(page.text(), /Server processes: /)
+  assert.match(page.text(), /Offline\d/)
+  assert.doesNotMatch(page.text(), /Nothing needs attention|Degraded\d|All\d/)
+  await page.close()
+
+  const waiting = await mount(attention, calm({ 'gateway.list': () => [gatewayRow], 'gateway.mcp.list': never }))
+  assert.doesNotMatch(waiting.text(), /Nothing needs attention|Degraded\d|All\d|could not be read/)
+})
+
+test('Needs attention reports each source on its own, without waiting for the others', async () => {
+  const page = await mount(attention, calm({ doctor: () => undefined, notifications: never }))
+  assert.match(page.text(), /Capability health: /)
+  assert.doesNotMatch(page.text(), /Review0|Nothing needs attention/)
+  await page.close()
+
+  const other = await mount(attention, calm({ doctor: never, notifications: () => undefined }))
+  assert.match(other.text(), /Notifications: /)
+  assert.doesNotMatch(other.text(), /Degraded0|Nothing needs attention/)
+})
+
+test('Needs attention treats an answer it cannot use as unread, not as still loading', async () => {
+  const page = await mount(attention, calm({ doctor: () => ({ unexpected: true }) }))
+  assert.match(page.text(), /Capability health: /)
+  assert.match(page.text(), /Not everything could be read/)
+  assert.doesNotMatch(page.text(), /Loading…|Nothing needs attention/)
+})
+
+test('Needs attention says a kept server list could not be refreshed, not that it cannot list incidents', async () => {
+  let lists = 0
+  const page = await mount(attention, calm({ 'gateway.list': () => (lists++ ? undefined : []) }))
+  for (let attempt = 0; attempt < 20 && !/could not be refreshed/.test(page.text()); attempt += 1) await page.settle()
+  assert.ok(lists > 1, 'the list is read again once the catalog is warm')
+  assert.match(page.text(), /The server list could not be refreshed/)
+  assert.doesNotMatch(page.text(), /cannot be listed until it loads/)
+})
+
+test('Needs attention does not wait for notifications that only an admin can read', async () => {
+  const page = await mount(attention, calm({ notifications: () => assert.fail('not an admin') }), false)
+  assert.match(page.text(), /Nothing needs attention/)
+  assert.ok(!page.actions.includes('GET'))
 })
 
 test('Protected routes says it could not read the routes, not that none are configured', async () => {
@@ -179,6 +258,28 @@ test('Protected routes says it could not read the routes, not that none are conf
   }, () => undefined)
   assert.match(page.text(), /could not be loaded/)
   assert.doesNotMatch(page.text(), /No protected routes configured|All0/)
+  await page.close()
+
+  const waiting = await mount(async () => {
+    const { RoutesPage } = await import('./pages/gateway/routes-page.tsx')
+    return <RoutesPage />
+  }, () => new Promise(() => {}))
+  assert.match(waiting.text(), /Loading protected routes/)
+  assert.doesNotMatch(waiting.text(), /All0/)
+})
+
+test('the protected routes panel in Settings does not call unread routes unconfigured', async () => {
+  const panel = async () => {
+    const { ProtectedMcpRoutesPanel } = await import('../gateway/protected-mcp-routes-panel.tsx')
+    return <ProtectedMcpRoutesPanel />
+  }
+  const page = await mount(panel, () => undefined)
+  assert.match(page.text(), /Protected routes could not be read/)
+  assert.doesNotMatch(page.text(), /No protected routes configured/)
+  await page.close()
+
+  const empty = await mount(panel, () => [])
+  assert.match(empty.text(), /No protected routes configured/)
 })
 
 test('Stash says it could not read the files, not that it is empty', async () => {
@@ -191,4 +292,5 @@ test('Stash says it could not read the files, not that it is empty', async () =>
   assert.ok(page.query('[role="alert"]'))
   assert.doesNotMatch(page.text(), /Your Stash is empty|Upload a file to make/)
   assert.match(page.text(), /files could not be read/i)
+  assert.doesNotMatch(page.text(), /Your files remain usable/)
 })

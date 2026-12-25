@@ -80,7 +80,7 @@ function RoutesPageView({ routes, isLoading, error, pendingRestartCount, pending
         />
         {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} protected route change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>The running process is still serving its startup-mounted gateway-subset routes.</OrbitBanner> : null}
         {error ? <OrbitBanner title="Protected routes could not be loaded.">{getErrorMessage(error, 'Failed to load protected routes')}</OrbitBanner> : null}
-        <OrbitToolbar search={filter} onSearch={setFilter} placeholder="Filter routes" chips={[{ id: 'all', label: 'All', count: unread ? undefined : routes.length }]} active="all" />
+        <OrbitToolbar search={filter} onSearch={setFilter} placeholder="Filter routes" chips={[{ id: 'all', label: 'All', count: isLoading || unread ? undefined : routes.length }]} active="all" />
         {isLoading ? <OrbitCard><p className="orbit-empty">Loading protected routes…</p></OrbitCard> : (
           <OrbitTable
             columns={columns}
