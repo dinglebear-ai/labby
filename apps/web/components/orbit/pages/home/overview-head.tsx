@@ -234,7 +234,7 @@ export function OverviewHead({
 
   // The prototype's heartbeat line: calls in the window, then fleet health.
   const sub = [
-    metrics ? `${metrics.tool_calls.total.toLocaleString('en-US')} calls · ${WINDOW_LABELS[activeWindow].toLowerCase()}` : 'No usage sample for this window',
+    metrics ? `${metrics.tool_calls.total.toLocaleString('en-US')} ${metrics.tool_calls.total === 1 ? 'call' : 'calls'} · ${WINDOW_LABELS[activeWindow].toLowerCase()}` : 'No usage sample for this window',
     known ? `${healthyCount} of ${live.totalServers} server${live.totalServers === 1 ? '' : 's'} healthy` : 'server health unknown',
   ].join(' · ')
 

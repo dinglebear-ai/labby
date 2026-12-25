@@ -67,6 +67,7 @@ export function ActivityMap() {
     return {
       ...base,
       servers,
+      totalCalls: slice.data?.total,
       clients: [...base.clients, ...extra],
       error: calls === 'failed' ? readError(timeline, slice) : base.error,
       reads: { ...(base.reads ?? ALL_READ), calls },
