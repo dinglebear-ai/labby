@@ -1020,6 +1020,24 @@ Semantics:
 - The `CodeModeExecutionResponse` gains an optional `ui` field when a
   widget-bearing upstream result was captured.
 
+### Widget isolation in the Code Mode inspector
+
+An external MCP host applies its own sandbox to a widget. When Labby's own Code
+Mode inspector page renders an upstream `ui://` resource, it treats the HTML as
+untrusted content from that upstream:
+
+- The iframe sandbox is `allow-scripts allow-forms`. There is no
+  `allow-same-origin`, so the widget has an opaque origin and cannot read the
+  console's cookies, storage, or DOM. Popups, downloads, and top-level
+  navigation are not granted.
+- A Content Security Policy is placed ahead of the upstream HTML:
+  `default-src 'none'`, with inline script and style and `data:`/`blob:` media
+  allowed. The widget cannot fetch, load remote scripts, images, or frames, or
+  submit a form to another address. A widget that needs remote assets must
+  inline them to render here; `_meta.ui.csp` domains are not honored.
+- These limits protect the console and the operator's browser. They do not make
+  a widget's content private from its own upstream.
+
 ### Widget → host callbacks
 
 While synthetic Code Mode is active, raw upstream tools stay hidden from
