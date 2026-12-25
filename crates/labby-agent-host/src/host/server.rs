@@ -24,6 +24,7 @@ use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
 use super::{GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Rewind};
 use crate::mcp_token::McpTokens;
+use crate::usage::{Place, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
@@ -83,6 +84,17 @@ impl Dispatcher {
     /// Whether the host still has a session.
     pub(crate) fn has_session(&self, uri: &str) -> bool {
         self.lock().sessions.contains_key(uri)
+    }
+
+    /// Let `record` note what an agent said it used in a turn of `chat`, if
+    /// use is recorded. Not to be called under the mapper's lock.
+    pub(crate) fn record_usage(
+        &self,
+        chat: &str,
+        turn: Option<&str>,
+        record: impl FnOnce(&Usage, &Place<'_>),
+    ) {
+        self.lock().record_usage(chat, turn, record);
     }
 
     /// Whether a chat shows a turn, running or ended.
@@ -359,6 +371,11 @@ where
         #[cfg(unix)]
         super::resources::changesets::git::clear_left_behind(&folder);
         drop(self.inner.private.set(folder));
+    }
+
+    /// Record what every turn from now on uses in `usage`.
+    pub fn set_usage(&self, usage: Usage) {
+        self.inner.dispatcher.lock().usage = Some(usage);
     }
 
     /// Dispatches server actions on this host.
@@ -1591,6 +1608,7 @@ async fn run_session<S, P, A, M>(
                 chat,
             } => {
                 let copied = fork.is_some();
+                let fresh = !copied && resume.is_none();
                 let whole = fork.as_ref().is_some_and(|fork| fork.cursor_id.is_none());
                 if resume.is_some() || fork.is_some() {
                     inner.dispatcher.lock().set_partial(&uri, true);
@@ -1619,6 +1637,9 @@ async fn run_session<S, P, A, M>(
                 }
                 let failed = outcome.as_ref().err().map(|why| why.message.clone());
                 let mut core = inner.dispatcher.lock();
+                if let Some(usage) = core.usage.as_ref().filter(|_| fresh && failed.is_none()) {
+                    usage.fresh(session.as_str());
+                }
                 core.finish_create(&uri, outcome);
                 if let Some(OpenChat { opened, message }) = chat {
                     let answer = match failed {

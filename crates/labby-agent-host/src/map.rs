@@ -65,6 +65,8 @@ use turns::{ChatMapper, Shown, field, now_ms, text};
 /// The answer to a prompt the mapper sent, which it delivers to itself
 /// through the provider event channel.
 pub const PROMPT_RESULT_METHOD: &str = "_labby/prompt_result";
+/// What the id of a turn begins with that only shows a message.
+pub(crate) const NOTICE_TURN: &str = "notice-";
 /// The answer to a steering request the mapper sent, delivered the same way.
 pub const STEER_RESULT_METHOD: &str = "_labby/steer_result";
 /// The answer to a settings change the mapper sent, delivered the same way.
@@ -786,6 +788,7 @@ impl AcpMapper {
             return;
         }
         let result = field(params, "result");
+        self.prompt_used(dispatcher, session, turn_id, params);
         // ACP v2 has the reason in an answer that is no error itself.
         let failed = text(result, "stopReason") == Some("error");
         let error = text(params, "error")
@@ -901,6 +904,12 @@ impl AcpMapper {
                 let mut actions = Vec::new();
                 let ended = turn.as_deref();
                 if let Some(turn) = ended.filter(|_| usage.is_object()) {
+                    if let Some(chat) = &chat {
+                        let stopped = text(params, "stopReason") != Some("end_turn");
+                        dispatcher.record_usage(chat, Some(turn), |record, at| {
+                            record.answered(at, params, stopped);
+                        });
+                    }
                     let usage = prompt_usage(dispatcher, chat.as_deref(), turn, usage, counted);
                     actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
                 }
@@ -1152,9 +1161,79 @@ impl AcpMapper {
         self.publish(dispatcher, session, actions);
     }
 
+    /// Record what an answered prompt used. Also when a client stopped it or
+    /// its turn is over, since the tokens are spent all the same.
+    fn prompt_used(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        turn_id: &str,
+        params: &Value,
+    ) {
+        let Some(chat) = self.chat_of(dispatcher, session) else {
+            return;
+        };
+        // A steered prompt goes on in the turn now on screen.
+        let shown = self.with(session, |live| {
+            let mapper = live.mapper();
+            (mapper.active_origin_id() == Some(turn_id))
+                .then(|| mapper.active_turn_id().map(str::to_owned))
+                .flatten()
+        });
+        let turn = shown.as_deref().unwrap_or(turn_id);
+        let result = field(params, "result");
+        let stopped = text(params, "error").is_some()
+            || matches!(text(result, "stopReason"), Some("cancelled" | "error"));
+        dispatcher.record_usage(&chat, Some(turn), |usage, at| {
+            usage.answered(at, result, stopped);
+        });
+    }
+
+    /// Record one model call's tokens, or what the session has cost so far.
+    /// Not what an agent reads out again of a chat's history.
+    fn update_used(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        update: &Value,
+    ) {
+        let kind = text(update, "sessionUpdate");
+        let cost = update.get("cost").filter(|cost| cost.is_object());
+        if kind != Some("token_usage") && (kind != Some("usage_update") || cost.is_none()) {
+            return;
+        }
+        let found = self.with(session, |live| {
+            let lane = live.lane(child)?;
+            if lane.history.is_some() {
+                return None;
+            }
+            let turn = lane.mapper().active_turn_id().map(str::to_owned);
+            Some((
+                turn,
+                child.and_then(|id| Some(live.children.get(id)?.chat.clone())),
+            ))
+        });
+        let Some((turn, worker)) = found else {
+            return;
+        };
+        let chat = match child {
+            Some(_) => worker,
+            None => self.chat_of(dispatcher, session),
+        };
+        let Some(chat) = chat else {
+            return;
+        };
+        dispatcher.record_usage(&chat, turn.as_deref(), |usage, at| match cost {
+            Some(cost) => usage.cost(at, cost),
+            None => usage.call(at, text(update, "model"), field(update, "usage")),
+        });
+    }
+
     fn session_update(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
         let update = field(params, "update");
         let child = self.with(session, |live| live.child_of(params));
+        self.update_used(dispatcher, session, child.as_deref(), update);
         if text(update, "sessionUpdate") == Some("subagent_update") {
             self.subagent_update(dispatcher, session, child.as_deref(), params);
             return;
@@ -1315,7 +1394,7 @@ impl AcpMapper {
         let Some(chat) = self.chat_of(dispatcher, session) else {
             return;
         };
-        let turn_id = format!("notice-{}", uuid::Uuid::new_v4());
+        let turn_id = format!("{NOTICE_TURN}{}", uuid::Uuid::new_v4());
         let actions = [
             json!({
                 "type": "chat/turnStarted",

@@ -372,6 +372,10 @@ impl AcpMapper {
         });
         let used = ended.filter(|_| usage.is_object()).map(|ended| {
             let (chat, turn, counted) = ended;
+            let stopped = text(state, "stopReason") != Some("end_turn");
+            dispatcher.record_usage(&chat, Some(&turn), |record, at| {
+                record.answered(at, state, stopped);
+            });
             let usage = prompt_usage(dispatcher, Some(&chat), &turn, usage, counted);
             (turn, usage)
         });

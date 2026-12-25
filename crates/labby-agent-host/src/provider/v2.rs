@@ -552,6 +552,11 @@ impl Session {
                 let mut outcome = json!({
                     "stopReason": text(update, "stopReason").unwrap_or("end_turn"),
                 });
+                if let Some(quota) = update.pointer("/_meta/quota") {
+                    // What it used by model, subagents included.
+                    outcome["_meta"] = json!({"quota": quota});
+                    said["_meta"] = json!({"quota": quota});
+                }
                 for key in ["usage", "error"] {
                     if let Some(value) = update.get(key).filter(|value| !value.is_null()) {
                         outcome[key] = value.clone();

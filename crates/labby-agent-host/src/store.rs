@@ -294,7 +294,7 @@ fn timestamp_from_ns(nanos: i64) -> Result<jiff::Timestamp> {
 
 /// Create `path` owner-only if it is missing, so SQLite never creates it with
 /// the process umask. An existing symlink is left for `NOFOLLOW` to refuse.
-fn create_private_file(path: &Path) -> Result<()> {
+pub(crate) fn create_private_file(path: &Path) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

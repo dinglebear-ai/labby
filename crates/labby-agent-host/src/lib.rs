@@ -21,6 +21,7 @@ pub mod map;
 pub mod mcp_token;
 pub mod provider;
 pub mod store;
+pub mod usage;
 
 mod error;
 mod side_chat;
