@@ -395,9 +395,11 @@ export function PhoenixAvailability() {
   // The agent host never approves on its own; the operator answers here.
   const answerApproval = async (approval: PhoenixPendingApproval, optionId: string) => {
     if (!sessionId) return
+    const requestGeneration = requestGenerationRef.current
+    setError(undefined)
     setApprovals((current) => current.filter((entry) => entry.toolCallId !== approval.toolCallId))
     await agentHost.confirm(sessionId, approval, optionId).catch((reason: unknown) => {
-      setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that approval')
+      if (requestGeneration === requestGenerationRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that approval')
     })
   }
 
