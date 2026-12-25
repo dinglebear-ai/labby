@@ -90,6 +90,18 @@ async fn skills_oauth_wrapped_http_client_preserves_native_results() {
     assert!(cleanup.is_clean(), "owned server cleanup: {cleanup:?}");
 }
 
+/// A rejected listing cursor tells the client to restart the listing.
+fn assert_invalid_cursor(error: &rmcp::service::ServiceError) {
+    let rmcp::service::ServiceError::McpError(error) = error else {
+        panic!("expected a JSON-RPC error: {error:?}");
+    };
+    assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    let data = error.data.as_ref().expect("structured cursor error");
+    assert_eq!(data["kind"], "invalid_cursor", "{data}");
+    assert_eq!(data["recovery"]["action"], "rediscover", "{data}");
+    assert_eq!(data["recovery"]["same_arguments"], "never", "{data}");
+}
+
 async fn verify_skill_roundtrip(
     client: &rmcp::service::Peer<rmcp::RoleClient>,
     expected_uri: &str,
@@ -134,6 +146,13 @@ async fn verify_skill_roundtrip(
                 .iter()
                 .any(|resource| resource.uri == expected_uri)
         );
+        let mut params = rmcp::model::ReadResourceDirectoryRequestParams::new(directory_uri);
+        params.cursor = Some("not-a-valid-directory-cursor".into());
+        let invalid_cursor = client
+            .read_resource_directory(params)
+            .await
+            .expect_err("unissued directory cursor must be rejected");
+        assert_invalid_cursor(&invalid_cursor);
     } else {
         let denial = client
             .send_request(rmcp::model::ClientRequest::ReadResourceDirectoryRequest(
@@ -215,11 +234,7 @@ async fn verify_skill_roundtrip(
         .list_skills(pagination(Some(("not-a-valid-skills-cursor").into())))
         .await
         .expect_err("hostile Skills cursor must be rejected");
-    assert!(
-        matches!(invalid_cursor, rmcp::service::ServiceError::McpError(ref error)
-            if error.code == rmcp::model::ErrorCode::INVALID_PARAMS),
-        "unexpected Skills cursor error: {invalid_cursor:?}"
-    );
+    assert_invalid_cursor(&invalid_cursor);
 }
 
 #[tokio::test]
@@ -504,11 +519,7 @@ async fn skills_http_federated_cursor_rejects_changed_catalog_on_same_session() 
             .list_skills(pagination(Some(cursor)))
             .await
             .expect_err("old federated cursor must be stale");
-        assert!(
-            matches!(stale, rmcp::service::ServiceError::McpError(ref error)
-                if error.code == rmcp::model::ErrorCode::INVALID_PARAMS),
-            "unexpected stale cursor error: {stale:?}"
-        );
+        assert_invalid_cursor(&stale);
         client.cancel().await.expect("client shutdown");
     })
     .await

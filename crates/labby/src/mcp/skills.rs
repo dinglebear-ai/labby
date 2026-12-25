@@ -601,6 +601,9 @@ pub(crate) fn skill_read_error(error: ToolError) -> ErrorData {
     if kind == "invalid_param" {
         return ErrorData::invalid_params("Invalid skill request", data);
     }
+    if kind == "invalid_cursor" {
+        return ErrorData::invalid_params("Skill listing cursor is invalid or stale", data);
+    }
     if kind == "not_found" {
         return ErrorData::invalid_params("Unknown skill resource", None);
     }
@@ -824,6 +827,16 @@ mod serve_tests {
         .await
         .unwrap_err();
         assert_eq!(invalid_cursor.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = invalid_cursor.data.unwrap();
+        let other_lists = crate::mcp::pagination::invalid_cursor("cursor is malformed")
+            .data
+            .unwrap();
+        assert_eq!(data["kind"], "invalid_cursor");
+        assert_eq!(data["recovery"]["action"], "rediscover");
+        assert_eq!(data["recovery"]["same_arguments"], "never");
+        for field in ["kind", "origin", "recovery", "side_effects"] {
+            assert_eq!(data[field], other_lists[field], "{field}");
+        }
 
         let got = dispatch_native_with_registry(
             &CustomRequest::new(

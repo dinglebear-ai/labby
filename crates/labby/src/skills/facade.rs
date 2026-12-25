@@ -667,10 +667,9 @@ impl NativeCatalogSnapshot {
             .transpose()?
             .unwrap_or(0);
         if offset >= self.entry_count || !offset.is_multiple_of(NATIVE_SKILLS_LIST_PAGE_SIZE) {
-            return Err(ToolError::InvalidParam {
-                param: "cursor".into(),
-                message: "skills/list cursor is outside the current catalog".into(),
-            });
+            return Err(invalid_cursor(
+                "skills/list cursor is outside the current catalog",
+            ));
         }
         let mut page = self.listing.clone();
         page.skills = Self::unpack(&self.packed_pages[offset / NATIVE_SKILLS_LIST_PAGE_SIZE])?;
@@ -922,10 +921,9 @@ fn paginate_visible_skills_with_digest(
         Some(cursor) => decode_list_cursor(context, digest, cursor)?,
     };
     if offset > listing.skills.len() {
-        return Err(ToolError::InvalidParam {
-            message: "skills/list cursor is outside the current catalog".to_owned(),
-            param: "cursor".to_owned(),
-        });
+        return Err(invalid_cursor(
+            "skills/list cursor is outside the current catalog",
+        ));
     }
     let end = offset
         .saturating_add(NATIVE_SKILLS_LIST_PAGE_SIZE)
@@ -977,10 +975,16 @@ fn decode_list_cursor(
             }
         }
     }
-    Err(ToolError::InvalidParam {
-        message: "skills/list cursor is invalid or stale".to_owned(),
-        param: "cursor".to_owned(),
-    })
+    Err(invalid_cursor("skills/list cursor is invalid or stale"))
+}
+
+/// A pagination cursor cannot be revised, only replaced by restarting the
+/// listing, so it carries the kind every other MCP list uses.
+pub(super) fn invalid_cursor(message: &str) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "invalid_cursor".to_owned(),
+        message: message.to_owned(),
+    }
 }
 
 pub(crate) async fn get_visible_skill(
@@ -1878,6 +1882,18 @@ mod tests {
                     .unwrap();
             assert!(bytes < NATIVE_CATALOG_CACHE_BYTES);
             assert_eq!(snapshot.listing.skills.len(), 0);
+            for cursor in [
+                "not-issued-by-labby".to_owned(),
+                encode_list_cursor(&context, "replaced", NATIVE_SKILLS_LIST_PAGE_SIZE),
+                encode_list_cursor(&context, "oversized", 1),
+                encode_list_cursor(&context, "oversized", origins * 256),
+            ] {
+                assert_eq!(
+                    snapshot.page(&context, Some(&cursor)).unwrap_err().kind(),
+                    "invalid_cursor",
+                    "{cursor}"
+                );
+            }
             let started = std::time::Instant::now();
             let mut cursor = None;
             let mut count = 0;
@@ -2071,8 +2087,12 @@ mod tests {
             std::collections::HashMap::new(),
         )
         .await;
-        assert!(
-            matches!(list_visible_skills_page(&context, Some(&cursor)).await, Err(ToolError::InvalidParam { param, .. }) if param == "cursor")
+        assert_eq!(
+            list_visible_skills_page(&context, Some(&cursor))
+                .await
+                .unwrap_err()
+                .kind(),
+            "invalid_cursor"
         );
         assert_eq!(context.generation_id(), generation.id);
     }
@@ -2109,10 +2129,25 @@ mod tests {
 
         let mut changed = listing;
         changed.skills.insert(0, entry(999));
-        assert!(matches!(
-            paginate_visible_skills(&context, changed, Some(&cursor)),
-            Err(ToolError::InvalidParam { param, .. }) if param == "cursor"
-        ));
+        assert_eq!(
+            paginate_visible_skills(&context, changed.clone(), Some(&cursor))
+                .unwrap_err()
+                .kind(),
+            "invalid_cursor"
+        );
+        let digest = catalog_digest(&changed).unwrap();
+        for cursor in [
+            "not-issued-by-labby".to_owned(),
+            encode_list_cursor(&context, &digest, changed.skills.len() + 1),
+        ] {
+            assert_eq!(
+                paginate_visible_skills(&context, changed.clone(), Some(&cursor))
+                    .unwrap_err()
+                    .kind(),
+                "invalid_cursor",
+                "{cursor}"
+            );
+        }
     }
 
     #[test]

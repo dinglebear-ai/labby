@@ -1,7 +1,7 @@
 ---
 title: "Error Contract"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-25"
 ---
 
 # Error Contract
@@ -294,7 +294,8 @@ so the `oauth_needs_reauth` refinement below is preserved.
   `oauth_client_mismatch`, `oauth_shared_credential_protected`,
   `access_setup_required`, and
   `authority_changed`: 409;
-- invalid input, confirmation, SSRF, or path validation: 422;
+- invalid input (including `invalid_cursor`), confirmation, SSRF, or path
+  validation: 422;
 - payload limits: 413;
 - rate/queue limits: 429;
 - upstream gateway failure, including `protocol_error`: 502;

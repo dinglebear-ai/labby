@@ -1,7 +1,7 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-12-19"
+updated: "2026-12-25"
 ---
 
 # MCP Surface
@@ -362,6 +362,10 @@ Later pages read the retained, authorization-audience-isolated snapshot rather
 than repeating upstream discovery. Snapshots are bounded and process-local; an
 expired, evicted, or pre-restart cursor fails with `invalid_cursor` and callers
 must restart from the first page.
+
+`skills/list` and `resources/directory/read` cursors are bound to the caller's
+visible Skill catalog and directory manifest. A malformed or stale cursor there
+fails the same way: JSON-RPC `-32602` with `invalid_cursor`.
 
 ## Prompt discovery and required arguments
 
