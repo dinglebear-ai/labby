@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
+import { Command as CommandPrimitive } from 'cmdk'
 import useSWR from 'swr'
 import { useTheme } from 'next-themes'
 import {
@@ -51,10 +52,12 @@ import { settingsPagesFor } from '@/components/orbit/pages/settings/settings-nav
 import {
   type PaletteEntry,
   type PaletteTone,
+  buildPaletteActionParams,
   buildPaletteList,
   describeGatewayConnection,
   paletteCatalogSummary,
   paletteConfirmPhrase,
+  paletteResultText,
   paletteSpaceMeta,
 } from '@/lib/app-command-palette'
 import type { CatalogAction, CatalogParam } from '@/lib/types/command-catalog'
@@ -88,11 +91,13 @@ type PaletteMode =
   | { kind: 'browse' }
   | { kind: 'add_server' }
   | { kind: 'param_prompt'; service: string; action: CatalogAction }
+  | { kind: 'result'; service: string; action: CatalogAction; text: string }
 
 type PaletteAction =
   | { type: 'BROWSE' }
   | { type: 'ADD_SERVER' }
   | { type: 'PARAM_PROMPT'; service: string; action: CatalogAction }
+  | { type: 'RESULT'; service: string; action: CatalogAction; text: string }
 
 function paletteReducer(_state: PaletteMode, action: PaletteAction): PaletteMode {
   switch (action.type) {
@@ -102,6 +107,8 @@ function paletteReducer(_state: PaletteMode, action: PaletteAction): PaletteMode
       return { kind: 'add_server' }
     case 'PARAM_PROMPT':
       return { kind: 'param_prompt', service: action.service, action: action.action }
+    case 'RESULT':
+      return { kind: 'result', service: action.service, action: action.action, text: action.text }
   }
 }
 
@@ -134,44 +141,17 @@ function isMacOS(): boolean {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform)
 }
 
+/**
+ * Where a catalog service takes its actions: `/v1/{service}`, except the access
+ * service, whose dispatch route is nested (docs/services/ACCESS.md).
+ */
 function serviceActionUrl(service: string): string {
-  // normalizeGatewayApiBase strips trailing slash; service path is /v1/{service}
-  return `${normalizeGatewayApiBase()}/${service}`
+  return `${normalizeGatewayApiBase()}/${service === 'access' ? 'access/admin' : service}`
 }
 
 /** Simple error factory for palette dispatched actions (no typed error class needed). */
 function makePaletteError(message: string, status: number, code?: string): ServiceActionError {
   return Object.assign(new Error(message), { status, code }) as ServiceActionError
-}
-
-/**
- * Coerce a raw form string value to the JSON type declared in `CatalogParam.ty`.
- * Without coercion, integer/boolean params would arrive as strings and fail server-side
- * `invalid_param` validation even when the user entered a correct value.
- */
-function coerceParamValue(rawValue: string, ty: string): unknown {
-  const normalized = ty.toLowerCase()
-  if (normalized === 'integer' || normalized === 'number') {
-    // Issue 1: empty/whitespace string must NOT coerce to 0 — let server reject it
-    if (rawValue.trim() === '') return rawValue
-    const n = Number(rawValue)
-    return Number.isFinite(n) ? n : rawValue
-  }
-  if (normalized === 'boolean') {
-    if (rawValue === 'true' || rawValue === '1') return true
-    if (rawValue === 'false' || rawValue === '0') return false
-    return rawValue
-  }
-  // Issue 2: object/array params must be parsed so server receives a JSON value, not a string
-  if (normalized === 'object' || normalized === 'array') {
-    try {
-      return JSON.parse(rawValue)
-    } catch {
-      return rawValue // let server reject malformed JSON
-    }
-  }
-  // string and union types: pass through as-is
-  return rawValue
 }
 
 /**
@@ -242,11 +222,14 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   const [mode, dispatch] = useReducer(paletteReducer, { kind: 'browse' })
   const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
   const [isDispatching, setIsDispatching] = useState(false)
   const [pendingGatewayId, setPendingGatewayId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [isCopied, markCopied] = useCopyTimeout(1500)
   const abortRef = useRef<AbortController | null>(null)
+  /** The add-server request the open palette is waiting for. Closing the palette lets go of it. */
+  const pendingAddRef = useRef<object | null>(null)
   const session = useBrowserSession()
   const authority = session.status === 'authenticated' ? session.authority : undefined
   const capabilities = useMemo(
@@ -273,11 +256,14 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     lastWorkspaceIdentity.current = workspaceIdentity
     abortRef.current?.abort()
     abortRef.current = null
+    pendingAddRef.current = null
     openerRef.current = null
     setOpen(false)
     setQuery('')
     dispatch({ type: 'BROWSE' })
     setConfirmation(null)
+    setFormError(null)
+    setIsDispatching(false)
     setPendingGatewayId(null)
   }, [workspaceIdentity, setQuery])
 
@@ -330,6 +316,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       abortRef.current.abort()
       abortRef.current = null
     }
+    pendingAddRef.current = null
   }, [])
 
   // ── Open/close ─────────────────────────────────────────────────────────────
@@ -341,6 +328,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     dispatch({ type: 'BROWSE' })
     setConfirmation(null)
     setShowAdvanced(false)
+    setFormError(null)
     setIsDispatching(false)
     setPendingGatewayId(null)
     setOpen(true)
@@ -354,9 +342,31 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     dispatch({ type: 'BROWSE' })
     setConfirmation(null)
     setShowAdvanced(false)
+    setFormError(null)
     setIsDispatching(false)
     setPendingGatewayId(null)
   }, [abortPending, setQuery])
+
+  /** The operator leaves a running request behind. Say what that does and does not stop. */
+  const releasePending = useCallback(() => {
+    if (pendingAddRef.current) {
+      toast.info('The server is still being added.', { description: 'You will see a notice when it finishes.' })
+    } else if (abortRef.current) {
+      toast.info('The action may still finish.', { description: 'Leaving it does not undo a request Labby has already received.' })
+    }
+    abortPending()
+    setIsDispatching(false)
+  }, [abortPending])
+
+  const dismissPalette = useCallback(() => {
+    releasePending()
+    closePalette()
+  }, [releasePending, closePalette])
+
+  const backToList = useCallback(() => {
+    releasePending()
+    dispatch({ type: 'BROWSE' })
+  }, [releasePending])
 
   // ── Event listeners ────────────────────────────────────────────────────────
 
@@ -365,7 +375,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       if (!isCommandK(event)) return
       event.preventDefault()
       if (open) {
-        closePalette()
+        dismissPalette()
       } else {
         openPalette()
       }
@@ -380,7 +390,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpenPalette)
     }
-  }, [open, openPalette, closePalette])
+  }, [open, openPalette, dismissPalette])
 
   // Close on pathname change. Use a ref so `open` is not a dep (avoids a
   // re-run every time closePalette flips open→false, which would re-trigger
@@ -417,9 +427,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       // Use performServiceAction so CSRF and error shaping stay consistent.
       const url = serviceActionUrl(service)
       const finalParams = action.destructive ? confirmGatewayParams(params) : params
-      // The response body is intentionally discarded: this path reports via
-      // toast and closes.
-      await performServiceAction<unknown, ServiceActionError>({
+      const result = await performServiceAction<unknown, ServiceActionError>({
         action: action.action,
         params: finalParams,
         signal: controller.signal,
@@ -428,6 +436,12 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
         createError: makePaletteError,
         source: 'palette',
       })
+      const text = paletteResultText(result)
+      if (text !== null) {
+        setConfirmation(null)
+        dispatch({ type: 'RESULT', service, action, text })
+        return
+      }
       toast.success(`${service} ${action.action}`, {
         description: 'Action completed successfully.',
       })
@@ -439,8 +453,11 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       setConfirmation(null)
       dispatch({ type: 'PARAM_PROMPT', service, action })
     } finally {
-      setIsDispatching(false)
-      abortRef.current = null
+      // A palette that was closed and reopened may be waiting for its own request.
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        setIsDispatching(false)
+      }
     }
   }
 
@@ -494,18 +511,27 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   }
 
   function submitAddServer(input: CreateGatewayInput) {
+    // Enter in the form sends it too, and does not know that one is running.
+    if (pendingAddRef.current) return
+    const pendingAdd = {}
+    pendingAddRef.current = pendingAdd
     setIsDispatching(true)
     void (async () => {
       try {
         const gateway = await createGateway(input)
         toast.success(`${gateway.name} added`, { description: 'Probing the upstream…' })
+        // A closed palette only gets the notice; it no longer owns the page.
+        if (pendingAddRef.current !== pendingAdd) return
         closePalette(false)
         router.push(gatewayDetailHref(gateway.id))
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown error'
         toast.error('Could not add server', { description: message })
       } finally {
-        setIsDispatching(false)
+        if (pendingAddRef.current === pendingAdd) {
+          pendingAddRef.current = null
+          setIsDispatching(false)
+        }
       }
     })()
   }
@@ -514,31 +540,12 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
 
   function handleParamSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (mode.kind !== 'param_prompt') return
+    if (mode.kind !== 'param_prompt' || isDispatching) return
 
-    const formData = new FormData(event.currentTarget)
-    const params: Record<string, unknown> = {}
-    for (const [key, value] of formData.entries()) {
-      if (typeof value !== 'string') continue
-      // Coerce to declared type (integer, boolean, etc.) so Rust param validators don't reject
-      // valid user input that arrives as a string from FormData.
-      const paramSpec = mode.action.params.find((p) => p.name === key)
-      params[key] = paramSpec ? coerceParamValue(value, paramSpec.ty) : value
-    }
-
-    // Issue 7: client-side required-field validation before dispatch
-    const requiredParams = mode.action.params.filter((p) => p.required)
-    const emptyRequired = requiredParams.filter((p) => {
-      const val = params[p.name]
-      if (val === undefined || val === null) return true
-      if (typeof val === 'string') return val.trim() === ''
-      if (Array.isArray(val)) return false  // empty array is a valid value
-      return false  // numbers, booleans, objects — presence is sufficient
-    })
-    if (emptyRequired.length > 0) {
-      toast.error(`Required: ${emptyRequired.map((p) => p.name).join(', ')}`)
-      return
-    }
+    const fields = [...new FormData(event.currentTarget)].filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    const { params, problems } = buildPaletteActionParams(mode.action.params, fields)
+    setFormError(problems.length ? problems.join('; ') : null)
+    if (problems.length) return
 
     // Destructive actions wait for the operator to type the subject's name.
     if (mode.action.destructive) {
@@ -602,6 +609,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
             danger: action.destructive,
             run: () => {
               setShowAdvanced(false)
+              setFormError(null)
               dispatch({ type: 'PARAM_PROMPT', service: service.name, action })
             },
           })
@@ -750,11 +758,21 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     inspectServer(row.gateway.id)
   }
 
+  // cmdk answers Enter, Home, End and the arrows for everything inside it. Only
+  // the search box drives the list, so a form field or a focused button keeps
+  // the browser's own behaviour for those keys.
+  function keepNativeKeys(event: React.KeyboardEvent) {
+    const listKeys = ['Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown']
+    const ownKeys = showList ? ['Enter'] : listKeys
+    const onControl = !showList || (event.target instanceof Element && event.target.closest('button') !== null)
+    if (onControl && ownKeys.includes(event.key)) event.stopPropagation()
+  }
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   const showParamForm = mode.kind === 'param_prompt'
   const showAddForm = mode.kind === 'add_server'
-  const showList = !showParamForm && !showAddForm
+  const showList = mode.kind === 'browse'
   const catalogSummary = catalogServices.length ? paletteCatalogSummary(catalogServices) : null
   const actionsInScope = canOperate
 
@@ -767,7 +785,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
 
   return (
     <>
-    <Dialog open={open} onOpenChange={(next) => { if (!next) closePalette() }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) dismissPalette() }}>
       <DialogPortal>
         <PaletteStyles />
         <DialogOverlay className="z-50 bg-[rgba(3,9,14,0.62)]" />
@@ -790,14 +808,17 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
           </DialogDescription>
 
           <Command
+            label="Search command palette"
+            vimBindings={showList}
             shouldFilter={false}
             value={activeItemId ?? undefined}
             onValueChange={setActiveItemId}
             onKeyDown={handleCommandKeyDown}
             className="block h-auto w-full overflow-visible rounded-none bg-transparent text-aurora-text-primary"
           >
-            {/* Header — search field and scope chip (hidden while an action form is open) */}
-            {!showParamForm ? (
+            <div onKeyDown={keepNativeKeys}>
+            {/* Header — search field and scope chip (hidden while an action form or its result is open) */}
+            {showList || showAddForm ? (
               <div className="pal-head">
                 {showAddForm ? (
                   <button
@@ -805,7 +826,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
                     className="pal-back"
                     aria-label="Back"
                     title="Back to palette — Esc"
-                    onClick={() => dispatch({ type: 'BROWSE' })}
+                    onClick={backToList}
                   >
                     <ArrowLeft size={14} />
                   </button>
@@ -814,12 +835,18 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
                   <span className="pal-field-icon">
                     <Search size={14} />
                   </span>
-                  <PaletteInput
-                    value={query}
-                    onValueChange={setQuery}
-                    placeholder={showAddForm ? 'Adding a server…' : 'Search servers, tools, skills, pages, or run an action'}
-                  />
-                  {query ? (
+                  {showList ? (
+                    <PaletteInput
+                      value={query}
+                      onValueChange={setQuery}
+                      activeItemId={activeItemId}
+                      rows={visibleRows}
+                      placeholder="Search servers, tools, skills, pages, or run an action"
+                    />
+                  ) : (
+                    <span className="pal-input" style={{ color: 'var(--aurora-text-muted)' }}>Adding a server…</span>
+                  )}
+                  {showList && query ? (
                     <button
                       type="button"
                       className="pal-iconbtn"
@@ -848,17 +875,28 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
                 service={mode.service}
                 action={mode.action}
                 endpoint={serviceActionUrl(mode.service)}
+                error={formError}
                 isDispatching={isDispatching}
                 showAdvanced={showAdvanced}
                 onToggleAdvanced={() => setShowAdvanced((v) => !v)}
                 onSubmit={handleParamSubmit}
-                onBack={() => dispatch({ type: 'BROWSE' })}
+                onBack={backToList}
               />
             )}
 
+            {mode.kind === 'result' ? (
+              <ActionResult
+                service={mode.service}
+                action={mode.action}
+                text={mode.text}
+                onBack={backToList}
+                onDone={() => closePalette()}
+              />
+            ) : null}
+
             {showList && (
               <div className="pal-listwrap">
-                <CommandList data-pallist="1" className="aurora-scrollbar">
+                <CommandList label="Results" data-pallist="1" className="aurora-scrollbar">
                   {visibleRows.map((row) => {
                     const header = row.group !== lastGroup ? row.group : null
                     lastGroup = row.group
@@ -916,6 +954,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
                 {catalogSummary ? <span className="pal-keys-count">{catalogSummary}</span> : null}
               </div>
             ) : null}
+            </div>
           </Command>
         </DialogPrimitive.Content>
       </DialogPortal>
@@ -944,28 +983,43 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
   )
 }
 
-/** cmdk input, styled as the mock's search line. */
+/**
+ * cmdk's combobox input, styled as the mock's search line. cmdk does not track
+ * the option element of a controlled value, so this names it: a screen reader
+ * then announces the row Enter will run.
+ */
 function PaletteInput({
   value,
   onValueChange,
+  activeItemId,
+  rows,
   placeholder,
 }: {
   value: string
   onValueChange: (next: string) => void
+  activeItemId: string | null
+  /** The rows in the list; a new set can hold the active one in a new element. */
+  rows: readonly PaletteRow[]
   placeholder: string
 }) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [activeOptionId, setActiveOptionId] = useState<string>()
+  useEffect(() => {
+    const options = inputRef.current?.closest('[cmdk-root]')?.querySelectorAll('[cmdk-item]') ?? []
+    setActiveOptionId([...options].find((option) => option.getAttribute('data-value') === activeItemId)?.id)
+  }, [activeItemId, rows])
   return (
-    <input
-      autoFocus
+    <CommandPrimitive.Input
+      asChild
+      ref={inputRef}
       className="pal-input"
       value={value}
-      onChange={(event) => onValueChange(event.target.value)}
-      aria-label="Search command palette"
+      onValueChange={onValueChange}
       name="app-command-palette-search"
       placeholder={placeholder}
-      autoComplete="off"
-      spellCheck={false}
-    />
+    >
+      <input autoFocus aria-activedescendant={activeOptionId} />
+    </CommandPrimitive.Input>
   )
 }
 
@@ -1077,6 +1131,8 @@ type ParamPromptFormProps = {
   action: CatalogAction
   /** The HTTP endpoint the action runs through. */
   endpoint: string
+  /** What must change before the form can be sent. */
+  error: string | null
   isDispatching: boolean
   showAdvanced: boolean
   onToggleAdvanced: () => void
@@ -1088,6 +1144,7 @@ function ParamPromptForm({
   service,
   action,
   endpoint,
+  error,
   isDispatching,
   showAdvanced,
   onToggleAdvanced,
@@ -1150,6 +1207,7 @@ function ParamPromptForm({
         )}
 
         {totalParams === 0 ? <span className="pal-meta">No parameters.</span> : null}
+        {error ? <p role="alert" className="text-[12px] text-aurora-error">{error}</p> : null}
       </div>
 
       <div className="pal-foot pal-keys">
@@ -1162,6 +1220,60 @@ function ParamPromptForm({
         </button>
       </div>
     </form>
+  )
+}
+
+// ── ActionResult ──────────────────────────────────────────────────────────────
+
+/** Longer answers are cut on screen only; Copy takes all of it. */
+const RESULT_DISPLAY_LIMIT = 100_000
+
+function ActionResult({ service, action, text, onBack, onDone }: {
+  service: string
+  action: CatalogAction
+  text: string
+  onBack: () => void
+  onDone: () => void
+}) {
+  const [copied, markCopied] = useCopyTimeout(1500)
+  const resultRef = useRef<HTMLPreElement>(null)
+  // The form that held focus is gone.
+  useEffect(() => { resultRef.current?.focus() }, [])
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      markCopied()
+    } catch {
+      toast.error('Could not copy the result')
+    }
+  }
+  return (
+    <div data-palette-result>
+      <div className="pal-act-head">
+        <button type="button" className="pal-rowbtn" aria-label="Back" title="Back to palette" onClick={onBack}>
+          <ArrowLeft size={13} />
+        </button>
+        <span className="pal-chip"><Check size={12} /></span>
+        <span className="pal-act-name">{action.action}</span>
+        <span className="pal-meta">{service} service</span>
+      </div>
+      <div className="pal-form">
+        <pre
+          ref={resultRef}
+          tabIndex={0}
+          role="region"
+          aria-label={`Result of ${action.action}`}
+          className="aurora-scrollbar max-h-[300px] overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] text-aurora-text-primary outline-none focus-visible:ring-1 focus-visible:ring-aurora-accent-primary"
+        >
+          {text.slice(0, RESULT_DISPLAY_LIMIT)}
+        </pre>
+      </div>
+      <div className="pal-foot pal-keys">
+        <span role="status">{text.length > RESULT_DISPLAY_LIMIT ? 'Completed. The result is cut here; Copy takes all of it.' : 'Completed'}</span>
+        <button type="button" className="pal-btn" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>
+        <button type="button" className="pal-btn" data-primary="1" onClick={onDone}>Done</button>
+      </div>
+    </div>
   )
 }
 

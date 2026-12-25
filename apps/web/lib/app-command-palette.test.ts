@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  buildPaletteActionParams,
+  paletteResultText,
   PALETTE_GROUPS,
   buildAddServerInput,
   buildPaletteList,
@@ -225,3 +227,53 @@ test('buildAddServerInput produces a real CreateGatewayInput', () => {
   assert.equal(buildAddServerInput({ ...base, target: 'npx "broken' }), null)
 })
 
+
+const declared = (ty: string, required = false) => [{ name: 'p', ty, required }]
+const build = (ty: string, raw: string, required = false) => buildPaletteActionParams(declared(ty, required), [['p', raw]])
+
+test('action form values follow the declared type', () => {
+  for (const [ty, raw, value] of [
+    ['string', ' keep me ', ' keep me '],
+    ['string', '42', '42'],
+    ['personal|team', 'team', 'team'],
+    ['string|null', 'null', 'null'],
+    ['integer', '7', 7],
+    ['integer', 'seven', 'seven'],
+    ['integer|null', '7', 7],
+    ['boolean', 'True', true],
+    ['boolean', '0', false],
+    ['boolean', 'maybe', 'maybe'],
+    ['json', '{"a":[1]}', { a: [1] }],
+    ['object', '{}', {}],
+    ['array', '[]', []],
+    ['DraftEntry[]', '[{"key":"A"}]', [{ key: 'A' }]],
+    ['ProxyPreferences', '{"a":1}', { a: 1 }],
+    ['string[]', '["a","b,c"]', ['a', 'b,c']],
+    ['string[]', '[]', []],
+    ['string[]', 'gateway', ['gateway']],
+    ['string[]', 'a, b,, c', ['a', 'b', 'c']],
+    ['string[]', '42', ['42']],
+  ] as const) {
+    assert.deepEqual(build(ty, raw), { params: { p: value }, problems: [] }, `${ty}: ${raw}`)
+  }
+})
+
+test('blank optional values are omitted, and blank required values and malformed JSON are reported', () => {
+  for (const ty of ['string', 'integer', 'boolean', 'json', 'string[]', 'personal|team']) {
+    assert.deepEqual(build(ty, '  '), { params: {}, problems: [] }, ty)
+    assert.deepEqual(build(ty, '', true), { params: {}, problems: ['p: required'] }, ty)
+  }
+  assert.deepEqual(buildPaletteActionParams(declared('string', true), []), { params: {}, problems: ['p: required'] })
+  for (const ty of ['json', 'object', 'array', 'DraftEntry[]']) {
+    assert.deepEqual(build(ty, '{"a":'), { params: {}, problems: ['p: enter valid JSON'] }, ty)
+  }
+  assert.deepEqual(build('string[]', '["a",'), { params: {}, problems: ['p: enter valid JSON'] })
+})
+
+test('an action result reads as text unless it carries no data', () => {
+  for (const empty of [null, undefined, '', {}]) assert.equal(paletteResultText(empty), null)
+  assert.equal(paletteResultText('ok'), 'ok')
+  assert.equal(paletteResultText([]), '[]')
+  assert.equal(paletteResultText(false), 'false')
+  assert.equal(paletteResultText({ a: 1 }), '{\n  "a": 1\n}')
+})

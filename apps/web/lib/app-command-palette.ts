@@ -89,6 +89,68 @@ export function paletteConfirmPhrase(
   return typeof value === 'string' && value.trim() ? value.trim() : action.action
 }
 
+// ── Action form values ───────────────────────────────────────────────────────
+
+type PaletteParam = { name: string; ty: string; required: boolean }
+
+/** Coerce one non-blank form value to its declared type; anything the type does not explain goes through as typed. */
+function coercePaletteParam(raw: string, ty: string): { value: unknown } | { problem: string } {
+  const type = ty.toLowerCase().replace(/\s*\|\s*null$/, '')
+  if (type === 'integer' || type === 'number') {
+    const parsed = Number(raw)
+    return { value: Number.isFinite(parsed) ? parsed : raw }
+  }
+  if (type === 'boolean') {
+    const word = raw.trim().toLowerCase()
+    if (word === 'true' || word === '1') return { value: true }
+    if (word === 'false' || word === '0') return { value: false }
+    return { value: raw }
+  }
+  // `string`, and unions of literals such as `personal|team`.
+  if (type === 'string' || type.includes('|')) return { value: raw }
+  // Everything else (`object`, `json`, `string[]`, `DraftEntry[]`, …) is structured.
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (type !== 'string[]' || Array.isArray(parsed)) return { value: parsed }
+  } catch {
+    if (type !== 'string[]' || raw.trim().startsWith('[')) return { problem: 'enter valid JSON' }
+  }
+  return { value: raw.split(',').map((item) => item.trim()).filter(Boolean) }
+}
+
+/**
+ * Turn an action form's text fields into request params. A blank optional
+ * field is left out, so the action applies its own default; a blank required
+ * field and malformed JSON are reported instead of being sent.
+ */
+export function buildPaletteActionParams(
+  declared: readonly PaletteParam[],
+  values: Iterable<readonly [string, string]>,
+): { params: Record<string, unknown>; problems: string[] } {
+  const entered = new Map(values)
+  const params: Record<string, unknown> = {}
+  const problems: string[] = []
+  for (const param of declared) {
+    const raw = entered.get(param.name) ?? ''
+    if (raw.trim() === '') {
+      if (param.required) problems.push(`${param.name}: required`)
+      continue
+    }
+    const result = coercePaletteParam(raw, param.ty)
+    if ('problem' in result) problems.push(`${param.name}: ${result.problem}`)
+    else params[param.name] = result.value
+  }
+  return { params, problems }
+}
+
+/** An action's answer as text, or null when it carried no data. */
+export function paletteResultText(result: unknown): string | null {
+  if (result === null || result === undefined || result === '') return null
+  if (typeof result === 'string') return result
+  if (typeof result === 'object' && !Array.isArray(result) && Object.keys(result).length === 0) return null
+  return JSON.stringify(result, null, 2)
+}
+
 export type PaletteCount = { key: string; value: number }
 
 // ── Gateway connection status (mock parity: the per-service detail header) ────
