@@ -701,6 +701,114 @@ async fn a_run_ends_with_the_chat_it_was_to_start_in() {
     gate.add_permits(10);
 }
 
+/// The log, for the test that reads it.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    /// The fields of each line of `action`.
+    fn of(&self, action: &str) -> Vec<Value> {
+        let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        text.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["fields"].clone())
+            .filter(|fields| fields["action"] == action)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn the_log_follows_a_run_and_holds_nothing_that_was_said() {
+    let log = Log::default();
+    let writer = log.clone();
+    let lines = tracing_subscriber::fmt().json();
+    let _reading = tracing::subscriber::set_default(
+        lines
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    // The message fails its turn, with the agent's own words.
+    create(&mut alice, 1, A, definition("fail")).await;
+    run(&mut alice, "r1").await;
+    let entry = rig.entry("alice", last_is("failed")).await;
+    let id = |uri: &Value| uri.as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    let run_id = id(&entry["runs"][0]["resource"]);
+    let session = id(&entry["runs"][0]["primarySession"]);
+    for action in ["automation.queue", "automation.start", "automation.end"] {
+        let lines = log.of(action);
+        assert_eq!(lines.len(), 1, "{action}: {lines:?}");
+        assert_eq!(lines[0]["automation"], "a");
+        assert_eq!(lines[0]["run"], run_id);
+        if action != "automation.queue" {
+            assert_eq!(lines[0]["session"], session);
+        }
+    }
+    assert_eq!(log.of("automation.end")[0]["error_type"], "providerError");
+
+    // Why an owner cannot be checked is said once, and why one is refused.
+    let unsure = Admission::Unknown("the store is away".into());
+    rig.gate.0.lock().unwrap().insert("alice", unsure);
+    run(&mut alice, "r2").await;
+    for _ in 0..3 {
+        rig.host.tick_automations(Timestamp::now()).await;
+    }
+    let waits = log.of("automation.wait");
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert!(
+        waits[0]["next"]
+            .as_str()
+            .unwrap()
+            .contains("the store is away")
+    );
+    let refused = Admission::No("sign in again".into());
+    rig.gate.0.lock().unwrap().insert("alice", refused);
+    rig.host.tick_automations(Timestamp::now()).await;
+    let ends = log.of("automation.end");
+    assert_eq!(ends[1]["error_type"], "ownerNotAllowed");
+    assert_eq!(ends[1]["why"], "sign in again");
+
+    let all = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(!all.contains("out of credit"), "{all}");
+    assert!(!all.contains("\"fail\""), "{all}");
+}
+
+#[tokio::test]
+async fn a_skipped_occurrence_says_why() {
+    let log = Log::default();
+    let writer = log.clone();
+    let lines = tracing_subscriber::fmt().json();
+    let _reading =
+        tracing::subscriber::set_default(lines.with_writer(move || writer.clone()).finish());
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    let mut skips = definition("hold");
+    skips["triggers"][0]["misfirePolicy"] = json!("skip");
+    create(&mut alice, 1, A, skips).await;
+    let entry = rig.entry("alice", |_| true).await;
+    rig.host.tick_automations(next_of(&entry)).await;
+    let entry = rig.entry("alice", last_is("running")).await;
+    rig.host.tick_automations(next_of(&entry)).await;
+    let skipped = log.of("automation.skip");
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0]["automation"], "a");
+    assert_eq!(skipped[0]["trigger"], "t");
+    let why = skipped[0]["why"].as_str().unwrap();
+    assert!(why.contains("the scheduled run before it is not over"));
+}
+
 /// Someone can go on beside a run in its session. Only the run's own chat
 /// decides how it ends.
 #[tokio::test]

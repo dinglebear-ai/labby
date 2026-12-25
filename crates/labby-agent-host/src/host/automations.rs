@@ -369,6 +369,22 @@ impl AutomationRecord {
             if busy || (late && (skip || now > until)) {
                 if skip || now > until {
                     *from = at;
+                    let why = if now > until {
+                        "it was missed, and the automation's end date has passed; run the automation by hand if needed"
+                    } else if busy {
+                        "the scheduled run before it is not over; end that run if it is stuck, or use the misfire policy runOnce to have this one wait"
+                    } else {
+                        "it was missed; run the automation by hand, or use the misfire policy runOnce to have missed ones made up for"
+                    };
+                    tracing::warn!(
+                        surface = "agent_host",
+                        action = "automation.skip",
+                        automation = self.resource.rsplit('/').next(),
+                        trigger = trigger.id,
+                        scheduled_for = %at,
+                        why,
+                        "a scheduled run is skipped"
+                    );
                 }
                 continue;
             }

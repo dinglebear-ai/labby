@@ -158,6 +158,12 @@ async fn a_chat_becomes_a_session_of_its_own() {
     let moved = go(&mut alice, TWO, json!({"kind": "newSession"})).await;
     let new = moved["result"]["session"].as_str().unwrap().to_owned();
     assert_ne!(new, S1);
+    // An added chat is no session, until it is moved out.
+    let counts = alice.seen.iter().filter_map(|m| {
+        let action = &m["params"]["action"];
+        (action["type"] == "root/activeSessionsChanged").then(|| action["activeSessions"].clone())
+    });
+    assert_eq!(counts.collect::<Vec<_>>(), [json!(1), json!(2)]);
     let added = alice.seen[at..]
         .iter()
         .find(|m| m["method"] == "root/sessionAdded")

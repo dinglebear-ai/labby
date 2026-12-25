@@ -27,10 +27,92 @@ const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 /// Longest request id kept.
 const MAX_REQUEST_ID: usize = 512;
 
+const HOST_RESTARTED: &str = "hostRestarted";
+
 pub(super) struct Automations {
     store: SqliteSessionStore,
     gate: Arc<dyn OwnerGate>,
     changes: tokio::sync::Mutex<()>,
+    /// Why each run that waits does, so that the log says it once.
+    waits: Mutex<HashMap<String, &'static str>>,
+}
+
+impl Automations {
+    /// Log that a run waits, unless that was said before.
+    fn waits(&self, run: &RunRecord, why: &'static str, next: &str) {
+        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        if waits.insert(run.state.resource.clone(), why) != Some(why) {
+            tracing::warn!(
+                surface = "agent_host",
+                action = "automation.wait",
+                automation = last_part(&run.state.automation),
+                run = last_part(&run.state.resource),
+                why,
+                next,
+                "a run waits to start"
+            );
+        }
+    }
+
+    fn waits_no_more(&self, run: &str) {
+        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        waits.remove(run);
+    }
+}
+
+/// The id in a URI, as the log names things.
+fn last_part(uri: &str) -> &str {
+    uri.rsplit('/').next().unwrap_or(uri)
+}
+
+fn log_queued(run: &RunRecord) {
+    let trigger = run.trigger();
+    tracing::info!(
+        surface = "agent_host",
+        action = "automation.queue",
+        automation = last_part(&run.state.automation),
+        run = last_part(&run.state.resource),
+        trigger = trigger.map_or("manual", |origin| origin.trigger_id.as_str()),
+        scheduled_for = trigger.and_then(|origin| origin.scheduled_for.as_deref()),
+        "a run is queued"
+    );
+}
+
+fn log_ended(run: &RunRecord) {
+    let automation = last_part(&run.state.automation);
+    let id = last_part(&run.state.resource);
+    let session = run.state.primary_session.as_deref().map(last_part);
+    let AutomationRunLifecycle::Failed(failed) = &run.state.lifecycle else {
+        let cancelled = matches!(run.state.lifecycle, AutomationRunLifecycle::Cancelled(_));
+        tracing::info!(
+            surface = "agent_host",
+            action = "automation.end",
+            automation,
+            run = id,
+            session,
+            outcome = if cancelled { "cancelled" } else { "completed" },
+            "a run ended"
+        );
+        return;
+    };
+    // What an agent says of its failure can hold what was said to it.
+    let own = session.is_none() || failed.error.error_type == HOST_RESTARTED;
+    let why = if own {
+        failed.error.message.as_str()
+    } else {
+        "the agent could not start or finish; open the run or its session to see what it said"
+    };
+    tracing::warn!(
+        surface = "agent_host",
+        action = "automation.end",
+        automation,
+        run = id,
+        session,
+        outcome = "failed",
+        error_type = failed.error.error_type,
+        why,
+        "a run failed"
+    );
 }
 
 fn error_info(error_type: &str, message: impl Into<String>) -> Box<ErrorInfo> {
@@ -153,15 +235,21 @@ where
         }
         for run in &mut runs {
             if matches!(run.state.lifecycle, AutomationRunLifecycle::Running(_)) {
-                let why = error_info("hostRestarted", "Labby restarted during the run");
+                let why = error_info(
+                    HOST_RESTARTED,
+                    "Labby restarted during the run, which is not repeated; look in its session for what was done, and run the automation again if needed",
+                );
                 if let Some(failed) = ended(run, RunEnd::Failed(why)) {
                     *run = failed;
+                    log_ended(run);
                     if let Err(error) = store.put_run(run).await {
                         tracing::warn!(
                             surface = "agent_host",
                             action = "automation.settle",
+                            automation = last_part(&run.state.automation),
+                            run = last_part(&run.state.resource),
                             kind = error.kind(),
-                            "could not store that a run was cut off"
+                            "could not store that a run was cut off; Labby tries again at its next start"
                         );
                     }
                 }
@@ -172,6 +260,7 @@ where
             store,
             gate,
             changes: tokio::sync::Mutex::new(()),
+            waits: Mutex::default(),
         };
         if self.inner.automations.set(automations).is_err() {
             return Err(crate::AgentHostError::Conflict(
@@ -239,8 +328,9 @@ where
             tracing::warn!(
                 surface = "agent_host",
                 action = "automation.claim",
+                automation = last_part(&record.resource),
                 kind = error.kind(),
-                "could not store an automation's run"
+                "could not store an automation's run, so it does not start; Labby tries again within a minute"
             );
         }
     }
@@ -274,7 +364,10 @@ async fn claim<S, P, A, M>(
         now,
     );
     match automations.store.claim_run(&run, Some(&next)).await {
-        Ok(()) => inner.dispatcher.lock().add_run(run, Some(next)),
+        Ok(()) => {
+            log_queued(&run);
+            inner.dispatcher.lock().add_run(run, Some(next));
+        }
         // The occurrence had its run before its trigger was changed and back.
         Err(crate::AgentHostError::Store(error))
             if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
@@ -304,17 +397,21 @@ async fn start<S, P, A, M>(
     let triggered = run.trigger().is_some();
     let starting = inner.starting.load(Ordering::SeqCst);
     if !inner.dispatcher.lock().has_room(starting, triggered) {
+        automations.waits(
+            &run,
+            "too many agents are running",
+            "it starts when one stops; scheduled runs use at most half of the places",
+        );
         return;
     }
     let refused = match automations.gate.admits(&run.owner).await {
         Admission::Yes => None,
         Admission::No(why) => Some(error_info("ownerNotAllowed", why)),
         Admission::Unknown(why) => {
-            tracing::warn!(
-                surface = "agent_host",
-                action = "automation.start",
-                why,
-                "a run waits until its owner can be checked"
+            automations.waits(
+                &run,
+                "its owner cannot be checked",
+                &format!("{why}; Labby tries again every few seconds"),
             );
             return;
         }
@@ -330,8 +427,10 @@ async fn start<S, P, A, M>(
     let uri = run.state.resource.clone();
     let planned = refused.map_or_else(
         || {
-            plan(&agents, &record.definition)
-                .map_err(|why| error_info("invalidSessionTemplate", why))
+            plan(&agents, &record.definition).map_err(|why| {
+                let why = format!("{why}; change the automation's session, then run it again");
+                error_info("invalidSessionTemplate", why)
+            })
         },
         Err,
     );
@@ -344,6 +443,11 @@ async fn start<S, P, A, M>(
         }
     };
     if !inner.storm.admit_quietly(&inner.limits, triggered) {
+        automations.waits(
+            &run,
+            "too many sessions were created in the last minute",
+            "it starts within a minute or so; scheduled runs use at most half of that limit",
+        );
         return;
     }
     let session = dispatchable::session_uri(&uuid::Uuid::new_v4().to_string());
@@ -357,14 +461,26 @@ async fn start<S, P, A, M>(
     run.state.primary_session = Some(session.clone());
     // Stored first: after a stop from here on, it counts as started.
     if let Err(error) = automations.store.put_run(&run).await {
-        tracing::warn!(
-            surface = "agent_host",
-            action = "automation.start",
-            kind = error.kind(),
-            "a run waits because its start could not be stored"
+        automations.waits(
+            &run,
+            "its start could not be stored",
+            &format!(
+                "check that Labby can write its session index ({})",
+                error.kind()
+            ),
         );
         return;
     }
+    automations.waits_no_more(&uri);
+    tracing::info!(
+        surface = "agent_host",
+        action = "automation.start",
+        automation = last_part(&run.state.automation),
+        run = last_part(&uri),
+        session = last_part(&session),
+        provider = plan.provider.as_str(),
+        "a run starts"
+    );
     let jobs = {
         let mut core = inner.dispatcher.lock();
         core.set_run(&run);
@@ -409,10 +525,14 @@ async fn settle<S, P, A, M>(
         tracing::warn!(
             surface = "agent_host",
             action = "automation.settle",
+            automation = last_part(&run.state.automation),
+            run = last_part(uri),
             kind = error.kind(),
-            "could not store how a run ended"
+            "could not store how a run ended; after a restart it shows as failed"
         );
     }
+    automations.waits_no_more(uri);
+    log_ended(&run);
     inner.dispatcher.lock().set_run(&run);
     Ok(())
 }
@@ -490,6 +610,21 @@ pub(super) async fn dispatch<S, P, A, M>(
             dispatchable::type_of(other)
         )),
     };
+    let about = match &opened.parsed {
+        StateAction::AutomationCreateRequested(create) => automation_id_of(&create.resource),
+        StateAction::AutomationUpdateRequested(update) => automation_id_of(&update.resource),
+        StateAction::AutomationRemoved(removed) => automation_id_of(&removed.resource),
+        _ => Some(last_part(channel)),
+    };
+    // Why it was refused goes to the client: it can repeat what they wrote.
+    tracing::info!(
+        surface = "agent_host",
+        action = "automation.request",
+        request = dispatchable::type_of(&opened.parsed),
+        about,
+        accepted = outcome.is_ok(),
+        "a client asked for a change"
+    );
     inner
         .dispatcher
         .lock()
@@ -556,6 +691,8 @@ async fn remove<S, P, A, M>(
             core.stop_run(session);
         }
         if let Some(cancelled) = ended(&run, RunEnd::Cancelled) {
+            automations.waits_no_more(&run.state.resource);
+            log_ended(&cancelled);
             core.set_run(&cancelled);
         }
     }
@@ -684,6 +821,7 @@ async fn run_automation<S, P, A, M>(
         .claim_run(&run, None)
         .await
         .map_err(unsaved)?;
+    log_queued(&run);
     let resource = run.state.resource.clone();
     let mut core = inner.dispatcher.lock();
     core.add_run(run, None);
