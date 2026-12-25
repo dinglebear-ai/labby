@@ -109,7 +109,7 @@ pub(crate) fn problems(
     auth: Option<&AuthConfig>,
 ) -> Vec<StateFileProblem> {
     let mut problems = Vec::new();
-    let identity = crate::dispatch::setup::access_bootstrap::installation_id_path(paths);
+    let identity = crate::installation::identity::installation_id_path(paths);
     if let Err(error) = crate::dispatch::setup::access_bootstrap::existing_installation_id(paths)
         && error.kind() != std::io::ErrorKind::NotFound
     {
