@@ -442,6 +442,7 @@ pub async fn installation_host(
         }
         if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
+            host.set_private_folder(paths.root().to_owned());
         }
         // Without its automations the host still serves chats, and says to its
         // clients that it has none.

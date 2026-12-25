@@ -25,6 +25,7 @@ const AUTOMATION_RUN_PREFIX: &str = "ahp-automation-run:/";
 
 /// The channel of an owner's automations.
 pub(super) const AUTOMATIONS_URI: &str = "ahp-automations://";
+const WATCH_PREFIX: &str = "ahp-resource-watch:/";
 const TERMINAL_PREFIX: &str = "ahp-terminal:/";
 
 /// Client-dispatchable action types on the channels this host serves.
@@ -81,6 +82,8 @@ pub(super) enum Kind {
     Chat,
     Automations,
     AutomationRun,
+    /// A file watch, which only the host sends actions on.
+    Watch,
     Terminal,
 }
 
@@ -92,6 +95,7 @@ impl Kind {
             Self::Chat => "chat",
             Self::Automations => "automation",
             Self::AutomationRun => "automation run",
+            Self::Watch => "resource watch",
             Self::Terminal => "terminal",
         }
     }
@@ -112,6 +116,8 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         .is_some_and(valid_id)
     {
         Some(Kind::AutomationRun)
+    } else if uri.strip_prefix(WATCH_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Watch)
     } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
         Some(Kind::Terminal)
     } else {
@@ -143,6 +149,12 @@ pub(super) fn session_uri(id: &str) -> String {
 /// A fresh chat URI.
 pub(crate) fn new_chat_uri() -> String {
     format!("{CHAT_PREFIX}{}", uuid::Uuid::new_v4())
+}
+
+/// A fresh file watch URI.
+#[cfg(unix)]
+pub(super) fn new_watch_uri() -> String {
+    format!("{WATCH_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
 /// A local path as a `file://` URI, percent-encoding what a URI path cannot
@@ -285,6 +297,8 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
         Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
         // `server/automations.rs` checks these.
         Kind::Automations | Kind::AutomationRun => None,
+        // No client action has this scope.
+        Kind::Watch => None,
         // The host checks the rest against its clients and the shell.
         Kind::Terminal => None,
     }

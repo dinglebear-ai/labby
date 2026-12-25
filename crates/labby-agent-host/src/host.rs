@@ -22,6 +22,8 @@ pub(crate) mod automations;
 mod dispatchable;
 mod owners;
 mod replay;
+#[cfg(unix)]
+mod resources;
 mod server;
 mod state;
 #[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there

@@ -2475,4 +2475,6 @@ mod archive;
 mod automations;
 mod manage;
 #[cfg(unix)]
+mod resources;
+#[cfg(unix)]
 mod terminals;
