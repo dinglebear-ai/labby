@@ -28,7 +28,9 @@ class ShippedCliOptionsTests(unittest.TestCase):
                 "  -v, --verbose...\n          Repeat for detail\n"
                 "      --json\n          JSON output\n```\n"
                 "## `labby logs`\n\n```text\nOptions:\n  -h, --help\n```\n"
-                "## `labby logs journal`\n\n```text\nOptions:\n  -f, --follow\n```\n",
+                "## `labby logs journal`\n\n```text\nOptions:\n  -f, --follow\n```\n"
+                "## `labby server`\n\n```text\nOptions:\n  -h, --help\n```\n"
+                "## `labby server get`\n\n```text\nArguments:\n  <NAME>\n```\n",
                 encoding="utf-8",
             )
             skill = root / "plugins/labby/.apm/skills/using-labby/SKILL.md"
@@ -87,8 +89,80 @@ class ShippedCliOptionsTests(unittest.TestCase):
             ["plugins/labby/.apm/skills/using-labby/SKILL.md:2: invalid shell example: No closing quotation"],
         )
 
-    def test_inline_command_templates_are_skipped(self):
-        self.assertEqual(self.failures("Use `labby logs ...` to inspect logs.\n"), [])
+    def test_inline_commands_are_skipped(self):
+        self.assertEqual(self.failures("Use `labby logs ...` or `labby deploy`.\n"), [])
+
+    def test_other_fences_are_skipped(self):
+        self.assertEqual(self.failures("```text\nlabby deploy\n```\n"), [])
+
+    def test_an_unclosed_fence_is_checked_to_the_end_of_the_file(self):
+        self.assertEqual(
+            self.failures("```bash\nlabby logs\n```\n```bash\nlabby --one\nlabby --two"),
+            [
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:5: --one is not accepted by labby",
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:6: --two is not accepted by labby",
+            ],
+        )
+
+    def test_console_output_is_not_a_command(self):
+        self.assertEqual(
+            self.failures(
+                "```console\n$ labby logs \\\n  --one\nlabby is healthy\n```\n```console\nlabby --two\n```\n"
+            ),
+            [
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:2: --one is not accepted by labby logs",
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:7: --two is not accepted by labby",
+            ],
+        )
+
+    def test_commands_behind_conditions_pipes_and_quoted_variables_are_checked(self):
+        self.assertEqual(
+            self.failures(
+                "```bash\nif ! labby --one; then labby --two; fi\nNAME='a b' labby --three\n"
+                "echo labby --other | labby --four && { labby --five; } # don't\n```\n"
+            ),
+            [
+                f"plugins/labby/.apm/skills/using-labby/SKILL.md:{line}: --{word} is not accepted by labby"
+                for line, word in ((2, "one"), (2, "two"), (3, "three"), (4, "four"), (4, "five"))
+            ],
+        )
+
+    def test_arguments_after_a_placeholder_are_checked(self):
+        self.assertEqual(
+            self.failures(
+                "```bash\nlabby server get <name> --one\nlabby server get https://<your host>/mcp --two\n"
+                "labby server get <n> --three\nlabby server get <names...> --four\n```\n"
+            ),
+            [
+                f"plugins/labby/.apm/skills/using-labby/SKILL.md:{line}: --{word} is not accepted by labby server get"
+                for line, word in ((2, "one"), (3, "two"), (4, "three"), (5, "four"))
+            ],
+        )
+
+    def test_redirections_are_not_arguments_and_do_not_end_them(self):
+        self.assertEqual(
+            self.failures(
+                "```bash\nlabby logs < in > out\nlabby logs <<EOF> out\nEOF\nlabby logs 2>&1 >> out | cat\n"
+                "labby logs > out 2>&1 --one\n> out labby --two\nlabby logs < in; labby --three\n"
+                "cat <(labby --four)\nlabby --five >\n```\n"
+            ),
+            [
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:6: --one is not accepted by labby logs",
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:7: --two is not accepted by labby",
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:8: --three is not accepted by labby",
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:9: --four is not accepted by labby",
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:10: --five is not accepted by labby",
+            ],
+        )
+
+    def test_a_reported_quoting_error_does_not_hide_the_next_line(self):
+        self.assertEqual(
+            self.failures("```bash\nlabby --one 'open\nlabby --two\n```\n"),
+            [
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:2: invalid shell example: No closing quotation",
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:3: --two is not accepted by labby",
+            ],
+        )
 
 
 class DocumentedCliCommandsTests(unittest.TestCase):
@@ -203,6 +277,8 @@ class DocumentedCliCommandsTests(unittest.TestCase):
         ):
             self.assertEqual(PRODUCT_DOCS.main(), 1)
         self.assertRegex(errors.getvalue(), r"docs/surfaces/CLI\.md:\d+: no such command")
+        for name in ("SKILL", "references/operator-cli"):
+            self.assertRegex(errors.getvalue(), rf"/skills/using-labby/{name}\.md:\d+: no such command")
 
     def test_missing_resource_group_table_is_reported(self):
         self.assertEqual(
