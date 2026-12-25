@@ -381,6 +381,7 @@ code:
 | Runs a client asks for | as many waiting or running for each owner as agents can run | `runAutomation` answers Conflict |
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
+| Messages waiting in a chat | 8 MiB of queued and steering messages together | the next one is rejected with the reason; one alone always fits |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
 | Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
 | Forwarded connections | 64 for an owner, over all their clients | a further `createTcpConnection` fails until one is closed |
@@ -440,6 +441,7 @@ a message again by itself, because the agent may already have acted on it.
 | The disk is full, or the session database refuses a change | running sessions go on, but no agent starts or starts again; Labby saves again after about 1 second, then waits longer each time, up to about a minute. A restart before that loses the change |
 | The session index cannot be read | listing fails with the reason instead of showing no sessions, and so does `reconnect` for a session Labby does not hold (use `initialize`); running sessions go on, and the next listing reads it again |
 | A client does not keep up | its connection closes with WebSocket code 1013 and the reason; it can connect again |
+| Labby stops or is killed | running replies end, and [what waited](#messages-that-wait) in a chat still waits after the restart |
 | One session's row is damaged | that session is left out, and the log names it |
 | The machine runs out of memory | Linux stops an agent before Labby, and Labby's service goes on |
 
@@ -448,6 +450,35 @@ turns. The lines have `surface="agent_host"` and most have the session's id, so
 `journalctl -u labby | grep 'session=<id>'` shows what happened to one session.
 Tokens, messages and replies are not logged. An agent's own error message is, cut
 to 300 characters, but not the details it adds: only clients see those.
+
+### Messages that wait
+
+What a client wrote and the agent does not have yet outlives a restart, also
+when Labby was killed. Labby keeps it sealed with the session's extras, in every
+chat of a session:
+
+| In the chat | After the restart |
+| --- | --- |
+| queued and steering messages | the same ones, in their order. None goes out before a client goes on: it sends a message, resumes the last turn, or queues or sets one of them again |
+| the draft | the same |
+| a message that had not gone to the agent yet, because the agent was starting, a settings change was not over or the agent did not start | its turn, as the chat's last one, with the error it ended with. If Labby stopped first, that is `providerUnavailable` and says so. It can be resumed, which sends it |
+
+- One is no longer kept once it goes out, is removed or the turn is stopped, when
+  a client sends another message after one that did not go out, and with the
+  chat or session.
+- A message is written down before it goes to its agent, and struck off right
+  after. Only a kill in the instant between shows one as not sent that the agent
+  has. A steering message is struck off when the agent says it has it, although
+  the chat shows it until its turn starts.
+- The message that an agent is started for is written down first. What changes
+  while it starts is written down once it has, and a kill before that loses the
+  change. A Labby that is stopped waits up to 5 seconds for it.
+- The message of an [automation](#automations)'s run is not kept, as such a run
+  has failed.
+- A chat that a client wrote in keeps its URI, so a client that reconnects finds
+  it.
+- Without a key to seal with, or while the saved extras cannot be read or
+  written, none of this is kept. The log says so.
 
 ## Terminals
 
@@ -961,7 +992,7 @@ runs; one known not to fork is refused at once.
   after another, the first chat's last. When one refuses, the session stays with
   the chats that are left. Until the delete ends, no chat can come or go.
 - **After a Labby restart** the chats come back in their session and in their
-  order. This is kept in the sealed `agent_session_extras`; where those cannot be
+  order, with [what waited](#messages-that-wait) in each. This is kept in the sealed `agent_session_extras`; where those cannot be
   read, each chat comes back as a session of its own.
 
 ## ACP v2

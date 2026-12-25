@@ -104,6 +104,8 @@ struct Adapter {
     holding_cancel: Arc<std::sync::atomic::AtomicBool>,
     /// Never lets go of an answer to the agent.
     holding_answers: Arc<std::sync::atomic::AtomicBool>,
+    /// Never ends a start.
+    holding_start: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Adapter {
@@ -180,6 +182,9 @@ impl Adapter {
 impl ProviderRuntime for Adapter {
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         self.record("start", json!({"resume": request.resume}));
+        if self.holding_start.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         let result = self.answers.lock().unwrap().get("start").cloned();
         if let Some(why) = result.as_ref().and_then(|result| result["refuse"].as_str()) {
             self.say_last_words().await;
@@ -4198,6 +4203,7 @@ mod approvals;
 mod edges;
 mod reports;
 mod usage;
+mod waiting;
 
 fn exited(f: &Fixture) -> ProviderEvent {
     ProviderEvent::Exited {

@@ -359,6 +359,33 @@ pub struct SessionExtras {
     /// Replies whose words the agent may not have, oldest first: one that runs,
     /// and those that were cut off.
     pub replies: Vec<KeptReply>,
+    /// What clients wrote in the session's own chat that its agent does not
+    /// have yet.
+    pub waiting: WaitingInput,
+}
+
+/// What clients wrote in a chat that its agent does not have yet. A restarted
+/// Labby shows it again, and sends none of it until a client goes on.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WaitingInput {
+    /// The newest turn a client started, until its prompt goes out: with how it
+    /// ended if the agent never got it, and else with no response.
+    pub started: Option<ahp_types::state::Turn>,
+    /// The current steering message, unless the agent has taken it.
+    pub steering: Option<ahp_types::state::PendingMessage>,
+    /// The pending messages of both kinds, in their order.
+    pub pending: Vec<ahp_types::state::PendingMessage>,
+    /// What a client is still writing.
+    pub draft: Option<ahp_types::state::Message>,
+}
+
+impl WaitingInput {
+    /// Whether nothing waits.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A reply as far as Labby has to give it back after a restart.
@@ -414,6 +441,7 @@ impl SessionExtras {
             && self.origin.is_none()
             && self.context.is_none()
             && self.replies.is_empty()
+            && self.waiting.is_empty()
     }
 }
 
@@ -443,6 +471,7 @@ impl fmt::Debug for SessionExtras {
             .field("first_closed", &self.first_closed)
             .field("context", &self.context.is_some())
             .field("replies", &self.replies.len())
+            .field("waiting", &!self.waiting.is_empty())
             .finish()
     }
 }

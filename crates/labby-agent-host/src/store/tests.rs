@@ -257,7 +257,44 @@ fn extras() -> SessionExtras {
             stopped: true,
             words: vec!["made-up-secret".into()],
         }],
+        waiting: serde_json::from_value(serde_json::json!({
+            "started": {"id": "t2", "message": message("do it"), "responseParts": [], "state": "error"},
+            "steering": {"id": "p1", "message": message("made-up-secret")},
+            "pending": [{"id": "q1", "message": message("made-up-secret")}],
+            "draft": message("made-up-secret"),
+        }))
+        .unwrap(),
     }
+}
+
+fn message(text: &str) -> serde_json::Value {
+    serde_json::json!({"text": text, "origin": {"kind": "user"}})
+}
+
+/// What an earlier Labby wrote has no messages that wait.
+#[tokio::test]
+async fn extras_without_waiting_messages_can_be_read() {
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let id = SessionId::new("s1");
+    let sealed = TagSealer
+        .seal(
+            format!("{EXTRAS_AAD}s1").as_bytes(),
+            br#"{"archived":true}"#,
+        )
+        .unwrap();
+    store
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO agent_session_extras (id, sealed) VALUES ('s1', ?1)",
+            [sealed],
+        )
+        .unwrap();
+    let kept = store.get_extras(&id).await.unwrap();
+    assert!(kept.archived && kept.waiting.is_empty());
 }
 
 #[tokio::test]

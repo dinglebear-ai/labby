@@ -1002,6 +1002,7 @@ impl Core {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.extras.first_closed = true;
             entry.extras.replies.clear();
+            entry.extras.waiting = crate::WaitingInput::default();
         }
         self.enqueue(uri, Job::PersistExtras(None));
         self.enqueue(uri, Job::Detach);

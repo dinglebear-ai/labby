@@ -1687,6 +1687,113 @@ async fn a_session_without_a_message_starts_over_after_a_host_restart() {
     assert!(turn.contains("All done."), "{turn}");
 }
 
+/// Works on a message "long" until it is stopped, and tells that one again when
+/// it opens the session.
+const LONG_AGENT: &str = r#"
+import json, os, sys
+def send(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+def says(kind, text):
+    send({"method": "session/update", "params": {"sessionId": "s-1",
+        "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}}})
+for line in sys.stdin:
+    message = json.loads(line)
+    with open(os.environ["MOCK_ACP_TRANSCRIPT"], "a") as log:
+        log.write(json.dumps(line.rstrip("\n")) + "\n")
+    method = message.get("method")
+    if "id" not in message or method is None:
+        continue
+    result = {}
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+    elif method == "session/new":
+        result = {"sessionId": "s-1"}
+    elif method == "session/load":
+        says("user_message_chunk", "long")
+        says("agent_message_chunk", "Working")
+    elif method == "session/prompt":
+        text = message["params"]["prompt"][0]["text"]
+        says("agent_message_chunk", "Working" if text == "long" else "All done.")
+        if text == "long":
+            continue
+        result = {"stopReason": "end_turn"}
+    send({"id": message["id"], "result": result})
+"#;
+
+/// With a real file and a real agent, as Labby finds them after it was stopped
+/// or killed.
+#[tokio::test]
+async fn a_host_that_starts_again_has_the_cut_off_reply_and_what_waited_behind_it() {
+    for killed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, _) = scripted_agent(dir.path(), LONG_AGENT, &json!({}));
+        let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+        let open = |name: &str| {
+            let store = SqliteSessionStore::open_at(&dir.path().join(name)).unwrap();
+            store.with_sealer(Arc::new(FlakySealer(Arc::default())))
+        };
+        let store = open("sessions.sqlite3");
+        let mut first = connect_over(dir.path(), store.clone(), custom.clone(), "helper").await;
+        create_folderless(&mut first, json!({})).await;
+        open_chat(&mut first).await;
+        let chat = first.chat.clone();
+        let says = |text: &str| json!({"text": text, "origin": {"kind": "user"}});
+        let long = json!({"type": "chat/turnStarted", "turnId": "t1",
+            "startedAt": "2026-12-25T00:00:00Z", "message": says("long")});
+        assert_eq!(first.dispatch(&chat, long).await, None);
+        eventually(|| first.sent("session/prompt").len() == 1).await;
+        let next = json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": "q1",
+            "message": says("next")});
+        assert_eq!(first.dispatch(&chat, next).await, None);
+        let draft = json!({"type": "chat/draftChanged", "draft": says("half a")});
+        assert_eq!(first.dispatch(&chat, draft).await, None);
+        if !killed {
+            first.dispatcher.end_sessions().await;
+        }
+        let id = SessionId::new("e2e");
+        for _ in 0..200 {
+            if store.get_extras(&id).await.unwrap().waiting.draft.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // The file as it is now, whatever the first host still does.
+        std::fs::copy(
+            dir.path().join("sessions.sqlite3"),
+            dir.path().join("then.sqlite3"),
+        )
+        .unwrap();
+        first.runtime.shutdown().await;
+
+        let mut again = connect_over(dir.path(), open("then.sqlite3"), custom, "helper").await;
+        open_chat(&mut again).await;
+        assert_eq!(again.chat, chat);
+        let dispatcher = again.dispatcher.clone();
+        let state = || dispatcher.chat_state(&chat).unwrap();
+        eventually(|| state().turns.len() == 1).await;
+        let shown = serde_json::to_value(state()).unwrap();
+        let turn = &shown["turns"][0];
+        assert_eq!(turn["message"]["text"], "long", "{shown}");
+        assert_eq!(shown["queuedMessages"][0]["message"]["text"], "next");
+        assert_eq!(shown["draft"]["text"], "half a");
+        assert_eq!(again.sent("session/prompt").len(), 1, "killed: {killed}");
+        if !killed {
+            let end = turn["responseParts"].as_array().unwrap().last().unwrap();
+            assert_eq!(end["error"]["errorType"], "hostStopped", "{shown}");
+            assert_eq!(end["resumable"], true);
+        }
+
+        // A client goes on, and then the queued message goes out, once.
+        said_to(&mut again, "t2", None).await;
+        eventually(|| state().turns.len() == 3 && state().active_turn.is_none()).await;
+        let prompts = again.sent("session/prompt");
+        let texts: Vec<_> = prompts.iter().map(|p| &p["prompt"][0]["text"]).collect();
+        assert_eq!(texts, ["long", "hi", "next"]);
+        assert!(state().queued_messages.is_none());
+        again.runtime.shutdown().await;
+    }
+}
+
 /// Only a message that the agent was sent makes it keep the session.
 #[tokio::test]
 async fn a_message_that_was_not_sent_is_not_the_first() {

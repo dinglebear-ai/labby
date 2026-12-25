@@ -336,6 +336,8 @@ async fn a_turn_stopped_early_can_be_cut_too() {
     });
     let mut agent = after(1, profile).await;
     act(&mut agent, turn("t2")).await;
+    // One stopped before that never goes out.
+    eventually(|| agent.sent("session/prompt").len() == 2).await;
     act(
         &mut agent,
         json!({"type": "chat/turnCancelled", "turnId": "t2", "duration": 1}),
@@ -686,6 +688,8 @@ async fn a_late_message_belongs_to_the_turn_it_was_sent_for() {
     ]});
     let mut agent = after(1, profile).await;
     act(&mut agent, turn("t2")).await;
+    // One stopped before that never goes out.
+    eventually(|| agent.sent("session/prompt").len() == 2).await;
     let stop = json!({"type": "chat/turnCancelled", "turnId": "t2", "duration": 1});
     act(&mut agent, stop).await;
     act(&mut agent, turn("t3")).await;

@@ -36,6 +36,7 @@ use crate::usage::{Place, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
+    WaitingInput,
 };
 
 /// One client's socket, as the host sees it: send each text frame the client
@@ -207,6 +208,11 @@ impl Dispatcher {
     /// The agent no longer has the prompt with the session's instructions.
     pub(crate) fn instructions_due(&self, uri: &str) {
         self.lock().instructions_due(uri);
+    }
+
+    /// The agent has the steering message `id` that `chat` still shows.
+    pub(crate) fn steer_taken(&self, chat: &str, id: &str) {
+        self.lock().steer_taken(chat, id);
     }
 
     /// Labby is stopping: end every running reply, saying so. Call it before
@@ -1745,10 +1751,10 @@ where
             %session,
             kind = error.kind(),
             %error,
-            "could not keep a session's MCP servers, instructions, settings, offered choices, archive state, annotations and cut off replies"
+            "could not keep a session's MCP servers, instructions, settings, offered choices, archive state, annotations, cut off replies and waiting messages"
         );
         let why = format!(
-            "this session's MCP servers, instructions, settings, archive state, annotations and cut off replies could not be saved. Labby keeps trying; until it can, a restart loses them. {}",
+            "this session's MCP servers, instructions, settings, archive state, annotations, cut off replies and waiting messages could not be saved. Labby keeps trying; until it can, a restart loses them. {}",
             error.with_advice()
         );
         crate::map::pass_through(
@@ -2263,12 +2269,8 @@ async fn read_history<S, P, A, M>(
                     if inner.dispatcher.lock().let_go(uri) {
                         stop_adapter(inner, uri, session).await;
                     }
-                    let core = inner.dispatcher.lock();
-                    let state = core.session_state(uri);
-                    let chat = state.and_then(|state| state.default_chat);
-                    chat.and_then(|chat| core.chat_state(&chat))
-                        .is_some_and(|chat| chat.turns.is_empty())
-                        .then(|| "the agent gave no earlier messages".to_owned())
+                    let empty = inner.dispatcher.lock().shows_no_history(uri);
+                    empty.then(|| "the agent gave no earlier messages".to_owned())
                 }
                 Err(NotStarted { message, .. }) => {
                     inner.dispatcher.lock().settle_archive(uri);
@@ -3623,6 +3625,8 @@ where
     let kept = (!extras.is_empty() || created_at.is_none()).then(|| extras.clone());
     // Nothing to do with its agent.
     extras.replies.clear();
+    extras.waiting = WaitingInput::default();
+    extras.chat = None;
     // The folder this start makes. Without an index row nothing else would
     // remove it after a restart, so a failed start does.
     let new_folder = (created_at.is_none() && directories.is_empty())
