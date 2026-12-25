@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
-import { ArrowUp, ArrowUpRight, Bot, File, Folder, MessageSquareText, MessagesSquare, Paperclip, Send, Settings, Square, Terminal, X } from 'lucide-react'
+import { ArrowDownUp, ArrowUp, ArrowUpRight, Bot, File, Folder, MessageSquareText, MessagesSquare, Paperclip, Send, Settings, Square, Terminal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
@@ -183,6 +183,17 @@ export function PhoenixAvailability() {
   useEffect(() => {
     if (!asked) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
   }, [asked, messages, sending])
+  // What else waits while a question is answered, in the order the cards show.
+  const [visited, setVisited] = useState<string[]>([])
+  const cards = [
+    ...approvals.map((approval) => ({ id: `${sessionId}:${approval.toolCallId}`, label: 'New approval request' })),
+    ...inputs.map((request) => ({ id: `${sessionId}:${request.requestId}`, label: 'New question' })),
+  ]
+  const missed = asked ? cards.findIndex((card) => card.id !== asked && !visited.includes(card.id)) : -1
+  const showMissed = () => {
+    scrollRef.current?.querySelectorAll('[data-phoenix-approval]')[missed]?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    setVisited((current) => [...current, cards[missed].id])
+  }
 
   useEffect(() => {
     if (!sending || !sessionId) return
@@ -521,6 +532,7 @@ export function PhoenixAvailability() {
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}
       </div>
+      {missed >= 0 && <Button data-visible-label size="sm" variant="outline" className="mx-3.5 mb-2 shrink-0 self-center" onClick={showMissed}><ArrowDownUp aria-hidden size={13}/>{cards[missed].label}</Button>}
       <div aria-label="Suggested prompts" className="phoenix-suggest">{suggestions.map((suggestion) => <button key={suggestion} type="button" disabled={sending} onClick={() => void sendTurn(suggestion)} className="phoenix-chip">{suggestion}</button>)}</div>
       <form ref={composerRef} onSubmit={submit} className="phoenix-composer">
         {error && <p role="alert" className="text-xs text-aurora-status-error">{error}</p>}
