@@ -441,13 +441,22 @@ async fn run(
             Ok(Ok(account)) => Phase::Done(account),
             Ok(Err(error @ (AgentHostError::Io(_) | AgentHostError::Store(_)))) => {
                 tracing::warn!(kind = error.kind(), %error, "a finished agent sign-in was not stored");
-                Phase::Failed("the account could not be stored".into())
+                Phase::Failed(format!(
+                    "the account could not be stored: {}",
+                    error.with_advice()
+                ))
             }
             Ok(Err(AgentHostError::Conflict(why) | AgentHostError::NotFound(why))) => {
                 Phase::Failed(why)
             }
             Ok(Err(error)) => Phase::Failed(error.to_string()),
-            Err(_) => Phase::Failed("the account could not be stored".into()),
+            Err(error) => {
+                tracing::error!(%error, "storing a finished agent sign-in ended in a bug");
+                Phase::Failed(
+                    "the account could not be stored because of a bug in Labby; Labby's log says where"
+                        .into(),
+                )
+            }
         },
         Ok(Err(why)) => Phase::Failed(why),
         Err(_) => Phase::Failed("nobody finished this sign-in within 15 minutes".into()),

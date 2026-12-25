@@ -56,4 +56,69 @@ impl AgentHostError {
             Self::Io(_) | Self::Store(_) => "internal_error",
         }
     }
+
+    /// The error, and what a person can do about it where that is known.
+    #[must_use]
+    pub fn with_advice(&self) -> String {
+        use std::io::ErrorKind;
+
+        use rusqlite::ErrorCode;
+
+        const FULL: &str = "the disk that holds Labby's data is full; free some space";
+        const ACCESS: &str = "check that Labby may write in its data folder";
+        const DISK: &str = "check the disk that holds Labby's data";
+        let advice = match self {
+            Self::Io(error) => match error.kind() {
+                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => FULL,
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => ACCESS,
+                _ => return self.to_string(),
+            },
+            Self::Store(error) => match error.sqlite_error_code() {
+                Some(ErrorCode::DiskFull) => FULL,
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
+                    "Labby's database is damaged; put a backup of it back"
+                }
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+                    "another program is using Labby's database; try again"
+                }
+                Some(ErrorCode::ReadOnly | ErrorCode::PermissionDenied | ErrorCode::CannotOpen) => {
+                    ACCESS
+                }
+                Some(ErrorCode::SystemIoFailure) => DISK,
+                _ => return self.to_string(),
+            },
+            _ => return self.to_string(),
+        };
+        format!("{self}; {advice}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::ffi;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_store_says_what_to_do_about_it() {
+        let sqlite = |code| {
+            AgentHostError::from(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None))
+        };
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        for (error, advice) in [
+            (full.into(), "free some space"),
+            (sqlite(ffi::SQLITE_FULL), "free some space"),
+            (sqlite(ffi::SQLITE_CORRUPT), "backup"),
+            (sqlite(ffi::SQLITE_NOTADB), "backup"),
+            (sqlite(ffi::SQLITE_BUSY), "try again"),
+            (sqlite(ffi::SQLITE_READONLY), "may write"),
+            (sqlite(ffi::SQLITE_IOERR), "check the disk"),
+        ] {
+            let said = error.with_advice();
+            assert!(said.contains(advice), "{said}");
+            assert!(said.starts_with(&error.to_string()), "{said}");
+        }
+        let other = AgentHostError::Conflict("busy".into());
+        assert_eq!(other.with_advice(), other.to_string());
+    }
 }

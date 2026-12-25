@@ -24,6 +24,8 @@ pub mod store;
 
 mod error;
 mod side_chat;
+#[cfg(test)]
+mod test_log;
 mod types;
 
 pub use error::{AgentHostError, Result};

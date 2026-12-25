@@ -22,6 +22,8 @@ struct Store(
     Arc<Mutex<HashMap<SessionId, SessionExtras>>>,
     /// Refuse writes to the index.
     Arc<std::sync::atomic::AtomicBool>,
+    /// Refuse to read it or to remove a session from it.
+    Arc<std::sync::atomic::AtomicBool>,
 );
 
 impl SessionStore for Store {
@@ -39,6 +41,9 @@ impl SessionStore for Store {
         Ok(self.0.lock().unwrap().get(id).cloned())
     }
     async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
+        if self.3.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("disk I/O error").into());
+        }
         Ok(self
             .0
             .lock()
@@ -49,6 +54,9 @@ impl SessionStore for Store {
             .collect())
     }
     async fn delete_session(&self, id: &SessionId) -> Result<()> {
+        if self.3.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("disk I/O error").into());
+        }
         self.0.lock().unwrap().remove(id);
         self.1.lock().unwrap().remove(id);
         Ok(())
@@ -3083,6 +3091,7 @@ mod authenticate;
 mod changesets;
 mod chats;
 mod going_back;
+mod logging;
 mod manage;
 mod move_chat;
 mod official;

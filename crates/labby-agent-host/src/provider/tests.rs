@@ -415,6 +415,9 @@ while IFS= read -r line; do
     test/stderr)
       echo "fetch failed with token=sk-ant-notreal-654321 in /home/alice/work" >&2
       ok "$id" '{}' ;;
+    test/late)
+      printf '{"jsonrpc":"2.0","id":7777,"result":{"text":"the secret plan"}}\n'
+      ok "$id" '{}' ;;
     test/huge)
       head -c 16777300 /dev/zero | tr '\0' a; echo
       ok "$id" '{}' ;;
@@ -1731,4 +1734,45 @@ async fn a_claude_session_open_outside_the_host_is_not_resumed() {
     other.kill().unwrap();
     other.wait().unwrap();
     start("h1", ProviderKind::Claude).await.unwrap();
+}
+
+/// What one owner's agent says late can be another owner's to not see, and
+/// neither's to find in the log.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_notice_without_a_session_is_logged_without_its_text() {
+    let log = crate::test_log::TestLog::start();
+    let h = harness();
+    let mut second = start_request("h2", ProviderKind::Codex, launch("x", &[]));
+    second.owner = OwnerId::new("eli");
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    h.runtime.start(second).await.unwrap();
+    assert_eq!(lock(&h.runtime.processes).len(), 1, "one shared process");
+    let session = SessionId::new("h1");
+    for method in ["test/noise", "test/stderr", "test/late"] {
+        h.runtime
+            .request(&session, method, json!({}))
+            .await
+            .unwrap();
+    }
+    // Before any session there is no chat to tell, and why an agent does not
+    // start is often only in here.
+    let started = log.line(&["adapter starting with"]);
+    assert!(!started.contains("sk-ant"), "{started}");
+    for _ in 0..200 {
+        if log.text().matches("no session to receive it").count() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let text = log.text();
+    let output = log.line(&[OUTPUT_METHOD]);
+    assert!(output.contains("bytes="), "{output}");
+    assert!(text.contains(STRAY_RESPONSE_METHOD), "{text}");
+    for said in ["plain text", "fetch failed", "secret plan"] {
+        assert!(!text.contains(said), "{said}: {text}");
+    }
 }

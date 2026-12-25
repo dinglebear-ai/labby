@@ -43,5 +43,8 @@ cap-std = "4.0"
 globset = { version = "0.4", default-features = false }
 notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
 
+[dev-dependencies]
+tracing-subscriber.workspace = true
+
 [lints]
 workspace = true

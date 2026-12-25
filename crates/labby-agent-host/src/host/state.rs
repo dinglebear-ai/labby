@@ -266,6 +266,8 @@ pub(super) struct Core {
     root: RootState,
     root_subs: HashSet<ConnId>,
     pub(super) sessions: HashMap<String, SessionEntry>,
+    /// Whose stored sessions could not be read, so some may be missing here.
+    pub(super) index_unread: HashSet<OwnerId>,
     chats: HashMap<String, ChatEntry>,
     watches: HashMap<String, watches::Watch>,
     changesets: HashMap<String, ChangesetEntry>,
@@ -341,6 +343,7 @@ impl Core {
             },
             root_subs: HashSet::new(),
             sessions: HashMap::new(),
+            index_unread: HashSet::new(),
             chats: HashMap::new(),
             watches: HashMap::new(),
             changesets: HashMap::new(),
@@ -402,6 +405,25 @@ impl Core {
 
     pub(super) fn agents(&self) -> Vec<AgentInfo> {
         self.root.agents.clone()
+    }
+
+    /// Whether this is a session or chat that the host does not hold.
+    pub(super) fn misses(&self, uri: &str) -> bool {
+        match kind_of(uri) {
+            Some(Kind::Session) => !self.sessions.contains_key(uri),
+            Some(Kind::Chat) => !self.chats.contains_key(uri),
+            _ => false,
+        }
+    }
+
+    pub(super) fn index_is_unread(&self, conn: ConnId) -> bool {
+        self.conns
+            .get(&conn)
+            .is_some_and(|c| self.index_unread.contains(&c.owner))
+    }
+
+    pub(super) fn provider_of(&self, uri: &str) -> Option<ProviderKind> {
+        self.sessions.get(uri).map(|entry| entry.provider)
     }
 
     pub(super) fn owner_of(&self, conn: ConnId) -> Option<OwnerId> {

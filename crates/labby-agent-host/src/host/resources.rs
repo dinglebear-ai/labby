@@ -117,10 +117,16 @@ pub(super) fn serve(files: Files, conn: ConnId) -> mpsc::Sender<Call> {
             let run = files.clone();
             let outcome = tokio::task::spawn_blocking(move || run.answer(conn, &method, &raw))
                 .await
-                .unwrap_or_else(|_| {
+                .unwrap_or_else(|error| {
+                    tracing::error!(
+                        surface = "agent_host",
+                        action = name,
+                        %error,
+                        "a file request ended in a bug"
+                    );
                     Err(rpc_error(
                         rpc_codes::INTERNAL_ERROR,
-                        "the file request failed",
+                        format!("{name} failed because of a bug in Labby; Labby's log says where"),
                     ))
                 });
             tracing::info!(

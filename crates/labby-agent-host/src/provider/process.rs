@@ -185,6 +185,8 @@ struct Routing {
     routes: HashMap<String, Route>,
     /// Open agent requests, keyed by [`rpc::request_key`].
     inbound: HashMap<String, InboundRequest>,
+    /// It has had a session, so what it says can hold parts of a chat.
+    had_session: bool,
 }
 
 /// A running adapter.
@@ -619,6 +621,7 @@ impl AdapterProcess {
         if routing.routes.contains_key(provider_session_id) {
             return false;
         }
+        routing.had_session = true;
         routing
             .routes
             .insert(provider_session_id.to_owned(), Route { session_id, owner });
@@ -1396,12 +1399,25 @@ async fn broadcast(
     method: &str,
     params: Value,
 ) {
-    let targets = {
+    let (targets, had_session) = {
         let pending = lock(&process.pending);
-        single_owner_targets(&pending, &lock(&process.routing))
+        let routing = lock(&process.routing);
+        (
+            single_owner_targets(&pending, &routing),
+            routing.had_session,
+        )
     };
     if targets.is_empty() {
-        tracing::info!(method, %params, "adapter notice with no session to receive it");
+        // Before its first session this is why an agent does not start. Later
+        // it can be part of a chat, which is no matter for the log.
+        let line = params["line"].as_str().filter(|_| !had_session);
+        tracing::info!(
+            provider = process.provider.as_str(),
+            method,
+            bytes = params.to_string().len(),
+            line,
+            "adapter notice with no session to receive it"
+        );
     }
     for session_id in targets {
         send(
