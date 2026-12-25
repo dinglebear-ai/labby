@@ -1414,7 +1414,7 @@ pub(crate) async fn contributing(host: &Host, report: &Report) -> Check {
         .await;
     client_tools(host, report, &peer, chat).await;
     customizations(report, &peer, uri).await;
-    super::surfaces::reviewing(report, &peer, uri, chat).await;
+    super::surfaces::reviewing(host, report, &peer, uri, chat).await;
     super::surfaces::files(host, report).await?;
     report
         .check("action/session/activeClientRemoved/refused", async {

@@ -1001,7 +1001,7 @@ async fn windows(report: &Report, peer: &Peer) {
 }
 
 /// What a session offers beside its chats, in a folder with a change.
-pub(crate) async fn reviewing(report: &Report, peer: &Peer, uri: &str, chat: &str) {
+pub(crate) async fn reviewing(host: &Host, report: &Report, peer: &Peer, uri: &str, chat: &str) {
     report
         .check("channel/annotations", async {
             annotations(report, peer, uri).await
@@ -1019,40 +1019,73 @@ pub(crate) async fn reviewing(report: &Report, peer: &Peer, uri: &str, chat: &st
         Ok::<_, String>(template.to_owned())
     }
     .await;
+    // The changed file as the changeset lists it, once the host has looked.
+    let shown = async || {
+        let changeset = changeset.clone()?;
+        let find = |state: &Value| {
+            let files = state["files"].as_array().into_iter().flatten();
+            let mut files = files.filter(|file| {
+                let id = file["id"].as_str();
+                id.is_some_and(|id| id.ends_with("/changed.txt"))
+            });
+            files.next().cloned()
+        };
+        let mut state = peer.state(&changeset).await?;
+        if find(&state).is_none() {
+            peer.wait("the changed file in the changeset", |message| {
+                let params = &message["params"];
+                (params["channel"] == changeset.as_str()
+                    && params["action"].to_string().contains("/changed.txt"))
+                .then_some(())
+            })
+            .await?;
+            state = peer.state(&changeset).await?;
+        }
+        let file = find(&state).ok_or_else(|| format!("the changed file is missing: {state}"))?;
+        Ok::<_, String>((state, file))
+    };
     report
         .check("channel/changeset", async {
-            let state = peer.state(&changeset.clone()?).await?;
+            let (_, file) = shown().await?;
             ensure(
-                state["files"].to_string().contains("changed.txt"),
-                format!("the changed file is missing: {state}"),
+                file["edit"]["before"].is_object() && file["edit"]["after"].is_object(),
+                format!("the file has no two sides: {file}"),
             )
         })
         .await;
     report
         .check("action/changeset/filesReviewChanged/ok", async {
             let changeset = changeset.clone()?;
-            let file = peer.state(&changeset).await?["files"][0]["id"].clone();
-            let review = json!({"type": "changeset/filesReviewChanged", "files": [file],
+            let (_, file) = shown().await?;
+            let review = json!({"type": "changeset/filesReviewChanged", "files": [file["id"]],
                 "reviewed": true});
             peer.act(&changeset, review).await?;
-            let state = peer.state(&changeset).await?;
-            ensure(state["files"][0]["reviewed"] == true, format!("{state}"))
+            let (_, file) = shown().await?;
+            ensure(file["reviewed"] == true, format!("{file}"))
         })
         .await;
     report
         .check("request/invokeChangesetOperation/ok", async {
             let changeset = changeset.clone()?;
-            let state = peer.state(&changeset).await?;
+            let (state, file) = shown().await?;
             let operation = state["operations"].as_array();
             let operation = operation
                 .into_iter()
                 .flatten()
-                .find(|one| has(&one["scopes"], |scope| scope == "changeset"))
-                .ok_or("the changeset offers no operation")?;
-            let params = json!({"channel": changeset, "operationId": operation["id"]});
+                .find(|one| one["id"] == "revert")
+                .ok_or("the changeset does not offer to put a file back")?;
+            ensure(
+                has(&operation["scopes"], |scope| scope == "resource"),
+                format!("not for one file: {operation}"),
+            )?;
+            let target = json!({"kind": "resource", "resource": file["id"],
+                "nonce": file["nonce"]});
+            let params = json!({"channel": changeset, "operationId": operation["id"],
+                "target": target});
             peer.call::<InvokeChangesetOperationResult>("invokeChangesetOperation", params)
-                .await
-                .map(drop)
+                .await?;
+            let left = std::fs::read_to_string(host.work.join("changed.txt")).map_err(text)?;
+            ensure(left == "before\n", format!("the file has {left:?}"))
         })
         .await;
     report
