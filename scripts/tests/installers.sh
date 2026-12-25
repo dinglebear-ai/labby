@@ -1133,7 +1133,8 @@ EOF
 for url in "$@"; do :; done
 printf '%s\n' "$url" >>"$LABBY_TEST_HEALTH_URL_LOG"
 [ "${LABBY_TEST_CURL_FAIL:-}" != 1 ] || exit 22
-printf '%s\n' "${LABBY_TEST_HEALTH_BODY-{\"status\":\"ok\",\"pid\":4242,\"uptime_s\":1\}}"
+body='{"status":"ok","pid":4242,"uptime_s":1}'
+printf '%s\n' "${LABBY_TEST_HEALTH_BODY-$body}"
 EOF
     cat >"$fake_bin/launchctl" <<'EOF'
 #!/bin/sh
@@ -1242,6 +1243,30 @@ EOF
     if grep -Fq 'service restarted' "$case_root/out"; then fail "failed restart reported success"; fi
 }
 
+test_launchd_health_wait_outlasts_a_stopping_process() {
+    local case_root="$test_root/launchd-health-handover"
+    local fake_bin="$case_root/fake-bin" home="$case_root/home"
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"; chmod 755 "$home/.local/bin/labby"
+    make_fake_launchd_tools "$fake_bin"
+    # The previous process answers once more, then nothing, then the new one.
+    cat >"$fake_bin/curl" <<'EOF'
+#!/bin/sh
+echo check >>"$LABBY_TEST_HEALTH_URL_LOG"
+case "$(grep -c . "$LABBY_TEST_HEALTH_URL_LOG")" in
+  1) echo '{"status":"ok","pid":4999}' ;;
+  2) exit 7 ;;
+  *) echo '{"status":"ok","pid":4242}' ;;
+esac
+EOF
+    printf '#!/bin/sh\necho 1\n' >"$fake_bin/ps"
+    printf '#!/bin/sh\nexit 0\n' >"$fake_bin/sleep"
+    chmod 755 "$fake_bin/curl" "$fake_bin/ps" "$fake_bin/sleep"
+    run_macos_service "$home" "$fake_bin" install LABBY_TEST_HEALTH_ATTEMPTS=3 >"$case_root/out"
+    assert_contains "$case_root/out" "Labby macOS service is running: gui/501/ai.dinglebear.labby"
+    [ "$(grep -c . "$home/health-urls.log")" = 3 ] || fail "install did not wait for the new process"
+}
+
 test_launchd_health_wait_is_bounded() {
     local case_root="$test_root/launchd-health-wait"
     local fake_bin="$case_root/fake-bin" home="$case_root/home" checks
@@ -1281,6 +1306,7 @@ test_launchd_health_url_reaches_the_bind_host() {
         assert_contains "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" "<string>$host</string>"
     done <<'EOF'
 127.0.0.1 127.0.0.1
+localhost localhost
 labby.local labby.local
 ::1 [::1]
 [::1] [::1]
@@ -1955,6 +1981,7 @@ test_launchd_uses_stable_labby_home_not_installer_working_directory
 test_launchd_rejects_relative_binary_and_state_paths
 test_launchd_full_lifecycle_and_repeated_install
 test_launchd_health_must_come_from_the_service
+test_launchd_health_wait_outlasts_a_stopping_process
 test_launchd_health_wait_is_bounded
 test_launchd_health_url_reaches_the_bind_host
 test_launchd_plist_escapes_all_configured_xml_values
