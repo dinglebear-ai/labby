@@ -214,6 +214,7 @@ const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 /// Where an agent says that it archives, deletes and renames sessions.
 const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
 const DELETE_CAPABILITY: &str = "/sessionCapabilities/delete";
+const FORK_CAPABILITY: &str = "/sessionCapabilities/fork";
 const TITLE_CAPABILITY: &str = "/sessionCapabilities/title";
 
 /// How long an agent may take to archive, rename or delete a session.
@@ -638,10 +639,15 @@ impl AcpProviderRuntime {
                 } else {
                     process.set_initialize_result(result);
                 }
-                let offered = [ARCHIVE_CAPABILITY, DELETE_CAPABILITY, TITLE_CAPABILITY]
-                    .into_iter()
-                    .filter(|pointer| process.advertises(pointer))
-                    .collect();
+                let offered = [
+                    ARCHIVE_CAPABILITY,
+                    DELETE_CAPABILITY,
+                    FORK_CAPABILITY,
+                    TITLE_CAPABILITY,
+                ]
+                .into_iter()
+                .filter(|pointer| process.advertises(pointer))
+                .collect();
                 lock(&self.offers).insert(key.provider, offered);
                 guard.disarm();
                 return Ok(Launch::Ready(process));
@@ -819,7 +825,7 @@ impl AcpProviderRuntime {
         point: &ForkPoint,
         params: Map<String, Value>,
     ) -> Result<(String, Value)> {
-        if !process.advertises("/sessionCapabilities/fork") {
+        if !process.advertises(FORK_CAPABILITY) {
             return Err(AgentHostError::InvalidRequest(format!(
                 "the {} agent cannot fork a session",
                 process.provider().as_str()
@@ -1212,6 +1218,12 @@ impl ProviderRuntime for AcpProviderRuntime {
         true
     }
 
+    fn cannot_fork(&self, provider: ProviderKind) -> bool {
+        let offers = lock(&self.offers);
+        let known = offers.get(&provider);
+        known.is_some_and(|offered| !offered.contains(&FORK_CAPABILITY))
+    }
+
     fn knows_offers(&self, provider: ProviderKind) -> bool {
         lock(&self.offers).contains_key(&provider)
     }
@@ -1545,7 +1557,7 @@ fn check_prompt_content(process: &AdapterProcess, params: &Value) -> Result<()> 
 
 /// `session/new`, `session/load` and `session/resume` params without the id,
 /// and the instructions to put at the start of the first prompt when the
-/// agent takes no `systemPrompt`. `advertises` reads the agent's capabilities.
+/// agent takes no `systemPrompt`, behind what a side chat is told. `advertises` reads the agent's capabilities.
 ///
 /// Labby's MCP endpoints are Streamable HTTP, so they go only to an adapter
 /// that advertised `mcpCapabilities.http`, as ACP requires. A client's own
@@ -1614,6 +1626,13 @@ fn session_params(
         } else {
             instructions = Some(prompt_text(prompt)?);
         }
+    }
+    // First, so that a replay can tell it from what the person wrote.
+    if let Some(context) = &request.extras.context {
+        instructions = Some(match instructions {
+            Some(text) => format!("{context}\n\n{text}"),
+            None => context.clone(),
+        });
     }
     Ok((params, instructions))
 }

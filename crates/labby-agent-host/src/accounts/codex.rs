@@ -78,12 +78,25 @@ pub(super) fn prepare_home(home: &Path) -> Result<()> {
 /// A home for one sign-in, removed when dropped. Codex signs in there, not in
 /// an account's own home, whose login must outlast a sign-in that fails.
 pub(super) fn sign_in_home(root: &Path) -> Result<tempfile::TempDir> {
-    private_dir(root, true)?;
-    let home = tempfile::Builder::new()
-        .prefix(SIGN_IN_PREFIX)
-        .tempdir_in(root)?;
+    let home = sign_in_folder(root)?;
     std::fs::write(home.path().join("config.toml"), CONFIG_TOML)?;
     Ok(home)
+}
+
+/// An empty folder for one sign-in's settings, for Labby alone. Never in the
+/// shared temporary folder: a sandboxed agent can usually write there, and so
+/// could name a program in the settings that the sign-in then runs outside the
+/// sandbox.
+pub(super) fn sign_in_folder(root: &Path) -> Result<tempfile::TempDir> {
+    private_dir(root, true)?;
+    let mut folder = tempfile::Builder::new();
+    folder.prefix(SIGN_IN_PREFIX);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        folder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(folder.tempdir_in(root)?)
 }
 
 /// Move the login in the sign-in home `from` to an account's `home`.
