@@ -13,7 +13,7 @@
 //!
 //! Labby starts once for them, and at most ten agent sessions a minute, so
 //! cases share sessions. None waits for a fixed time. Signing out has a test and
-//! a Labby of its own, which does wait: nothing may happen before the sign-out.
+//! two Labbys of its own, and does wait: nothing may happen before the sign-out.
 
 #![cfg(all(feature = "gateway", unix))]
 
@@ -24,6 +24,8 @@ mod support;
 mod agents;
 #[path = "agent_host_conformance/peer.rs"]
 mod peer;
+#[path = "agent_host_conformance/relays.rs"]
+mod relays;
 #[path = "agent_host_conformance/sessions.rs"]
 mod sessions;
 #[path = "agent_host_conformance/surfaces.rs"]
@@ -303,20 +305,36 @@ async fn labby_is_a_conforming_agent_host() {
     assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
 }
 
-/// Signing out in the browser also ends the connection it has open.
+/// Signing out in the browser also ends the connections it has open: to this
+/// Labby's agent host, to a linked Labby's and to a device's.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_browser_that_signs_out_loses_its_connection() {
-    use futures::StreamExt as _;
+async fn a_browser_that_signs_out_loses_its_connections() {
+    use futures::{SinkExt as _, StreamExt as _, future::join_all};
     use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
 
+    let files = tempfile::tempdir().expect("a folder for the test");
+    let other_token = format!("other-{}", uuid::Uuid::new_v4());
+    let other = LiveLabbyBuilder::new()
+        .env("LABBY_MCP_HTTP_TOKEN", &other_token)
+        .start()
+        .await
+        .expect("start the other Labby");
+    let programs = relays::ssh_to(files.path(), &other.connection().base_url, &other_token)
+        .expect("a stand-in for ssh");
     let token = format!("sign-out-{}", uuid::Uuid::new_v4());
     let labby = LiveLabbyBuilder::new()
+        .config(relays::link_to(&other.connection().base_url))
         .env("LABBY_MCP_HTTP_TOKEN", &token)
+        .env(relays::LINK_TOKEN, &other_token)
+        .env("PATH", programs)
         .start()
         .await
         .expect("start Labby");
     let base = labby.connection().base_url.clone();
     let http = reqwest::Client::new();
+    relays::add_device(&http, &base, &token)
+        .await
+        .expect("add the device");
     let signed_in = http
         .post(format!("{base}/auth/bearer-session"))
         .bearer_auth(&token)
@@ -337,16 +355,36 @@ async fn a_browser_that_signs_out_loses_its_connection() {
         .await
         .expect("a session");
 
-    let address = format!("{}/v1/agent-host", base.replacen("http", "ws", 1));
-    let mut request = address.into_client_request().expect("an address");
-    let headers = request.headers_mut();
-    headers.insert("cookie", cookie.parse().expect("a header"));
-    let (mut socket, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .expect("open the socket");
+    let mut sockets = Vec::new();
+    for path in ["", relays::LINK_PATH, relays::DEVICE_PATH] {
+        let address = format!("{}/v1/agent-host{path}", base.replacen("http", "ws", 1));
+        let mut request = address.into_client_request().expect("an address");
+        let headers = request.headers_mut();
+        headers.insert("cookie", cookie.parse().expect("a header"));
+        let opened = tokio_tungstenite::connect_async(request).await;
+        let log = || labby.diagnostic_log_tail();
+        assert!(opened.is_ok(), "agent-host{path}: {opened:?}\n{}", log());
+        let (socket, _) = opened.expect("checked above");
+        sockets.push((path, socket));
+    }
     // Longer than it takes to notice a sign-out.
-    let quiet = tokio::time::timeout(std::time::Duration::from_secs(25), socket.next()).await;
-    assert!(quiet.is_err(), "a signed-in browser was cut off: {quiet:?}");
+    let quiet = std::time::Duration::from_secs(25);
+    let early = sockets
+        .iter_mut()
+        .map(async |(path, socket)| (*path, tokio::time::timeout(quiet, socket.next()).await));
+    for (path, early) in join_all(early).await {
+        assert!(early.is_err(), "agent-host{path} was cut off: {early:?}");
+    }
+    // Each still reaches an agent host, which answers what it cannot read.
+    for (path, socket) in &mut sockets {
+        let sent = r#"{"jsonrpc":"2.0","id":1,"method":"listSessions","params":{}}"#;
+        socket.send(Message::Text(sent.into())).await.expect("send");
+        let answer = tokio::time::timeout(quiet, socket.next()).await;
+        assert!(
+            matches!(&answer, Ok(Some(Ok(Message::Text(_))))),
+            "agent-host{path} gave no answer: {answer:?}"
+        );
+    }
 
     let signed_out = http
         .post(format!("{base}/auth/logout"))
@@ -359,13 +397,26 @@ async fn a_browser_that_signs_out_loses_its_connection() {
         .await
         .expect("sign out");
     assert!(signed_out.status().is_success(), "{}", signed_out.status());
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), socket.next()).await;
+    let limit = std::time::Duration::from_secs(30);
+    let ended = sockets
+        .iter_mut()
+        .map(async |(path, socket)| (*path, tokio::time::timeout(limit, socket.next()).await));
+    let mut wrong = Vec::new();
+    for (path, ended) in join_all(ended).await {
+        let told = matches!(&ended, Ok(Some(Ok(Message::Close(Some(said)))))
+            if u16::from(said.code) == 1008 && said.reason.contains("signed out"));
+        if !told {
+            wrong.push(format!("agent-host{path}: {ended:?}"));
+        }
+    }
     assert!(
-        matches!(&ended, Ok(Some(Ok(Message::Close(Some(said))))) if u16::from(said.code) == 1008),
-        "still connected, or closed for another reason: {ended:?}"
+        wrong.is_empty(),
+        "open, or closed for another reason: {wrong:?}"
     );
-    let cleanup = labby.finish().await;
-    assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
+    for labby in [labby, other] {
+        let cleanup = labby.finish().await;
+        assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
+    }
 }
 
 /// The names above are those of this version. A new one adds some.

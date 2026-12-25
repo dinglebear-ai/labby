@@ -610,7 +610,12 @@ accept an SSH key of the OS user this Labby runs as. The
 - **Open connections.** Removing a device closes them. So does signing out
   here or losing `lab:admin`, within about 30 seconds, as for this host's own
   socket and linked Labbys. The client gets code 1008, unless it has stopped
-  reading. Chats that run go on. An OAuth client keeps its connection when it
+  reading. Until then Labby carries out what the connection asks for. Chats
+  that run go on, and so does a [terminal](#terminals) until nobody has watched
+  it for 30 minutes. [Automations](#automations) do not depend on a connection:
+  Labby checks before every run whether their owner may still have them. A new
+  static token takes a restart of Labby, which closes every connection. An OAuth
+  client keeps its connection when it
   renews its token. It loses it when its grant is revoked or runs out, or when
   this Labby would not renew it any more: the address is not allowed, or the
   sign-in is too old. With Linear and OpenID Connect sign-in that includes
@@ -1458,7 +1463,8 @@ with `flowControl`.
   [terminal](#terminals). The route
   requires Labby authentication with `lab:admin`, and it is never
   reachable through Code Mode or an agent session's own MCP token, so agents
-  cannot start agents through Labby.
+  cannot start agents through Labby. A connection that is open ends with its
+  sign-in or its `lab:admin`: see "Open connections" under [Devices](#devices).
 - **Owner-scoped protocol access, not a sandbox.** Sessions and accounts
   belong to one principal, and every AHP read, action and
   [file request](#session-files) checks the owner, not only listing. The agents themselves share one trust domain: every
