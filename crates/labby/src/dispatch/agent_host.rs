@@ -482,6 +482,8 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
 
 /// Provider events the host has not read yet; adapters wait when it is full.
 const PROVIDER_EVENT_BUFFER: usize = 256;
+/// How long a shutdown waits for the replies it cuts off to be written down.
+const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The installation's agent host, its agents' Labby MCP tokens, the runtime
 /// that owns its adapters, and the handle that closes its terminals.
@@ -568,14 +570,22 @@ pub async fn installation_host(
 }
 
 /// Stop the installation host's adapters, its terminals and what either
-/// started, if the host was started. Serve calls this on shutdown: each adapter runs in its
-/// own process group, so the signal that stops Labby does not reach it. Each
-/// adapter gets the runtime's shutdown grace to exit before it is killed.
+/// started, if the host was started. Serve calls this on shutdown, also because
+/// each adapter runs in its own process group: a signal sent to Labby alone or
+/// from a terminal does not reach it. Each adapter gets the runtime's shutdown
+/// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
     if let Some((_, _, runtime, dispatcher)) = HOST.get() {
         // First, while the replies can still say why they end.
-        dispatcher.end_sessions();
-        tokio::join!(runtime.shutdown(), dispatcher.close_terminals());
+        let written = tokio::time::timeout(SAVE_GRACE, dispatcher.end_sessions());
+        let ((), (), written) =
+            tokio::join!(runtime.shutdown(), dispatcher.close_terminals(), written);
+        if written.is_err() {
+            tracing::warn!(
+                surface = "agent_host",
+                "stopped before every reply that was cut off was written down"
+            );
+        }
     }
 }
 
