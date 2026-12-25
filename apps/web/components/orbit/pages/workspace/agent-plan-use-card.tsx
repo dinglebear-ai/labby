@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 import { SettingsCard, SettingsRow } from '@/components/settings/SettingsChrome'
 import { listAgentAccounts, readAgentAccountUsage, type AgentAccount, type AgentAccountUsage } from '@/lib/api/agent-accounts-client'
 import { getErrorMessage } from '@/lib/utils'
-import { AgentUsageLines } from './agent-usage-lines'
+import { AgentUsageLines } from '@/components/orbit/pages/settings/agent-usage-lines'
 
 const NAMES = { claude: 'Claude', codex: 'Codex' } as const
 

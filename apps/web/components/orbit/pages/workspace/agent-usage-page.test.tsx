@@ -45,8 +45,8 @@ async function open(reply: (call: Call) => Response, session: Session = person({
   const { renderClient } = await import('@/lib/testing/dom-test-utils')
   const { __setBrowserSessionStateForTests } = await import('@/lib/auth/session-store')
   __setBrowserSessionStateForTests(session)
-  const { AgentUsageSettingsPage } = await import('./agent-usage-settings-page')
-  const view = await renderClient(<AgentUsageSettingsPage />)
+  const { AgentUsagePage } = await import('./agent-usage-page')
+  const view = await renderClient(<AgentUsagePage />)
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
   await settle()
   return {

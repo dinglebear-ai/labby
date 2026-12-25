@@ -192,7 +192,7 @@ session is the way on.
 
 ### Token use
 
-Settings, Agent usage, and `labby auth account tokens` show how many tokens
+Workspace, Agent usage, and `labby auth account tokens` show how many tokens
 agent chats used, over time and split by person, machine, account, pool, agent,
 model or chat. This is not [plan usage](#plan-usage): it counts what ran through
 Labby, and a plan's limits count more than that.

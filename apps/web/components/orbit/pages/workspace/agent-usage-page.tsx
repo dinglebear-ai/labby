@@ -4,7 +4,8 @@ import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CircleAlert, RefreshCw, X } from 'lucide-react'
 
-import { OrbitBanner, OrbitButton, OrbitCard, OrbitMeter, OrbitTable, type OrbitColumn } from '@/components/orbit/orbit-page'
+import { AppHeader } from '@/components/app-header'
+import { OrbitBanner, OrbitButton, OrbitCard, OrbitMeter, OrbitPageHead, OrbitTable, type OrbitColumn } from '@/components/orbit/orbit-page'
 import { AgentAccountsApiError } from '@/lib/api/agent-accounts-client'
 import { readUsageReport, type TokenUse, type UsageDimension, type UsageGroup, type UsageReport } from '@/lib/api/agent-usage-client'
 import { isAbortError } from '@/lib/api/service-action-client'
@@ -12,7 +13,6 @@ import { useBrowserSession } from '@/lib/auth/session'
 import { getErrorMessage } from '@/lib/utils'
 import { bucketLabel, costText, dayBefore, fullCount, gaps, shortCount, TOKEN_KINDS, tokensOf, type TokenKind } from './agent-usage-numbers'
 import { AgentPlanUseCard } from './agent-plan-use-card'
-import { SettingsPageHead } from './settings-nav'
 
 const AgentUsageChart = dynamic(() => import('./agent-usage-chart').then((module) => module.AgentUsageChart), {
   loading: () => <div className="h-[240px]" />,
@@ -110,8 +110,8 @@ function columns(split: UsageDimension, largest: number): OrbitColumn<UsageGroup
   ]
 }
 
-/** Settings › Agent usage: who used how many tokens in agent chats. */
-export function AgentUsageSettingsPage(): React.ReactElement {
+/** Workspace › Agent usage: who used how many tokens in agent chats. */
+export function AgentUsagePage(): React.ReactElement {
   const session = useBrowserSession()
   const admin = session.status === 'authenticated' && session.isAdmin === true
   // The server lets nobody else see other people's use.
@@ -207,102 +207,109 @@ export function AgentUsageSettingsPage(): React.ReactElement {
 
   return (
     <>
-      <SettingsPageHead actions={<OrbitButton icon={<RefreshCw aria-hidden="true" className={loading ? 'animate-spin' : undefined} />} disabled={loading} onClick={() => void load()}>Refresh</OrbitButton>} />
-      <div className="orbit-toolbar">
-        <Choices label="Period" options={PERIODS.map(({ days: id, label }) => ({ id, label }))} value={days} onChange={setDays} />
-        {filters.map((filter) => (
-          <button key={filter.by} type="button" className="orbit-filter-chip" aria-label={`Stop showing only ${nameOf(filter.by).toLowerCase()} ${filter.name}`} onClick={() => setFilters(filters.filter((other) => other !== filter))}>
-            {nameOf(filter.by)}: <span className="max-w-52 truncate text-aurora-text-primary">{filter.name}</span><X size={13} aria-hidden="true" />
-          </button>
-        ))}
-        {seesEveryone ? (
-          <div className="orbit-toolbar-extra">
-            <Choices label="Whose use" options={[{ id: 'mine', label: 'My use' }, { id: 'everyone', label: 'Everyone' }]} value={everyone ? 'everyone' : 'mine'} onChange={(id) => showEveryone(id === 'everyone')} />
+      <AppHeader breadcrumbs={[{ label: 'Workspace' }, { label: 'Agent usage' }]} />
+      <div className="orbit-page">
+        <OrbitPageHead
+          eyebrow="Workspace"
+          title="Agent usage"
+          sub="How many tokens agent chats on this gateway used, and whose they were."
+          actions={<OrbitButton icon={<RefreshCw aria-hidden="true" className={loading ? 'animate-spin' : undefined} />} disabled={loading} onClick={() => void load()}>Refresh</OrbitButton>} />
+        <div className="orbit-toolbar">
+          <Choices label="Period" options={PERIODS.map(({ days: id, label }) => ({ id, label }))} value={days} onChange={setDays} />
+          {filters.map((filter) => (
+            <button key={filter.by} type="button" className="orbit-filter-chip" aria-label={`Stop showing only ${nameOf(filter.by).toLowerCase()} ${filter.name}`} onClick={() => setFilters(filters.filter((other) => other !== filter))}>
+              {nameOf(filter.by)}: <span className="max-w-52 truncate text-aurora-text-primary">{filter.name}</span><X size={13} aria-hidden="true" />
+            </button>
+          ))}
+          {seesEveryone ? (
+            <div className="orbit-toolbar-extra">
+              <Choices label="Whose use" options={[{ id: 'mine', label: 'My use' }, { id: 'everyone', label: 'Everyone' }]} value={everyone ? 'everyone' : 'mine'} onChange={(id) => showEveryone(id === 'everyone')} />
+            </div>
+          ) : null}
+        </div>
+
+        {error ? (
+          <div role="alert" className="orbit-banner">
+            <CircleAlert size={16} aria-hidden="true" className="shrink-0 text-aurora-error" />
+            <span className="orbit-banner-text"><b>{error}</b>{report ? <> <span className="orbit-muted">The numbers below are from before and may not match what you picked.</span></> : null}</span>
+            <span className="orbit-banner-action"><OrbitButton disabled={loading} onClick={() => void load()}>Try again</OrbitButton></span>
           </div>
         ) : null}
+        {report && !report.recording.ok ? (
+          <OrbitBanner title="Labby cannot save token use right now.">
+            {report.recording.message ? `${report.recording.message} ` : null}
+            {report.recording.waiting > 0 ? `${report.recording.waiting.toLocaleString()} turns wait and are counted here. Labby keeps trying.` : 'Labby keeps trying.'}
+          </OrbitBanner>
+        ) : null}
+
+        {!report && !error ? <p role="status" className="orbit-muted text-sm">Reading token use…</p> : null}
+        {report && totals ? (
+          <div aria-busy={loading} className="grid gap-4 transition-opacity" style={{ opacity: loading || error ? 0.6 : 1 }}>
+            {tiles}
+            {missing.length ? (
+              <ul aria-label="What the numbers leave out" className="orbit-muted m-0 grid list-none gap-1 p-0 text-xs">
+                {missing.map((line) => <li key={line}>{line}</li>)}
+              </ul>
+            ) : null}
+
+            <OrbitCard
+              title={`Tokens by ${report.bucket}`}
+              actions={<div className="flex flex-wrap items-center justify-end gap-2">
+                {TOKEN_KINDS.map((kind) => (
+                  <button key={kind.id} type="button" className="orbit-filter-chip" aria-pressed={shown.has(kind.id)} title={shown.has(kind.id) ? `Hide ${kind.label.toLowerCase()}` : `Show ${kind.label.toLowerCase()}`} onClick={() => toggle(kind.id)}>
+                    <span aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: kind.color, opacity: shown.has(kind.id) ? 1 : 0.35 }} />{kind.label}
+                  </button>
+                ))}
+                <OrbitButton tone="ghost" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>{asTable ? 'Show chart' : 'Show numbers'}</OrbitButton>
+              </div>}
+            >
+              <div className="px-4 pb-4">
+                {totals.turns === 0 ? (
+                  <p className="orbit-muted m-0 py-10 text-center text-sm">{filters.length ? 'No turn in this period matches.' : 'No agent chat ran in this period.'}</p>
+                ) : asTable ? (
+                  <div className="max-h-[300px] overflow-auto">
+                    <table className="w-full text-right text-xs tabular-nums">
+                      <thead className="text-aurora-text-muted"><tr>
+                        <th scope="col" className="py-1.5 text-left font-medium">{report.bucket === 'day' ? 'Day' : 'Hour'}</th>
+                        {TOKEN_KINDS.map((kind) => <th key={kind.id} scope="col" className="font-medium">{kind.label}</th>)}
+                        <th scope="col" className="font-medium">Turns</th>
+                      </tr></thead>
+                      <tbody>{report.series.filter((bucket) => bucket.turns > 0).map((bucket) => (
+                        <tr key={bucket.start} className="border-t border-aurora-border-default">
+                          <th scope="row" className="py-1.5 text-left font-medium">{bucketLabel(bucket, report.bucket, true)}</th>
+                          {TOKEN_KINDS.map((kind) => <td key={kind.id}>{fullCount(tokensOf(bucket, kind.id))}</td>)}
+                          <td>{bucket.turns.toLocaleString()}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                ) : <AgentUsageChart series={report.series} size={report.bucket} shown={shown} />}
+              </div>
+            </OrbitCard>
+
+            <Choices label="Split by" options={splits} value={split} onChange={setSplit} />
+            <OrbitTable
+              columns={columns(report.by, Math.max(0, ...report.groups.map((group) => group.total_tokens ?? 0)))}
+              rows={report.groups}
+              rowKey={(row) => JSON.stringify(row.key)}
+              rowLabel={(row) => `${row.name}, ${fullCount(row.total_tokens)} tokens. Show only this`}
+              onOpen={canNarrow ? narrow : undefined}
+              inspect={false}
+              minWidth={860}
+              title="Agent usage"
+              empty="Nothing was used."
+            />
+            <p className="orbit-muted m-0 text-xs">
+              {report.more_groups > 0 ? `${report.more_groups.toLocaleString()} smaller lines are not listed, but the totals count them. ` : null}
+              {totals.cost_usd !== null ? 'Costs are the agents’ own estimates at API prices, which a Claude or Codex plan does not charge. ' : null}
+              {report.by === 'model' && totals.cost_usd !== null && report.groups.some((group) => group.turns_without_cost > totals.turns_without_cost) ? 'A turn that used several models has one cost, which counts in the total and for none of them. ' : null}
+              {report.recorded_from ? `Labby records token use since ${new Date(report.recorded_from).toLocaleDateString(undefined, { dateStyle: 'medium' })}. ` : null}
+              A subagent’s tokens count for the chat that started it.
+            </p>
+          </div>
+        ) : null}
+        {seesEveryone && !everyone ? <AgentPlanUseCard /> : null}
       </div>
-
-      {error ? (
-        <div role="alert" className="orbit-banner">
-          <CircleAlert size={16} aria-hidden="true" className="shrink-0 text-aurora-error" />
-          <span className="orbit-banner-text"><b>{error}</b>{report ? <> <span className="orbit-muted">The numbers below are from before and may not match what you picked.</span></> : null}</span>
-          <span className="orbit-banner-action"><OrbitButton disabled={loading} onClick={() => void load()}>Try again</OrbitButton></span>
-        </div>
-      ) : null}
-      {report && !report.recording.ok ? (
-        <OrbitBanner title="Labby cannot save token use right now.">
-          {report.recording.message ? `${report.recording.message} ` : null}
-          {report.recording.waiting > 0 ? `${report.recording.waiting.toLocaleString()} turns wait and are counted here. Labby keeps trying.` : 'Labby keeps trying.'}
-        </OrbitBanner>
-      ) : null}
-
-      {!report && !error ? <p role="status" className="orbit-muted text-sm">Reading token use…</p> : null}
-      {report && totals ? (
-        <div aria-busy={loading} className="grid gap-4 transition-opacity" style={{ opacity: loading || error ? 0.6 : 1 }}>
-          {tiles}
-          {missing.length ? (
-            <ul aria-label="What the numbers leave out" className="orbit-muted m-0 grid list-none gap-1 p-0 text-xs">
-              {missing.map((line) => <li key={line}>{line}</li>)}
-            </ul>
-          ) : null}
-
-          <OrbitCard
-            title={`Tokens by ${report.bucket}`}
-            actions={<div className="flex flex-wrap items-center justify-end gap-2">
-              {TOKEN_KINDS.map((kind) => (
-                <button key={kind.id} type="button" className="orbit-filter-chip" aria-pressed={shown.has(kind.id)} title={shown.has(kind.id) ? `Hide ${kind.label.toLowerCase()}` : `Show ${kind.label.toLowerCase()}`} onClick={() => toggle(kind.id)}>
-                  <span aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: kind.color, opacity: shown.has(kind.id) ? 1 : 0.35 }} />{kind.label}
-                </button>
-              ))}
-              <OrbitButton tone="ghost" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>{asTable ? 'Show chart' : 'Show numbers'}</OrbitButton>
-            </div>}
-          >
-            <div className="px-4 pb-4">
-              {totals.turns === 0 ? (
-                <p className="orbit-muted m-0 py-10 text-center text-sm">{filters.length ? 'No turn in this period matches.' : 'No agent chat ran in this period.'}</p>
-              ) : asTable ? (
-                <div className="max-h-[300px] overflow-auto">
-                  <table className="w-full text-right text-xs tabular-nums">
-                    <thead className="text-aurora-text-muted"><tr>
-                      <th scope="col" className="py-1.5 text-left font-medium">{report.bucket === 'day' ? 'Day' : 'Hour'}</th>
-                      {TOKEN_KINDS.map((kind) => <th key={kind.id} scope="col" className="font-medium">{kind.label}</th>)}
-                      <th scope="col" className="font-medium">Turns</th>
-                    </tr></thead>
-                    <tbody>{report.series.filter((bucket) => bucket.turns > 0).map((bucket) => (
-                      <tr key={bucket.start} className="border-t border-aurora-border-default">
-                        <th scope="row" className="py-1.5 text-left font-medium">{bucketLabel(bucket, report.bucket, true)}</th>
-                        {TOKEN_KINDS.map((kind) => <td key={kind.id}>{fullCount(tokensOf(bucket, kind.id))}</td>)}
-                        <td>{bucket.turns.toLocaleString()}</td>
-                      </tr>
-                    ))}</tbody>
-                  </table>
-                </div>
-              ) : <AgentUsageChart series={report.series} size={report.bucket} shown={shown} />}
-            </div>
-          </OrbitCard>
-
-          <Choices label="Split by" options={splits} value={split} onChange={setSplit} />
-          <OrbitTable
-            columns={columns(report.by, Math.max(0, ...report.groups.map((group) => group.total_tokens ?? 0)))}
-            rows={report.groups}
-            rowKey={(row) => JSON.stringify(row.key)}
-            rowLabel={(row) => `${row.name}, ${fullCount(row.total_tokens)} tokens. Show only this`}
-            onOpen={canNarrow ? narrow : undefined}
-            inspect={false}
-            minWidth={860}
-            title="Agent usage"
-            empty="Nothing was used."
-          />
-          <p className="orbit-muted m-0 text-xs">
-            {report.more_groups > 0 ? `${report.more_groups.toLocaleString()} smaller lines are not listed, but the totals count them. ` : null}
-            {totals.cost_usd !== null ? 'Costs are the agents’ own estimates at API prices, which a Claude or Codex plan does not charge. ' : null}
-            {report.by === 'model' && totals.cost_usd !== null && report.groups.some((group) => group.turns_without_cost > totals.turns_without_cost) ? 'A turn that used several models has one cost, which counts in the total and for none of them. ' : null}
-            {report.recorded_from ? `Labby records token use since ${new Date(report.recorded_from).toLocaleDateString(undefined, { dateStyle: 'medium' })}. ` : null}
-            A subagent’s tokens count for the chat that started it.
-          </p>
-        </div>
-      ) : null}
-      {seesEveryone && !everyone ? <AgentPlanUseCard /> : null}
     </>
   )
 }

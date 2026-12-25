@@ -347,7 +347,15 @@ pub fn for_people(report: &Value) -> Value {
     lines.push(line("All".into(), totals));
     let mut shown = Map::new();
     for key in ["since", "until", "recorded_from"] {
-        shown.insert(key.replace('_', " "), report[key].clone());
+        let to_the_second = |time: &str| {
+            let time: Timestamp = time.parse().ok()?;
+            time.round(jiff::Unit::Second).ok()
+        };
+        let time = report[key].as_str().and_then(to_the_second);
+        shown.insert(
+            key.replace('_', " "),
+            time.map_or_else(|| report[key].clone(), |time| time.to_string().into()),
+        );
     }
     let by = report["by"].as_str().unwrap_or_default();
     shown.insert(format!("by {by}"), Value::Array(lines));
@@ -410,7 +418,7 @@ fn grouped(count: u64) -> String {
     let digits = count.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at) % 3 == 0 {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);

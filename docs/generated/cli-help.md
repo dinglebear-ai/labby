@@ -1535,6 +1535,8 @@ Commands:
   default  Use an account for its provider's sessions that name none
   check    Check whether a session can start under an account
   usage    Show how much of its plan an account has used and when each limit resets
+  tokens   Show who used how many tokens in agent chats, by model, account, chat and more
+  pool     Group accounts of one provider, and pick the one new sessions run under
 
 Options:
       --json
@@ -1905,6 +1907,317 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## `labby auth account tokens`
+
+```text
+Show who used how many tokens in agent chats, by model, account, chat and more.
+
+Counts are what the agents report. A turn whose agent did not say is listed as unknown and not as zero.
+
+Usage: labby auth account tokens [OPTIONS]
+
+Options:
+      --by <BY>
+          What to split the tokens by
+
+          [default: model]
+          [possible values: person, machine, account, pool, agent, model, chat]
+
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --since <TIME>
+          Count turns that started since this time or day, such as 2026-12-25; the last 7 days when left out
+
+      --until <TIME>
+          Count turns that started before this time or day; now when left out
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --everyone
+          Show everyone's use, not only yours. Needs an administrator
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --only <WHAT=VALUE>
+          Count only turns with this value, such as agent=codex or account=work; "none" is a turn without one. Repeat for more
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --limit <LIMIT>
+          How many lines to list, the largest first
+
+          [default: 50]
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account pool`
+
+```text
+Group accounts of one provider, and pick the one new sessions run under
+
+Usage: labby auth account pool [OPTIONS] <COMMAND>
+
+Commands:
+  list    List your pools with their accounts and the active one
+  create  Group accounts in a pool. The first is the active one
+  set     Rename a pool, change its accounts, pick its active one, or have its chats move on at a limit
+  remove  Remove a pool. Its accounts stay
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account pool list`
+
+```text
+List your pools with their accounts and the active one
+
+Usage: labby auth account pool list [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account pool create`
+
+```text
+Group accounts in a pool. The first is the active one
+
+Usage: labby auth account pool create [OPTIONS] <LABEL> <ACCOUNTS>...
+
+Arguments:
+  <LABEL>
+          Your name for the pool, unique per provider
+
+  <ACCOUNTS>...
+          The names or ids of its accounts, in order. An account is in one pool at most
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart Claude and Codex accounts with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account pool set`
+
+```text
+Rename a pool, change its accounts, pick its active one, or have its chats move on at a limit.
+
+Otherwise sessions that already run stay on their account.
+
+Usage: labby auth account pool set [OPTIONS] <--active <ACTIVE>|--account <ACCOUNTS>|--label <LABEL>|--switch-at-limit <BOOL>> <POOL>
+
+Arguments:
+  <POOL>
+          The pool's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex pool with the same name
+
+          [possible values: claude, codex]
+
+      --active <ACTIVE>
+          The account new sessions run under, by name or id
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --account <ACCOUNTS>
+          All of its accounts, in order: repeat this for each
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --label <LABEL>
+          A new name
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --switch-at-limit <BOOL>
+          Whether a chat whose account reaches its limit moves to another account of the pool that has some left. Off in a new pool
+
+          [possible values: true, false]
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account pool remove`
+
+```text
+Remove a pool. Its accounts stay
+
+Usage: labby auth account pool remove [OPTIONS] <POOL>
+
+Arguments:
+  <POOL>
+          The pool's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex pool with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
 ```
 
 ## `labby auth provider`
