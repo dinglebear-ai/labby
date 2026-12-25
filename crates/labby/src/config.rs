@@ -997,7 +997,9 @@ fn validate_protected_mcp_route_for_startup(
                 }
             }
             for service in &target.services {
-                if !service_names.contains(service.as_str()) {
+                if !service_names.contains(service.as_str())
+                    && !RETIRED_SERVICES.contains(&service.as_str())
+                {
                     return invalid_protected_route(
                         route,
                         "target.services",
@@ -2379,12 +2381,15 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
             Ok(_) => {
                 let lock = host_write::HostConfigLock::acquire(path)?;
                 let raw = lock.read_raw()?;
+                // Before anything else reads the text, so no later error can
+                // carry the parser's own message, which quotes the file.
+                ensure_toml_syntax(path, &raw)?;
                 validate_top_level_extension_boundary(&raw)
                     .with_context(|| format!("failed to parse {}", path.display()))?;
                 reject_leftover_virtual_server_limits(&raw)
                     .with_context(|| format!("invalid config {}", path.display()))?;
                 let mut cfg = toml::from_str::<LabConfig>(&raw)
-                    .with_context(|| parse_failure_context(path, &raw))?;
+                    .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
                 cfg.normalize_protected_mcp_routes()
                     .with_context(|| format!("invalid config {}", path.display()))?;
                 // Validate all upstream configs eagerly at startup so that
@@ -2399,8 +2404,17 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
     Ok(LabConfig::default())
 }
 
+/// Refuse text that is not TOML, naming the line but never its contents.
+fn ensure_toml_syntax(path: &Path, raw: &str) -> Result<()> {
+    raw.parse::<toml::Table>()
+        .map(drop)
+        .map_err(|_| anyhow::anyhow!(parse_failure_context(path, raw)))
+}
+
 /// `failed to parse <path>`, plus the key and line it failed on when known.
-fn parse_failure_context(path: &Path, raw: &str) -> String {
+/// Never the rejected text: `config.toml` can hold secrets, and this reaches
+/// terminals, logs, and API answers. Callers drop the parser's own error.
+pub(crate) fn parse_failure_context(path: &Path, raw: &str) -> String {
     match labby_runtime::gateway_config::describe_config_parse_error::<LabConfig>(raw) {
         Some(detail) => format!("failed to parse {}: {detail}", path.display()),
         None => format!("failed to parse {}", path.display()),
@@ -2424,13 +2438,38 @@ pub fn inherited_app_surface_sections(raw: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The copy of `config.toml` that last parsed and validated, kept beside it so
-/// `labby serve` can still start after a bad hand edit.
-pub(crate) fn last_good_config_path(path: &Path) -> PathBuf {
-    path.with_extension("toml.last-good")
+/// Run the validations beyond [`LabConfig::validate`] that stop `labby serve`:
+/// the gateway's own, the Artifact private-host policy, and `[openapi]`.
+///
+/// Every place that must know whether serve would start on a config asks here:
+/// the startup fallback, the last-good copy, and the preflight checks.
+pub(crate) fn validate_for_serve(config: &LabConfig) -> Result<()> {
+    config
+        .artifact_private_hosts()
+        .map(drop)
+        .map_err(anyhow::Error::msg)
+        .context("validate Artifact private hosts")?;
+    #[cfg(feature = "gateway")]
+    {
+        // Credentials come from the environment and never make this fail.
+        load_openapi_provider_config(&config.openapi, &|_| None)
+            .context("validate OpenAPI providers")?;
+        labby_gateway::gateway::config::validate_startup_config(config.to_gateway_config())
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "gateway configuration failed validation: {}",
+                    error.user_message()
+                )
+            })?;
+    }
+    Ok(())
 }
 
-/// Save `path` as the last good config, if it parses and validates.
+/// The copy of `config.toml` that `labby serve` last accepted, kept beside it so
+/// it can still start after a bad hand edit.
+pub(crate) use labby_runtime::gateway_config::last_good_config_path;
+
+/// Save `path` as the last good config, if `labby serve` would start on it.
 pub(crate) fn remember_last_good_config(path: &Path) -> Result<()> {
     let raw = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     remember_last_good_text(path, &raw)
@@ -2438,7 +2477,8 @@ pub(crate) fn remember_last_good_config(path: &Path) -> Result<()> {
 
 /// Save `raw`, the text of `path` that a reload applied, as its last-good copy.
 pub(crate) fn remember_last_good_text(path: &Path, raw: &str) -> Result<()> {
-    parse_snapshot(raw)?;
+    refuse_emptied_config(path, raw)?;
+    validate_for_serve(&parse_snapshot(raw)?)?;
     let last_good = last_good_config_path(path);
     if std::fs::read_to_string(&last_good).is_ok_and(|saved| saved == raw) {
         return Ok(());
@@ -2461,21 +2501,33 @@ pub(crate) fn load_last_good_config(path: &Path) -> Result<LabConfig> {
     let last_good = last_good_config_path(path);
     let raw = std::fs::read_to_string(&last_good)
         .with_context(|| format!("read {}", last_good.display()))?;
-    parse_snapshot(&raw).with_context(|| format!("invalid {}", last_good.display()))
+    parse_snapshot(&raw)
+        .and_then(|config| validate_for_serve(&config).map(|()| config))
+        .with_context(|| format!("invalid {}", last_good.display()))
+}
+
+/// Refuse a blank `config.toml` beside a last good copy that has content.
+fn refuse_emptied_config(path: &Path, raw: &str) -> Result<()> {
+    match labby_runtime::gateway_config::emptied_config_problem(path, raw) {
+        Some(problem) => Err(anyhow::anyhow!(problem)),
+        None => Ok(()),
+    }
 }
 
 /// Parse and validate an offline snapshot without acquiring a writer or applying environment state.
 pub(crate) fn parse_snapshot(raw: &str) -> Result<LabConfig> {
-    validate_top_level_extension_boundary(raw)
-        .map_err(|_| anyhow::anyhow!("Invalid top-level TOML structure in config.toml"))?;
-    reject_leftover_virtual_server_limits(raw)?;
     // The detail names the key, line and column but never the value, which may
     // be a secret.
-    let mut config: LabConfig = toml::from_str(raw).map_err(|_| {
+    let describe = || {
         let detail = labby_runtime::gateway_config::describe_config_parse_error::<LabConfig>(raw)
             .unwrap_or_else(|| "invalid configuration type or syntax".to_string());
         anyhow::anyhow!("Invalid config.toml: {detail}")
-    })?;
+    };
+    raw.parse::<toml::Table>().map_err(|_| describe())?;
+    validate_top_level_extension_boundary(raw)
+        .map_err(|_| anyhow::anyhow!("Invalid top-level TOML structure in config.toml"))?;
+    reject_leftover_virtual_server_limits(raw)?;
+    let mut config: LabConfig = toml::from_str(raw).map_err(|_| describe())?;
     config.normalize_protected_mcp_routes()?;
     config.validate()?;
     Ok(config)
@@ -2517,6 +2569,78 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "gateway",
     "openapi",
 ];
+
+/// The sections `LabConfig::apply_gateway_config` writes. A gateway mutation
+/// replaces all of them in `config.toml`.
+#[cfg(feature = "gateway")]
+pub(crate) const GATEWAY_OWNED_KEYS: &[&str] = &[
+    "code_mode",
+    "mcp_apps",
+    "upstream_request_timeout_ms",
+    "upstream_relay_timeout_ms",
+    "upstream",
+    "upstream_import_tombstones",
+    "upstream_pending",
+    "loadouts",
+    "protected_mcp_routes",
+    "gateway",
+];
+
+/// Built-in services that earlier releases had. A protected route or Loadout
+/// that still lists one keeps working for the rest of what it lists: the name
+/// matches nothing, and the startup checks report it.
+const RETIRED_SERVICES: &[&str] = &[
+    "agents",
+    "artifact_publish",
+    "bundles",
+    "dev_containers",
+    "fs",
+    "jobs",
+    "projects",
+    "sources",
+    "tasks",
+    "uploads",
+];
+
+/// One operator-facing message per enabled protected route or Loadout that
+/// lists services this release no longer has.
+#[must_use]
+pub(crate) fn retired_service_references(config: &LabConfig) -> Vec<(String, String)> {
+    let listed = |owner: String, key: String, services: &[String]| {
+        let retired: Vec<String> = services
+            .iter()
+            .filter(|service| RETIRED_SERVICES.contains(&service.as_str()))
+            .map(|service| format!("`{service}`"))
+            .collect();
+        (!retired.is_empty()).then(|| {
+            let message = format!(
+                "{owner} lists built-in services this Labby no longer has: {}. They are ignored and the rest still applies; remove them from `services`.",
+                retired.join(", ")
+            );
+            (key, message)
+        })
+    };
+    let routes = config
+        .protected_mcp_routes
+        .iter()
+        .filter(|route| route.enabled)
+        .filter_map(|route| match &route.target {
+            Some(ProtectedMcpRouteTarget::GatewaySubset(target)) => listed(
+                format!("protected MCP route `{}`", route.name),
+                "protected_mcp_routes.target.services".to_owned(),
+                &target.services,
+            ),
+            _ => None,
+        });
+    let loadouts = config.loadouts.iter().filter_map(|loadout| {
+        listed(
+            format!("loadout `{}`", loadout.name),
+            "loadouts.services".to_owned(),
+            &loadout.services,
+        )
+    });
+    routes.chain(loadouts).collect()
+}
 
 /// Top-level names older releases wrote and this one ignores. They are arrays,
 /// so without this list the extension rule below would stop an upgraded
@@ -2712,14 +2836,42 @@ pub fn patch_config_scalars_checked(
     entries: &[ConfigScalarPatch],
     expected: &[ExpectedConfigScalar],
 ) -> Result<ConfigPatchOutcome> {
+    // A gateway mutation reads the file, works, and then writes back every
+    // section it owns. Take its lease for those keys, or it would undo this
+    // write. Other keys are re-read under the file lock on every such write.
+    #[cfg(feature = "gateway")]
+    if entries
+        .iter()
+        .any(|entry| is_gateway_owned_key(&entry.path))
+    {
+        return labby_gateway::gateway::manager::with_config_mutation_lease(path, || {
+            patch_config_scalars_locked(path, entries, expected)
+        })?;
+    }
+    patch_config_scalars_locked(path, entries, expected)
+}
+
+/// Whether `dotted_path` lies in a section `LabConfig::apply_gateway_config`
+/// overwrites.
+#[cfg(feature = "gateway")]
+fn is_gateway_owned_key(dotted_path: &str) -> bool {
+    let section = dotted_path.split('.').next().unwrap_or_default();
+    GATEWAY_OWNED_KEYS.contains(&section)
+}
+
+fn patch_config_scalars_locked(
+    path: &Path,
+    entries: &[ConfigScalarPatch],
+    expected: &[ExpectedConfigScalar],
+) -> Result<ConfigPatchOutcome> {
     let host_lock = host_write::HostConfigLock::acquire(path)?;
     let raw = host_lock.read_raw()?;
     let mut document = raw
         .parse::<toml_edit::DocumentMut>()
-        .with_context(|| format!("failed to parse {}", path.display()))?;
+        .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
     if !expected.is_empty() {
         let mut current_cfg = toml::from_str::<LabConfig>(&raw)
-            .with_context(|| format!("failed to parse {}", path.display()))?;
+            .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
         current_cfg
             .normalize_protected_mcp_routes()
             .with_context(|| format!("invalid config {}", path.display()))?;
@@ -2744,7 +2896,7 @@ pub fn patch_config_scalars_checked(
     }
     let patched = document.to_string();
     let mut cfg = toml::from_str::<LabConfig>(&patched)
-        .with_context(|| format!("failed to parse patched {}", path.display()))?;
+        .map_err(|_| anyhow::anyhow!("patched: {}", parse_failure_context(path, &patched)))?;
     cfg.normalize_protected_mcp_routes()
         .with_context(|| format!("invalid patched config {}", path.display()))?;
     cfg.validate()
@@ -3145,8 +3297,12 @@ pub fn load_dotenv() -> Result<()> {
     // earlier candidate. An explicit LABBY_HOME excludes the CWD fallback.
     for env_path in dotenv_paths {
         if env_path.exists() {
-            dotenvy::from_path(&env_path)
-                .with_context(|| format!("failed to load {}", env_path.display()))?;
+            dotenvy::from_path(&env_path).map_err(|error| {
+                anyhow::anyhow!(
+                    "failed to load {}",
+                    labby_runtime::dotenv::describe_file_error(&env_path, &error)
+                )
+            })?;
         }
     }
 
@@ -3513,6 +3669,174 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         assert!(load_toml(std::slice::from_ref(&path)).is_err());
         let fallback = load_last_good_config(&path).unwrap();
         assert_eq!(fallback.upstream_request_timeout_ms, Some(120_000));
+    }
+
+    #[test]
+    fn load_errors_never_repeat_file_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (raw, location) in [
+            (
+                "[[upstream]]\nname = \"a\"\nheaders = { X-Api-Key = \"unique-secret }\n",
+                "line 3",
+            ),
+            ("[mcp]\nport = \"unique-secret\"\n", "`mcp.port`"),
+            ("mcpp = 1\nother = \"unique-secret\n", "line 2"),
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            let load = load_toml(std::slice::from_ref(&path)).unwrap_err();
+            let patch = patch_config_scalars_checked(
+                &path,
+                &[ConfigScalarPatch::new(
+                    "log.filter",
+                    ConfigScalarValue::String("info".into()),
+                )],
+                &[ExpectedConfigScalar::new(
+                    "log.filter",
+                    serde_json::Value::Null,
+                )],
+            )
+            .unwrap_err();
+            for error in [load, patch] {
+                // Every rendering, including the debug form with its causes.
+                let rendered = format!("{error:#} {error:?}");
+                assert!(!rendered.contains("unique-secret"), "{rendered}");
+                assert!(rendered.contains(location), "{rendered}");
+                assert!(rendered.contains("config.toml"), "{rendered}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_config_beside_a_last_good_copy_is_a_failed_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let good = "upstream_request_timeout_ms = 120000\n";
+        // Blank before anything was ever saved: an ordinary first run.
+        std::fs::write(&path, "").unwrap();
+        load_toml(std::slice::from_ref(&path)).unwrap();
+
+        std::fs::write(&path, good).unwrap();
+        remember_last_good_config(&path).unwrap();
+        std::fs::write(&path, "\n").unwrap();
+        assert!(load_toml(std::slice::from_ref(&path)).is_err());
+        assert!(remember_last_good_config(&path).is_err());
+        assert!(remember_last_good_text(&path, "").is_err());
+        // No writer may build a new file from the blank one either.
+        assert!(
+            patch_config_scalars(
+                &path,
+                &[ConfigScalarPatch::new(
+                    "mcp.port",
+                    ConfigScalarValue::I64(1)
+                )]
+            )
+            .is_err()
+        );
+        assert!(cli::change(&path, cli::Change::Clear).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "\n");
+        assert_eq!(
+            std::fs::read_to_string(last_good_config_path(&path)).unwrap(),
+            good
+        );
+
+        // Removing the file, or leaving only a comment, does start over.
+        std::fs::write(&path, "# start over\n").unwrap();
+        load_toml(std::slice::from_ref(&path)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        load_toml(std::slice::from_ref(&path)).unwrap();
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_config_the_gateway_refuses_never_becomes_the_last_good_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let good = "upstream_request_timeout_ms = 120000\n";
+        std::fs::write(&path, good).unwrap();
+        remember_last_good_config(&path).unwrap();
+
+        let refused = "[[upstream]]\nname = \"b\"\ntransport = \"stdio\"\ncommand = \"bash\"\nenabled = false\n";
+        std::fs::write(&path, refused).unwrap();
+        let config = load_toml(std::slice::from_ref(&path)).unwrap();
+        assert!(validate_for_serve(&config).is_err());
+        assert!(remember_last_good_config(&path).is_err());
+        assert_eq!(
+            std::fs::read_to_string(last_good_config_path(&path)).unwrap(),
+            good
+        );
+        // A copy saved by an older release is not trusted blindly.
+        std::fs::write(last_good_config_path(&path), refused).unwrap();
+        assert!(load_last_good_config(&path).is_err());
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn retired_services_are_ignored_and_reported_while_unknown_ones_still_fail() {
+        let registry = crate::registry::build_docs_registry();
+        for retired in RETIRED_SERVICES {
+            assert!(
+                registry.service(retired).is_none(),
+                "{retired} still exists"
+            );
+        }
+        let route = |services: &str, enabled: bool| {
+            format!(
+                "[[protected_mcp_routes]]\nname = \"ops\"\nenabled = {enabled}\npublic_host = \"labby.example.invalid\"\npublic_path = \"/mcp/ops\"\nscopes = [\"lab\"]\n[protected_mcp_routes.target]\nkind = \"gateway_subset\"\nservices = {services}\n"
+            )
+        };
+        let mut both = route("[\"fs\", \"gateway\", \"tasks\"]", true);
+        both.push_str("[[loadouts]]\nname = \"old\"\nservices = [\"jobs\", \"gateway\"]\n");
+        let config = parse_snapshot(&both).unwrap();
+        validate_for_serve(&config).unwrap();
+        let reported = retired_service_references(&config);
+        assert_eq!(reported.len(), 2, "{reported:?}");
+        assert!(reported[0].1.contains("`ops`") && reported[0].1.contains("`fs`, `tasks`"));
+        assert!(reported[1].1.contains("`old`") && reported[1].1.contains("`jobs`"));
+        assert!(!reported[0].1.contains("`gateway`"));
+
+        // Only retired names: the route starts and reaches no service.
+        parse_snapshot(&route("[\"fs\"]", true)).unwrap();
+        // A typo is still an error, and a disabled route is nobody's problem.
+        assert!(parse_snapshot(&route("[\"gatewya\"]", true)).is_err());
+        let disabled = parse_snapshot(&route("[\"fs\"]", false)).unwrap();
+        assert_eq!(retired_service_references(&disabled), Vec::new());
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn settings_writes_to_gateway_sections_wait_for_a_running_gateway_change() {
+        use labby_gateway::gateway::manager::with_config_mutation_lease;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[code_mode]\nmax_log_entries = 10\n").unwrap();
+        let set = |key: &str, value: i64| {
+            let path = path.clone();
+            let key = key.to_owned();
+            std::thread::spawn(move || {
+                patch_config_scalars(
+                    &path,
+                    &[ConfigScalarPatch::new(key, ConfigScalarValue::I64(value))],
+                )
+                .unwrap()
+            })
+        };
+        let gateway_owned = with_config_mutation_lease(&path, || {
+            // The gateway change read the file; a setting of another section
+            // saves at once, because the change re-reads those before writing.
+            set("mcp.port", 9100).join().unwrap();
+            let waiting = set("code_mode.max_log_bytes", 61_000);
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!waiting.is_finished());
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(raw.contains("9100") && !raw.contains("61000"), "{raw}");
+            waiting
+        })
+        .unwrap();
+        gateway_owned.join().unwrap();
+        let saved = load_toml(std::slice::from_ref(&path)).unwrap();
+        assert_eq!(saved.code_mode.max_log_bytes, 61_000);
+        assert_eq!(saved.mcp.port, Some(9100));
     }
 
     #[test]

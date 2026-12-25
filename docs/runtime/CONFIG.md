@@ -67,20 +67,37 @@ problem.
 A value of the wrong type, a missing required field or an unknown enum value
 fails with the dotted key, its line and column, and the expected type, for
 example ``key `mcp.port` (line 2, column 8): wrong type, expected u16``.
-`labby config check` never repeats the rejected value, because `config.toml`
-can hold secrets. Range checks, such as `upstream_request_timeout_ms` in
+No command, log line or API answer repeats the rejected value or the text around
+it, because `config.toml` can hold secrets. A `.env` line that does not parse is
+reported the same way, by file, line and key. Range checks, such as `upstream_request_timeout_ms` in
 `1..=300000` and `upstream_relay_timeout_ms` in `1..=1800000`, run at startup
 and on every gateway reload. A bad value stops most commands. A reload that
 finds one, from `gateway.reload` or `SIGUSR1`, fails with the key and the file,
 and the running gateway keeps its previous configuration.
 
 `labby serve` and `labby mcp` copy `config.toml` to `config.toml.last-good`,
-with the same private permissions, each time it loads cleanly: at startup and
-after every successful reload, whether a file save, `SIGUSR1`, `gateway.reload`
-or a gateway mutation started it. If `config.toml` is invalid when either one starts, it
+with the same private permissions, once they accepted it: at startup after the
+gateway validated it, and after every successful reload, whether a file save,
+`SIGUSR1`, `gateway.reload` or a gateway mutation started it. A start that fails
+leaves the copy alone. If `config.toml` is invalid when either one starts, it
 starts on that copy instead, prints a warning to stderr and logs one with the
-error. `config.toml` is left as it is until you fix it. Other commands, such as
-`labby doctor` and `labby config check`, still report the broken file.
+error. That includes a file that loads but that the gateway refuses, such as an
+upstream command outside the allowed list. `config.toml` is left as it is until
+you fix it. Other commands, such as `labby doctor` and `labby config check`,
+still report the broken file.
+
+A blank `config.toml` beside a `config.toml.last-good` with content counts as a
+failed save, for example on a full disk. It is invalid like any broken file: the
+running gateway keeps its servers, no command writes over it, and the copy stays.
+To start from defaults on purpose, delete `config.toml` or leave a comment line
+in it.
+
+An enabled protected route or a Loadout that still lists a built-in service an
+earlier release removed (`agents`, `artifact_publish`, `bundles`,
+`dev_containers`, `fs`, `jobs`, `projects`, `sources`, `tasks`, `uploads`) keeps
+working for the rest of what it lists. The name matches nothing; serve logs a
+warning at startup, and `config check`, `setup check` and Doctor report it. Any
+other unknown service in an enabled route is still an error.
 
 Gateway bearer-token mutations commit the selected `.env` key with their
 configuration transaction and restore that key on failure, preserving unrelated

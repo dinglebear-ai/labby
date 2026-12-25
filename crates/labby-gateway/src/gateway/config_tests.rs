@@ -230,6 +230,44 @@ fn sample_import_source() -> labby_runtime::gateway_config::ImportSource {
 }
 
 #[test]
+fn load_gateway_config_errors_name_the_place_and_never_the_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    for (raw, place) in [
+        (
+            "[[upstream]]\nname = \"a\"\nheaders = { X-Api-Key = \"unique-secret }\n",
+            "line 3",
+        ),
+        (
+            "upstream_request_timeout_ms = \"unique-secret\"\n",
+            "`upstream_request_timeout_ms`",
+        ),
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        let error = load_gateway_config(&path).unwrap_err().to_string();
+        assert!(!error.contains("unique-secret"), "{error}");
+        assert!(error.contains(place), "{error}");
+    }
+}
+
+#[test]
+fn load_gateway_config_refuses_a_file_a_failed_save_emptied() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "").unwrap();
+    load_gateway_config(&path).expect("an empty first config is valid");
+    std::fs::write(
+        labby_runtime::gateway_config::last_good_config_path(&path),
+        "config_version = 1\n",
+    )
+    .unwrap();
+    assert_eq!(
+        load_gateway_config(&path).unwrap_err().kind(),
+        "invalid_param"
+    );
+}
+
+#[test]
 fn load_gateway_config_reads_existing_upstreams() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");

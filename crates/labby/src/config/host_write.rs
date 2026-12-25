@@ -18,6 +18,8 @@ pub enum HostWriteError {
     TooLarge,
     #[error("invalid host configuration document")]
     InvalidDocument,
+    #[error("{0}")]
+    Emptied(String),
     #[error("host configuration I/O failed")]
     Io,
     #[error("host configuration durability is uncertain")]
@@ -128,6 +130,8 @@ impl HostConfigLock {
 
 /// Bounded metadata-only read with the same no-follow policy as locked writes.
 /// Missing configuration is empty; reading never creates a lock or directory.
+/// A blank file beside a last good copy with content is a failed save, so it is
+/// refused rather than read as empty and written back without its settings.
 pub fn read_config_snapshot(path: &Path) -> Result<String, HostWriteError> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -151,7 +155,10 @@ pub fn read_config_snapshot(path: &Path) -> Result<String, HostWriteError> {
     if raw.len() as u64 > MAX_CONFIG_BYTES {
         return Err(HostWriteError::TooLarge);
     }
-    Ok(raw)
+    match labby_runtime::gateway_config::emptied_config_problem(path, &raw) {
+        Some(problem) => Err(HostWriteError::Emptied(problem)),
+        None => Ok(raw),
+    }
 }
 
 /// Root writing into another account's configuration directory, for example
