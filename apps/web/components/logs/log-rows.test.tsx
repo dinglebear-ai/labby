@@ -71,4 +71,21 @@ for (const [name, Page] of [['the Logs page', () => <LogsPage />], ['the server 
     await page.refresh([line(3), line(2), twin, { ...twin }])
     assert.ok(rows.every((row) => row.isConnected))
   })
+
+  test(`${name}: Enter and Space on the copy button are left to the button`, async (t) => {
+    const page = await open(t, [line(1)])
+    const row = page.row('line 1')
+    const copy = row.querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]')!
+    copy.focus()
+    for (const value of ['Enter', ' ']) {
+      const event = new page.window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true })
+      await act(async () => { copy.dispatchEvent(event as unknown as Event) })
+      assert.equal(event.defaultPrevented, false, 'the browser still turns the key into a click on the button')
+      assert.equal(row.getAttribute('aria-expanded'), 'false')
+    }
+    await act(async () => { copy.click() })
+    assert.equal(page.copied.length, 1)
+    await page.key(row, ' ')
+    assert.equal(row.getAttribute('aria-expanded'), 'true')
+  })
 }

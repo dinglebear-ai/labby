@@ -283,6 +283,8 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
                 aria-expanded={expanded}
                 onClick={() => setExpandedLine(expanded ? null : lineKey)}
                 onKeyDown={(event) => {
+                  // Keys pressed on the copy button are the button's.
+                  if (event.target !== event.currentTarget) return
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault()
                     setExpandedLine(expanded ? null : lineKey)
