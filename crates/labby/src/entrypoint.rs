@@ -30,6 +30,7 @@ use std::process::ExitCode;
 
 use crate::cli::Cli;
 use crate::log_fmt::formatter::PremiumEventFormatter;
+use crate::log_fmt::private_file;
 use crate::output::{ColorPolicy, RenderEnv, human_output_styling_enabled};
 use crate::{cli, config};
 use clap::error::ErrorKind as ClapErrorKind;
@@ -114,12 +115,15 @@ fn init_tracing(
     let directory_ready = std::fs::create_dir_all(&log_dir)
         .and_then(|()| std::fs::read_dir(&log_dir).map(drop))
         .is_ok();
+    // Create the day's file owner-only before the appender opens it.
+    let prepared_day =
+        directory_ready.then(|| private_file::prepare(std::path::Path::new(&log_dir)));
     let file_appender = directory_ready
         .then(|| {
             RollingFileAppender::builder()
                 .rotation(Rotation::DAILY)
-                .filename_prefix("lab")
-                .filename_suffix("log")
+                .filename_prefix(private_file::FILENAME_PREFIX)
+                .filename_suffix(private_file::FILENAME_SUFFIX)
                 .max_log_files(7)
                 .build(&log_dir)
                 .ok()
@@ -127,9 +131,13 @@ fn init_tracing(
         .flatten();
     let file_logging_available = file_appender.is_some();
     // A read-only/full log directory must not panic before a useful CLI diagnostic.
-    let writer: Box<dyn std::io::Write + Send> = match file_appender {
-        Some(appender) => Box::new(appender),
-        None => Box::new(std::io::sink()),
+    let writer: Box<dyn std::io::Write + Send> = match (file_appender, prepared_day) {
+        (Some(appender), Some(day)) => Box::new(private_file::PrivateDailyWriter::new(
+            appender,
+            log_dir.clone().into(),
+            day,
+        )),
+        _ => Box::new(std::io::sink()),
     };
     let (non_blocking_file, _log_guard) = tracing_appender::non_blocking(writer);
 

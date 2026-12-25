@@ -726,6 +726,12 @@ Additional rules:
 - `resource_uri` field values must have query strings and fragments stripped before logging
   (`redact_resource_uri_for_logging()` in `crates/labby-gateway/src/upstream/pool/helpers.rs`). Pre-signed S3 tokens,
   OAuth params, and similar credential-bearing query parameters must not appear in log output.
+- a stdio upstream's stderr is redacted line by line before it is logged or kept
+  as a diagnostic tail (`redact_log_line()` in
+  `crates/labby-runtime/src/redact.rs`). Pattern redaction is best effort: an
+  upstream must still not print its credentials.
+- daily log files are created owner-only (`0600`). An existing file keeps the
+  mode its operator gave it.
 - upstream URL values must have userinfo (username:password) stripped before logging
   (`upstream_target_redacted()` in the same gateway helper module).
 
