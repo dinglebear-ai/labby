@@ -363,6 +363,20 @@ than repeating upstream discovery. Snapshots are bounded and process-local; an
 expired, evicted, or pre-restart cursor fails with `invalid_cursor` and callers
 must restart from the first page.
 
+## Tool discovery
+
+With Code Mode off, `tools/list` contacts enabled upstreams whose tools are not
+known yet. On the root endpoint it waits only for upstreams that have not been
+contacted before, for at most `gateway.mcp_list_warm_timeout_ms` in total;
+servers that answer later appear in the next listing, and a server that keeps
+failing is not waited for again. A protected route waits for each of its allowed
+upstreams up to that upstream's discovery limit. With Code Mode on, `tools/list`
+never connects an upstream.
+
+A bare tool name is matched against known tools; use `<server>::<tool>` to call
+a tool of a server that no request has contacted yet. A name nobody offers
+returns `unknown_tool`.
+
 ## Prompt discovery and required arguments
 
 A first `prompts/list` or direct `prompts/get` discovers lazy, enabled

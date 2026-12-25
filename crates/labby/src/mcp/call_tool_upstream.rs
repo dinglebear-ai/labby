@@ -42,6 +42,7 @@ use rmcp::service::{Peer, RequestContext};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
+use crate::dispatch::error::ToolError as DispatchToolError;
 use crate::mcp::context::{
     auth_context_from_extensions, oauth_upstream_subject_for_request, redacted_oauth_subject_label,
     tool_execute_scope_allowed, upstream_tool_allowed_for_scope,
@@ -1337,7 +1338,12 @@ impl LabMcpServer {
 
         // Neither built-in nor upstream.
         let elapsed_ms = start.elapsed().as_millis();
-        let err = anyhow::anyhow!("service `{service}` has no dispatcher wired");
+        let err = anyhow::Error::new(DispatchToolError::Sdk {
+            sdk_kind: "unknown_tool".to_owned(),
+            message: format!(
+                "unknown tool `{service}`; use a name from tools/list, or `<server>::<tool>`"
+            ),
+        });
         let input_tokens = upstream_request
             .arguments
             .as_ref()

@@ -111,6 +111,7 @@ mod secret_env;
 mod snippet_receipts;
 #[cfg(test)]
 mod tests;
+mod tool_discovery;
 mod usage;
 mod views;
 
@@ -251,7 +252,7 @@ pub struct GatewayManager {
             std::collections::HashMap<CodeModeRefreshKey, std::sync::Weak<CodeModeRefreshFlight>>,
         >,
     >,
-    /// Upstream checks in progress for Code Mode runs.
+    /// Upstream checks in progress for Code Mode runs and raw tool listings.
     code_mode_upstream_checks: Arc<code_mode_checks::UpstreamChecks>,
     /// Next time a warm live catalog may publish its healthy non-OAuth tools
     /// to the one-shot CLI cache without making discovery wait for disk I/O.

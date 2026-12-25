@@ -1,5 +1,5 @@
-//! Upstream checks made for Code Mode runs: a heartbeat of a connected
-//! upstream, or a connect of one that is not.
+//! Upstream checks made for Code Mode runs and raw tool listings: a heartbeat
+//! of a connected upstream, or a connect of one that is not.
 //!
 //! A check runs in a task of its own and at most once at a time per upstream
 //! and subject. A run decides how long to wait for it; the check itself ends
