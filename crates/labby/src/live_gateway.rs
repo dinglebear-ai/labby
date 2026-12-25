@@ -2436,12 +2436,43 @@ pub(crate) mod tests {
                 url.as_str(),
                 "refused",
                 "No operation side effects are expected",
-                "`labby serve`",
+                "start it there with `labby serve`",
             ] {
                 assert!(shown.contains(expected), "{expected} in {shown}");
             }
             assert!(!shown.contains("probe-token-value"), "{shown}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_timeout_says_nothing_was_sent_only_before_the_action() {
+        ensure_tls_provider();
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .mount(&server)
+            .await;
+        let target = TargetSet::Explicit {
+            base_url: normalize_base_url(&server.uri()).unwrap(),
+            source: ExplicitSource::Operator,
+        };
+        let probe = match detect_targets(target, None, DISCOVERY_TIMEOUT, "test").await {
+            Err(error) => error.to_agent_value(),
+            Ok(_) => panic!("the probe gets no answer in time"),
+        };
+        assert_eq!(probe["side_effects"], "none_expected", "{probe}");
+        assert!(probe["message"].as_str().unwrap().contains("timed out"));
+
+        let sent = test_gateway(server.uri(), None)
+            .with_dispatch_timeout(Duration::from_millis(300))
+            .dispatch_action("gateway.list", json!({}))
+            .await
+            .expect_err("the action gets no answer in time")
+            .to_agent_value();
+        assert_eq!(sent["side_effects"], "possible", "{sent}");
+        let requests = server.received_requests().await.unwrap();
+        let posts = requests.iter().filter(|r| r.method.as_str() == "POST");
+        assert_eq!(posts.count(), 1);
     }
 
     #[tokio::test]

@@ -33,13 +33,24 @@ pub(super) async fn dispatch_gateway_action(
     action: String,
     params: Value,
 ) -> Result<Value, ToolError> {
-    if let Some(live) = remote::detect(config, "cli").await? {
-        return live
-            .with_team_id(manager.team_id().map(str::to_owned))
-            .dispatch_action(&action, params)
-            .await;
-    }
-    Err(gateway_daemon_unavailable())
+    gateway_daemon(manager, config)
+        .await?
+        .dispatch_action(&action, params)
+        .await
+}
+
+/// The authoritative daemon, with the selected Team.
+///
+/// A command that sends more than one action finds the daemon once and keeps
+/// it: a later failed search would report that nothing was sent.
+pub(super) async fn gateway_daemon(
+    manager: &LazyGatewayManager<'_>,
+    config: &LabConfig,
+) -> Result<remote::LiveGateway, ToolError> {
+    remote::detect(config, "cli")
+        .await?
+        .map(|live| live.with_team_id(manager.team_id().map(str::to_owned)))
+        .ok_or_else(gateway_daemon_unavailable)
 }
 
 fn gateway_daemon_unavailable() -> ToolError {

@@ -739,7 +739,7 @@ pub fn recovery_for_kind(
         "daemon_unavailable" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::StartDependency,
             same_arguments: AgentSameArgumentsRetry::Conditional,
-            guidance: "Nothing was sent. Start Labby with `labby serve`, or name the server to use with `--server URL`, then run this again.".to_string(),
+            guidance: "Nothing was sent. If Labby is not running, start it with `labby serve`. If it is running here, check that LABBY_MCP_HTTP_TOKEN holds its token. If it runs elsewhere, name it with `--server URL`. Then run this again.".to_string(),
             retry_after_ms: None,
         },
         "bridge_transport_error" => AgentRecoveryAdvice {
@@ -1084,7 +1084,10 @@ mod tests {
             value.recovery.same_arguments,
             AgentSameArgumentsRetry::Conditional
         );
-        assert!(value.recovery.guidance.contains("`labby serve`"));
+        // A daemon that refuses the token is not found either.
+        for expected in ["`labby serve`", "LABBY_MCP_HTTP_TOKEN", "`--server URL`"] {
+            assert!(value.recovery.guidance.contains(expected), "{expected}");
+        }
     }
 
     #[test]
