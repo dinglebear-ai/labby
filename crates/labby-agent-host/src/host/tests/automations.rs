@@ -500,6 +500,10 @@ async fn what_the_host_will_not_do_is_refused() {
     let mut remote = definition("go");
     remote["session"]["workingDirectories"] = json!(["https://example.com/x"]);
     create_refused(&mut alice, 3, A, remote, "file: URIs").await;
+    rig.host
+        .dispatcher()
+        .lock()
+        .takes_directories(ProviderKind::Codex, false);
     let mut two = definition("go");
     two["session"]["provider"] = json!("codex");
     two["session"]["workingDirectories"] = json!(["file:///a", "file:///b"]);

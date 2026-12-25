@@ -1222,10 +1222,11 @@ mod tests {
         );
 
         let own = |id: &str, own: Value| {
-            let mut answer = answer("selected-many", serde_json::json!(["a"]));
-            if id == "color" {
-                answer = serde_json::json!({"state": "draft", "value": {"kind": "selected", "value": "red"}});
-            }
+            let mut answer = if id == "color" {
+                serde_json::json!({"state": "draft", "value": {"kind": "selected", "value": "red"}})
+            } else {
+                answer("selected-many", serde_json::json!(["a"]))
+            };
             answer["value"]["freeformValues"] = own;
             change(id, answer)
         };

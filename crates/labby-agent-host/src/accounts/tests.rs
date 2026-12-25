@@ -929,7 +929,10 @@ async fn deleting_a_chat_leaves_its_moved_fork_whole() {
         )
     };
     // The chat is with the third now. The first two still have the fork.
-    assert!(copies(&ids[2], &first).await.unwrap().is_empty());
+    assert_eq!(
+        copies(&ids[2], &first).await.unwrap(),
+        Vec::<AccountId>::new()
+    );
     let refused = copies(&ids[1], &first).await;
     assert!(
         matches!(refused, Err(AgentHostError::Conflict(_))),
