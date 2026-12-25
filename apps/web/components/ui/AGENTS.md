@@ -15,6 +15,8 @@ Example: `CardTitle` defaults to `font-display` because every Aurora card header
 - **Sizing / type ramp**: `text-xl`, `text-3xl`, `h-`, `w-`. Use `AURORA_DISPLAY_*` token strings at the call site instead.
 - **Behavioral coupling**: callbacks, refs, anything that changes the primitive's contract.
 
+Focus return is part of the Radix dialog contract, not a call-site choice: `DialogContent`, `AlertDialogContent`, and `SheetContent` get it from `lib/hooks/use-return-focus.tsx`. A caller that must place focus itself prevents the default in `onCloseAutoFocus`.
+
 Rule of thumb: if the change describes *what the brand looks like*, bake it in. If it describes *where this instance sits in this layout*, leave it for the caller.
 
 ## Local Checks
