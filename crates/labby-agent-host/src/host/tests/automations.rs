@@ -624,6 +624,60 @@ async fn a_client_that_comes_back_hears_its_own_changes_only() {
 }
 
 #[tokio::test]
+async fn automations_come_and_go_through_a_window() {
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    let limits = json!({"receive": {"windowBytes": 1 << 20, "maxFrameBytes": 128 << 10}});
+    let params = json!({"channel": CATALOGUE, "flowControl": limits});
+    let answer = alice.call("subscribe", params).await;
+    assert!(answer["result"]["flowControl"].is_object(), "{answer}");
+    alice.wait(|m| m["method"] == "channel/snapshot").await;
+
+    let asked = json!({
+        "jsonrpc": "2.0",
+        "method": "dispatchAction",
+        "params": {"channel": CATALOGUE, "clientSeq": 1, "action":
+            {"type": "automation/createRequested", "resource": A, "definition": definition("go")}},
+    })
+    .to_string();
+    let (first, rest) = asked.split_at(asked.len() / 2);
+    for params in [
+        json!({"channel": CATALOGUE, "data": first}),
+        json!({"channel": CATALOGUE, "data": rest, "final": true}),
+    ] {
+        let frame = json!({"jsonrpc": "2.0", "method": "channel/frame", "params": params});
+        alice.send(frame).await;
+    }
+    let set = alice.wait(|m| action_of(m, "automation/set")).await;
+    assert_eq!(set["params"]["action"]["automation"]["resource"], A);
+    let applied = set["params"]["serverSeq"].clone();
+    drop(alice);
+
+    let mut bob = rig.client("bob").await;
+    create(&mut bob, 1, "ahp-automation:/b", definition("bob's")).await;
+    let mut other = Client::new(&rig.host, "alice");
+    other.initialize("c2").await;
+    update(&mut other, 1, json!({"title": "New"})).await;
+
+    let mut back = Client::new(&rig.host, "alice");
+    let answer = back
+        .call(
+            "reconnect",
+            json!({"channel": "ahp-root://", "clientId": "c1", "lastSeenServerSeq": 0,
+                "subscriptions": [CATALOGUE],
+                "windows": {"items": [{"channel": CATALOGUE, "flowControl": limits,
+                    "lastAppliedServerSeq": applied}]}}),
+        )
+        .await;
+    let kept = &answer["result"]["windows"]["items"][0];
+    assert_eq!(kept["recovery"], "replay", "{answer}");
+    let set = back.wait(|m| action_of(m, "automation/set")).await;
+    let automation = &set["params"]["action"]["automation"];
+    assert_eq!(automation["resource"], A, "another owner's: {set}");
+    assert_eq!(automation["definition"]["title"], "New", "{set}");
+}
+
+#[tokio::test]
 async fn a_run_does_not_start_without_the_settings_it_asks_for() {
     let rig = rig().await;
     let mut alice = rig.client("alice").await;

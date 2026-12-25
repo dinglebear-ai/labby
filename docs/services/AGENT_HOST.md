@@ -954,9 +954,8 @@ settings share one 30 second limit, since Stop waits behind them.
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
 session index is at version 3 since these agents exist, and at version 4 since
-there are automations, and an older Labby
-refuses to open it, and also refuses a configuration with such a table: to go
-back, remove the `[agent_host.<name>]` tables and move
+there are automations, and an older Labby refuses to open it, and also refuses a
+configuration with such a table: to go back, remove the `[agent_host.<name>]` tables and move
 `agent-host/sessions.sqlite3` aside, which drops the session list but not the
 agents' own history.
 
