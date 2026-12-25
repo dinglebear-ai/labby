@@ -2741,4 +2741,6 @@ mod going_back;
 mod manage;
 mod paging;
 #[cfg(unix)]
+mod resources;
+#[cfg(unix)]
 mod terminals;
