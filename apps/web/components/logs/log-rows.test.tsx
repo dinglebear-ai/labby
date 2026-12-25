@@ -50,7 +50,6 @@ for (const [name, Page] of [['the Logs page', () => <LogsPage />], ['the server 
       for (const record of records) inserted += record.addedNodes.length
     })
     observer.observe(page.stream as never, { childList: true })
-    page.stream.scrollTop = 7
     await page.refresh(windowEndingAt(253))
     observer.disconnect()
     assert.equal(opened.isConnected, true)
@@ -58,7 +57,6 @@ for (const [name, Page] of [['the Logs page', () => <LogsPage />], ['the server 
     assert.equal(document.activeElement === opened, true)
     assert.equal(inserted, 3, 'only the new lines are added, so only they are announced')
     assert.equal(page.stream.querySelectorAll('[data-log-line="1"]').length, 250)
-    assert.equal(page.stream.scrollTop, 7, 'the tail does not scroll an open line away')
   })
 
   test(`${name}: identical lines keep separate rows`, async (t) => {

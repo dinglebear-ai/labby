@@ -184,8 +184,6 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
 
   useEffect(() => {
     if (!following || !streamRef.current) return
-    // An open line is being read: leave it where it is.
-    if (streamRef.current.querySelector('[data-log-detail]')) return
     streamRef.current.scrollTop = streamRef.current.scrollHeight
   }, [following, streamEntries])
 
