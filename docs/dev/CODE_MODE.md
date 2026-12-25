@@ -697,9 +697,10 @@ no suggestions.
 The proxy exposes each tool under its sanitized helper
 (`codemode.claude_macpoo.get_issue`) and also under the raw names
 (`codemode["claude-macpoo"]["get-issue"]`). A raw-name alias never replaces a
-built-in helper or a sanitized key. `codemode.search()` results include each
-tool's `helper`, and `codemode.describe()` accepts a returned `path`, `id`, or
-`helper` exactly.
+built-in helper or a sanitized key. Every name is an ordinary own property,
+including one that JavaScript objects already know, such as `constructor` or
+`__proto__`. `codemode.search()` results include each tool's `helper`, and
+`codemode.describe()` accepts a returned `path`, `id`, or `helper` exactly.
 
 ## Long runs as MCP Tasks
 

@@ -150,6 +150,9 @@ identifiers were removed. Commit links remain the authoritative historical recor
   rereads an initially empty catalog after a concurrent healthy connect and marks
   still-unmaterialized lazy catalogs with `catalog_warming`, so a provisional
   `connected: true` / zero-capability snapshot is never presented as authoritative.
+- **code-mode:** upstreams, tools, and snippet input defaults that use a name
+  JavaScript objects already know, such as `__proto__`, stay ordinary
+  properties of the generated `codemode` helpers and catalog.
 - **code-mode:** reconcile failed Microsandbox cleanup records against the live
   labeled guest inventory before opening the creation circuit permanently, and
   repair active-runner accounting when a previously failed cleanup is proven
