@@ -380,7 +380,8 @@ pub(crate) fn set_restrictive_permissions(path: &Path) -> Result<(), AuthError> 
 }
 
 /// Create `path` empty and readable by its owner only. A file that appeared
-/// meanwhile is left as it is; callers check its permissions afterwards.
+/// meanwhile is left as it is, and on Windows the file inherits its folder's ACL:
+/// callers run `ensure_restrictive_permissions` before they write to it.
 /// A dangling symbolic link creates its target, as `SQLite` does.
 pub(crate) fn create_owner_only_file(path: &Path) -> Result<(), AuthError> {
     let mut options = std::fs::OpenOptions::new();
