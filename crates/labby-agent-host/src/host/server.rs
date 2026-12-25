@@ -355,6 +355,8 @@ where
     /// except for a session's own folder in it. Set once; a later call is
     /// ignored.
     pub fn set_private_folder(&self, folder: PathBuf) {
+        #[cfg(unix)]
+        super::resources::changesets::git::clear_left_behind(&folder);
         drop(self.inner.private.set(folder));
     }
 

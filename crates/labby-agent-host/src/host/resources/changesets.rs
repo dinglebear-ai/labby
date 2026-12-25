@@ -118,6 +118,10 @@ struct Look {
     found: Vec<Found>,
 }
 
+async fn open(fence: &Fence, folder: &Path) -> Result<Repo, Failure> {
+    Repo::open(folder, fence.private_path().ok_or(Failure::NoFolder)?).await
+}
+
 /// Look at the changes in `source`'s folder.
 async fn look(files: &Files, source: &Source) -> Result<Look, Value> {
     let denied = |error: RpcError| error_info("permissionDenied", &error.message);
@@ -132,9 +136,7 @@ async fn look(files: &Files, source: &Source) -> Result<Look, Value> {
     })
     .await
     .map_err(denied)?;
-    let repo = Repo::open(&real, fence.private_path())
-        .await
-        .map_err(failure)?;
+    let repo = open(&fence, &real).await.map_err(failure)?;
     let changes = repo.changes().await.map_err(failure)?;
     let folder = source.grant.folder.clone();
     let top = repo.top.clone();
@@ -513,7 +515,7 @@ pub(super) fn read_blob(files: &Files, conn: ConnId, uri: &str) -> Result<Vec<u8
     let folder = file_uri(&source.grant.folder);
     let real = fence.existing(&folder, Last::Follow)?.path;
     let read = async {
-        let repo = Repo::open(&real, fence.private_path()).await?;
+        let repo = open(&fence, &real).await?;
         repo.blob(id, MAX_REVERT).await
     };
     Handle::current()
