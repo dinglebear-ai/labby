@@ -534,7 +534,7 @@ export function SnippetsPageContent() {
       execution = generateWorkflowCode(workflowPlan)
     } catch (err) { setCreateError(errorMessage(err)); return }
     let inputLines:string[]
-    try { inputLines=inputSpecsFrontmatter(builderInputSpecs(builderInputSpecsState,exampleInput,inheritedInputSchema(workflowPlan,toolSchemas))) } catch(error){setCreateError(errorMessage(error));return}
+    try { inputLines=inputSpecsFrontmatter(builderInputSpecs(builderInputSpecsState,exampleInput,inheritedInputSchema(workflowPlan,toolSchemas),inheritedInputSchema(workflowPlan,toolSchemas,'ignore'))) } catch(error){setCreateError(errorMessage(error));return}
     const declarations = [
       ...(inputLines.length ? ['inputs:',...inputLines] : []),
       ...(tools.length ? ['tools:', ...tools.map((tool) => `  - ${JSON.stringify(tool)}`)] : []),
