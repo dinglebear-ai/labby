@@ -152,6 +152,32 @@ Inside the sandbox:
   entry, and `await codemode.readSkill("skill://...")` reads its verified
   manifest-bound content.
 
+### Identical runs at the same time
+
+Every `codemode` and `codemode_ui` call executes on its own. Those entry points
+may write, so five identical "add one" calls sent together make five additions
+and return five different `execution_id` values. The decision follows from what
+the entry point is allowed to do, not from the script: a script that only reads
+still gets its own run when it is sent to `codemode`.
+
+Identical `codemode_read` calls that overlap in time share one execution. The
+first one runs; the others wait and receive its result with the same
+`execution_id`. Sharing spares runners and upstreams a retry storm, and it is
+safe because the run can only reach verified read-only tools. Two calls are
+identical only when the code, `upstreams`/`tools` filters, route, caller,
+response budget, and ability to answer input requests all match, and only when
+neither carries a grant issued for that one request. An authenticated HTTP
+request on a route that exposes Skills carries such a grant, and
+unauthenticated HTTP requests have no common caller, so those runs are always
+separate. In practice sharing applies to one stdio session of a standalone
+`labby mcp` and to authenticated HTTP callers on a route that hides Skills.
+
+Separate runs do not remove the limits that protect upstreams. Each upstream
+serves at most 8 calls at once across all runs (`LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`,
+1 through 128); further calls queue within their request timeout. The number of
+live runner processes is bounded by `LABBY_CODE_MODE_POOL_SIZE` plus
+`LABBY_CODE_MODE_POOL_MAX_OVERFLOW`.
+
 ### Tool descriptions
 
 MCP clients commonly display only the first ~2 KB of a tool description, so
@@ -920,7 +946,8 @@ Rules:
   detect support and fall back.
 - A result larger than the granted budget is still truncated to a marker with
   an automatic artifact receipt, exactly as for agents.
-- Identical concurrent runs are shared only when they request the same budget.
+- Identical concurrent `codemode_read` runs are shared only when they request the
+  same budget.
 - The stdio bridge forwards request `_meta` unchanged, so the daemon's
   configuration decides the maximum when `labby mcp` bridges to it.
 

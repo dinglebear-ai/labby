@@ -60,11 +60,35 @@ fn code_mode_inflight() -> &'static Mutex<HashMap<String, Arc<InflightCodeModeEx
 }
 
 enum InflightCodeModeRole {
+    /// Executes for itself only: the run may write, so nobody may join it.
+    Solo,
+    /// Executes, and publishes its result to every follower.
     Leader(CodeModeInflightLeader),
+    /// Waits for the leader's result instead of executing.
     Follower(Arc<InflightCodeModeExecution>),
 }
 
-/// Key under which identical concurrent Code Mode runs share one execution.
+/// Decide whether this run may share one execution with identical concurrent
+/// runs.
+///
+/// Only a run confined to verified read-only tools may. A run that can write
+/// must execute once per request: five identical "add one" calls mean five
+/// additions. The decision rests on what `scope` lets the run do, never on
+/// what its source looks like.
+fn code_mode_execution_role(
+    scope: &ToolScope,
+    key: String,
+    execution_id: &str,
+) -> InflightCodeModeRole {
+    if scope.is_read_only() {
+        begin_code_mode_execution(key, execution_id.to_string())
+    } else {
+        InflightCodeModeRole::Solo
+    }
+}
+
+/// Key under which identical concurrent read-only Code Mode runs share one
+/// execution. See [`code_mode_execution_role`] for which runs may share.
 ///
 /// Everything that can change what the run is allowed to do or whose
 /// authority it runs under must be part of the key. That includes the
@@ -786,11 +810,12 @@ impl LabMcpServer {
             + if input_handle.is_some() { "|input" } else { "" }
             // Nor with another session, whose chat shows what the run saves.
             + &hosted.map_or_else(String::new, |(session, _)| format!("|{session}"));
-        let role = begin_code_mode_execution(dedup_key, execution_id.clone());
-        let is_leader = matches!(&role, InflightCodeModeRole::Leader(_));
+        let role = code_mode_execution_role(&capability_filter, dedup_key, &execution_id);
+        // A follower's run is persisted by the leader that executed it.
+        let executes = !matches!(&role, InflightCodeModeRole::Follower(_));
         let execution_id = match &role {
             InflightCodeModeRole::Follower(entry) => entry.leader_execution_id.clone(),
-            InflightCodeModeRole::Leader(_) => execution_id,
+            InflightCodeModeRole::Solo | InflightCodeModeRole::Leader(_) => execution_id,
         };
         let cancellation_error = || {
             CodeModeExecutionError::from(CodeModeToolError::contract(
@@ -815,7 +840,7 @@ impl LabMcpServer {
                     agent_kind = "agent",
                     code_hash = %code_hash,
                     leader_execution_id = %entry.leader_execution_id,
-                    "joining identical in-flight Code Mode execution"
+                    "joining identical in-flight read-only Code Mode execution"
                 );
                 tokio::select! {
                     biased;
@@ -823,7 +848,7 @@ impl LabMcpServer {
                     result = await_code_mode_execution(entry) => result,
                 }
             }
-            InflightCodeModeRole::Leader(leader) => {
+            role @ (InflightCodeModeRole::Solo | InflightCodeModeRole::Leader(_)) => {
                 // Keep runner state out of the enclosing MCP dispatch future.
                 // The runner's catalog lookups share the same Tokio worker.
                 let execution = Box::pin(broker.execute_with_trace_context(
@@ -843,7 +868,9 @@ impl LabMcpServer {
                 // Box before publishing: complete() shares the aliased
                 // SharedCodeModeResult with every waiter.
                 let result = result.map_err(Box::new);
-                leader.complete(&result);
+                if let InflightCodeModeRole::Leader(leader) = role {
+                    leader.complete(&result);
+                }
                 result
             }
         };
@@ -875,7 +902,7 @@ impl LabMcpServer {
                     "gateway codemode failed"
                 );
                 let call_error = err.into_call_error();
-                if is_leader {
+                if executes {
                     spawn_code_mode_persistence(
                         manager,
                         execution_id.clone(),
@@ -955,7 +982,7 @@ impl LabMcpServer {
         let output = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
         let output_tokens = estimate_tokens(&output);
         let is_admin = auth.is_none_or(|auth| auth.scopes.iter().any(|scope| scope == "lab:admin"));
-        if is_leader {
+        if executes {
             let source = if is_admin && code.len() <= max_source_bytes {
                 Some(CodeModeExecutionSource {
                     execution_id: execution_id.clone(),
