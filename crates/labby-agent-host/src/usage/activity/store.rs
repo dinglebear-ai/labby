@@ -218,17 +218,24 @@ pub(super) struct Filter {
 }
 
 impl Filter {
-    /// The filter as SQL and its parameters. `time` is the column with the
-    /// time. Columns a table does not have are given in `without`.
-    fn sql(&self, time: &str, without: &[&str]) -> (String, Vec<Sql>) {
-        let mut text = format!("{time} >= ?1 AND {time} < ?2");
-        let mut values = vec![Sql::from(self.since_ms), Sql::from(self.until_ms)];
+    /// The filter as SQL, with its parameters added to `values`. `time` is the
+    /// column with the time. Columns a table does not have are given in
+    /// `without`.
+    fn sql(&self, time: &str, without: &[&str], values: &mut Vec<Sql>) -> String {
+        let mut add = |value: Sql| {
+            values.push(value);
+            values.len()
+        };
+        let mut text = format!(
+            "{time} >= ?{} AND {time} < ?{}",
+            add(self.since_ms.into()),
+            add(self.until_ms.into())
+        );
         let only = self.only.iter();
         for (column, value) in only.filter(|(column, _)| !without.contains(column)) {
             match value {
                 Some(value) => {
-                    values.push(Sql::from(value.clone()));
-                    text.push_str(&format!(" AND {column} = ?{}", values.len()));
+                    text.push_str(&format!(" AND {column} = ?{}", add(value.clone().into())));
                 }
                 None => text.push_str(&format!(" AND {column} IS NULL")),
             }
@@ -236,15 +243,22 @@ impl Filter {
         if let Some(tool) = &self.tool
             && !without.contains(&"tool")
         {
-            values.push(Sql::from(tool.clone()));
             text.push_str(&format!(
                 " AND id IN (SELECT turn FROM activity_tools WHERE tool = ?{})",
-                values.len()
+                add(tool.clone().into())
             ));
         }
-        (text, values)
+        text
+    }
+
+    /// Whether it asks for something that only a turn has.
+    fn is_of_turns(&self) -> bool {
+        self.tool.is_some() || (self.only.iter()).any(|(column, _)| OF_TURNS.contains(column))
     }
 }
+
+/// What a turn has and an event does not.
+const OF_TURNS: [&str; 5] = ["model", "tool", "state", "reason", "subagent"];
 
 /// One turn, with what a report needs of it.
 pub(super) struct Turn {
@@ -255,6 +269,8 @@ pub(super) struct Turn {
     pub(super) account: Option<String>,
     pub(super) model: Option<String>,
     pub(super) started_ms: i64,
+    /// Whether its end is known, and so all its times.
+    pub(super) ended: bool,
     pub(super) state: TurnOutcome,
     pub(super) reason: Option<Reason>,
     pub(super) resumed: u64,
@@ -283,7 +299,8 @@ fn count(row: &Row<'_>, at: usize) -> rusqlite::Result<u64> {
 }
 
 const TURN: &str = "owner, session, subagent, provider, account, model, started_ms, state, reason, \
-     resumed, ran_ms, waited_ms, questions, tools, tools_failed, tools_denied, tool_ms";
+     resumed, ran_ms, waited_ms, questions, tools, tools_failed, tools_denied, tool_ms, \
+     ended_ms IS NOT NULL";
 
 fn turn_of(row: &Row<'_>) -> rusqlite::Result<Turn> {
     Ok(Turn {
@@ -304,6 +321,7 @@ fn turn_of(row: &Row<'_>) -> rusqlite::Result<Turn> {
         tools_failed: count(row, 14)?,
         tools_denied: count(row, 15)?,
         tool_ms: count(row, 16)?,
+        ended: row.get(17)?,
     })
 }
 
@@ -313,7 +331,8 @@ pub(super) fn turns(
     filter: &Filter,
     mut each: impl FnMut(Turn),
 ) -> Result<()> {
-    let (wanted, values) = filter.sql("started_ms", &[]);
+    let mut values = Vec::new();
+    let wanted = filter.sql("started_ms", &[], &mut values);
     let mut query =
         connection.prepare(&format!("SELECT {TURN} FROM activity_turns WHERE {wanted}"))?;
     let mut rows = query.query(rusqlite::params_from_iter(values))?;
@@ -323,23 +342,34 @@ pub(super) fn turns(
     Ok(())
 }
 
-/// What each tool did: its name, calls, failures, refusals and time.
-pub(super) fn tools(connection: &Connection, filter: &Filter) -> Result<Vec<(String, [u64; 4])>> {
-    let (wanted, values) = filter.sql("started_ms", &["tool"]);
+/// The time of one line of `activity_tools` and the calls it is of. They are
+/// known once the turn's end is.
+const TOOL_TIME: &str = "CASE WHEN a.ended_ms IS NULL THEN 0 ELSE t.ms END";
+const TOOLS_TIMED: &str = "CASE WHEN a.ended_ms IS NULL THEN 0 ELSE t.calls - t.denied END";
+
+fn tool_of(row: &Row<'_>) -> rusqlite::Result<(String, [u64; 5])> {
+    let counts = [
+        count(row, 1)?,
+        count(row, 2)?,
+        count(row, 3)?,
+        count(row, 4)?,
+        count(row, 5)?,
+    ];
+    Ok((row.get(0)?, counts))
+}
+
+/// What each tool did in the turns that `filter` lets through: its name, calls,
+/// failures, refusals, time and the calls that time is of.
+pub(super) fn tools(connection: &Connection, filter: &Filter) -> Result<Vec<(String, [u64; 5])>> {
+    let mut values = Vec::new();
+    let wanted = filter.sql("started_ms", &[], &mut values);
     let mut query = connection.prepare(&format!(
-        "SELECT t.tool, sum(t.calls), sum(t.failed), sum(t.denied), sum(t.ms)
+        "SELECT t.tool, sum(t.calls), sum(t.failed), sum(t.denied), sum({TOOL_TIME}),
+             sum({TOOLS_TIMED})
          FROM activity_turns AS a CROSS JOIN activity_tools AS t ON t.turn = a.id
          WHERE {wanted} GROUP BY t.tool"
     ))?;
-    let rows = query.query_map(rusqlite::params_from_iter(values), |row| {
-        let counts = [
-            count(row, 1)?,
-            count(row, 2)?,
-            count(row, 3)?,
-            count(row, 4)?,
-        ];
-        Ok((row.get(0)?, counts))
-    })?;
+    let rows = query.query_map(rusqlite::params_from_iter(values), tool_of)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -356,14 +386,24 @@ pub(super) struct Event {
 }
 
 /// Give each event that `filter` lets through to `each`, the newest first and
-/// at most `limit`.
+/// at most `limit`. An event has no turn, so a filter that only turns can pass
+/// lets through those of the sessions with such turns. Lost records are always
+/// told: nobody knows whose they were.
 pub(super) fn events(
     connection: &Connection,
     filter: &Filter,
     limit: usize,
     mut each: impl FnMut(Event),
 ) -> Result<()> {
-    let (wanted, values) = filter.sql("at_ms", &["model", "tool", "state", "reason", "subagent"]);
+    let mut values = Vec::new();
+    let mut wanted = filter.sql("at_ms", &OF_TURNS, &mut values);
+    if filter.is_of_turns() {
+        let turns = filter.sql("started_ms", &[], &mut values);
+        wanted.push_str(&format!(
+            " AND (kind = '{}' OR session IN (SELECT session FROM activity_turns WHERE {turns}))",
+            EventKind::Lost.as_str()
+        ));
+    }
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut query = connection.prepare(&format!(
         "SELECT at_ms, session, provider, account, kind, reason, to_account, amount
@@ -419,6 +459,8 @@ pub(super) struct SessionTurn {
     pub(super) id: i64,
     pub(super) turn: Turn,
     pub(super) ended_ms: Option<i64>,
+    /// A newer record is of the same turn, and has its tokens and cost.
+    pub(super) went_on: bool,
     pub(super) tokens: Option<u64>,
     pub(super) cost_micros: Option<u64>,
 }
@@ -429,7 +471,8 @@ pub(super) fn of_session(
     filter: &Filter,
     limit: usize,
 ) -> Result<Vec<SessionTurn>> {
-    let (wanted, mut values) = filter.sql("started_ms", &[]);
+    let mut values = Vec::new();
+    let wanted = filter.sql("started_ms", &[], &mut values);
     values.push(Sql::from(machine.to_owned()));
     let machine = values.len();
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -445,41 +488,40 @@ pub(super) fn of_session(
                   AND coalesce(m.input, m.cache_read, m.cache_write, m.output) IS NOT NULL),
              (SELECT sum(u.cost_micros) FROM usage_turns AS u
               WHERE u.session = a.agent_session AND u.turn = a.turn AND u.machine = ?{machine}
-                  AND u.owner = a.owner AND u.state <> 'void')
+                  AND u.owner = a.owner AND u.state <> 'void'),
+             EXISTS (SELECT 1 FROM activity_turns AS n
+                 WHERE n.session = a.session AND n.agent_session = a.agent_session
+                     AND n.turn = a.turn AND n.owner = a.owner
+                     AND (n.started_ms, n.id) > (a.started_ms, a.id))
          FROM (SELECT * FROM activity_turns WHERE {wanted}
-               ORDER BY started_ms DESC LIMIT {limit}) AS a
-         ORDER BY started_ms DESC"
+               ORDER BY started_ms DESC, id DESC LIMIT {limit}) AS a
+         ORDER BY started_ms DESC, id DESC"
     ))?;
     let rows = query.query_map(rusqlite::params_from_iter(values), |row| {
         let known = |at: usize| -> rusqlite::Result<Option<u64>> {
             let sum: Option<i64> = row.get(at)?;
             Ok(sum.and_then(|sum| u64::try_from(sum).ok()))
         };
+        let went_on = row.get(22)?;
         Ok(SessionTurn {
             turn: turn_of(row)?,
-            id: row.get(17)?,
-            ended_ms: row.get(18)?,
-            tokens: known(19)?,
-            cost_micros: known(20)?,
+            id: row.get(18)?,
+            ended_ms: row.get(19)?,
+            tokens: if went_on { None } else { known(20)? },
+            cost_micros: if went_on { None } else { known(21)? },
+            went_on,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// What each tool did in the turn `id`.
-pub(super) fn tools_of(connection: &Connection, id: i64) -> Result<Vec<(String, [u64; 4])>> {
-    let mut query = connection.prepare_cached(
-        "SELECT tool, calls, failed, denied, ms FROM activity_tools WHERE turn = ?1",
-    )?;
-    let rows = query.query_map([id], |row| {
-        let counts = [
-            count(row, 1)?,
-            count(row, 2)?,
-            count(row, 3)?,
-            count(row, 4)?,
-        ];
-        Ok((row.get(0)?, counts))
-    })?;
+pub(super) fn tools_of(connection: &Connection, id: i64) -> Result<Vec<(String, [u64; 5])>> {
+    let mut query = connection.prepare_cached(&format!(
+        "SELECT t.tool, t.calls, t.failed, t.denied, {TOOL_TIME}, {TOOLS_TIMED}
+         FROM activity_turns AS a JOIN activity_tools AS t ON t.turn = a.id WHERE a.id = ?1"
+    ))?;
+    let rows = query.query_map([id], tool_of)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

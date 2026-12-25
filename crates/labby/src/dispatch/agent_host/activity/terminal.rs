@@ -97,12 +97,12 @@ fn report(answer: &Value) -> Map<String, Value> {
             "stopped": whole(&one["cancelled"]),
             // One that Labby's own stop cut short did not finish either.
             "failed": match (one["failed"].as_u64(), one["interrupted"].as_u64()) {
-                (Some(failed), Some(cut)) => grouped(failed + cut),
+                (Some(failed), Some(cut)) => grouped(failed.saturating_add(cut)),
                 _ => "unknown".into(),
             },
             "retried": whole(&one["retried"]),
             "tool calls": whole(&one["tools"]),
-            "waited for you": length(&one["waited_ms"]),
+            "waited for you": at_least(&one["waited_ms"], &one["waited_unknown"]),
         })
     };
     let groups = answer["groups"].as_array().into_iter().flatten();
@@ -137,7 +137,11 @@ fn report(answer: &Value) -> Map<String, Value> {
             "calls": whole(&one["calls"]),
             "failed": whole(&one["failed"]),
             "not allowed": whole(&one["denied"]),
-            "time": length(&one["ms"]),
+            "time": match (one["timed"].as_u64(), one["calls"].as_u64()) {
+                // None of them has a known end.
+                (Some(0), calls) if calls > one["denied"].as_u64() => "unknown".into(),
+                _ => length(&one["ms"]),
+            },
         })
     });
     shown.insert("tools".into(), tools.collect());
@@ -147,6 +151,15 @@ fn report(answer: &Value) -> Map<String, Value> {
 
 fn whole(value: &Value) -> String {
     value.as_u64().map_or_else(|| "unknown".into(), grouped)
+}
+
+/// A sum of times, of which UNKNOWN more are not known, or only in part.
+fn at_least(ms: &Value, unknown: &Value) -> String {
+    match (ms.is_null(), unknown.as_u64()) {
+        (true, Some(0)) => length(&json!(0)),
+        (false, Some(1..)) => format!("at least {}", length(ms)),
+        _ => length(ms),
+    }
 }
 
 /// A length of time in its two largest units.

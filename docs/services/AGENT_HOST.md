@@ -354,21 +354,26 @@ people's sessions went, but not their titles or how they named an account.
 - **Turns.** A turn finished, was stopped by a person, failed, or was cut short
   because Labby itself stopped; that one counts as failed. A turn that goes on
   after an error is one turn, retried. After a restart of Labby it counts as a new
-  one. A subagent's turns are counted apart, and its tool calls with those of
+  one, which then has the tokens and cost of both. A subagent's turns are counted apart, and its tool calls with those of
   the turn it works for.
 - **Why.** An agent's own error message can hold anything, so only one of a few
   fixed reasons is kept, such as `limit`, `sign_in`, `provider_down` or
   `agent_exited`. `other` is what fits none; the log has the message.
 - **Times.** The middle and the 95th percentile are right to about 5%. Tools
   can run side by side, so their times can add up to more than the turn. The
-  time that a chat waited for a person counts for none of them.
+  time that a chat waited for a person counts for none of them. How long a turn
+  took is not known while it runs, or when Labby's own stop cut it short. A sum
+  with such turns is shown as at least what is known, or as `unknown`.
 - **Tools.** Only names are kept. One with a space or a slash is counted as
   `(unnamed)`, and what comes after 64 different tools in a turn as `(other)`.
+- **What happened to agents** belongs to a session, not to a turn. When only the
+  turns of a tool, model, outcome or reason are shown, it is that of the
+  sessions they are in.
 - **Sessions without numbers** were brought over from another place, or ran
   before Labby recorded this. They are listed, and their numbers are `unknown`, not
   zero.
 - **Linked Labbys** each answer for themselves within 10 seconds. One that is
-  off, too old or refuses is named, and the others' numbers stand without it.
+  off, too old, refuses or sends what this one cannot read is named, and the others' numbers stand without it.
 - **What is stored.** Counts, times, fixed words, ids, and the names of tools and
   models. No title, prompt, reply, command or path.
 - **How long.** Turns, tools and events are kept for 400 days. The token use of

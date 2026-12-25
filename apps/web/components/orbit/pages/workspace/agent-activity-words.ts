@@ -74,6 +74,12 @@ export function lengthText(ms: number | null | undefined): string {
   return two(days, 'd', hours % 24, 'h')
 }
 
+/** A sum of times, of which `unknown` more are not known, or only in part. */
+export function sumText(ms: number | null, unknown: number): string {
+  if (ms === null) return unknown ? 'unknown' : '0 s'
+  return unknown ? `≥ ${lengthText(ms)}` : lengthText(ms)
+}
+
 /** A part of a whole, such as 3.2%. No whole has no share. */
 export function shareText(part: number, whole: number): string {
   if (whole === 0) return 'none'
@@ -132,8 +138,10 @@ export function doingText(session: LiveSession, now: number): string {
 /** What the numbers leave out, in words. */
 export function activityGaps(report: ActivityReport): string[] {
   const { totals, lost } = report
+  const partly = totals.ran_unknown + totals.waited_unknown + totals.tool_unknown > 0
   return [
     ...(totals.running ? [`${totals.running === 1 ? '1 turn still runs and has' : `${totals.running.toLocaleString()} turns still run and have`} no outcome yet.`] : []),
+    ...(partly ? ['Times with ≥ leave out turns that still run or that Labby’s own stop cut short.'] : []),
     ...(lost ? [`${lost === 1 ? '1 record is' : `${lost.toLocaleString()} records are`} missing, because saving failed for too long.`] : []),
   ]
 }

@@ -14,6 +14,9 @@ import { useAnswer } from './use-answer'
 
 const toolsText = (turn: TurnActivity): string => turn.tools.map((tool) => `${tool.tool} ×${tool.calls.toLocaleString()}${tool.failed ? ` (${tool.failed.toLocaleString()} failed)` : ''}`).join(', ')
 
+/** In place of a number that a newer line has. */
+const WentOn = (): React.ReactElement => <span className="orbit-muted" title="This turn went on after Labby restarted. The newer line above has the number of both.">above</span>
+
 const COLUMNS: OrbitColumn<TurnActivity>[] = [
   { id: 'started', label: 'Started', width: '164px', render: (turn) => timeText(turn.started) },
   {
@@ -32,8 +35,8 @@ const COLUMNS: OrbitColumn<TurnActivity>[] = [
   { id: 'waited', label: 'Waited', width: '76px', align: 'end', render: (turn) => <span className="tabular-nums">{turn.questions ? lengthText(turn.waited_ms) : '0'}</span> },
   { id: 'tools', label: 'Tools', width: 'minmax(130px, 1.4fr)', render: (turn) => <span className="block truncate text-xs" title={toolsText(turn)}>{toolsText(turn) || <span className="orbit-muted">none</span>}</span> },
   { id: 'model', label: 'Model', width: 'minmax(90px, 1fr)', render: (turn) => <span className="block truncate text-xs" title={turn.account_label ?? undefined}>{turn.model ?? 'not given'}</span> },
-  { id: 'tokens', label: 'Tokens', width: '66px', align: 'end', render: (turn) => <span className="tabular-nums" title={fullCount(turn.tokens)}>{shortCount(turn.tokens)}</span> },
-  { id: 'cost', label: 'Cost', width: '66px', align: 'end', render: (turn) => <span className="tabular-nums">{costText(turn.cost_usd)}</span> },
+  { id: 'tokens', label: 'Tokens', width: '66px', align: 'end', render: (turn) => (turn.went_on ? <WentOn /> : <span className="tabular-nums" title={fullCount(turn.tokens)}>{shortCount(turn.tokens)}</span>) },
+  { id: 'cost', label: 'Cost', width: '66px', align: 'end', render: (turn) => (turn.went_on ? <WentOn /> : <span className="tabular-nums">{costText(turn.cost_usd)}</span>) },
 ]
 
 /** One session: its turns, tools and what happened to its agent. */

@@ -25,15 +25,21 @@ export interface Activity {
   recovered: number
   subagent_turns: number
   subagent_failed: number
-  /** Waiting included. */
-  ran_ms: number
-  waited_ms: number
+  /** Waiting included. This and the other times are null when there is none to add up. */
+  ran_ms: number | null
+  /** Turns that still run or that Labby's stop cut short, so that `ran_ms` lacks at least their end. */
+  ran_unknown: number
+  waited_ms: number | null
+  /** Such turns that waited. */
+  waited_unknown: number
   questions: number
   /** Subagents' calls included, as in the next three. */
   tools: number
   tools_failed: number
   tools_denied: number
-  tool_ms: number
+  tool_ms: number | null
+  /** Such turns that called tools. */
+  tool_unknown: number
 }
 
 export interface ActivityGroup extends Activity {
@@ -52,6 +58,8 @@ export interface ToolCount {
   failed: number
   denied: number
   ms: number
+  /** The calls that `ms` is of. */
+  timed: number
 }
 
 /** Something that happened to a session's agent. */
@@ -197,9 +205,11 @@ export interface TurnActivity {
   model: string | null
   /** Null when Labby stopped before it ended. */
   ran_ms: number | null
-  waited_ms: number
+  waited_ms: number | null
   questions: number
   tools: ToolCount[]
+  /** It went on after Labby stopped, as a newer turn here, which has the tokens and cost of both. */
+  went_on: boolean
   tokens: number | null
   cost_usd: number | null
 }

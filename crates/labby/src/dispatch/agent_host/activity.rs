@@ -373,9 +373,9 @@ impl Sort {
         let size = |line: &SessionLine| match self {
             Self::Recent => 0,
             Self::Turns => line.activity.turns,
-            Self::Failures => line.activity.failed + line.activity.interrupted,
-            Self::Time => line.activity.ran_ms,
-            Self::Waited => line.activity.waited_ms,
+            Self::Failures => (line.activity.failed).saturating_add(line.activity.interrupted),
+            Self::Time => line.activity.ran_ms.unwrap_or(0),
+            Self::Waited => line.activity.waited_ms.unwrap_or(0),
             Self::Tools => line.activity.tools,
         };
         lines.sort_by(|a, b| {

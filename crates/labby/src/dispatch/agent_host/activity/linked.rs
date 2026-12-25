@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use futures::StreamExt as _;
-use labby_agent_host::usage::ActivityReport;
+use labby_agent_host::usage::{ActivityReport, SessionReport};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -59,13 +59,30 @@ pub(super) async fn ask(
                 ANSWER_LIMIT.as_secs()
             ))
         })??;
-    answer["labby"] = name.into();
+    // Before anything is changed in it: it can hold whatever that Labby likes.
+    check(action, &answer)?;
+    let Some(fields) = answer.as_object_mut() else {
+        return Err(odd(name));
+    };
+    fields.insert("labby".into(), name.into());
+    // In a report `sessions` is a count.
     for list in ["sessions", "items", "problems", "left_alone", "events"] {
-        for one in answer[list].as_array_mut().into_iter().flatten() {
-            one["labby"] = name.into();
+        let all = fields.get_mut(list).and_then(Value::as_array_mut);
+        for one in all.into_iter().flatten() {
+            let Some(one) = one.as_object_mut() else {
+                return Err(odd(name));
+            };
+            one.insert("labby".into(), name.into());
         }
     }
     Ok(answer)
+}
+
+fn odd(name: &str) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "agent_host_peer_refused".into(),
+        message: format!("the Labby `{name}` answered with something this one cannot read"),
+    }
 }
 
 fn unreachable(message: String) -> ToolError {
@@ -221,11 +238,7 @@ pub(super) async fn add_up(
     ));
     let mut answers = Vec::new();
     for (name, answer) in names.iter().zip(others) {
-        let read = answer.and_then(|answer| {
-            // Checked here, so that one that answers oddly is left out alone.
-            check(action, &answer).map(|()| answer)
-        });
-        labbys.push(match &read {
+        labbys.push(match &answer {
             Ok(_) => json!({"name": name, "ok": true}),
             Err(error) => {
                 // Not more: an open page asks again and again, and shows it.
@@ -239,7 +252,7 @@ pub(super) async fn add_up(
                 json!({"name": name, "ok": false, "message": error.user_message()})
             }
         });
-        answers.extend(read);
+        answers.extend(answer);
     }
     let mut result = match action {
         REPORT => reports(own, answers)?,
@@ -284,6 +297,7 @@ fn check(action: &str, answer: &Value) -> Result<(), ToolError> {
         REPORT => read::<ActivityReport>(answer.clone()).map(drop),
         SESSIONS => read::<SessionList>(answer.clone()).map(drop),
         NOW => read::<Now>(answer.clone()).map(drop),
+        SESSION => read::<SessionReport>(answer.clone()).map(drop),
         _ => Ok(()),
     }
 }
@@ -308,8 +322,8 @@ fn lists(
     let mut list: SessionList = read(own)?;
     for other in others {
         let other: SessionList = read(other)?;
-        list.total += other.total;
-        list.recorded += other.recorded;
+        list.total = list.total.saturating_add(other.total);
+        list.recorded = list.recorded.saturating_add(other.recorded);
         list.items.extend(other.items);
     }
     if let Some((sort, limit, offset)) = wanted {
@@ -328,8 +342,8 @@ fn nows(own: Value, others: Vec<Value>) -> Result<Value, ToolError> {
         let other: Now = read(other)?;
         now.sessions.extend(other.sessions);
         now.left_alone.extend(other.left_alone);
-        now.agents_running += other.agents_running;
-        now.agents_limit += other.agents_limit;
+        now.agents_running = now.agents_running.saturating_add(other.agents_running);
+        now.agents_limit = now.agents_limit.saturating_add(other.agents_limit);
     }
     now.sessions
         .sort_by_key(|one| (one.live.phase, one.live.turn_started, one.live.quiet_ms));

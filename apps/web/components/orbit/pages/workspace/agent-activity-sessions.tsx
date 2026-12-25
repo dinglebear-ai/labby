@@ -5,7 +5,7 @@ import { Search } from 'lucide-react'
 
 import { OrbitBadge, OrbitButton, OrbitTable, type OrbitColumn } from '@/components/orbit/orbit-page'
 import { listSessions, type SessionLine, type SessionSort } from '@/lib/api/agent-activity-client'
-import { agoText, endsOf, lengthText, outcomeOf, phaseOf, reasonText, sessionName, timeText } from './agent-activity-words'
+import { agoText, endsOf, outcomeOf, phaseOf, reasonText, sessionName, sumText, timeText } from './agent-activity-words'
 import { filtersToQuery, type ActivityChoice, type OpenSession } from './agent-activity-choice'
 import { FailedRead, MissingLabbys, NotSaved } from './agent-activity-notes'
 import { dayBefore } from './agent-usage-numbers'
@@ -50,8 +50,8 @@ function columns({ everyone, linked }: ActivityChoice, now: number): OrbitColumn
     { id: 'active', label: 'Last active', width: '96px', align: 'end', render: (row) => <span title={timeText(row.last_active)}>{agoText(row.last_active, now)}</span> },
     { id: 'turns', label: 'Turns', width: '54px', align: 'end', render: (row) => known(row, row.turns.toLocaleString()) },
     { id: 'failed', label: 'Failed', width: '58px', align: 'end', render: (row) => known(row, endsOf(row, 'failed').toLocaleString()) },
-    { id: 'ran', label: 'Ran for', width: '86px', align: 'end', render: (row) => known(row, lengthText(row.ran_ms)) },
-    { id: 'waited', label: 'Waited', width: '86px', align: 'end', render: (row) => known(row, lengthText(row.waited_ms)) },
+    { id: 'ran', label: 'Ran for', width: '96px', align: 'end', render: (row) => known(row, sumText(row.ran_ms, row.ran_unknown)) },
+    { id: 'waited', label: 'Waited', width: '96px', align: 'end', render: (row) => known(row, sumText(row.waited_ms, row.waited_unknown)) },
     { id: 'tools', label: 'Tools', width: '54px', align: 'end', render: (row) => known(row, row.tools.toLocaleString()) },
   ]
 }
@@ -103,7 +103,7 @@ export function AgentActivitySessions({ choice, onOpen }: { choice: ActivityChoi
             rowLabel={(row) => `${sessionName(row)}, ${row.recorded ? `${row.turns.toLocaleString()} turns` : 'turns not recorded'}. Show its turns`}
             onOpen={(row) => onOpen({ session: row.session, labby: row.labby })}
             inspect={false}
-            minWidth={1080}
+            minWidth={1100}
             trailingWidth="24px"
             title="Sessions"
             empty={search || filters.length || tool || span || recorded ? 'No session matches.' : 'There is no session in this period.'}

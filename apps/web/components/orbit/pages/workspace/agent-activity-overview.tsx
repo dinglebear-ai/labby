@@ -5,7 +5,7 @@ import { useCallback, useState } from 'react'
 
 import { OrbitButton, OrbitCard, OrbitMeter, OrbitTable, type OrbitColumn } from '@/components/orbit/orbit-page'
 import { readActivity, type ActivityGroup, type ActivityReport, type ActivitySplit, type AgentEvents, type ToolCount } from '@/lib/api/agent-activity-client'
-import { activityGaps, ENDS, endsOf, eventText, lengthText, reasonText, sessionName, shareText, timeText } from './agent-activity-words'
+import { activityGaps, ENDS, endsOf, eventText, lengthText, reasonText, sessionName, shareText, sumText, timeText } from './agent-activity-words'
 import { filtersToQuery, type ActivityChoice, type OpenSession, type SessionFilter } from './agent-activity-choice'
 import { FailedRead, MissingLabbys, NotSaved } from './agent-activity-notes'
 import { bucketLabel, dayBefore, shortCount } from './agent-usage-numbers'
@@ -55,8 +55,8 @@ function groupColumns(by: ActivitySplit, largest: number): OrbitColumn<ActivityG
     { id: 'turns', label: 'Turns', width: '80px', align: 'end', render: (row) => number(row.turns) },
     { id: 'failed', label: 'Failed', width: '120px', align: 'end', render: (row) => share(endsOf(row, 'failed'), ended(row)) },
     { id: 'retried', label: 'Retried', width: '80px', align: 'end', render: (row) => number(row.retried) },
-    { id: 'ran', label: 'Ran for', width: '110px', align: 'end', render: (row) => <span className="tabular-nums">{lengthText(row.ran_ms)}</span> },
-    { id: 'waited', label: 'Waited', width: '110px', align: 'end', render: (row) => <span className="tabular-nums">{lengthText(row.waited_ms)}</span> },
+    { id: 'ran', label: 'Ran for', width: '110px', align: 'end', render: (row) => <span className="tabular-nums">{sumText(row.ran_ms, row.ran_unknown)}</span> },
+    { id: 'waited', label: 'Waited', width: '110px', align: 'end', render: (row) => <span className="tabular-nums">{sumText(row.waited_ms, row.waited_unknown)}</span> },
     { id: 'tools', label: 'Tool calls', width: '92px', align: 'end', render: (row) => number(row.tools) },
   ]
 }
@@ -66,7 +66,7 @@ const TOOL_COLUMNS: OrbitColumn<ToolCount>[] = [
   { id: 'calls', label: 'Calls', width: '80px', align: 'end', render: (row) => number(row.calls) },
   { id: 'failed', label: 'Failed', width: '120px', align: 'end', render: (row) => share(row.failed, row.calls) },
   { id: 'denied', label: 'Not allowed', width: '104px', align: 'end', render: (row) => number(row.denied) },
-  { id: 'each', label: 'Each took', width: '100px', align: 'end', render: (row) => <span className="tabular-nums" title={`${lengthText(row.ms)} in all`}>{row.calls ? lengthText(row.ms / row.calls) : 'unknown'}</span> },
+  { id: 'each', label: 'Each took', width: '100px', align: 'end', render: (row) => <span className="tabular-nums" title={row.timed ? `${lengthText(row.ms)} in all, for ${row.timed.toLocaleString()} calls` : undefined}>{row.timed ? lengthText(row.ms / row.timed) : 'unknown'}</span> },
 ]
 
 /** The number of a reason or event as a line that leads to its sessions. */
@@ -107,6 +107,8 @@ export function AgentActivityOverview({ choice, onSessions, onOpen }: {
   const { totals, lengths } = report
   const bad = endsOf(totals, 'failed')
   const narrowed = filters.length > 0 || tool !== undefined || span !== undefined
+  // Agents start and stop in a session, not in a turn.
+  const ofTurns = tool !== undefined || filters.some(({ by }) => by === 'model' || by === 'outcome' || by === 'reason')
   const canPick = (by: SessionFilter['by']): boolean => !filters.some((filter) => filter.by === by)
   const largest = Math.max(0, ...report.groups.map((group) => group.turns))
   const events = EVENTS.filter(({ id }) => report.agents[id] > 0)
@@ -136,8 +138,8 @@ export function AgentActivityOverview({ choice, onSessions, onOpen }: {
           />
           <Tile label="Went on after an error" value={totals.retried.toLocaleString()} note={totals.retried ? `${totals.recovered.toLocaleString()} of them then finished` : undefined} />
           <Tile label="A turn takes" value={lengthText(lengths.median_ms)} note={lengths.p95_ms === null ? 'no turn finished' : `19 of 20 take at most ${lengthText(lengths.p95_ms)}`} title="Half of the finished turns took at most this long" />
-          <Tile label="Waited for a person" value={totals.questions ? lengthText(totals.waited_ms) : 'never'} note={totals.questions ? `${totals.questions.toLocaleString()} times` : undefined} />
-          <Tile label="Tool calls" value={shortCount(totals.tools)} title={totals.tools.toLocaleString()} note={totals.tools ? `${lengthText(totals.tool_ms)} in all` : undefined} />
+          <Tile label="Waited for a person" value={totals.questions ? sumText(totals.waited_ms, totals.waited_unknown) : 'never'} note={totals.questions ? `${totals.questions.toLocaleString()} times` : undefined} />
+          <Tile label="Tool calls" value={shortCount(totals.tools)} title={totals.tools.toLocaleString()} note={totals.tools ? `${sumText(totals.tool_ms, totals.tool_unknown)} in all` : undefined} />
           <Tile label="Tool calls that failed" value={shareText(totals.tools_failed, totals.tools)} note={totals.tools_denied ? `and ${totals.tools_denied.toLocaleString()} were not allowed` : undefined} />
         </dl>
 
@@ -189,6 +191,7 @@ export function AgentActivityOverview({ choice, onSessions, onOpen }: {
                 {events.map(({ id, label, bad: isBad }) => <CountLine key={id} label={label} count={report.agents[id]} most={mostEvents} tone={isBad ? 'error' : 'accent'} />)}
               </ul>
             ) : <p className="orbit-muted m-0 px-4 pb-4 text-sm">No agent started or stopped.</p>}
+            {ofTurns ? <p className="orbit-muted m-0 px-4 pb-4 text-xs">Of the sessions with the turns shown here, whichever turn it was in.</p> : null}
           </OrbitCard>
         </div>
 

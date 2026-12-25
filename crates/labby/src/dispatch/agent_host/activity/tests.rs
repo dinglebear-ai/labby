@@ -408,7 +408,8 @@ async fn a_linked_labby_that_fails_is_named_and_the_rest_stands() {
 
 #[tokio::test]
 async fn one_session_of_a_linked_labby_is_read_there() {
-    let there = json!({"session": "x", "events": [{"kind": "exited"}], "turns": []});
+    let event = json!({"at": "2026-12-25T09:00:00Z", "kind": "exited"});
+    let there = json!({"session": "x", "events": [event], "turns": [], "more_turns": false});
     let (f, _den) = with_den(200, &there).await;
     let params = json!({"labby": "den", "session": "x", "everyone": false});
     let one = linked::ask(&f.context, "den", SESSION, &params)
@@ -504,5 +505,71 @@ async fn thirty_four_thousand_sessions_answer_at_once() {
             began.elapsed(),
             answer.to_string().len()
         );
+    }
+}
+
+#[tokio::test]
+async fn a_linked_labby_that_answers_oddly_is_left_out_alone() {
+    // A list with something else in it, in an answer that is right otherwise.
+    for (action, list) in [
+        (SESSIONS, "items"),
+        (NOW, "sessions"),
+        (NOW, "left_alone"),
+        (REPORT, "problems"),
+        (SESSION, "events"),
+    ] {
+        let params = if action == SESSION {
+            json!({"session": "s1"})
+        } else {
+            json!({})
+        };
+        let twin = Fixture::new(true).await;
+        let right = twin.ask(action, params.clone()).await.unwrap();
+        for odd in [
+            json!([1]),
+            json!([null]),
+            json!([[]]),
+            json!(["x"]),
+            json!({"a": 1}),
+        ] {
+            let mut answer = right.clone();
+            answer[list] = odd;
+            for answer in [answer.clone(), json!({list: answer[list]})] {
+                let (f, _den) = with_den(200, &answer).await;
+                let alone = linked::ask(&f.context, "den", action, &params).await;
+                let error = alone.unwrap_err();
+                assert_eq!(error.kind(), "agent_host_peer_refused", "{action} {answer}");
+                if action == SESSION {
+                    continue;
+                }
+                let all = json!({"linked": true});
+                let all = linked::add_up(&f.context, &f.sources, action, &all).await;
+                let all = all.unwrap();
+                assert_eq!(all["labbys"][0]["ok"], true);
+                assert_eq!(all["labbys"][1]["ok"], false, "{action} {answer}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn huge_counts_of_a_linked_labby_do_not_overflow() {
+    for (action, count) in [
+        (SESSIONS, "total"),
+        (NOW, "agents_limit"),
+        (REPORT, "more_tools"),
+    ] {
+        let twin = Fixture::new(true).await;
+        let mut answer = twin.ask(action, json!({})).await.unwrap();
+        answer[count] = u64::MAX.into();
+        if action == REPORT {
+            answer["totals"]["ran_ms"] = u64::MAX.into();
+            answer["lengths"]["buckets"] = json!({"1": u64::MAX, "4000000000": u64::MAX});
+        }
+        let (f, _den) = with_den(200, &answer).await;
+        let all = linked::add_up(&f.context, &f.sources, action, &json!({"linked": true})).await;
+        let all = all.unwrap();
+        assert_eq!(all["labbys"][1]["ok"], true, "{action}");
+        assert_eq!(all[count], u64::MAX, "{action}");
     }
 }

@@ -5,7 +5,7 @@ import React, { act } from 'react'
 import { installTestDom } from '@/lib/testing/dom-install'
 import type { Activity, ActivityReport, LiveReport, LiveSession, SessionLine, SessionList, SessionReport } from '@/lib/api/agent-activity-client'
 import { addressOf, placeOf } from './agent-activity-choice'
-import { agoText, doingText, endsOf, eventText, lengthText, phaseOf, reasonText, sessionName, shareText } from './agent-activity-words'
+import { agoText, doingText, endsOf, eventText, lengthText, phaseOf, reasonText, sessionName, shareText, sumText } from './agent-activity-words'
 
 installTestDom()
 Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
@@ -16,16 +16,16 @@ globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {
 
 const NONE: Activity = {
   turns: 0, running: 0, complete: 0, cancelled: 0, failed: 0, interrupted: 0, retried: 0, recovered: 0, subagent_turns: 0, subagent_failed: 0,
-  ran_ms: 0, waited_ms: 0, questions: 0, tools: 0, tools_failed: 0, tools_denied: 0, tool_ms: 0,
+  ran_ms: null, ran_unknown: 0, waited_ms: null, waited_unknown: 0, questions: 0, tools: 0, tools_failed: 0, tools_denied: 0, tool_ms: null, tool_unknown: 0,
 }
-const DID: Activity = { ...NONE, turns: 10, complete: 7, failed: 2, interrupted: 1, ran_ms: 600_000, tools: 4, tools_failed: 1, tool_ms: 8_000 }
+const DID: Activity = { ...NONE, turns: 10, complete: 7, failed: 2, interrupted: 1, ran_ms: 600_000, ran_unknown: 1, tools: 4, tools_failed: 1, tool_ms: 8_000 }
 const recording = { ok: true, waiting: 0 }
 
 const REPORT: ActivityReport = {
   since: '2026-12-19T00:00:00Z', until: '2026-12-26T00:00:00Z', by: 'agent', bucket: 'day', totals: DID, sessions: 3, lengths: { median_ms: 61_000, p95_ms: 600_000 },
   groups: [{ ...DID, key: 'claude', label: 'Claude', provider: 'claude' }], more_groups: 0,
   series: [{ ...NONE, start: '2026-12-24T12:00:00Z' }, { ...DID, start: '2026-12-25T12:00:00Z' }],
-  reasons: [{ reason: 'limit', turns: 2 }], tools: [{ tool: 'Bash', calls: 4, failed: 1, denied: 0, ms: 8_000 }], more_tools: 0,
+  reasons: [{ reason: 'limit', turns: 2 }], tools: [{ tool: 'Bash', calls: 4, failed: 1, denied: 0, ms: 8_000, timed: 4 }], more_tools: 0,
   agents: { started: 1, started_again: 0, start_failed: 0, set_aside: 0, exited: 1, at_limit: 0, account_moved: 0, account_move_failed: 0 },
   problems: [{ at: '2026-12-25T09:00:00Z', kind: 'exited', reason: null, session: 'gone-1', title: 'Broke down', provider: 'claude', account: null, to_account: null, ms: null, labby: 'den' }],
   recorded_from: '2026-12-20T09:00:00Z', lost: 0, everyone: false, recording,
@@ -42,7 +42,7 @@ const LIVE_ONE: LiveSession = {
 const LIVE: LiveReport = { sessions: [LIVE_ONE], agents_running: 1, agents_limit: 12, left_alone: [], recording }
 const ONE: SessionReport = {
   session: 's1', title: 'Chat s1', yours: true, person: null, agent: 'Claude', account_label: null, created: null, changed: null, phase: null, kept: true,
-  turns: [{ started: '2026-12-25T09:00:00Z', ended: null, outcome: 'interrupted', reason: 'labby_stopped', retries: 1, subagent: false, provider: 'claude', account_label: null, model: null, ran_ms: null, waited_ms: 0, questions: 0, tools: [{ tool: 'Bash', calls: 3, failed: 1, denied: 0, ms: 5 }], tokens: null, cost_usd: null }],
+  turns: [{ started: '2026-12-25T09:00:00Z', ended: null, outcome: 'interrupted', reason: 'labby_stopped', retries: 1, subagent: false, provider: 'claude', account_label: null, model: null, ran_ms: null, waited_ms: 0, questions: 0, tools: [{ tool: 'Bash', calls: 3, failed: 1, denied: 0, ms: 5, timed: 3 }], went_on: true, tokens: null, cost_usd: null }],
   more_turns: false, events: [], tokens: null, cost_usd: null,
 }
 
@@ -94,6 +94,10 @@ test('lengths, shares and ages read well, and unknown is not zero', () => {
   assert.equal(endsOf(DID, 'failed'), 3, 'a turn that Labby cut short did not finish')
 })
 
+test('a sum says what of it is not known', () => {
+  assert.deepEqual([sumText(null, 0), sumText(null, 2), sumText(61_000, 0), sumText(61_000, 2)], ['0 s', 'unknown', '1 min 1 s', '≥ 1 min 1 s'])
+})
+
 test('every state and reason has words', () => {
   assert.match(reasonText('limit'), /limit/)
   assert.equal(reasonText('some_new_thing'), 'some new thing')
@@ -119,6 +123,7 @@ test('the overview shows what runs and how it went, and a number leads to its se
   try {
     assert.match(page.text(), /1 waits for a person\. 1 of at most 12 agents run/)
     assert.match(page.text(), /Runs now/)
+    assert.doesNotMatch(page.text(), /Of the sessions with the turns shown here/)
     assert.match(page.text(), /30%/)
     assert.match(page.text(), /3 turns, 1 because Labby stopped/)
     assert.deepEqual([page.last('report')?.everyone, page.last('report')?.linked, page.last('report')?.only], [false, false, {}])
@@ -145,6 +150,7 @@ test('a tool, an agent, a day and a problem lead to sessions too', async () => {
     assert.equal(page.last('sessions')?.tool, 'Bash')
     await page.click(page.button('Overview'))
     assert.equal(page.last('report')?.tool, 'Bash', 'the choice stays')
+    assert.match(page.text(), /Of the sessions with the turns shown here/)
     await page.click(page.row('Claude') === page.row('Runs now') ? [...document.querySelectorAll('.orbit-tr')].at(-2) : page.row('Claude'))
     await page.click(page.button('Overview'))
     await page.click(page.button('Show numbers'))
@@ -162,6 +168,7 @@ test('the list has every session, says what is not known, and turns pages', asyn
   const page = await open({ address: '/agent-usage?view=sessions' })
   try {
     assert.equal(page.last('sessions')?.since, undefined, 'all of them')
+    assert.match(page.row('Chat s1')?.textContent ?? '', /≥ 10 min/)
     assert.match(page.text(), /1 to 2 of 120 sessions\. 60 have no recorded turns/)
     assert.match(page.row('Chat old')?.textContent ?? '', /not known/)
     assert.doesNotMatch(page.row('Chat old')?.textContent ?? '', /0 s/)
@@ -173,6 +180,7 @@ test('the list has every session, says what is not known, and turns pages', asyn
     assert.equal(page.last('session')?.session, 's1')
     assert.match(page.text(), /Cut short/)
     assert.match(page.text(), /Bash ×3 \(1 failed\)/)
+    assert.equal(page.row('Bash ×3')?.textContent?.match(/above/g)?.length, 2, 'the newer line has the tokens and the cost')
     assert.match(page.text(), /unknown/)
     assert.match(window.location.search, /session=s1/)
     await page.click(page.button('All sessions'))

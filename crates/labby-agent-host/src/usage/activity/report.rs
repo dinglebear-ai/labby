@@ -183,11 +183,12 @@ impl Lengths {
         clippy::cast_sign_loss
     )]
     fn at(&self, part: f64) -> Option<u64> {
-        let all: u64 = self.buckets.values().sum();
+        // The counts can be another Labby's.
+        let all = (self.buckets.values()).fold(0_u64, |all, count| all.saturating_add(*count));
         let wanted = (all as f64 * part).ceil() as u64;
-        let mut seen = 0;
+        let mut seen = 0_u64;
         for (bucket, count) in &self.buckets {
-            seen += count;
+            seen = seen.saturating_add(*count);
             if seen >= wanted.max(1) {
                 let ms = (f64::from((*bucket).min(500)) / PARTS).exp2() - 1.0;
                 return Some(ms.round() as u64);
@@ -226,10 +227,16 @@ pub struct Activity {
     pub subagent_turns: u64,
     /// Those that ended in an error.
     pub subagent_failed: u64,
-    /// How long the turns ran, waiting included, all added up.
-    pub ran_ms: u64,
+    /// How long the turns ran, waiting included, all added up. This and the
+    /// other times are `None` when there is none to add up.
+    pub ran_ms: Option<u64>,
+    /// Turns that `ran_ms` lacks at least the end of: they still run, or
+    /// Labby's own stop cut them short.
+    pub ran_unknown: u64,
     /// How long they waited for a person.
-    pub waited_ms: u64,
+    pub waited_ms: Option<u64>,
+    /// Such turns that waited.
+    pub waited_unknown: u64,
     /// How often they did.
     pub questions: u64,
     /// Tool calls, those of subagents included, as are the next three.
@@ -239,7 +246,16 @@ pub struct Activity {
     /// Those a person did not allow.
     pub tools_denied: u64,
     /// How long they took, all added up. Tools can run side by side.
-    pub tool_ms: u64,
+    pub tool_ms: Option<u64>,
+    /// Such turns that called tools.
+    pub tool_unknown: u64,
+}
+
+/// Add `ms` to a time of which some may not be known.
+fn add_time(sum: &mut Option<u64>, ms: Option<u64>) {
+    if let Some(ms) = ms {
+        *sum = Some(sum.unwrap_or(0).saturating_add(ms));
+    }
 }
 
 impl Activity {
@@ -248,9 +264,17 @@ impl Activity {
         self.tools += turn.tools;
         self.tools_failed += turn.tools_failed;
         self.tools_denied += turn.tools_denied;
-        self.tool_ms += turn.tool_ms;
+        // What was saved of a turn whose end is not known is only a part.
+        let known = |ms: u64| (turn.ended || ms > 0).then_some(ms);
+        if turn.tools > 0 {
+            add_time(&mut self.tool_ms, known(turn.tool_ms));
+            self.tool_unknown += u64::from(!turn.ended);
+        }
         // Also of a subagent: its own chat is what then waits.
-        self.waited_ms += turn.waited_ms;
+        if turn.questions > 0 {
+            add_time(&mut self.waited_ms, known(turn.waited_ms));
+            self.waited_unknown += u64::from(!turn.ended);
+        }
         if turn.subagent {
             self.subagent_turns += 1;
             self.subagent_failed += u64::from(turn.state == TurnOutcome::Failed);
@@ -268,7 +292,8 @@ impl Activity {
             self.retried += 1;
             self.recovered += u64::from(turn.state == TurnOutcome::Complete);
         }
-        self.ran_ms += turn.ran_ms;
+        add_time(&mut self.ran_ms, known(turn.ran_ms));
+        self.ran_unknown += u64::from(!turn.ended);
     }
 
     fn merge(&mut self, other: &Self) {
@@ -283,16 +308,19 @@ impl Activity {
             (&mut self.recovered, other.recovered),
             (&mut self.subagent_turns, other.subagent_turns),
             (&mut self.subagent_failed, other.subagent_failed),
-            (&mut self.ran_ms, other.ran_ms),
-            (&mut self.waited_ms, other.waited_ms),
+            (&mut self.ran_unknown, other.ran_unknown),
+            (&mut self.waited_unknown, other.waited_unknown),
             (&mut self.questions, other.questions),
             (&mut self.tools, other.tools),
             (&mut self.tools_failed, other.tools_failed),
             (&mut self.tools_denied, other.tools_denied),
-            (&mut self.tool_ms, other.tool_ms),
+            (&mut self.tool_unknown, other.tool_unknown),
         ] {
             *mine = mine.saturating_add(theirs);
         }
+        add_time(&mut self.ran_ms, other.ran_ms);
+        add_time(&mut self.waited_ms, other.waited_ms);
+        add_time(&mut self.tool_ms, other.tool_ms);
     }
 }
 
@@ -390,8 +418,24 @@ pub struct ToolCount {
     pub failed: u64,
     /// Those a person did not allow.
     pub denied: u64,
-    /// How long they took, all added up.
+    /// How long they took, all added up, as far as that is known.
     pub ms: u64,
+    /// The calls that `ms` is of: not those a person did not allow, nor those
+    /// of a turn whose end is not known.
+    pub timed: u64,
+}
+
+impl ToolCount {
+    fn new((tool, [calls, failed, denied, ms, timed]): (String, [u64; 5])) -> Self {
+        Self {
+            tool,
+            calls,
+            failed,
+            denied,
+            ms,
+            timed,
+        }
+    }
 }
 
 /// Something that happened to a session's agent.
@@ -475,7 +519,8 @@ pub struct ActivityReport {
     pub tools: Vec<ToolCount>,
     /// Tools there was no room for.
     pub more_tools: u64,
-    /// What happened to agents.
+    /// What happened to agents. When only some turns are asked for, those of
+    /// the sessions that these turns are in.
     pub agents: AgentEvents,
     /// The newest things that went wrong with agents, newest first.
     pub problems: Vec<AgentEvent>,
@@ -578,13 +623,7 @@ pub(in crate::usage) fn build(
     sort_reasons(&mut reasons);
     let mut tools: Vec<_> = store::tools(connection, &filter)?
         .into_iter()
-        .map(|(tool, [calls, failed, denied, ms])| ToolCount {
-            tool,
-            calls,
-            failed,
-            denied,
-            ms,
-        })
+        .map(ToolCount::new)
         .collect();
     sort_tools(&mut tools);
     let more_tools = cut(&mut tools, MAX_LISTED);
@@ -657,7 +696,8 @@ impl ActivityReport {
             }
         }
         sort_groups(&mut self.groups);
-        self.more_groups += other.more_groups + cut(&mut self.groups, MAX_LISTED);
+        let more = cut(&mut self.groups, MAX_LISTED).saturating_add(other.more_groups);
+        self.more_groups = self.more_groups.saturating_add(more);
         for theirs in other.series {
             if let Some(mine) = (self.series.iter_mut()).find(|mine| mine.start == theirs.start) {
                 mine.activity.merge(&theirs.activity);
@@ -677,12 +717,14 @@ impl ActivityReport {
                     mine.failed = mine.failed.saturating_add(theirs.failed);
                     mine.denied = mine.denied.saturating_add(theirs.denied);
                     mine.ms = mine.ms.saturating_add(theirs.ms);
+                    mine.timed = mine.timed.saturating_add(theirs.timed);
                 }
                 None => self.tools.push(theirs),
             }
         }
         sort_tools(&mut self.tools);
-        self.more_tools += other.more_tools + cut(&mut self.tools, MAX_LISTED);
+        let more = cut(&mut self.tools, MAX_LISTED).saturating_add(other.more_tools);
+        self.more_tools = self.more_tools.saturating_add(more);
         self.agents.merge(&other.agents);
         self.problems.extend(other.problems);
         self.problems
@@ -786,12 +828,15 @@ pub struct TurnActivity {
     pub model: Option<String>,
     /// How long it ran, waiting included. `None` when that is not known.
     pub ran_ms: Option<u64>,
-    /// How long it waited for a person.
-    pub waited_ms: u64,
+    /// How long it waited for a person. `None` when that is not known.
+    pub waited_ms: Option<u64>,
     /// How often it did.
     pub questions: u64,
     /// The tools it called, the most called first.
     pub tools: Vec<ToolCount>,
+    /// It went on after Labby stopped, as a newer one of these turns. That one
+    /// has the tokens and the cost of both, which cannot be told apart.
+    pub went_on: bool,
     /// All its tokens. `None` when they are not known.
     pub tokens: Option<u64>,
     /// Its cost at the provider's API prices, when the agent gives one.
@@ -833,15 +878,7 @@ pub(in crate::usage) fn session(
     let mut turns = Vec::with_capacity(found.len());
     for one in found {
         let tools = store::tools_of(connection, one.id)?.into_iter();
-        let mut tools: Vec<_> = tools
-            .map(|(tool, [calls, failed, denied, ms])| ToolCount {
-                tool,
-                calls,
-                failed,
-                denied,
-                ms,
-            })
-            .collect();
+        let mut tools: Vec<_> = tools.map(ToolCount::new).collect();
         sort_tools(&mut tools);
         let turn = one.turn;
         #[allow(clippy::cast_precision_loss)]
@@ -857,10 +894,11 @@ pub(in crate::usage) fn session(
             account_label: None,
             model: turn.model,
             // It ran on after what was saved last.
-            ran_ms: one.ended_ms.map(|_| turn.ran_ms),
-            waited_ms: turn.waited_ms,
+            ran_ms: turn.ended.then_some(turn.ran_ms),
+            waited_ms: (turn.ended || turn.questions == 0).then_some(turn.waited_ms),
             questions: turn.questions,
             tools,
+            went_on: one.went_on,
             tokens: one.tokens,
             cost_usd: one.cost_micros.map(|micros| micros as f64 / 1e6),
         });

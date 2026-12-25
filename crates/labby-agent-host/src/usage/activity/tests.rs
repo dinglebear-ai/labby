@@ -630,3 +630,111 @@ async fn nothing_private_is_stored() {
     let batch = serde_json::to_string(&batch).unwrap();
     assert!(!batch.contains("private"), "{batch}");
 }
+
+#[tokio::test]
+async fn a_session_whose_only_turn_was_cut_short_has_no_known_length() {
+    let folder = tempfile::tempdir().unwrap();
+    let who = Who::new("ann");
+    let usage = started(folder.path()).await;
+    usage.step(&who.at("s1"), CHAT, Some(start("t1")), false);
+    usage.flush().await;
+    drop(usage);
+    let usage = started(folder.path()).await;
+    let sessions = usage
+        .session_activity(query(None, ActivityDimension::Agent))
+        .await
+        .unwrap();
+    let line = serde_json::to_value(&sessions["s1"].activity).unwrap();
+    assert_eq!(line["interrupted"], 1);
+    assert_eq!(
+        (&line["ran_ms"], &line["ran_unknown"]),
+        (&serde_json::Value::Null, &1.into())
+    );
+    // With one that ended, the sum is at least that one's.
+    usage.step(&who.at("s1"), CHAT, Some(start("t2")), false);
+    usage.step(
+        &who.at("s1"),
+        CHAT,
+        Some(end("t2", TurnOutcome::Complete)),
+        false,
+    );
+    let report = usage
+        .activity(query(None, ActivityDimension::Agent))
+        .await
+        .unwrap();
+    assert!(report.totals.ran_ms.is_some());
+    assert_eq!(report.totals.ran_unknown, 1);
+}
+
+#[tokio::test]
+async fn a_turn_that_goes_on_after_a_restart_counts_its_tokens_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let ann = Who::new("ann");
+    let place = super::super::Place {
+        owner: &ann.owner,
+        provider: ProviderKind::Codex,
+        account: Some(&ann.account),
+        session: "s1",
+        chat: "s1",
+        subagent: false,
+        turn: Some("t1"),
+        model: None,
+    };
+    let used = serde_json::json!({"totalTokens": 15, "inputTokens": 10, "outputTokens": 5});
+    let usage = started(folder.path()).await;
+    usage.step(&ann.at("s1"), CHAT, Some(start("t1")), false);
+    usage.started(&place);
+    usage.call(&place, None, &used);
+    usage.step(
+        &ann.at("s1"),
+        CHAT,
+        Some(end("t1", TurnOutcome::Failed)),
+        false,
+    );
+    usage.flush().await;
+    drop(usage);
+    let usage = started(folder.path()).await;
+    let again = Step::Started {
+        turn: "t1",
+        subagent: false,
+        model: None,
+        again: true,
+    };
+    usage.step(&ann.at("s1"), CHAT, Some(again), false);
+    usage.step(
+        &ann.at("s1"),
+        CHAT,
+        Some(end("t1", TurnOutcome::Complete)),
+        false,
+    );
+    let report = usage
+        .activity_of(None, &SessionId::new("s1"))
+        .await
+        .unwrap();
+    let each: Vec<_> = report.turns.iter().map(|one| one.tokens).collect();
+    assert_eq!(
+        each.iter().flatten().sum::<u64>(),
+        report.tokens.unwrap(),
+        "{each:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_tools_and_events_are_of_the_turns_that_are_counted() {
+    let folder = tempfile::tempdir().unwrap();
+    let usage = some(folder.path()).await;
+    let mut only = query(None, ActivityDimension::Agent);
+    only.tool = Some("Read".into());
+    let report = usage.activity(only).await.unwrap();
+    assert_eq!(report.totals.tools, 0);
+    let calls: u64 = report.tools.iter().map(|one| one.calls).sum();
+    assert_eq!((calls, report.agents.exited), (0, 0), "{:?}", report.tools);
+    let mut only = query(None, ActivityDimension::Agent);
+    only.only = vec![(ActivityDimension::Outcome, Some("cancelled".into()))];
+    let report = usage.activity(only).await.unwrap();
+    assert_eq!(report.tools.iter().map(|one| one.calls).sum::<u64>(), 1);
+    assert_eq!(report.agents.exited, 0, "that was in another session");
+    let mut only = query(None, ActivityDimension::Agent);
+    only.only = vec![(ActivityDimension::Outcome, Some("failed".into()))];
+    assert_eq!(usage.activity(only).await.unwrap().agents.exited, 1);
+}

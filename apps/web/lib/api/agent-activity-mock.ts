@@ -23,7 +23,7 @@ const SESSIONS = 34_012
 
 const NONE: Activity = {
   turns: 0, running: 0, complete: 0, cancelled: 0, failed: 0, interrupted: 0, retried: 0, recovered: 0, subagent_turns: 0, subagent_failed: 0,
-  ran_ms: 0, waited_ms: 0, questions: 0, tools: 0, tools_failed: 0, tools_denied: 0, tool_ms: 0,
+  ran_ms: null, ran_unknown: 0, waited_ms: null, waited_unknown: 0, questions: 0, tools: 0, tools_failed: 0, tools_denied: 0, tool_ms: null, tool_unknown: 0,
 }
 
 function did(turns: number, failed: number, running = 0): Activity {
@@ -31,14 +31,14 @@ function did(turns: number, failed: number, running = 0): Activity {
   return {
     turns, running, failed, cancelled, complete: Math.max(0, turns - failed - cancelled - running), interrupted: 0,
     retried: Math.ceil(failed * 1.4), recovered: Math.ceil(failed * 1.1), subagent_turns: Math.floor(turns / 5), subagent_failed: Math.floor(turns / 90),
-    ran_ms: turns * 214_000, waited_ms: turns * 31_000, questions: Math.ceil(turns / 4),
-    tools: turns * 17, tools_failed: Math.floor(turns * 0.7), tools_denied: Math.floor(turns / 25), tool_ms: turns * 96_000,
+    ran_ms: turns * 214_000, ran_unknown: running, waited_ms: turns * 31_000, waited_unknown: 0, questions: Math.ceil(turns / 4),
+    tools: turns * 17, tools_failed: Math.floor(turns * 0.7), tools_denied: Math.floor(turns / 25), tool_ms: turns * 96_000, tool_unknown: running,
   }
 }
 
 function sum(all: Activity[]): Activity {
   const total = { ...NONE }
-  for (const one of all) for (const key of Object.keys(NONE) as Array<keyof Activity>) total[key] += one[key]
+  for (const one of all) for (const key of Object.keys(NONE) as Array<keyof Activity>) total[key] = (total[key] ?? 0) + (one[key] ?? 0)
   return total
 }
 
@@ -75,7 +75,7 @@ function report(query: ActivityQuery & { by: ActivitySplit }): ActivityReport {
     reasons: REASONS.map((reason, index) => ({ reason, turns: Math.ceil(totals.failed / 2 ** (index + 1)) })),
     tools: tools.map(([tool, share, failed]): ToolCount => {
       const calls = Math.round(totals.tools * share)
-      return { tool, calls, failed: Math.round(calls * failed), denied: tool === 'Bash' ? totals.tools_denied : 0, ms: calls * (tool === 'Bash' ? 9_400 : 600) }
+      return { tool, calls, failed: Math.round(calls * failed), denied: tool === 'Bash' ? totals.tools_denied : 0, ms: calls * (tool === 'Bash' ? 9_400 : 600), timed: calls }
     }),
     more_tools: 0,
     agents: { started: 61, started_again: 188, start_failed: 3, set_aside: 1, exited: 4, at_limit: 6, account_moved: 5, account_move_failed: 0 },
@@ -113,7 +113,7 @@ function sessions(query: SessionQuery): SessionList {
   if (account) all = all.filter((one) => one.account_label === account)
   const search = query.search?.toLowerCase()
   if (search) all = all.filter((one) => one.title?.toLowerCase().includes(search) || one.session.startsWith(search))
-  const sizes = { recent: () => 0, turns: (one) => one.turns, failures: (one) => one.failed, time: (one) => one.ran_ms, waited: (one) => one.waited_ms, tools: (one) => one.tools } satisfies Record<SessionQuery['sort'], (one: SessionLine) => number>
+  const sizes = { recent: () => 0, turns: (one) => one.turns, failures: (one) => one.failed, time: (one) => one.ran_ms ?? 0, waited: (one) => one.waited_ms ?? 0, tools: (one) => one.tools } satisfies Record<SessionQuery['sort'], (one: SessionLine) => number>
   const size: (one: SessionLine) => number = sizes[query.sort]
   all.sort((a, b) => size(b) - size(a))
   return {
@@ -150,8 +150,8 @@ function session(query: { session: string; everyone: boolean }): SessionReport {
     return {
       started: ago(index * 1.7 * HOUR + at * 2.3 * HOUR), ended: outcome === 'running' ? null : ago(index * 1.7 * HOUR + at * 2.3 * HOUR - 214_000), outcome,
       reason: outcome === 'failed' ? line.reason : null, retries: at === 2 ? 1 : 0, subagent: at === 5, provider: line.provider, account_label: line.account_label, model: line.model,
-      ran_ms: 60_000 + at * 47_000, waited_ms: at % 3 ? 0 : 31_000, questions: at % 3 ? 0 : 1,
-      tools: [{ tool: 'Bash', calls: 4 + at, failed: at % 4 === 1 ? 1 : 0, denied: 0, ms: 21_000 }, { tool: 'Read', calls: 9, failed: 0, denied: 0, ms: 900 }],
+      went_on: false, ran_ms: outcome === 'running' ? null : 60_000 + at * 47_000, waited_ms: at % 3 ? 0 : 31_000, questions: at % 3 ? 0 : 1,
+      tools: [{ tool: 'Bash', calls: 4 + at, failed: at % 4 === 1 ? 1 : 0, denied: 0, ms: 21_000, timed: 4 + at }, { tool: 'Read', calls: 9, failed: 0, denied: 0, ms: 900, timed: 9 }],
       tokens: outcome === 'running' ? null : 214_000 + at * 31_000, cost_usd: outcome === 'running' || line.provider === 'codex' ? null : 0.41 + at * 0.07,
     }
   })
