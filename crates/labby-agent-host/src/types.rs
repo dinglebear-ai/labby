@@ -267,6 +267,19 @@ pub struct StartSession {
     pub extras: SessionExtras,
 }
 
+/// One of an agent's own sessions, open or not.
+#[derive(Debug, Clone, Copy)]
+pub struct StoredSession<'a> {
+    /// Which agent has it.
+    pub provider: ProviderKind,
+    /// The account it runs under.
+    pub account: &'a AccountLaunch,
+    /// The options a client gave it, which with Codex select its process.
+    pub options: &'a serde_json::Map<String, Value>,
+    /// The agent's own id for it.
+    pub id: &'a str,
+}
+
 /// Where a new session branches off another one (ACP `session/fork`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkPoint {
@@ -290,6 +303,10 @@ pub struct SessionExtras {
     /// `sessionCapabilities.systemPrompt` gets an `append` prompt's text at
     /// the start of the session's first prompt instead.
     pub system_prompt: Option<Value>,
+    /// The agent's own options, as its adapter names them: the Claude Agent
+    /// SDK's for Claude, `config.toml` keys for Codex. Only those that
+    /// `check_agent_options` lets through.
+    pub agent_options: serde_json::Map<String, Value>,
     /// A prompt has carried the `systemPrompt`'s text to an agent that takes
     /// none, so a restarted host does not send it again.
     pub instructions_delivered: bool,
@@ -316,6 +333,7 @@ impl SessionExtras {
     pub fn is_empty(&self) -> bool {
         self.mcp_servers.is_empty()
             && self.system_prompt.is_none()
+            && self.agent_options.is_empty()
             && self.settings.is_empty()
             && self.config.is_none()
             && !self.archived
@@ -330,6 +348,7 @@ impl fmt::Debug for SessionExtras {
         f.debug_struct("SessionExtras")
             .field("mcp_servers", &self.mcp_servers.len())
             .field("system_prompt", &self.system_prompt.is_some())
+            .field("agent_options", &self.agent_options.len())
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
             .field("config", &self.config.is_some())
@@ -495,9 +514,7 @@ pub trait ProviderRuntime: Send + Sync {
     /// session again takes it out of the agent's archive.
     fn set_archived(
         &self,
-        _provider: ProviderKind,
-        _account: &AccountLaunch,
-        _provider_session_id: &str,
+        _session: StoredSession<'_>,
         _archived: bool,
     ) -> impl Future<Output = Result<bool>> + Send {
         std::future::ready(Ok(false))
@@ -507,9 +524,7 @@ pub trait ProviderRuntime: Send + Sync {
     /// title the agent stored, or `None` when it takes none.
     fn set_title(
         &self,
-        _provider: ProviderKind,
-        _account: &AccountLaunch,
-        _provider_session_id: &str,
+        _session: StoredSession<'_>,
         _title: &str,
     ) -> impl Future<Output = Result<Option<String>>> + Send {
         std::future::ready(Ok(None))
@@ -519,9 +534,7 @@ pub trait ProviderRuntime: Send + Sync {
     /// `false` when the agent cannot, and nothing was changed.
     fn delete_session(
         &self,
-        _provider: ProviderKind,
-        _account: &AccountLaunch,
-        _provider_session_id: &str,
+        _session: StoredSession<'_>,
     ) -> impl Future<Output = Result<bool>> + Send {
         std::future::ready(Ok(false))
     }
@@ -598,31 +611,25 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 
     fn set_archived(
         &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
-        provider_session_id: &str,
+        session: StoredSession<'_>,
         archived: bool,
     ) -> impl Future<Output = Result<bool>> + Send {
-        (**self).set_archived(provider, account, provider_session_id, archived)
+        (**self).set_archived(session, archived)
     }
 
     fn set_title(
         &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
-        provider_session_id: &str,
+        session: StoredSession<'_>,
         title: &str,
     ) -> impl Future<Output = Result<Option<String>>> + Send {
-        (**self).set_title(provider, account, provider_session_id, title)
+        (**self).set_title(session, title)
     }
 
     fn delete_session(
         &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
-        provider_session_id: &str,
+        session: StoredSession<'_>,
     ) -> impl Future<Output = Result<bool>> + Send {
-        (**self).delete_session(provider, account, provider_session_id)
+        (**self).delete_session(session)
     }
 }
 
