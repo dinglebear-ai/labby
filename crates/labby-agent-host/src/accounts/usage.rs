@@ -145,8 +145,8 @@ struct ClaudeWindow {
 }
 
 impl ClaudeReports {
-    /// Keep what `params` says of the limits of `account`, from an agent that
-    /// began at `began`.
+    /// Keep what `params` says of the limits of `account`, from an agent
+    /// whose login was picked at `began`.
     pub(super) fn note(&self, account: &AccountId, began: Instant, params: &Value) {
         let Some(report) = CLAUDE_REPORTS.iter().find_map(|at| params.pointer(at)) else {
             return;
@@ -222,7 +222,8 @@ impl ClaudeReports {
         self.lock().insert(account.clone(), reports);
     }
 
-    /// Whether `account` was signed in to again since an agent began at `began`.
+    /// Whether `account` was signed in to again since `began`, when an agent's
+    /// login was picked.
     pub(super) fn is_old_login(&self, account: &AccountId, began: Instant) -> bool {
         let since = self.lock().get(account).and_then(|kept| kept.since);
         since.is_some_and(|since| began < since)

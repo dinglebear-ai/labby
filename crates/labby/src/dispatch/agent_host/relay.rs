@@ -808,11 +808,11 @@ pub fn pipe() -> (Connection, Connection) {
     (
         Connection {
             inbound: up,
-            outbound: from_down,
+            outbound: from_down.into(),
         },
         Connection {
             inbound: down,
-            outbound: from_up,
+            outbound: from_up.into(),
         },
     )
 }

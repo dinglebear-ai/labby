@@ -110,8 +110,8 @@ pub(in crate::dispatch::agent_host) async fn start(
 }
 
 /// End what [`start`] began: the device's code, its key and all it has open.
-/// LABBY is the installation there and REASON is for the log; a machine of the same name that is another
-/// one stays. Returns whether the device was borrowing.
+/// LABBY is the installation there; a machine of the same name that is another
+/// one stays. REASON is for the log. Returns whether the device was borrowing.
 pub(in crate::dispatch::agent_host) async fn stop(
     relay: &Relay,
     owner: &OwnerId,

@@ -3,9 +3,14 @@
 use super::*;
 
 /// "pool" stands for the account it names now, or for none.
-/// A chat that reaches a limit goes on under "personal" when `1` is set.
+/// A chat that reaches a limit goes on under "personal" when `1` is set, unless
+/// it seems to have begun before `2`, when the login was first picked.
 #[derive(Clone)]
-struct Pool(Arc<Mutex<Option<&'static str>>>, Arc<Mutex<bool>>);
+struct Pool(
+    Arc<Mutex<Option<&'static str>>>,
+    Arc<Mutex<bool>>,
+    Arc<Mutex<Option<Instant>>>,
+);
 
 impl AccountResolver for Pool {
     async fn resolve(
@@ -21,6 +26,7 @@ impl AccountResolver for Pool {
             })?)),
             _ => requested.cloned(),
         };
+        self.2.lock().unwrap().get_or_insert_with(Instant::now);
         Accounts.resolve(owner, provider, account.as_ref()).await
     }
 
@@ -28,15 +34,18 @@ impl AccountResolver for Pool {
         &self,
         _: &OwnerId,
         account: &AccountId,
-        _: Instant,
+        began: Instant,
     ) -> Result<Option<crate::LimitReached>> {
-        Ok(self.1.lock().unwrap().then(|| crate::LimitReached {
-            account: account.to_string(),
-            pool: "main".into(),
-            next: (account.as_str() != "personal")
-                .then(|| (AccountId::new("personal"), "Personal".into())),
-            first_free: None,
-        }))
+        let of_this_login = self.2.lock().unwrap().is_some_and(|picked| began >= picked);
+        Ok(
+            (of_this_login && *self.1.lock().unwrap()).then(|| crate::LimitReached {
+                account: account.to_string(),
+                pool: "main".into(),
+                next: (account.as_str() != "personal")
+                    .then(|| (AccountId::new("personal"), "Personal".into())),
+                first_free: None,
+            }),
+        )
     }
 }
 
@@ -65,7 +74,7 @@ async fn recorded(
     Recorder,
 ) {
     let (store, provider, recorder) = (Store::default(), Provider::default(), Recorder::default());
-    let pool = Pool(Arc::new(Mutex::new(active)), Arc::default());
+    let pool = Pool(Arc::new(Mutex::new(active)), Arc::default(), Arc::default());
     let host = Host::new(
         Limits::default(),
         store.clone(),

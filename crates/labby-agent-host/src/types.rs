@@ -257,6 +257,8 @@ pub struct StartSession {
     pub account: AccountLaunch,
     /// Adapter working directory.
     pub cwd: PathBuf,
+    /// More folders the agent may work in, for one that takes them.
+    pub additional_directories: Vec<PathBuf>,
     /// MCP servers for `session/new`.
     pub mcp_servers: Vec<McpEndpoint>,
     /// Adapter session id to resume instead of creating a new one.
@@ -299,6 +301,9 @@ pub struct ForkPoint {
 pub struct SessionExtras {
     /// ACP `McpServer` objects, sent beside the host's own.
     pub mcp_servers: Vec<Value>,
+    /// The names of the MCP servers, the host's own included, that a client
+    /// stopped: the agent is started without them.
+    pub stopped_mcp_servers: Vec<String>,
     /// ACP `systemPrompt`. An agent that does not advertise
     /// `sessionCapabilities.systemPrompt` gets an `append` prompt's text at
     /// the start of the session's first prompt instead.
@@ -329,6 +334,11 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// The agent opened the session as a new one and has had no message in it
+    /// since, so it may have kept nothing of it.
+    pub unprompted: bool,
+    /// The comments clients left on files in the session.
+    pub annotations: Vec<ahp_types::state::Annotation>,
     /// For a chat beside a session's first: the URI of the session that lists it.
     pub parent: Option<String>,
     /// The first chat's URI, kept once others can name it.
@@ -383,6 +393,7 @@ impl SessionExtras {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.mcp_servers.is_empty()
+            && self.stopped_mcp_servers.is_empty()
             && self.system_prompt.is_none()
             && self.agent_options.is_empty()
             && self.approve_mcp_servers.is_none()
@@ -391,6 +402,8 @@ impl SessionExtras {
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && !self.unprompted
+            && self.annotations.is_empty()
             && self.parent.is_none()
             && self.chat.is_none()
             && !self.first_closed
@@ -406,6 +419,7 @@ impl fmt::Debug for SessionExtras {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionExtras")
             .field("mcp_servers", &self.mcp_servers.len())
+            .field("stopped_mcp_servers", &self.stopped_mcp_servers.len())
             .field("system_prompt", &self.system_prompt.is_some())
             .field("agent_options", &self.agent_options.len())
             .field("approve_mcp_servers", &self.approve_mcp_servers)
@@ -415,6 +429,8 @@ impl fmt::Debug for SessionExtras {
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("unprompted", &self.unprompted)
+            .field("annotations", &self.annotations.len())
             .field("parent", &self.parent)
             .field("chat", &self.chat)
             .field("chats", &self.chats.len())
@@ -437,6 +453,10 @@ pub struct StartedSession {
     pub result: Value,
     /// Whether the adapter can open the session again after it stops.
     pub reopens: bool,
+    /// Whether the adapter takes more folders than its working directory.
+    pub takes_directories: bool,
+    /// The names of the MCP servers the adapter was given.
+    pub mcp_servers: Vec<String>,
 }
 
 /// Something an adapter sent the host, kept as raw ACP JSON-RPC parts.
@@ -797,12 +817,12 @@ pub trait AccountResolver: Send + Sync {
     }
 
     /// The `params` of an update, or of how a turn ended, from an agent that
-    /// runs under `account` and began to start at `began`. They can say how
+    /// runs under `account`, whose login was picked at `began`. They can say how
     /// much of its plan is left. Called for every update, so it must not block.
     fn note_update(&self, _account: &AccountId, _began: Instant, _params: &Value) {}
 
     /// A turn under `account` was refused at a limit of its plan. Its agent
-    /// began to start at `began`. `None` leaves the chat where it is.
+    /// has the login picked at `began`. `None` leaves the chat where it is.
     fn after_limit(
         &self,
         _owner: &OwnerId,
