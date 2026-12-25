@@ -480,7 +480,7 @@ export function GatewayMap({
         <div className="orbit-hero" aria-live="polite" style={zoom < 1 ? { transform: `scale(${zoom})`, transformOrigin: '0 100%' } : undefined}>
           <span className="orbit-hero-num" key={totalKnown ? total : 'unknown'}>{totalKnown ? total.toLocaleString() : '—'}</span>
           <span className="orbit-hero-meta">
-            {totalKnown && total === 1 ? 'call' : 'calls'} in the last hour · {reads.servers === 'ready' ? `${healthy} of ${data.servers.length} servers healthy` : 'server health unknown'}{totalKnown ? ` · ${callsPerMinute(total)}/min` : ''}
+            {totalKnown && total === 1 ? 'call' : 'calls'} in the last hour · {reads.servers === 'ready' ? `${healthy} of ${data.servers.length} ${data.servers.length === 1 ? 'server' : 'servers'} healthy` : 'server health unknown'}{totalKnown ? ` · ${callsPerMinute(total)}/min` : ''}
           </span>
         </div>
       ) : null}

@@ -303,6 +303,11 @@ function percentile(sorted: number[], p: number): number {
   return sorted[idx]
 }
 
+/** Nearest-rank median, the rule the gateway uses for p50_elapsed_ms. */
+function median(samples: number[]): number {
+  return [...samples].sort((a, b) => a - b)[Math.ceil(samples.length / 2) - 1]
+}
+
 function groupSum<K>(
   records: ToolCallRecord[],
   keyOf: (r: ToolCallRecord) => K,
@@ -401,8 +406,6 @@ function aggregateDashboard(
     if (r.outcome === 'failed') e.failed += 1
     upstreamMap.set(name, e)
   }
-  // Nearest-rank median, the rule the gateway uses for p50_elapsed_ms.
-  const median = (samples: number[]) => [...samples].sort((a, b) => a - b)[Math.ceil(samples.length / 2) - 1]
   const upstreams = [...upstreamMap.entries()]
     .map(([name, v]) => ({ name, calls: v.calls, failed: v.failed, avgMs: Math.round(v.elapsed / v.calls), p50Ms: median(v.samples) }))
     .sort((a, b) => b.calls - a.calls)
@@ -704,11 +707,12 @@ export type ActivityTimeline = {
 }
 
 export type UsageSlice = {
-  upstreams: Array<{ name: string; calls: number; avgMs?: number }>
+  upstreams: Array<{ name: string; calls: number; avgMs?: number; p50Ms?: number }>
   clients: Array<{ name: string; calls: number }>
-  /** Calls, failures, p95 and most-called tools over the whole slice (the Activity hour inspector). */
+  /** Calls, failures, latency and most-called tools over the whole slice (the Activity hour inspector). */
   total?: number
   failed?: number
+  p50Ms?: number
   p95Ms?: number
   top?: Array<{ tool: string; calls: number }>
 }
@@ -739,7 +743,7 @@ export async function fetchActivityTimeline(signal?: AbortSignal, now = Date.now
 /** Calls by server and by client inside one time slice, for scrubbing the Activity map. */
 export async function fetchUsageSlice(sinceMs: number, untilMs: number, signal?: AbortSignal): Promise<UsageSlice> {
   if (USE_MOCK_DATA) {
-    const upstreams = new Map<string, { calls: number; elapsed: number }>()
+    const upstreams = new Map<string, { calls: number; elapsed: number; samples: number[] }>()
     const clients = new Map<string, number>()
     const tools = new Map<string, number>()
     const elapsed: number[] = []
@@ -750,18 +754,20 @@ export async function fetchUsageSlice(sinceMs: number, untilMs: number, signal?:
       if (record.outcome === 'failed') failed += 1
       tools.set(record.tool, (tools.get(record.tool) ?? 0) + 1)
       const name = TOOL_UPSTREAM[record.tool] ?? record.tool
-      const row = upstreams.get(name) ?? { calls: 0, elapsed: 0 }
+      const row = upstreams.get(name) ?? { calls: 0, elapsed: 0, samples: [] }
       row.calls += 1
       row.elapsed += record.elapsed_ms
+      row.samples.push(record.elapsed_ms)
       upstreams.set(name, row)
       if (record.agent_kind === 'agent') clients.set(record.agent_label, (clients.get(record.agent_label) ?? 0) + 1)
     }
     return {
-      upstreams: [...upstreams.entries()].map(([name, row]) => ({ name, calls: row.calls, avgMs: Math.round(row.elapsed / row.calls) })),
+      upstreams: [...upstreams.entries()].map(([name, row]) => ({ name, calls: row.calls, avgMs: Math.round(row.elapsed / row.calls), p50Ms: median(row.samples) })),
       clients: [...clients.entries()].map(([name, calls]) => ({ name, calls })),
       total: elapsed.length,
       failed,
-      p95Ms: percentile(elapsed.sort((a, b) => a - b), 95),
+      p50Ms: percentile(elapsed.sort((a, b) => a - b), 50),
+      p95Ms: percentile(elapsed, 95),
       top: [...tools].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([tool, calls]) => ({ tool, calls })),
     }
   }
@@ -776,10 +782,11 @@ export async function fetchUsageSlice(sinceMs: number, untilMs: number, signal?:
     clients.set(name, (clients.get(name) ?? 0) + edge.calls)
   }
   return {
-    upstreams: result.upstreams.map((row) => ({ name: row.upstream, calls: row.calls, ...(typeof row.avg_elapsed_ms === 'number' ? { avgMs: Math.round(row.avg_elapsed_ms) } : {}) })),
+    upstreams: result.upstreams.map((row) => ({ name: row.upstream, calls: row.calls, ...(typeof row.avg_elapsed_ms === 'number' ? { avgMs: Math.round(row.avg_elapsed_ms) } : {}), ...(typeof row.p50_elapsed_ms === 'number' ? { p50Ms: row.p50_elapsed_ms } : {}) })),
     clients: [...clients.entries()].map(([name, calls]) => ({ name, calls })),
     total: result.total_calls,
     failed: result.error_calls,
+    p50Ms: result.p50_elapsed_ms,
     p95Ms: result.p95_elapsed_ms,
     top: result.top_tools.slice(0, 3).map((tool) => ({ tool: `${tool.upstream}::${tool.tool}`, calls: tool.calls })),
   }
