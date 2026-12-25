@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Contracts for the pinned downloads that `labby setup --provision` runs."""
+import importlib.util
 import json
 import os
 import pathlib
@@ -52,6 +53,17 @@ class ProvisionSupply(unittest.TestCase):
                 result = subprocess.run(["bash", "--noprofile", "--norc", "-n"], input=script,
                                         env=env, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_documented_root_packages_match_the_plan(self):
+        # docs-check runs this for a change to the page; CI routes a change to
+        # the plan alone here.
+        spec = importlib.util.spec_from_file_location(
+            "check_product_docs", ROOT / "scripts/check-product-docs.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        failures = []
+        module.validate_provisioning_packages(failures)
+        self.assertEqual(failures, [])
 
     def test_downloads_are_pinned_and_bounded(self):
         text = self.text(CONFIG)

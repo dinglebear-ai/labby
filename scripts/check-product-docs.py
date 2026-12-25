@@ -351,19 +351,37 @@ def validate_install_config_deployment_contracts(failures: list[str]) -> None:
                 f"{rel(path)}:{line}: shipped operator skill references retired product surface {match.group(0)!r}"
             )
 
-    host = (ROOT / "docs/runtime/HOST_GATEWAY.md").read_text(encoding="utf-8").lower()
-    for package in ("jq", "ripgrep", "lsof", "rsync", "python3", "ffmpeg", "adb"):
-        if package not in host:
-            failures.append(
-                f"docs/runtime/HOST_GATEWAY.md: default provisioning package summary omits {package}"
-            )
-
     cicd = (ROOT / "docs/runtime/CICD.md").read_text(encoding="utf-8")
     for match in re.finditer(r"(?<![A-Za-z0-9_-])lab (?:package|binary)", cicd):
         line = cicd.count("\n", 0, match.start()) + 1
         failures.append(
             f"docs/runtime/CICD.md:{line}: release docs must name the labby package/binary; lab is protocol compatibility vocabulary"
         )
+
+
+def validate_provisioning_packages(failures: list[str]) -> None:
+    """Compare the documented root package floor with the provisioning plan's."""
+    plan_path = ".config/provision/labby-host.yaml"
+    plan = (ROOT / plan_path).read_text(encoding="utf-8").split("\nactions:\n", 1)[0]
+    planned = {
+        package
+        for package_set in plan.split("    - action: ")[1:]
+        if package_set.startswith("install\n")
+        for package in re.findall(r"(?m)^ {8}- (\S+)$", package_set)
+    }
+    if not planned:
+        failures.append(f"{plan_path}: no install packages found")
+
+    host_path = "docs/runtime/HOST_GATEWAY.md"
+    host = (ROOT / host_path).read_text(encoding="utf-8")
+    floor = re.search(r"package\s+floor\s+\(([^)]*)\)", host)
+    documented = set(re.findall(r"`([^`]+)`", floor.group(1))) if floor else set()
+    for package in sorted(planned - documented):
+        failures.append(f"{host_path}: package floor omits {package}")
+    for package in sorted(documented - planned):
+        failures.append(f"{host_path}: package floor lists {package}, which is not in the plan")
+    if "`adb`" not in host:
+        failures.append(f"{host_path}: the opt-in Android packages (`adb`) are not described")
 
 
 def generated_cli_help() -> dict[tuple[str, ...], str]:
@@ -578,6 +596,7 @@ def main() -> int:
     validate_instruction_budgets(failures)
     validate_auth_bypass_guidance(failures)
     validate_install_config_deployment_contracts(failures)
+    validate_provisioning_packages(failures)
     validate_shipped_skill_cli_examples(failures)
     validate_documented_cli_commands(failures)
     validate_documented_just_recipes(failures)
