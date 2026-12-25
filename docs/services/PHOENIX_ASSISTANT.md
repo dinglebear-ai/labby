@@ -86,6 +86,11 @@ own. The names and choices are the agent's; Phoenix lists none itself.
   Phoenix shows the agent's reason. Picking another agent starts a new chat with
   the next message.
 
+Access in Phoenix settings is the agent's `mode` setting, by the agent's own name for
+it: the open chat's mode, or the one a new chat starts with. It follows changes, also
+those the agent makes. It reads "Not reported" when the host gives no value, and the
+row is left out when the agent has no `mode` setting or the host has not told of one yet.
+
 ## Commands while typing
 
 When the word at the cursor starts with `/` or `@`, Phoenix asks the agent host
@@ -172,6 +177,7 @@ The focused suite covers:
 - Enter leaves a word alone unless the marked item goes on from it or an arrow key marked the item, and the menu lists only what the host answered;
 - an approval card that shows the whole input of its call, with hidden characters by their code;
 - a conversation that stays put while an approval or a question waits;
+- the open chat's mode as Access in Phoenix settings, and no such row without one (`phoenix-agent-switch.test.tsx`);
 - a chat title that is saved only when it was changed;
 - each unavailable reason in the table above;
 - turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`);
