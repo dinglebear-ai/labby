@@ -148,7 +148,7 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the public POST /webhooks/{address} for signed events.
 pub(crate) const PINNED_ROUTE_COUNT: usize = 126;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "f823a61f9d1ba1900ae530a9e6e291c8adf6bc92979562c091f9a3b3a0935c38";
+    "ed9ce79497052a8821f9e1caa86cc4090eed7813c464c1b7465b3188792c148d";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

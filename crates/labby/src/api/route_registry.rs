@@ -678,6 +678,8 @@ pub fn build_integrated_trusted_host_route_descriptors() -> Vec<RouteDescriptor>
                     // integrated trusted host does not serve.
                     | "labby_server_card"
                     | "ai_catalog"
+                    // Mounted only on a standalone host, like the relay.
+                    | "agent_host_webhook"
             )
         })
         .collect()
@@ -835,6 +837,7 @@ mod tests {
             "/auth/upstream/callback",
             "/callback/{machine_id}",
             "/mcp",
+            "/webhooks/{address}",
             "/dev/mockup",
             "/apps",
         ] {
