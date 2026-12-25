@@ -159,16 +159,20 @@ export function gatewayNeedsAttention(gateway: GatewayOperationalInput): boolean
   return describeGatewayOperationalState(gateway).needsAttention
 }
 
+const ADDRESS = /\b[a-z][a-z0-9+.-]{0,20}:\/\/\S+/gi
+
 /** Calm recovery copy; raw backend diagnostics stay available in the inspector. */
 export function gatewayRecoverySummary(state: GatewayOperationalState): string {
   if (!state.needsAttention) return state.reason
-  if (/\b401\b|unauthorized|invalid[_ ]token/i.test(state.reason)) {
+  // An address can hold any word or number, such as port 403: only the rest says what went wrong.
+  const cause = state.reason.replace(ADDRESS, '')
+  if (/\b401\b|unauthorized|invalid[_ ]token|authentication is required/i.test(cause)) {
     return 'Upstream authentication failed. Review the credentials, then test the connection.'
   }
-  if (/\b403\b|forbidden/i.test(state.reason)) {
+  if (/\b403\b|forbidden/i.test(cause)) {
     return 'Upstream access was denied. Review the account permissions, then test the connection.'
   }
-  if (/timeout|timed out/i.test(state.reason)) {
+  if (/timeout|timed out/i.test(cause)) {
     return 'The upstream did not respond in time. Check its availability, then test the connection.'
   }
   return 'The server needs attention. Review its connection settings and technical diagnostics.'

@@ -174,3 +174,16 @@ test('recovery summary explains authentication without exposing transport intern
   assert.doesNotMatch(gatewayRecoverySummary(state), /Transport|WorkerTransport/)
   assert.match(state.reason, /WorkerTransport/)
 })
+
+test('recovery summary goes by the cause, not by words or numbers in the address', async () => {
+  const { gatewayRecoverySummary } = await import('./gateway-operational-state')
+  const summary = (last_error: string) => gatewayRecoverySummary(describeGatewayOperationalState({ status: { connected: false, healthy: false, last_error } }))
+  for (const url of ['http://nas:401/mcp', 'http://nas:403/mcp', 'https://timeout.example/forbidden', 'http://[::1]:403/unauthorized']) {
+    assert.match(summary(`Could not connect to ${url}. The upstream did not complete the MCP initialize request.`), /^The server needs attention/)
+    assert.match(summary(`The gateway timed out while waiting for ${url} to respond during MCP initialization.`), /did not respond in time/)
+    assert.match(summary(`Authentication is required by ${url}. Configure a valid upstream token.`), /authentication failed/)
+  }
+  assert.match(summary('unexpected server response: HTTP 403 Forbidden'), /access was denied/)
+  assert.match(summary('HTTP status client error (401 Unauthorized) for url (http://nas:403/mcp)'), /authentication failed/)
+  assert.match(summary('a.'.repeat(50_000)), /^The server needs attention/)
+})
