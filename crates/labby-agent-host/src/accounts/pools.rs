@@ -2,6 +2,7 @@
 //! asks for a pool runs under the account its owner picked in it. It stays on
 //! that account, unless the pool moves chats on at a limit.
 
+use std::collections::HashSet;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
@@ -80,6 +81,12 @@ pub struct Pool {
     /// of the pool, which becomes the active one. Off until its owner turns it
     /// on.
     pub switch_at_limit: bool,
+    /// The name of the Labby it is borrowed from, which is where it is changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub borrowed_from: Option<String>,
+    /// Whether the owner's machines that joined this Labby can use it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 /// What to change in a pool. `None` leaves it as it is.
@@ -147,7 +154,7 @@ impl Accounts {
         let label = change.label.as_deref().map(valid_label).transpose()?;
         self.blocking(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let before = owned(&tx, &owner, &id)?;
+            let before = own(&tx, &owner, &id)?;
             if let Some(label) = label {
                 tx.execute(
                     "UPDATE pools SET label = ?2 WHERE id = ?1",
@@ -191,6 +198,7 @@ impl Accounts {
             Ok(pool)
         })
         .await
+        .inspect(|_| self.changed.send_replace(()))
     }
 
     /// Remove a pool. Its accounts stay.
@@ -198,24 +206,32 @@ impl Accounts {
         let (owner, id) = (owner.clone(), pool.clone());
         self.blocking(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let pool = owned(&tx, &owner, &id)?;
+            let pool = own(&tx, &owner, &id)?;
+            tx.execute("DELETE FROM shared WHERE id = ?1", [id.as_str()])?;
             tx.execute("DELETE FROM pool_members WHERE pool_id = ?1", [id.as_str()])?;
             tx.execute("DELETE FROM pools WHERE id = ?1", [id.as_str()])?;
             tx.commit()?;
             Ok(pool)
         })
         .await
+        .inspect(|_| self.changed.send_replace(()))
     }
 
     /// Where a chat goes on whose turn was refused at a limit of `account`: the
     /// next account of its pool that has some left, which becomes the active
     /// one. `account` itself when it was signed in to again since the chat's
     /// agent began at `began`. `None` when no pool that switches holds it.
+    /// With `usable`, only one of those: another machine asks, which cannot
+    /// start the others.
+    ///
+    /// For a borrowed pool the Labby that holds it picks, so that all machines
+    /// move together. While that one is away this Labby picks by itself.
     pub(super) async fn next_in_pool(
         &self,
         owner: &OwnerId,
         account: &AccountId,
         began: Instant,
+        usable: Option<&HashSet<AccountId>>,
     ) -> Result<Option<LimitReached>> {
         let pools = self.pools(owner).await?;
         let Some(pool) = pools
@@ -267,6 +283,36 @@ impl Accounts {
         let passed = |id: &AccountId, why: &str| {
             tracing::info!(surface = "agent_host", pool = %pool.id, account = %id, why, "passed over an account");
         };
+        let mut can = pool.accounts.clone();
+        if pool.borrowed_from.is_some() {
+            can = self.usable_here(&pool.accounts).await?;
+            if let Some(lender) = self.lender.get() {
+                match lender.at_limit(owner, account, can.clone()).await {
+                    Ok(None) => return Ok(None),
+                    Ok(Some(next)) => {
+                        let next = next.filter(|id| can.contains(id));
+                        if let Some(id) = &next {
+                            self.activate(&pool.id, id).await?;
+                        }
+                        return Ok(Some(LimitReached {
+                            account: label(account),
+                            next: next.map(|id| (id.clone(), label(&id))),
+                            pool: pool.label,
+                            // The Labby that holds the pool does not say.
+                            first_free: None,
+                        }));
+                    }
+                    Err(error) => tracing::warn!(
+                        surface = "agent_host",
+                        kind = error.kind(),
+                        reason = %error,
+                        account = %label(account),
+                        pool = %pool.label,
+                        "the Labby that holds a pool could not pick its next account; this machine picks"
+                    ),
+                }
+            }
+        }
         // The active one first, where another chat may have gone already, then
         // the ones after `account`, round to it.
         let at = pool.accounts.iter().position(|id| id == account);
@@ -275,6 +321,7 @@ impl Accounts {
             .iter()
             .chain(before)
             .filter(|id| *id != account)
+            .filter(|id| can.contains(*id) && usable.is_none_or(|usable| usable.contains(*id)))
             .collect();
         others.sort_by_key(|id| pool.active.as_ref() != Some(*id));
         let mut next = None;
@@ -308,11 +355,7 @@ impl Accounts {
             next = next.or(Some(id));
         }
         if let Some(id) = next.filter(|id| pool.active.as_ref() != Some(*id)) {
-            let change = PoolChange {
-                active: Some(id.clone()),
-                ..PoolChange::default()
-            };
-            self.update_pool(owner, &pool.id, change).await?;
+            self.activate(&pool.id, id).await?;
         }
         let first = free.into_iter().min_by_key(|(at, _)| *at);
         tracing::info!(
@@ -333,18 +376,58 @@ impl Accounts {
         }))
     }
 
-    /// The account to run under for `requested`: the active one when it is a
-    /// pool, else itself.
-    pub(super) async fn picked(&self, owner: &OwnerId, requested: &AccountId) -> Result<AccountId> {
-        let (owner, id) = (owner.clone(), requested.clone());
-        self.blocking(move |connection| match owned(connection, &owner, &id) {
-            Ok(pool) => pool.active.ok_or_else(|| {
-                AgentHostError::NotFound(format!("an account in pool `{}`; add one", pool.label))
-            }),
-            Err(AgentHostError::NotFound(_)) => Ok(id),
-            Err(error) => Err(error),
+    /// Make `account` the active one of a pool that holds it.
+    async fn activate(&self, pool: &AccountId, account: &AccountId) -> Result<()> {
+        let (pool, account) = (pool.clone(), account.clone());
+        self.blocking(move |connection| {
+            connection.execute(
+                "UPDATE pools SET active = ?2 WHERE id = ?1 AND EXISTS
+                 (SELECT 1 FROM pool_members WHERE pool_id = ?1 AND account_id = ?2)",
+                params![pool.as_str(), account.as_str()],
+            )?;
+            Ok(())
         })
         .await
+        .inspect(|_| self.changed.send_replace(()))
+    }
+
+    /// The account to run under for `requested`: the active one when it is a
+    /// pool, else itself. In a borrowed Codex pool, where this machine has to
+    /// be signed in too, another one when the active one is not.
+    pub(super) async fn picked(&self, owner: &OwnerId, requested: &AccountId) -> Result<AccountId> {
+        let (of, id) = (owner.clone(), requested.clone());
+        let pool = self
+            .blocking(move |connection| match owned(connection, &of, &id) {
+                Ok(pool) => Ok(Some(pool)),
+                Err(AgentHostError::NotFound(_)) => Ok(None),
+                Err(error) => Err(error),
+            })
+            .await?;
+        let Some(pool) = pool else {
+            return Ok(requested.clone());
+        };
+        let active = pool.active.ok_or_else(|| {
+            AgentHostError::NotFound(format!("an account in pool `{}`; add one", pool.label))
+        })?;
+        if pool.borrowed_from.is_none() {
+            return Ok(active);
+        }
+        let usable = self.usable_here(&pool.accounts).await?;
+        if usable.contains(&active) {
+            return Ok(active);
+        }
+        let Some(other) = usable.into_iter().next() else {
+            // Its own error says what to do.
+            return Ok(active);
+        };
+        tracing::info!(
+            surface = "agent_host",
+            pool = %pool.label,
+            active = %active,
+            account = %other,
+            "this machine is not signed in to a borrowed pool's active account; another one of it is used"
+        );
+        Ok(other)
     }
 }
 
@@ -356,10 +439,24 @@ fn list(connection: &Connection, owner: &OwnerId) -> Result<Vec<Pool>> {
         .collect()
 }
 
-fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Pool> {
-    let (of, provider, label, active, switch_at_limit) = connection
+/// A pool the owner can change here.
+fn own(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Pool> {
+    let pool = owned(connection, owner, id)?;
+    match &pool.borrowed_from {
+        Some(from) => Err(AgentHostError::InvalidRequest(format!(
+            "pool `{}` belongs to {from}; change it there",
+            pool.label
+        ))),
+        None => Ok(pool),
+    }
+}
+
+pub(super) fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Pool> {
+    let (of, provider, label, active, switch_at_limit, borrowed_from, shared) = connection
         .query_row(
-            "SELECT owner, provider, label, active, switch_at_limit FROM pools WHERE id = ?1",
+            "SELECT owner, provider, label, active, switch_at_limit, home_name,
+                    EXISTS (SELECT 1 FROM shared WHERE shared.id = pools.id)
+             FROM pools LEFT JOIN borrowed_pools ON pool_id = pools.id WHERE pools.id = ?1",
             [id.as_str()],
             |row| {
                 Ok((
@@ -368,6 +465,8 @@ fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Poo
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, bool>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, bool>(6)?,
                 ))
             },
         )
@@ -398,6 +497,8 @@ fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Poo
         accounts,
         active,
         switch_at_limit,
+        borrowed_from,
+        shared,
     })
 }
 
@@ -410,6 +511,12 @@ fn provider_of(
     let mut provider = None;
     for id in accounts {
         let account = store::owned(connection, owner, id)?;
+        if let Some(from) = &account.borrowed {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "`{}` belongs to {}; put it in a pool there and share that pool",
+                account.label, from.name
+            )));
+        }
         if *provider.get_or_insert(account.provider) != account.provider {
             return Err(AgentHostError::InvalidRequest(
                 "a pool holds accounts of one provider only".into(),
@@ -419,7 +526,11 @@ fn provider_of(
     provider.ok_or_else(|| AgentHostError::InvalidRequest("a pool needs an account".into()))
 }
 
-fn set_members(connection: &Connection, pool: &AccountId, accounts: &[AccountId]) -> Result<()> {
+pub(super) fn set_members(
+    connection: &Connection,
+    pool: &AccountId,
+    accounts: &[AccountId],
+) -> Result<()> {
     connection.execute(
         "DELETE FROM pool_members WHERE pool_id = ?1",
         [pool.as_str()],

@@ -73,6 +73,8 @@ async fn fixture(is_admin: bool) -> Fixture {
     let people = [("bob-subject".to_owned(), "bob@example.com".to_owned())];
     Fixture {
         context: AgentHostDispatchContext {
+            made_by: None,
+            relay: None,
             owner: ann,
             accounts: Arc::new(accounts),
             caller: UsageCaller {

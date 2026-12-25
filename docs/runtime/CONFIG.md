@@ -185,6 +185,9 @@ environment is an external override and stays authoritative until restart.
   provider. It brings its own login, so it takes no Labby account. Read when
   the host starts, on the first agent-host connection, so a change needs a
   restart.
+- `[agent_host]` `name`: what your other Labbys call this one over the
+  [relay](../services/AGENT_HOST.md#share-accounts-with-your-other-machines).
+  Left out, it is the host's name. Read at start.
 - `[agent_host]` `acp_v2` (`false` by default): offer the agents above the
   draft ACP v2, and go on with version 1 for those that do not speak it (see
   [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time.

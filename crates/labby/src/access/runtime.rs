@@ -450,6 +450,22 @@ impl AccessRuntime {
             .map_err(sign_in_lookup_failed)
     }
 
+    /// Whether this sign-in holds `platform.manage` now. `false` before access
+    /// is set up, and for one that was withdrawn.
+    pub(crate) async fn manages_platform(
+        &self,
+        identity: labby_auth::VerifiedIdentity,
+    ) -> Result<bool, AccessRuntimeError> {
+        let Some(store) = self.store_if_set_up().await? else {
+            return Ok(false);
+        };
+        match store.session_authority(identity).await {
+            Ok(snapshot) => Ok(snapshot.platform_administrator),
+            Err(AccessStoreError::IdentityUnavailable) => Ok(false),
+            Err(error) => Err(sign_in_lookup_failed(error)),
+        }
+    }
+
     async fn security_store(&self) -> Result<AccessStore, AccessRuntimeError> {
         match &*self.state.lock().await {
             RuntimeState::Ready { store, .. } => Ok(store.clone()),

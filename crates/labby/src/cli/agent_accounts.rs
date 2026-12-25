@@ -23,6 +23,7 @@ use crate::live_gateway::{self, LiveGateway};
 use crate::output::OutputFormat;
 
 mod pools;
+mod relay;
 mod tokens;
 
 /// Largest token read from standard input, above the largest the daemon takes.
@@ -76,6 +77,8 @@ pub enum AccountCommand {
     Tokens(tokens::TokensArgs),
     /// Group accounts of one provider, and pick the one new sessions run under.
     Pool(pools::PoolArgs),
+    /// Use the accounts of one Labby on your other machines.
+    Relay(relay::RelayArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -148,6 +151,9 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
         AccountCommand::Tokens(_) => unreachable!("handled above"),
         AccountCommand::Pool(args) => {
             return pools::run(args.command, live, &accounts, format).await;
+        }
+        AccountCommand::Relay(args) => {
+            return relay::run(args.command, live, &accounts, format).await;
         }
         AccountCommand::Add(args) if !args.no_browser => {
             let params = json!({ "provider": args.provider.as_str(), "label": args.label });

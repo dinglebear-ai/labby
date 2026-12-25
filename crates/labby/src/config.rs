@@ -1983,6 +1983,10 @@ fn parse_web_ui_auth_disabled_bool(name: &str, value: &str) -> Result<bool> {
 /// other `[agent_host.<name>]` table adds an ACP agent under that name.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentHostPreferences {
+    /// What the owner's other machines call this Labby once they join it. The
+    /// host's name when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Offer agents the draft ACP v2, and use version 1 with those that do
     /// not speak it. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

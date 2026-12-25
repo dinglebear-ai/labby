@@ -2,7 +2,8 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
-use super::Account;
+use super::borrowed::Mirrored;
+use super::{Account, BorrowedFrom};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result};
 
 const SCHEMA_VERSION: i64 = 1;
@@ -21,7 +22,13 @@ CREATE TABLE accounts (
 CREATE UNIQUE INDEX accounts_one_default ON accounts (owner, provider) WHERE is_default = 1;
 ";
 
-const COLUMNS: &str = "id, owner, provider, label, is_default, created_at, sealed";
+const COLUMNS: &str = "id, owner, provider, label, is_default, created_at, sealed,
+    home, home_name, withdrawn, version, identity, ready, message,
+    EXISTS (SELECT 1 FROM shared WHERE shared.id = accounts.id)
+     OR EXISTS (SELECT 1 FROM pool_members JOIN shared ON shared.id = pool_id
+                WHERE pool_members.account_id = accounts.id)";
+const TABLES: &str =
+    "accounts LEFT JOIN borrowed_accounts ON borrowed_accounts.account_id = accounts.id";
 
 /// A row as written by [`insert`].
 pub(super) struct NewAccount {
@@ -36,6 +43,8 @@ pub(super) struct NewAccount {
 pub(super) struct StoredAccount {
     pub(super) account: Account,
     pub(super) sealed: Option<Vec<u8>>,
+    /// What the Labby that shares it last said, for a borrowed one.
+    pub(super) mirrored: Option<Mirrored>,
 }
 
 pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
@@ -56,6 +65,8 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
         }
     }
     tx.execute_batch(super::pools::SCHEMA)?;
+    tx.execute_batch(super::lending::SCHEMA)?;
+    tx.execute_batch(super::borrowed::SCHEMA)?;
     tx.commit()?;
     Ok(())
 }
@@ -64,6 +75,13 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
 /// the default.
 pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let account = insert_in(&tx, row)?;
+    tx.commit()?;
+    Ok(account)
+}
+
+/// [`insert`] within a transaction the caller began.
+pub(super) fn insert_in(tx: &Connection, row: &NewAccount) -> Result<Account> {
     let has_default: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM accounts WHERE owner = ?1 AND provider = ?2 AND is_default = 1)",
         params![row.owner.as_str(), row.provider.as_str()],
@@ -96,7 +114,6 @@ pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Ac
         }
         Err(error) => return Err(error.into()),
     }
-    tx.commit()?;
     Ok(Account {
         id: row.id.clone(),
         owner: row.owner.clone(),
@@ -104,13 +121,15 @@ pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Ac
         label: row.label.clone(),
         is_default: !has_default,
         created_at,
+        borrowed: None,
+        shared: false,
     })
 }
 
 pub(super) fn get(connection: &mut Connection, id: &AccountId) -> Result<Option<StoredAccount>> {
     Ok(connection
         .query_row(
-            &format!("SELECT {COLUMNS} FROM accounts WHERE id = ?1"),
+            &format!("SELECT {COLUMNS} FROM {TABLES} WHERE id = ?1"),
             [id.as_str()],
             stored,
         )
@@ -119,12 +138,12 @@ pub(super) fn get(connection: &mut Connection, id: &AccountId) -> Result<Option<
 }
 
 pub(super) fn list(
-    connection: &mut Connection,
+    connection: &Connection,
     owner: &OwnerId,
     provider: Option<ProviderKind>,
 ) -> Result<Vec<Account>> {
     let mut statement = connection.prepare(&format!(
-        "SELECT {COLUMNS} FROM accounts
+        "SELECT {COLUMNS} FROM {TABLES}
          WHERE owner = ?1 AND (?2 IS NULL OR provider = ?2)
          ORDER BY provider, is_default DESC, label"
     ))?;
@@ -136,13 +155,14 @@ pub(super) fn list(
 }
 
 /// The owner's default for `provider`, or the only account when there is
-/// just one.
+/// just one. One that its owner stopped sharing here is no choice.
 pub(super) fn default_for(
     connection: &mut Connection,
     owner: &OwnerId,
     provider: ProviderKind,
 ) -> Result<Option<AccountId>> {
-    let accounts = list(connection, owner, Some(provider))?;
+    let mut accounts = list(connection, owner, Some(provider))?;
+    accounts.retain(|account| !account.is_withdrawn());
     Ok(accounts
         .iter()
         .find(|account| account.is_default)
@@ -157,6 +177,12 @@ pub(super) fn set_default(
 ) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut account = owned(&tx, owner, id)?;
+    if let Some(borrowed) = account.borrowed.as_ref().filter(|from| from.withdrawn) {
+        return Err(AgentHostError::InvalidRequest(super::borrowed::withdrawn(
+            &account.label,
+            &borrowed.name,
+        )));
+    }
     tx.execute(
         "UPDATE accounts SET is_default = 0 WHERE owner = ?1 AND provider = ?2",
         params![owner.as_str(), account.provider.as_str()],
@@ -194,6 +220,14 @@ pub(super) fn remove(
 ) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let account = owned(&tx, owner, id)?;
+    super::borrowed::can_be_removed(&account)?;
+    for table in ["borrowed_accounts", "loans"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE account_id = ?1"),
+            [id.as_str()],
+        )?;
+    }
+    tx.execute("DELETE FROM shared WHERE id = ?1", [id.as_str()])?;
     tx.execute("DELETE FROM accounts WHERE id = ?1", [id.as_str()])?;
     tx.commit()?;
     Ok(account)
@@ -202,7 +236,7 @@ pub(super) fn remove(
 pub(super) fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Account> {
     let record = connection
         .query_row(
-            &format!("SELECT {COLUMNS} FROM accounts WHERE id = ?1"),
+            &format!("SELECT {COLUMNS} FROM {TABLES} WHERE id = ?1"),
             [id.as_str()],
             stored,
         )
@@ -237,6 +271,21 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
     let label: String = row.get(3)?;
     let is_default: bool = row.get(4)?;
     let sealed: Option<Vec<u8>> = row.get(6)?;
+    let mirrored = match row.get::<_, Option<String>>(7)? {
+        None => None,
+        Some(home) => Some(Mirrored {
+            from: BorrowedFrom {
+                labby: home,
+                name: row.get(8)?,
+                withdrawn: row.get(9)?,
+            },
+            version: row.get(10)?,
+            identity: row.get(11)?,
+            ready: row.get(12)?,
+            message: row.get(13)?,
+        }),
+    };
+    let shared: bool = row.get(14)?;
     Ok(parsed.map(|(provider, created_at)| StoredAccount {
         account: Account {
             id: AccountId::new(id),
@@ -245,7 +294,10 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
             label,
             is_default,
             created_at,
+            borrowed: mirrored.as_ref().map(|mirrored| mirrored.from.clone()),
+            shared,
         },
         sealed,
+        mirrored,
     }))
 }

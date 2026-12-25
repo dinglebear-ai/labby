@@ -9,9 +9,10 @@
 //!
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
-//! Codex accounts, pick defaults, and group them in pools), bound to the caller
-//! as owner. Its `agent_host.usage.report` shows a caller their own token use
-//! without `lab:admin`, and everyone's with it.
+//! Codex accounts, pick defaults, group them in pools, and share them with the
+//! caller's other machines), bound to the caller as owner. Its
+//! `agent_host.usage.report` shows a caller their own token use without
+//! `lab:admin`, and everyone's with it.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ use axum::{
 };
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
+use labby_agent_host::accounts::MadeBy;
 use labby_agent_host::host::Connection;
 
 use labby_auth::VerifiedIdentity;
@@ -46,6 +48,7 @@ const MAX_MESSAGE_BYTES: usize = 4 << 20;
 
 #[cfg(feature = "gateway")]
 mod peers;
+pub(crate) mod relay;
 
 pub fn routes(_state: AppState) -> RouteGroup {
     let mut descriptors = descriptors().into_iter();
@@ -74,7 +77,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used",
+                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used",
             ),
         RouteDescriptor::new(
             "GET",
@@ -85,7 +88,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         )
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
-        .side_effects("AHP WebSocket relayed to a linked Labby's agent host with the link's token"),
+        .side_effects("AHP WebSocket relayed to a linked Labby's agent host with the link's token, or to one of the caller's machines over the relay"),
     ]
 }
 
@@ -148,6 +151,17 @@ async fn people(state: &AppState) -> BTreeMap<String, String> {
     }
 }
 
+/// The outside sign-in behind an identity, which can lose its rights here.
+fn made_by(identity: Option<&VerifiedIdentity>) -> Option<MadeBy> {
+    match identity?.principal_link() {
+        labby_auth::PrincipalLink::External { issuer, subject } => Some(MadeBy {
+            issuer: issuer.clone(),
+            subject: subject.clone(),
+        }),
+        labby_auth::PrincipalLink::LocalCredential { .. } => None,
+    }
+}
+
 async fn handle_action(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -177,6 +191,18 @@ async fn handle_action(
         peer.map(|Extension(ConnectInfo(address))| address),
     );
     let identity = identity.map(|Extension(identity)| identity);
+    // A relay key outlasts the request, so it is tied to who made it; a
+    // credential that can be withdrawn by itself leaves nothing to tie it to.
+    let withdrawable = identity.as_ref().is_some_and(|identity| {
+        identity.authenticator() == labby_auth::Authenticator::ProductCredential
+    }) || (auth.via_session && made_by(identity.as_ref()).is_none());
+    if withdrawable && request.action == "agent_host.relay.invite" {
+        return Err(ApiError::new(ToolError::Forbidden {
+            message: "a join code is made by a person who signed in, or with this Labby's own token, not with an access credential".into(),
+            required_scopes: vec!["lab:admin".into()],
+        }));
+    }
+    let made_by = made_by(identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     handle_action_with_meta(
         accounts::SERVICE,
@@ -189,6 +215,8 @@ async fn handle_action(
                 owner,
                 accounts: accounts::installation_accounts().await?,
                 caller,
+                made_by,
+                relay: accounts::relay::installation_relay(),
             };
             accounts::dispatch(&context, &action, params).await
         },
@@ -246,15 +274,18 @@ async fn upgrade(
 }
 
 /// A linked Labby's agent host, relayed with the link's token (`peers.rs`).
-/// The caller needs `lab:admin` here as for this host's own socket.
+/// The caller needs `lab:admin` here as for this host's own socket. A machine
+/// that joined this Labby, or one reached through the Labby this one joined, is
+/// opened over that connection instead.
 async fn peer_upgrade(
     State(state): State<AppState>,
     Path(upstream): Path<String>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
+    identity: Option<Extension<VerifiedIdentity>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    require_admin(auth)?;
+    let auth = require_admin(auth)?;
     if !same_origin(&headers) {
         return Err(ApiError::new(ToolError::Forbidden {
             message: "the agent host accepts browser connections only from this host's origin"
@@ -264,6 +295,23 @@ async fn peer_upgrade(
     }
     #[cfg(feature = "gateway")]
     {
+        // A machine of the caller's own that the relay reaches, unless an
+        // upstream has that name.
+        let upstream_has_it = match &state.gateway_manager {
+            Some(manager) => manager.upstream_config(&upstream).await.is_some(),
+            None => false,
+        };
+        if !upstream_has_it && let Some(relay) = accounts::relay::installation_relay() {
+            let identity = identity.map(|Extension(identity)| identity);
+            let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+            let opened = relay.open(&owner, &upstream).await.map_err(ApiError::new)?;
+            if let Some(connection) = opened {
+                return Ok(upgrade
+                    .max_message_size(MAX_MESSAGE_BYTES)
+                    .max_frame_size(MAX_MESSAGE_BYTES)
+                    .on_upgrade(move |socket| pump(socket, connection)));
+            }
+        }
         let manager = state.gateway_manager.clone().ok_or_else(|| {
             ApiError::new(ToolError::Sdk {
                 sdk_kind: "gateway_unavailable".to_string(),
@@ -283,7 +331,7 @@ async fn peer_upgrade(
     }
     #[cfg(not(feature = "gateway"))]
     {
-        let _ = (state, upstream, upgrade);
+        let _ = (state, auth, identity, upstream, upgrade);
         Err(ApiError::new(ToolError::Sdk {
             sdk_kind: "gateway_unavailable".to_string(),
             message: "this Labby has no gateway, so it links no other Labby".to_string(),

@@ -111,6 +111,13 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
 | `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
+| `agent_host.relay.status` | none | returns this Labby's `name`, the `machines` that joined it with their `loans`, and `joined`: the Labby this machine joined, with its `state` (`connecting`, `connected`, `waiting` or `ended`), `reason` and `retry_in_seconds` |
+| `agent_host.relay.invite` | `machine`, `accounts_only` (optional) | makes a one-time join code for another of the caller's machines |
+| `agent_host.relay.remove` | `machine` | removes a machine that joined; its key stops working (destructive) |
+| `agent_host.relay.share` | `id` of an account or pool, `shared` (default `true`) | shares it with the caller's joined machines, or stops that |
+| `agent_host.relay.join` | `code`, `url` when the code does not hold it, `accounts_only` (optional) | joins this machine to another Labby |
+| `agent_host.relay.leave` | none | leaves that Labby (destructive) |
+| `agent_host.relay.retry` | none | tries the connection and every paused account again at once |
 | `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). The one action here that needs no `lab:admin`, except for `everyone` |
 
 `help` and `schema` describe these actions. A token is never returned.
@@ -215,6 +222,12 @@ another person named an account, a pool or a chat.
 - **Each turn counts once,** also after a restart, when an agent reads a chat's
   history out again, and when rows are saved a second time. A chat that moves to
   another account in a turn gets a row for each.
+- **Other machines.** A machine that [joined this Labby](#share-accounts-with-your-other-machines)
+  sends what its owner's chats used there, after each contact and at least every
+  5 minutes while both run. It counts here for that machine and person, once, and
+  what is missing after either was away is sent later. A machine that joined with
+  `--accounts-only` sends the use of borrowed accounts only.
+  `labby auth account relay status` says when all was last sent, or why not.
 - **What is stored.** Counts, times and ids, with the agent's own id of the
   turn's last message. No prompt, reply, title or path.
 - **When saving fails,** chats go on. Labby keeps the rows in memory and in
@@ -224,6 +237,54 @@ another person named an account, a pool or a chat.
   line when saving works again. After 10,000 waiting rows the oldest are
   given up and counted as lost.
 
+### Share accounts with your other machines
+
+One Labby, your main one, can hold the accounts, and your other Labbys use them.
+They also open each other's chats through it, without a direct connection. Only
+the main Labby needs an address the others can reach, starting with `https://`.
+
+On the main Labby, share an account or a pool and make a code:
+
+```sh
+labby auth account relay share work --server https://labby.example
+labby auth account relay invite laptop --server https://labby.example
+```
+
+On the other machine, join within 10 minutes and paste the code:
+
+```sh
+labby auth account relay join
+labby auth account relay status
+```
+
+What you share there is now in this machine's own list, so its chats can pick it.
+Sharing or unsharing later reaches every joined machine by itself.
+
+- **Claude** works at once. The main Labby sends the login when a chat starts, and
+  the machine keeps it in memory only.
+- **Codex** needs one sign-in on each machine, with the same ChatGPT account:
+  `labby auth account login NAME` there. A Codex login works on the machine it was
+  made on and is not sent.
+- **Pools** are changed on the main Labby. In a Codex pool a machine uses the
+  active account if it is signed in to it, and else one it is signed in to. A
+  shared account cannot be put in a pool of the machine's own.
+
+`GET /v1/agent-host/peers/{name}` opens the agent host of a joined machine by the
+name you gave it, and from a joined machine that of the main Labby or of another
+one. The main Labby's name is `name` under `[agent_host]`, or its host's name. To
+use only the accounts, give `--accounts-only` to `invite`, to `join`, or to both.
+
+When the main Labby is away, chats that run go on. A new chat starts with a login
+the machine still has on loan, for up to 12 hours. Without one, a chat that named
+the account fails and says when the next try is; a chat that named none starts
+under this machine's own account. `status` shows the state, and `retry` does not
+wait for the next try.
+
+`remove NAME` on the main Labby, or `leave` on the machine, ends it. Chats that
+already run there keep their login until they stop. The design, with every wait
+and what follows a crash, is in
+[AGENT_HOST_RELAY.md](../design/AGENT_HOST_RELAY.md).
+
 ## Files and limits
 
 Everything lives under `<root>/agent-host/`:
@@ -231,7 +292,7 @@ Everything lives under `<root>/agent-host/`:
 | Path | Holds |
 | --- | --- |
 | `sessions.sqlite3` | the session index |
-| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens |
+| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens; what is shared, hashes of join codes and relay keys, and a joined machine's own sealed relay key |
 | `usage.sqlite3` | what each turn used, see [Token use](#token-use) |
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
@@ -249,6 +310,7 @@ code:
 | New sessions | 60 a minute | `N sessions were created in the last 60s; wait before creating more` |
 | Idle stop | 30 minutes, checked every 5, or as often as a shorter idle stop | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
 | `listSessions` page | 100 sessions | the default and largest page |
+| Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
 | Terminals | 16 for one owner, with exited ones | `N terminals are open, the limit; close one before opening another` |
