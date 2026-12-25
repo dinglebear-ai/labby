@@ -463,3 +463,102 @@ async fn a_late_refusal_of_the_old_agent_is_not_the_new_accounts() {
     let seen = accounts.0.lock().unwrap().join(" ");
     assert!(!seen.contains("personal"), "{seen}");
 }
+
+/// A delete waits for a move, whose copy it would miss, and then deletes what
+/// is left with the first account though the newest was removed.
+#[tokio::test]
+async fn a_moving_session_is_deleted_from_every_account_once_it_moved() {
+    /// Whether the pool was asked, whether it answers, and whether "personal"
+    /// was removed.
+    #[derive(Clone, Default)]
+    struct Slow(Arc<Mutex<(bool, bool, bool)>>);
+    impl AccountResolver for Slow {
+        async fn resolve(
+            &self,
+            owner: &OwnerId,
+            provider: ProviderKind,
+            requested: Option<&AccountId>,
+        ) -> Result<AccountLaunch> {
+            if self.0.lock().unwrap().2 && requested == Some(&AccountId::new("personal")) {
+                return Err(crate::AgentHostError::NotFound("account personal".into()));
+            }
+            Accounts.resolve(owner, provider, requested).await
+        }
+        async fn after_limit(
+            &self,
+            _: &OwnerId,
+            account: &AccountId,
+            _: Instant,
+        ) -> Result<Option<crate::LimitReached>> {
+            self.0.lock().unwrap().0 = true;
+            while !self.0.lock().unwrap().1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(Some(crate::LimitReached {
+                account: account.to_string(),
+                pool: "main".into(),
+                next: Some((AccountId::new("personal"), "Personal".into())),
+                first_free: None,
+            }))
+        }
+        async fn copies(
+            &self,
+            owner: &OwnerId,
+            provider: ProviderKind,
+            account: &AccountId,
+            _: &str,
+        ) -> Result<Vec<AccountLaunch>> {
+            assert_eq!(account.as_str(), "personal");
+            let work = AccountId::new("work");
+            Ok(vec![self.resolve(owner, provider, Some(&work)).await?])
+        }
+    }
+    let (store, provider, recorder) = (Store::default(), Provider::default(), Recorder::default());
+    let accounts = Slow::default();
+    let host = Host::new(
+        Limits::default(),
+        store.clone(),
+        provider.clone(),
+        accounts.clone(),
+        recorder,
+    );
+    let mut alice = Client {
+        conn: host.connect(OwnerId::new("alice")),
+        next_id: 0,
+        seen: Vec::new(),
+        patience: Duration::from_secs(5),
+    };
+    alice.initialize("c1").await;
+    let params = json!({"channel": "ahp-session:/s1", "provider": "codex",
+        "workingDirectories": ["file:///tmp/work"], "config": {"account": "work"}});
+    alice.call("createSession", params).await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    events.send(quota("s1", None)).await.unwrap();
+    while !accounts.0.lock().unwrap().0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let deletes = || {
+        let calls = provider.calls();
+        calls
+            .iter()
+            .filter(|call| call.starts_with("delete "))
+            .count()
+    };
+    let delete = json!({"channel": "ahp-session:/s1", "_meta": {"acp": {"delete": true}}});
+    let refused = alice.call("disposeSession", delete.clone()).await;
+    assert!(
+        refused.to_string().contains("moving to another account"),
+        "{refused}"
+    );
+    assert_eq!(deletes(), 0);
+
+    accounts.0.lock().unwrap().1 = true;
+    provider_saw(&provider, "close s1").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    accounts.0.lock().unwrap().2 = true;
+    let deleted = alice.call("disposeSession", delete).await;
+    assert!(deleted.get("error").is_none(), "{deleted}");
+    assert_eq!(deletes(), 1);
+}

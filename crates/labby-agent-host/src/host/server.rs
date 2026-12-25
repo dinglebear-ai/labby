@@ -2446,20 +2446,29 @@ where
         let account = inner
             .accounts
             .resolve(&record.owner, record.provider, record.account.as_ref())
-            .await
-            .map_err(failed)?;
+            .await;
+        let account = match (account, &record.account) {
+            (Ok(account), _) => Some(account),
+            // Its Codex home went with it, and the chat's file in there.
+            (Err(crate::AgentHostError::NotFound(_)), Some(gone))
+                if record.provider == ProviderKind::Codex
+                    && !crate::accounts::is_machine_login(gone) =>
+            {
+                None
+            }
+            (Err(error), _) => return Err(failed(error)),
+        };
         // First what a move left with other accounts, so that a chat of which
         // something stays can be deleted again.
-        let copies = inner
-            .accounts
-            .copies(
-                &record.owner,
-                record.provider,
-                &account.account_id,
-                &agent_session,
-            )
-            .await
-            .map_err(failed)?;
+        let current = account.as_ref().map(|account| &account.account_id);
+        let copies = match current.or(record.account.as_ref()) {
+            Some(current) => inner
+                .accounts
+                .copies(&record.owner, record.provider, current, &agent_session)
+                .await
+                .map_err(failed)?,
+            None => Vec::new(),
+        };
         let options = agent_options(inner, uri);
         for copy in copies {
             let deleted = inner
@@ -2483,12 +2492,16 @@ where
                 return Err(rpc_error(
                     rpc_codes::INTERNAL_ERROR,
                     format!(
-                        "the chat is not deleted: its copy with an account it was in before could not be deleted: {}. Try again, or remove that account",
+                        "the chat is not deleted: its copy with account {}, where it was before, could not be deleted: {}. Try again, or remove that account",
+                        copy.account_id,
                         error.with_advice()
                     ),
                 ));
             }
         }
+        let Some(account) = account else {
+            return Ok(());
+        };
         // ACP: the agent ends the session's work itself.
         let deleted = inner
             .provider
@@ -2918,16 +2931,8 @@ async fn switch_account<S, P, A, M>(
     if !turn_is_over(inner, uri, session).await {
         return;
     }
-    let record = {
-        let core = inner.dispatcher.lock();
-        core.sessions
-            .get(uri)
-            .filter(|entry| entry.reopens && !entry.rewinding)
-            .and_then(|entry| entry.record.clone())
-            // Another turn's refusal can have moved it already.
-            .filter(|record| record.account.as_ref() == Some(account))
-    };
-    let Some(record) = record else {
+    // Another turn's refusal can have moved it already.
+    let Some(record) = inner.dispatcher.lock().begin_move(uri, account) else {
         return;
     };
     let moved = async {
@@ -2984,7 +2989,9 @@ async fn switch_account<S, P, A, M>(
         };
         Ok::<_, crate::AgentHostError>(Some((title, more)))
     };
-    let (title, description) = match moved.await {
+    let moved = moved.await;
+    inner.dispatcher.lock().end_move(uri);
+    let (title, description) = match moved {
         Ok(None) => return,
         Ok(Some(said)) => said,
         Err(error) => {

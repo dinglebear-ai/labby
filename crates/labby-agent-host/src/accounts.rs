@@ -689,27 +689,29 @@ impl AccountResolver for Accounts {
             if other.id == *account {
                 continue;
             }
-            let launch = match self.resolve(owner, provider, Some(&other.id)).await {
-                Ok(launch) => launch,
+            let found = async {
+                let launch = self.resolve(owner, provider, Some(&other.id)).await?;
+                let Some(home) = launch.env.get(CODEX_HOME_ENV) else {
+                    return Ok(None);
+                };
+                let (home, session) = (PathBuf::from(home.expose()), session.to_owned());
+                let free = move || codex::has_free_copy(&home, &session);
+                let free = tokio::task::spawn_blocking(free)
+                    .await
+                    .map_err(join_error)??;
+                Ok::<_, AgentHostError>(free.then_some(launch))
+            };
+            match found.await {
+                Ok(found) => copies.extend(found),
                 // Such as the machine's own login, which its owner may not use
                 // any more. That must not keep every other chat from going.
-                Err(error) => {
-                    tracing::info!(
-                        surface = "agent_host",
-                        account = %other.id,
-                        kind = error.kind(),
-                        "did not look for a chat's copy with an account that cannot be used"
-                    );
-                    continue;
-                }
-            };
-            let Some(home) = launch.env.get(CODEX_HOME_ENV) else {
-                continue;
-            };
-            let (home, session) = (PathBuf::from(home.expose()), session.to_owned());
-            let file = tokio::task::spawn_blocking(move || codex::rollout(&home, &session));
-            if file.await.map_err(join_error)??.is_some() {
-                copies.push(launch);
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    account = %other.id,
+                    kind = error.kind(),
+                    %error,
+                    "could not look for a deleted chat's copy with an account"
+                ),
             }
         }
         Ok(copies)
