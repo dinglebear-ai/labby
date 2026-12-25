@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -25,7 +26,17 @@ const RESOURCE: &str = "https://lab.example.com/mcp";
 const ADMIN_SCOPES: &str = "lab:read lab lab:admin";
 
 /// The access store's side of the gate: who is a platform administrator.
-struct Durable(Mutex<Result<bool, AuthError>>);
+struct Durable {
+    answer: Mutex<Result<bool, AuthError>>,
+    /// Admission gives the person the account of an administrator.
+    promotes: AtomicBool,
+}
+
+impl Durable {
+    fn answers(&self, answer: Result<bool, AuthError>) {
+        *self.answer.lock().unwrap() = answer;
+    }
+}
 
 impl SignInGate for Durable {
     fn admit<'a>(
@@ -33,6 +44,9 @@ impl SignInGate for Durable {
         _identity: &'a crate::VerifiedIdentity,
         _email: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
+        if self.promotes.load(Ordering::Relaxed) {
+            self.answers(Ok(true));
+        }
         Box::pin(async { Ok(()) })
     }
 
@@ -47,7 +61,7 @@ impl SignInGate for Durable {
                 subject: SUBJECT.into(),
             }
         );
-        let answer = self.0.lock().unwrap().clone();
+        let answer = self.answer.lock().unwrap().clone();
         Box::pin(async move { answer })
     }
 }
@@ -79,7 +93,10 @@ impl Fixture {
             base.google().clone(),
         );
         let durable = durable.map(|answer| {
-            let gate = Arc::new(Durable(Mutex::new(Ok(answer))));
+            let gate = Arc::new(Durable {
+                answer: Mutex::new(Ok(answer)),
+                promotes: AtomicBool::new(false),
+            });
             assert!(state.set_sign_in_gate(gate.clone()));
             gate
         });
@@ -92,14 +109,31 @@ impl Fixture {
 
     /// Finish an MCP client's sign-in; the query of its redirect.
     async fn sign_in(&self, scope: &str) -> HashMap<String, String> {
+        let response = self
+            .callback(scope, "http://127.0.0.1:7777/callback", None)
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        url::Url::parse(response.headers()[header::LOCATION].to_str().unwrap())
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect()
+    }
+
+    async fn callback(
+        &self,
+        scope: &str,
+        redirect_uri: &str,
+        native_poll_token_hash: Option<String>,
+    ) -> axum::response::Response {
         self.state
             .store
             .insert_authorization_request(AuthorizationRequestRow {
                 state: "admin-scope-state".into(),
                 client_id: "client".into(),
-                redirect_uri: "http://127.0.0.1:7777/callback".into(),
+                redirect_uri: redirect_uri.into(),
                 client_state: "client-state".into(),
-                native_poll_token_hash: None,
+                native_poll_token_hash,
                 resource: RESOURCE.into(),
                 scope: scope.into(),
                 provider_code_verifier: "provider-verifier".into(),
@@ -110,7 +144,7 @@ impl Fixture {
             })
             .await
             .unwrap();
-        let response = router(self.state.clone())
+        router(self.state.clone())
             .oneshot(
                 Request::builder()
                     .uri("/auth/google/callback?state=admin-scope-state&code=upstream-code")
@@ -118,13 +152,7 @@ impl Fixture {
                     .unwrap(),
             )
             .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        url::Url::parse(response.headers()[header::LOCATION].to_str().unwrap())
             .unwrap()
-            .query_pairs()
-            .into_owned()
-            .collect()
     }
 
     async fn post_token(&self, form: String) -> Result<TokenResponse, (StatusCode, String)> {
@@ -215,7 +243,13 @@ fn challenge() -> String {
 async fn a_google_teammate_is_refused_admin_scope_and_gets_the_others() {
     for gate in [Some(false), None] {
         let teammate = Fixture::new(&["admin@example.com"], gate).await;
-        for scope in ["lab:admin", ADMIN_SCOPES] {
+        // Any product's admin scope, wherever and however it stands in the list.
+        for scope in [
+            "lab:admin",
+            ADMIN_SCOPES,
+            " lab:admin\tlab ",
+            "syslog:read syslog:admin",
+        ] {
             let answer = teammate.sign_in(scope).await;
             assert_eq!(answer.get("error").unwrap(), "access_denied", "{scope}");
             assert!(!answer.contains_key("code"), "{scope}");
@@ -242,6 +276,44 @@ async fn configured_and_durable_administrators_keep_admin_scope() {
     }
 }
 
+/// Signing in can give a person the account they had at another login, so the
+/// question about the account comes after it.
+#[tokio::test]
+async fn an_account_received_at_sign_in_counts_for_it() {
+    let person = Fixture::teammate().await;
+    let gate = person.durable.as_ref().unwrap();
+    gate.promotes.store(true, Ordering::Relaxed);
+    assert!(person.sign_in(ADMIN_SCOPES).await.contains_key("code"));
+}
+
+/// An app that waits for its code instead of receiving a redirect.
+#[tokio::test]
+async fn a_polling_app_gets_no_code_for_a_refused_scope() {
+    let teammate = Fixture::teammate().await;
+    let native = crate::metadata::native_callback_endpoint(&teammate.state);
+    for (scope, status) in [
+        (ADMIN_SCOPES, StatusCode::ACCEPTED),
+        ("lab", StatusCode::OK),
+    ] {
+        let poll_token = format!("poll-{scope}");
+        let hash = URL_SAFE_NO_PAD.encode(Sha256::digest(poll_token.as_bytes()));
+        teammate.callback(scope, &native, Some(hash)).await;
+        let body = serde_json::json!({ "poll_token": poll_token }).to_string();
+        let poll = router(teammate.state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/native/poll")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(poll.status(), status, "{scope}");
+    }
+}
+
 /// The operator's own address must work when the access store does not.
 #[tokio::test]
 async fn an_unreadable_store_stops_only_durable_administrators_for_now() {
@@ -249,16 +321,16 @@ async fn an_unreadable_store_stops_only_durable_administrators_for_now() {
     let durable = Fixture::new(&["admin@example.com"], Some(true)).await;
     durable.holding("durable-refresh", ADMIN_SCOPES).await;
     let gate = durable.durable.as_ref().unwrap();
-    *gate.0.lock().unwrap() = cannot_tell();
+    gate.answers(cannot_tell());
     assert_eq!(durable.sign_in(ADMIN_SCOPES).await["error"], "server_error");
     let (status, _) = durable.refresh("durable-refresh").await.unwrap_err();
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(durable.holds("durable-refresh").await);
-    *gate.0.lock().unwrap() = Ok(true);
+    gate.answers(Ok(true));
     durable.refresh("durable-refresh").await.unwrap();
 
     let configured = Fixture::new(&["user@example.com"], Some(false)).await;
-    *configured.durable.as_ref().unwrap().0.lock().unwrap() = cannot_tell();
+    configured.durable.as_ref().unwrap().answers(cannot_tell());
     assert!(configured.sign_in(ADMIN_SCOPES).await.contains_key("code"));
 }
 

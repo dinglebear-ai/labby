@@ -96,6 +96,10 @@ Current mitigations:
   `platform.manage` (for example through `access.platform_admin.grant`) is
   elevated to `lab:admin` from the access store; if the access runtime is not
   Ready the elevation does not happen (`crates/labby/src/api/platform_admin_elevation.rs`);
+- an OAuth client's token carries a `<prefix>:admin` scope only on behalf of a
+  configured administrator or, with Google or Authelia, a durable platform
+  administrator; code redemption, refresh and refresh replay check it again
+  (`crates/labby-auth/src/authorize.rs`, `may_hold_scope`);
 - tests: `non_admin_allowlisted_sessions_lose_every_admin_scope`
   (`middleware.rs`) and `durable_platform_admin_session_is_elevated`
   (`platform_admin_elevation.rs`).

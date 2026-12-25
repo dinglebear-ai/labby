@@ -826,12 +826,32 @@ async fn an_authelia_teammate_is_refused_admin_scope_too() {
     assert_ne!(login.refresh("admin-refresh").await.0, StatusCode::OK);
 }
 
-/// Somebody the product made a platform administrator is one at every login,
-/// and stops being one here when the product says so.
+/// Where anyone can have an account, the configured administrators are the only
+/// ones with an admin scope, and they keep it through every step.
+#[tokio::test]
+async fn at_an_open_login_admin_scope_is_for_configured_administrators() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let durable = Login::answering(json!({})).await;
+    durable.gate.administrator.store(true, Relaxed);
+    assert_eq!(durable.oauth("lab:admin").await["error"], "access_denied");
+
+    let admin = Login::answering(json!({"email": "Admin@corp.example"})).await;
+    let code = admin.oauth("lab lab:admin").await["code"].clone();
+    let first = admin.redeem(&code).await;
+    assert_eq!(first.scope, "lab lab:admin");
+    let (status, body) = admin.refresh(&first.refresh_token.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let second: TokenResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(second.scope, "lab lab:admin");
+}
+
+/// Somebody the product made a platform administrator is one at the
+/// organization's own login, until the product says otherwise.
 #[tokio::test]
 async fn a_durable_administrator_holds_admin_scope_until_it_is_revoked() {
     use std::sync::atomic::Ordering::Relaxed;
-    let login = Login::answering(json!({})).await;
+    let login = authelia_login().await;
+    assert!(login.state.set_sign_in_gate(login.gate.clone()));
     login.gate.administrator.store(true, Relaxed);
     let code = login.oauth("lab lab:admin").await["code"].clone();
     let first = login.redeem(&code).await.refresh_token.unwrap();

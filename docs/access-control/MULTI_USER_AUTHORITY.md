@@ -41,7 +41,9 @@ Where the ceiling comes from depends on the caller kind:
   (default `lab:read lab:admin`).
 - **OAuth JWT** (MCP clients): the scopes granted in the token. An
   `<prefix>:admin` scope is granted, and renewed, only for a configured
-  administrator or a Principal that holds durable `platform.manage`.
+  administrator or, with Google or Authelia, a Principal that holds durable
+  `platform.manage`; see
+  [Admin scope of OAuth clients](../runtime/OAUTH.md#admin-scope-of-oauth-clients).
 - **Browser session**: the admission kind. The session whose verified email
   equals `LABBY_AUTH_ADMIN_EMAIL` receives the configured static-token scopes.
   Every other allowlisted identity receives them with each `<prefix>:admin`
