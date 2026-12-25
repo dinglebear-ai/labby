@@ -949,7 +949,7 @@ pub(crate) fn build_router_with_external_auth(
                     platform_admin_elevation::elevate,
                 ))
                 .route_layer(make_auth_layer(true))
-                .route_layer(axum::Extension(open_socket_auth))
+                .route_layer(Extension(open_socket_auth))
         })
     } else {
         v1_group
