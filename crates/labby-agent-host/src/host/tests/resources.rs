@@ -1731,3 +1731,67 @@ async fn a_page_saved_over_with_something_else_is_over() {
     );
     assert_eq!(shown(&mut desk).await, [("report".to_owned(), None)]);
 }
+
+async fn shown_in(desk: &mut Desk, chat: &str) -> Vec<String> {
+    let chat = desk.host.dispatcher().chat_state(chat).unwrap();
+    let mut titles = Vec::new();
+    for canvas in chat.canvases.unwrap_or_default() {
+        let canvas = desk.host.dispatcher().lock().canvas_state(&canvas.resource);
+        titles.push(canvas.unwrap().title.unwrap());
+    }
+    titles
+}
+
+#[tokio::test]
+async fn what_a_second_chats_agent_saves_shows_in_that_chat_also_once_moved() {
+    let mut desk = Desk::new().await;
+    desk.session("ahp-session:/s2", &["work"]).await;
+    let new = json!({"channel": SESSION, "chat": "ahp-chat:/two"});
+    let made = desk.alice.call("createChat", new).await;
+    assert!(made.get("error").is_none(), "{made}");
+    let folder = desk.top.join("labby/code-mode-artifacts/run1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.html"), "x").unwrap();
+    let run = {
+        let dispatcher = desk.host.dispatcher();
+        let core = dispatcher.lock();
+        let mut all = core.sessions.values();
+        all.find(|e| e.state.default_chat.as_deref() == Some("ahp-chat:/two"))
+            .unwrap()
+            .id
+            .clone()
+    };
+    let show = |name: &str| {
+        desk.host
+            .dispatcher()
+            .show_saved(&run, &folder, name, "text/html")
+    };
+    show("a.html");
+    let moved = json!({"channel": "ahp-chat:/two",
+        "destination": {"kind": "session", "session": "ahp-session:/s2"}});
+    let moved = desk.alice.call("moveChat", moved).await;
+    assert!(moved.get("error").is_none(), "{moved}");
+    desk.host
+        .dispatcher()
+        .show_saved(&run, &folder, "b.html", "text/html");
+    assert_eq!(
+        shown_in(&mut desk, "ahp-chat:/two").await,
+        ["a.html", "b.html"]
+    );
+    assert_eq!(shown(&mut desk).await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_saved_file_swapped_for_a_link_opens_nothing_else() {
+    let mut desk = Desk::new().await;
+    save(&desk, "run1", "a.html", "text/html", "one");
+    save(&desk, "run2", "b.html", "text/html", "other run");
+    let at = desk.top.join("labby/code-mode-artifacts/run1/a.html");
+    std::fs::remove_file(&at).unwrap();
+    symlink("../run2/b.html", &at).unwrap();
+    let page = shown(&mut desk).await[0].1.clone().unwrap();
+    assert_eq!(
+        desk.code("resourceRead", json!({"uri": page})).await,
+        ahp::NOT_FOUND
+    );
+}

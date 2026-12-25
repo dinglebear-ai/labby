@@ -978,6 +978,15 @@ impl ChatMapper {
         self.flush_steer(now_ms())
     }
 
+    /// A client's tool that was asked about in this turn and that the agent has
+    /// not called: a chat still takes an answer when the agent took its question
+    /// back.
+    pub(super) fn is_uncalled(&self, turn_id: &str, tool_call_id: &str) -> bool {
+        let turn = self.turn.as_ref().filter(|turn| turn.id == turn_id);
+        turn.and_then(|turn| turn.calls.get(tool_call_id))
+            .is_some_and(|call| call.client.is_some() && !call.called && !call.finished)
+    }
+
     /// The MCP server that Codex asks about in an approval of one of its tools,
     /// by the name Codex has for it. Only for a call that the turn shows and
     /// that nobody has answered yet: anything else can be a server's own
@@ -1042,7 +1051,12 @@ impl ChatMapper {
                 let calls = turn.calls.values();
                 let open = calls.filter(|call| is_for(call) && !call.called && !call.finished);
                 // The one with this input, if the agent reported more.
-                open.min_by_key(|call| (waits(call), call.input != input, call.started_at))
+                open.min_by_key(|call| {
+                    let other = has_input(call, input.as_deref()).map(|same| !same);
+                    // One whose input the agent did not tell can be the one.
+                    let fit = other.map_or(1, |other| if other { 2 } else { 0 });
+                    (fit, waits(call), call.started_at)
+                })
             }
         };
         if reported.is_some_and(|call| call.client.is_some() && !is_for(call)) {
@@ -1052,6 +1066,14 @@ impl ChatMapper {
             return Err("the person has not answered yet whether this tool may run");
         }
         let own = reported.is_none_or(|call| call.client.is_some() && !call.called);
+        // The person's answer, and what the client runs, is for that input.
+        if own
+            && reported.is_some_and(|call| {
+                call.readied && has_input(call, input.as_deref()) == Some(false)
+            })
+        {
+            return Err("the person was asked about this tool with another input");
+        }
         let id = reported
             .map(|call| call.id.clone())
             .or(id.map(str::to_owned));
@@ -1165,7 +1187,11 @@ impl ChatMapper {
             && !call.finished
         {
             call.asked = false;
-            actions.push(tool_ready(&turn.id, call));
+            // A client runs its tool as soon as it sees the call as ready, so
+            // that waits for the agent's call.
+            if call.client.is_none() || call.called {
+                actions.push(tool_ready(&turn.id, call));
+            }
         }
         actions.extend(self.flush_steer(now_ms()));
         actions
@@ -1522,7 +1548,12 @@ impl ChatMapper {
             actions.push(tool_start(&turn_id, call));
         }
         let arrived = update.get("rawInput").map(Value::to_string);
-        if let Some(input) = &arrived {
+        // What was approved for a client's tool is what the client runs.
+        let approved = call.client.is_some() && call.readied && !call.called;
+        if let Some(input) = arrived
+            .as_ref()
+            .filter(|_| !approved || call.input.is_none())
+        {
             call.input = Some(input.clone());
         }
         if field(field(update, "_meta"), "is_mcp_tool_call") == true
@@ -2164,6 +2195,15 @@ fn may_ready(call: &Call) -> bool {
         && !call.asked
         // A client runs its tool as soon as it sees the call as ready.
         && (call.client.is_none() || call.called)
+}
+
+/// Whether the agent reported the call with this input, if it told one. Codex
+/// reports the arguments beside the server's and the tool's name.
+fn has_input(call: &Call, input: Option<&str>) -> Option<bool> {
+    let read = |json: &str| serde_json::from_str::<Value>(json).ok();
+    let reported = call.input.as_deref().and_then(read)?;
+    let given = input.and_then(read).unwrap_or_else(|| json!({}));
+    Some(reported == given || reported.get("arguments") == Some(&given))
 }
 
 fn diff_text(path: &str, old_text: &str, new_text: &str) -> String {

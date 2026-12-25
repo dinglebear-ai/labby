@@ -1084,7 +1084,9 @@ fails, and the turn goes on. The agent sees each tool's name cut to 36 character
 with a hash behind it that is this client's tool's alone, such as `look-1a2b3c4d`.
 So what a person approved for one client's tool never runs another's, and clients
 have to keep their `clientId`. A call the agent makes before the person answered
-its question is refused. An agent that does not listen
+its question is refused, and so is one with another input than the person
+approved. When the agent takes its question back, the tool runs once the agent
+calls it, or once the person approves it after all. An agent that does not listen
 for changes opens its session again before the next message.
 
 **Plugins.** `customizations` list a client's
@@ -1145,7 +1147,7 @@ names. An empty token takes it back. Without a sign-in that is `required`,
 to start sends its owner's clients `auth/required`. So does an agent that refuses
 the token it has, and that token is not used again. A new token reaches a running
 agent before its next message, by starting it again. Labby takes the token out of
-what the agent says, its output and errors, unless it is shorter than 8 characters
+what the agent says and answers, its output and errors, unless it is shorter than 8 characters
 or the agent spreads it over several messages.
 
 Claude and Codex never ask this way. Neither provider lets another app get a

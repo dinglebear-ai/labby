@@ -1097,6 +1097,9 @@ async fn read_stdout(
         }
         match rpc::classify(&line) {
             Incoming::Response { id, mut outcome } => {
+                match &mut outcome {
+                    Ok(answer) | Err(answer) => hide(answer, &process.secrets),
+                }
                 let created = outcome
                     .as_ref()
                     .ok()

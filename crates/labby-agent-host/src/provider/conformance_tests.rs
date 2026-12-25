@@ -1802,3 +1802,64 @@ async fn an_abandoned_start_closes_the_session_it_made() {
         .collect();
     assert_eq!(closes, ["session/close late"], "{seen}");
 }
+
+/// An agent repeats the sign-in it was given in its answer to `session/new`, and
+/// in a field whose name only ends like an id's.
+#[tokio::test]
+async fn a_sign_in_is_taken_out_of_answers_and_fields_too() {
+    const TOKEN: &str = "made-up-token-1";
+    let dir = tempfile::tempdir().unwrap();
+    let profile = json!({
+        "session": {"configOptions": [{"id": "account", "name": format!("Signed in with {TOKEN}"),
+            "type": "select", "currentValue": "a", "options": [{"value": "a", "name": "A"}]}]},
+        "prompt_notifications": [{"method": "session/update", "params": {"update": {
+            "sessionUpdate": "tool_call", "toolCallId": "t", "title": "env",
+            "rawInput": {"accessKeyId": TOKEN}}}}],
+    });
+    let (spec, _) = scripted_agent(dir.path(), MOCK_AGENT, &profile);
+    let provider = ProviderKind::from_name("helper").unwrap();
+    let config = ProviderConfig {
+        custom: BTreeMap::from([("helper".to_owned(), spec)]),
+        ..ProviderConfig::default()
+    };
+    let (sink, mut events) = mpsc::channel(64);
+    let runtime = AcpProviderRuntime::new(config, sink);
+    let started = runtime
+        .start(StartSession {
+            session_id: SessionId::new("h1"),
+            owner: OwnerId::new("jake"),
+            provider,
+            account: AccountLaunch {
+                account_id: AccountId::new("a1"),
+                env: BTreeMap::from([("MODEL_TOKEN".to_owned(), SecretValue::new(TOKEN))]),
+            },
+            cwd: PathBuf::from("/tmp"),
+            additional_directories: Vec::new(),
+            mcp_servers: Vec::new(),
+            resume: None,
+            fork: None,
+            extras: crate::SessionExtras::default(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .request(
+            &SessionId::new("h1"),
+            "session/prompt",
+            json!({"prompt": []}),
+        )
+        .await
+        .unwrap();
+    let mut leaks = Vec::new();
+    if started.result.to_string().contains(TOKEN) {
+        leaks.push("the answer to session/new");
+    }
+    while let Ok(event) = events.try_recv() {
+        if let ProviderEvent::Notification { params, .. } = event
+            && params.to_string().contains(TOKEN)
+        {
+            leaks.push("a tool call's input");
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:?}");
+}

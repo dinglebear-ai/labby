@@ -37,21 +37,56 @@ fn without(text: &str, secrets: &[String]) -> String {
 /// would take out words.
 const MIN_SHOWN_SECRET: usize = 8;
 
-/// Take `secrets` out of what an agent shows, and change nothing else. `ids`
+/// The ids that messages go by.
+const IDS: [&str; 5] = [
+    "sessionId",
+    "toolCallId",
+    "requestId",
+    "messageId",
+    "connectionId",
+];
+
+/// Fields that hold a tool's own data, where no name says that it is an id.
+const TOOL_DATA: [&str; 3] = ["rawInput", "rawOutput", "arguments"];
+
+/// Take `secrets` out of what an agent shows, and change nothing else. `IDS`
 /// stay, as messages go by them.
 pub(super) fn hide(value: &mut Value, secrets: &[String]) {
-    let mut long = secrets
-        .iter()
-        .filter(|secret| secret.len() >= MIN_SHOWN_SECRET);
+    hide_in(value, secrets, false);
+}
+
+fn hide_in(value: &mut Value, secrets: &[String], tool_data: bool) {
+    let shows = |text: &str| {
+        let mut long = secrets.iter().filter(|it| it.len() >= MIN_SHOWN_SECRET);
+        long.any(|secret| text.contains(secret.as_str()))
+    };
     match value {
-        Value::String(text) if long.any(|secret| text.contains(secret.as_str())) => {
-            *text = without(text, secrets);
-        }
-        Value::Array(items) => items.iter_mut().for_each(|item| hide(item, secrets)),
-        Value::Object(object) => object
+        Value::String(text) if shows(text) => *text = without(text, secrets),
+        Value::Array(items) => items
             .iter_mut()
-            .filter(|(key, _)| !key.ends_with("Id"))
-            .for_each(|(_, field)| hide(field, secrets)),
+            .for_each(|item| hide_in(item, secrets, tool_data)),
+        Value::Object(object) => {
+            if object.keys().any(|key| shows(key)) {
+                let fields = std::mem::take(object).into_iter();
+                object.extend(fields.map(|(key, field)| {
+                    let key = if shows(&key) {
+                        without(&key, secrets)
+                    } else {
+                        key
+                    };
+                    (key, field)
+                }));
+            }
+            for (key, field) in object.iter_mut() {
+                if tool_data || !IDS.contains(&key.as_str()) {
+                    hide_in(
+                        field,
+                        secrets,
+                        tool_data || TOOL_DATA.contains(&key.as_str()),
+                    );
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -223,6 +258,11 @@ mod tests {
             said["update"]["content"][0]["text"],
             "env: [redacted], [redacted]"
         );
+        // A tool's own data has no ids that messages go by.
+        let mut tool = serde_json::json!({"optionId": "made-up-token-1", "rawInput": {
+            "sessionId": "made-up-token-1", "made-up-token-1": {"accessKeyId": "made-up-token-1"}}});
+        hide(&mut tool, &secrets);
+        assert!(!tool.to_string().contains("made-up-token-1"), "{tool}");
         let mut word = serde_json::json!("abc");
         hide(&mut word, &secrets);
         assert_eq!(word, "abc");

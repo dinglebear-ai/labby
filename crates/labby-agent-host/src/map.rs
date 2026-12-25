@@ -2781,6 +2781,11 @@ impl AcpMapper {
                 .get(tool_call_id)
                 .is_none_or(|parked| parked.turn_id != turn_id)
             {
+                // The agent took the question back, and its call gets this answer.
+                if lane.mapper().is_uncalled(turn_id, tool_call_id) {
+                    let flushed = lane.mapper().note_confirmed(tool_call_id);
+                    return Some((None, flushed));
+                }
                 return None;
             }
             lane.heard = Some(Instant::now());
@@ -2790,9 +2795,13 @@ impl AcpMapper {
                 flushed.extend(end_standalone(lane.mapper(), tool_call_id, approved));
             }
             flushed.extend(lane.mapper().note_confirmed(tool_call_id));
-            parked.map(|parked| (parked, flushed))
+            parked.map(|parked| (Some(parked), flushed))
         });
         let Some((parked, flushed)) = parked else {
+            return;
+        };
+        let Some(parked) = parked else {
+            self.publish_in(context.dispatcher, context.session, child, flushed);
             return;
         };
         let answer = prompt::choose_option(&parked.options, approved, selected).map_or_else(
