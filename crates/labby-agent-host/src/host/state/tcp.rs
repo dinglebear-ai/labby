@@ -1,7 +1,7 @@
 //! Port forwarding: AHP's `ahp-tcp:` channels.
 //!
 //! Each connection the host opens for a client is one task in its AHP
-//! connection's [`JoinSet`], so losing the AHP connection ends it. Only
+//! connection's `JoinSet`, so losing the AHP connection ends it. Only
 //! programs on the host's own machine can be reached, as the agents a client
 //! can start there already do. One of them that passes connections on, such as
 //! a proxy, does so for a client too.
