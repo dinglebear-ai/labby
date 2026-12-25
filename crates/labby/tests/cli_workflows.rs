@@ -772,3 +772,36 @@ async fn state_export_takes_any_path_form_and_a_failure_leaves_nothing_in_the_wa
     );
     assert!(fixture.path("backup/manifest.hmac").is_file());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_restore_names_what_it_removes_and_waits_for_a_yes() {
+    let fixture = StateFixture::new();
+    fixture.write_key();
+    let export = ["state", "export", "--output", "backup"];
+    fixture.run(&export).await.unwrap();
+    fixture.write(".labby/.env", "A=backup\nB=newer\n");
+    fixture.write(".labby/newer.txt", "newer");
+    let dotenv = || std::fs::read_to_string(fixture.path(".labby/.env")).unwrap();
+
+    let mut restore = vec!["state", "restore", "--bundle", "backup"];
+    let error = fixture
+        .run(&restore)
+        .await
+        .expect_err("no terminal to ask on");
+    assert!(
+        error.contains("newer.txt") && error.contains("--yes"),
+        "{error}"
+    );
+    assert!(fixture.path(".labby/newer.txt").is_file());
+    assert_eq!(dotenv(), "A=backup\nB=newer\n");
+
+    let verify = ["state", "verify", "--bundle", "backup"];
+    let verified = fixture.run(&verify).await.unwrap();
+    restore.push("--yes");
+    let restored = fixture.run(&restore).await.unwrap();
+    assert_ne!(restored, verified);
+    assert!(restored.contains("removed 1"), "{restored}");
+    assert!(!fixture.path(".labby/newer.txt").exists());
+    assert_eq!(dotenv(), "A=backup\n");
+}

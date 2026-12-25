@@ -26,6 +26,10 @@ labby state verify --bundle /secure/staging/labby-state-2026-09-04
 labby state restore --bundle /secure/staging/labby-state-2026-09-04
 ```
 
+Restore names the live files that the backup does not hold, and so removes, and
+asks before it changes anything. Without a terminal it stops there unless you
+pass `--yes`.
+
 All three commands require `LABBY_RECOVERY_KEY_PATH` to name a separately
 stored, owner-only file containing at least 32 random bytes. Keep that key
 outside both `LABBY_HOME` and every backup bundle. Export authenticates the

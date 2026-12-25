@@ -39,7 +39,7 @@ case "$operation" in
         ;;
     restore)
         # Restore verifies the HMAC and takes the daemon's lifecycle lock.
-        run_candidate state restore --bundle "$recovery/bundle"
+        run_candidate state restore --bundle "$recovery/bundle" --yes
         ;;
     *) echo "unknown recovery operation: $operation" >&2; exit 64 ;;
 esac

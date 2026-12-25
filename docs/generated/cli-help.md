@@ -8263,7 +8263,9 @@ Options:
 ## `labby state restore`
 
 ```text
-Restore an authenticated bundle offline using LABBY_RECOVERY_KEY_PATH
+Restore an authenticated bundle offline using LABBY_RECOVERY_KEY_PATH.
+
+Destructive: replaces the installation's files with the backup's and removes files the backup does not hold. Export the current state first if you may need it. Requires `-y` / `--yes` when stdin is not a TTY; otherwise shows what will be removed and prompts for confirmation.
 
 Usage: labby state restore [OPTIONS] --bundle <BUNDLE>
 
@@ -8279,6 +8281,9 @@ Options:
 
           [default: auto]
           [possible values: auto, plain, color]
+
+  -y, --yes
+          Skip confirmation for this destructive action
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -8299,7 +8304,7 @@ Options:
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ## `labby serve`

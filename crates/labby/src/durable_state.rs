@@ -57,9 +57,21 @@ pub struct DurableStateExport {
 #[derive(Debug)]
 pub struct DurableStateRestore {
     pub manifest: DurableStateManifest,
+    pub removed: usize,
     /// An earlier restore had been interrupted and was undone first.
     pub undid_interrupted_restore: bool,
     pub maintenance_warning: Option<String>,
+}
+
+/// What a verified restore is about to do to the live installation.
+#[derive(Debug)]
+pub struct RestorePreview {
+    /// Live files the backup does not hold.
+    pub removed: Vec<PathBuf>,
+    /// How many live files are replaced by their copy in the backup.
+    pub replaced: usize,
+    /// An earlier restore had been interrupted and was undone first.
+    pub undid_interrupted_restore: bool,
 }
 
 /// Everything a restore will do, written before it does any of it. How far it
@@ -313,18 +325,27 @@ fn verify_bundle_locked(
     Ok(manifest)
 }
 
-pub fn restore_bundle(bundle: &Path) -> Result<DurableStateRestore> {
+/// Restore a bundle. `confirm` sees what will happen after everything has been
+/// verified and before anything is changed; its error stops the restore.
+pub fn restore_bundle(
+    bundle: &Path,
+    confirm: &mut dyn FnMut(&RestorePreview) -> Result<()>,
+) -> Result<DurableStateRestore> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
     let bundle = &absolute_bundle_path(bundle)?;
     ensure_bundle_outside_installation_root(bundle, &paths)?;
     let _locks = lock_for_recovery(&paths)?;
     let undone = recover_interrupted_restore(&paths)?;
-    let restore = || {
+    let mut restore = || {
         verify_bundle_authentication(bundle, &paths)?;
         restore_locked(
             &paths,
             bundle,
+            &mut |mut preview| {
+                preview.undid_interrupted_restore = undone;
+                confirm(&preview)
+            },
             &mut |path| fs::remove_file(path),
             &mut |_| Ok(()),
         )
@@ -411,7 +432,7 @@ fn restore_bundle_locked_with_hooks(
     cleanup_file: &mut dyn FnMut(&Path) -> std::io::Result<()>,
     after_step: &mut dyn FnMut(&Path) -> Result<()>,
 ) -> Result<DurableStateRestore> {
-    restore_locked(paths, bundle, cleanup_file, after_step)
+    restore_locked(paths, bundle, &mut |_| Ok(()), cleanup_file, after_step)
 }
 
 /// `cleanup_file` removes staged, rollback and journal files; `after_step` runs
@@ -419,6 +440,7 @@ fn restore_bundle_locked_with_hooks(
 fn restore_locked(
     paths: &InstallationPaths,
     bundle: &Path,
+    confirm: &mut dyn FnMut(RestorePreview) -> Result<()>,
     cleanup_file: &mut dyn FnMut(&Path) -> std::io::Result<()>,
     after_step: &mut dyn FnMut(&Path) -> Result<()>,
 ) -> Result<DurableStateRestore> {
@@ -433,6 +455,25 @@ fn restore_locked(
     )?);
     let destinations = trusted_restore_destinations(paths, &manifest, &external)?;
     let (mut journal, sources) = plan_restore(paths, &manifest, &destinations, &external)?;
+    let removed: Vec<PathBuf> = journal
+        .entries
+        .iter()
+        .filter(|entry| entry.staged.is_none())
+        .map(|entry| entry.target.clone())
+        .rev()
+        .collect();
+    let removed_count = removed.len();
+    let replaced = journal
+        .entries
+        .iter()
+        .filter(|entry| entry.staged.is_some() && entry.prior.is_some())
+        .count();
+    confirm(RestorePreview {
+        removed,
+        replaced,
+        undid_interrupted_restore: false,
+    })?;
+
     persist_journal(paths, &journal)?;
     if let Err(error) = apply_restore(&journal, &sources, bundle, after_step) {
         return Err(
@@ -473,6 +514,7 @@ fn restore_locked(
     }
     Ok(DurableStateRestore {
         manifest,
+        removed: removed_count,
         undid_interrupted_restore: false,
         maintenance_warning: (cleanup_failure_count > 0).then(|| {
             format!(
@@ -730,7 +772,7 @@ fn changed_since_interruption(
 }
 
 /// For a message: the first of `paths`, and how many are left out.
-fn list_paths(paths: &[PathBuf]) -> String {
+pub(crate) fn list_paths(paths: &[PathBuf]) -> String {
     const SHOWN: usize = 20;
     let mut list = paths
         .iter()
