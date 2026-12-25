@@ -24,7 +24,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use futures::StreamExt;
@@ -40,6 +39,11 @@ use rmcp::transport::streamable_http_client::{
     StreamableHttpPostResponse,
 };
 use sse_stream::{Sse, SseStream};
+
+mod response_budget;
+use response_budget::{
+    AGGREGATE_RESPONSE_BUDGET_BYTES, ResponseBudgets, ResponseClass, ResponseReservation,
+};
 
 // Re-implement the SDK's small reserved-header and OAuth-scope helpers locally
 // so the body-capped adapter can stay transport-compatible without forking rmcp.
@@ -131,8 +135,7 @@ fn extract_scope_from_header(header: &str) -> Option<String> {
 pub struct BodyCappedHttpClient {
     inner: reqwest::Client,
     max_bytes: usize,
-    response_budget: Arc<tokio::sync::Semaphore>,
-    response_weight: u32,
+    budgets: ResponseBudgets,
     scope_challenge_handler: Option<labby_auth::upstream::manager::OauthScopeChallengeHandler>,
 }
 
@@ -308,13 +311,6 @@ fn upstream_rejection_detail(value: &serde_json::Value) -> Option<String> {
     (!detail.trim().is_empty()).then_some(detail)
 }
 
-const RESPONSE_BUDGET_QUANTUM: usize = 1024;
-const AGGREGATE_RESPONSE_BUDGET_BYTES: usize = 80 * 1024 * 1024;
-const AGGREGATE_RESPONSE_BUDGET_PERMITS: usize =
-    AGGREGATE_RESPONSE_BUDGET_BYTES / RESPONSE_BUDGET_QUANTUM;
-static GLOBAL_RESPONSE_BUDGET: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-const RESPONSE_BUDGET_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
-
 fn effective_response_limit(max_bytes: usize) -> usize {
     max_bytes.min(AGGREGATE_RESPONSE_BUDGET_BYTES)
 }
@@ -323,22 +319,21 @@ impl BodyCappedHttpClient {
     #[must_use]
     pub fn new(inner: reqwest::Client, max_bytes: usize) -> Self {
         let max_bytes = effective_response_limit(max_bytes);
-        let response_weight = max_bytes
-            .div_ceil(RESPONSE_BUDGET_QUANTUM)
-            .max(1)
-            .min(AGGREGATE_RESPONSE_BUDGET_PERMITS);
-        let response_budget = Arc::clone(GLOBAL_RESPONSE_BUDGET.get_or_init(|| {
-            Arc::new(tokio::sync::Semaphore::new(
-                AGGREGATE_RESPONSE_BUDGET_PERMITS,
-            ))
-        }));
         Self {
             inner,
             max_bytes,
-            response_budget,
-            response_weight: u32::try_from(response_weight).unwrap_or(u32::MAX),
+            budgets: ResponseBudgets::unnamed(max_bytes),
             scope_challenge_handler: None,
         }
+    }
+
+    /// Charge responses to UPSTREAM's share of the response budgets, which all
+    /// of that upstream's connections use together. Without a name the client
+    /// has a share of its own.
+    #[must_use]
+    pub(crate) fn for_upstream(mut self, upstream: &str) -> Self {
+        self.budgets = ResponseBudgets::for_upstream(upstream, self.max_bytes);
+        self
     }
 
     /// Observe a subject-scoped insufficient-scope challenge without replaying a request.
@@ -372,17 +367,16 @@ impl BodyCappedHttpClient {
         self.max_bytes
     }
 
-    async fn acquire_response_budget(
+    /// Read RESPONSE under the size cap, reserving its bytes as they arrive.
+    /// The reservation is returned with the body, to be held while it is parsed.
+    async fn read_reserved(
         &self,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, StreamableHttpError<reqwest::Error>> {
-        acquire_response_permit(Arc::clone(&self.response_budget), self.response_weight)
-            .await
-            .map_err(|error| {
-                StreamableHttpError::UnexpectedServerResponse(Cow::Borrowed(match error {
-                    CappedResponseBodyError::BudgetExhausted => "response_budget_exhausted",
-                    _ => "response_budget_closed",
-                }))
-            })
+        response: reqwest::Response,
+        class: ResponseClass,
+    ) -> Result<(Vec<u8>, ResponseReservation), StreamableHttpError<reqwest::Error>> {
+        let mut reservation = self.budgets.reservation(class);
+        let body = read_body_capped(response, self.max_bytes, &mut reservation).await?;
+        Ok((body, reservation))
     }
 
     #[cfg(test)]
@@ -394,9 +388,7 @@ impl BodyCappedHttpClient {
         Self {
             inner,
             max_bytes,
-            response_budget,
-            response_weight: u32::try_from(max_bytes.div_ceil(RESPONSE_BUDGET_QUANTUM).max(1))
-                .unwrap(),
+            budgets: ResponseBudgets::fixed_for_tests(response_budget),
             scope_challenge_handler: None,
         }
     }
@@ -505,6 +497,7 @@ pub(super) fn jsonrpc_name_header(message: &ClientJsonRpcMessage) -> Option<Head
 async fn read_body_capped(
     response: reqwest::Response,
     max_bytes: usize,
+    reservation: &mut ResponseReservation,
 ) -> Result<Vec<u8>, StreamableHttpError<reqwest::Error>> {
     let max_u64 = max_bytes as u64;
     // Pre-check Content-Length when present (fast reject for hostile upstreams
@@ -517,10 +510,9 @@ async fn read_body_capped(
             format!("response_too_large: declared {cl} bytes, max {max_bytes}"),
         )));
     }
-    // Preallocate when Content-Length is honest and under cap. Saves
-    // ~log2(N) reallocs on the hot path for every legitimate response.
-    let initial_cap = declared.map(|cl| cl.min(max_u64) as usize).unwrap_or(0);
-    let mut buf: Vec<u8> = Vec::with_capacity(initial_cap);
+    // Only received bytes are reserved, so a declared length may size no more
+    // than a small first allocation.
+    let mut buf: Vec<u8> = Vec::with_capacity(initial_body_capacity(declared, max_bytes));
     let mut stream = response.bytes_stream();
     let mut count: u64 = 0;
     while let Some(chunk) = stream.next().await {
@@ -531,9 +523,29 @@ async fn read_body_capped(
                 format!("response_too_large: streamed {count} bytes, max {max_bytes}"),
             )));
         }
+        reservation
+            .grow_to(count as usize)
+            .await
+            .map_err(budget_error)?;
         buf.extend_from_slice(&chunk);
     }
     Ok(buf)
+}
+
+fn budget_error(error: CappedResponseBodyError) -> StreamableHttpError<reqwest::Error> {
+    StreamableHttpError::UnexpectedServerResponse(Cow::Borrowed(match error {
+        CappedResponseBodyError::BudgetExhausted => "response_budget_exhausted",
+        _ => "response_budget_closed",
+    }))
+}
+
+/// First allocation for a body of DECLARED bytes; it grows as bytes arrive.
+fn initial_body_capacity(declared: Option<u64>, max_bytes: usize) -> usize {
+    const MAX_INITIAL_CAPACITY: u64 = 64 * 1024;
+    declared
+        .unwrap_or(0)
+        .min(MAX_INITIAL_CAPACITY)
+        .min(max_bytes as u64) as usize
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -553,18 +565,6 @@ pub enum CappedResponseBodyError {
     Decode(String),
 }
 
-async fn acquire_response_permit(
-    budget: Arc<tokio::sync::Semaphore>,
-    weight: u32,
-) -> Result<tokio::sync::OwnedSemaphorePermit, CappedResponseBodyError> {
-    // Finite bodies and observed SSE buffer growth share this admission path.
-    // Bound the wait so a saturated peer cannot stall without a caller deadline.
-    tokio::time::timeout(RESPONSE_BUDGET_WAIT, budget.acquire_many_owned(weight))
-        .await
-        .map_err(|_| CappedResponseBodyError::BudgetExhausted)?
-        .map_err(|_| CappedResponseBodyError::BudgetClosed)
-}
-
 /// Read a non-MCP HTTP response with the same pre-materialization and global
 /// aggregate memory bounds used by upstream MCP transports.
 pub async fn read_response_body_capped(
@@ -572,17 +572,7 @@ pub async fn read_response_body_capped(
     max_bytes: usize,
 ) -> Result<Vec<u8>, CappedResponseBodyError> {
     let max_bytes = effective_response_limit(max_bytes);
-    let weight = max_bytes
-        .div_ceil(RESPONSE_BUDGET_QUANTUM)
-        .max(1)
-        .min(AGGREGATE_RESPONSE_BUDGET_PERMITS);
-    let budget = Arc::clone(GLOBAL_RESPONSE_BUDGET.get_or_init(|| {
-        Arc::new(tokio::sync::Semaphore::new(
-            AGGREGATE_RESPONSE_BUDGET_PERMITS,
-        ))
-    }));
-    let _permit =
-        acquire_response_permit(budget, u32::try_from(weight).unwrap_or(u32::MAX)).await?;
+    let mut reservation = ResponseBudgets::unnamed(max_bytes).reservation(ResponseClass::Call);
     if let Some(declared) = response.content_length()
         && declared > max_bytes as u64
     {
@@ -591,8 +581,7 @@ pub async fn read_response_body_capped(
             max_bytes,
         });
     }
-    let mut bytes =
-        Vec::with_capacity(response.content_length().unwrap_or(0).min(max_bytes as u64) as usize);
+    let mut bytes = Vec::with_capacity(initial_body_capacity(response.content_length(), max_bytes));
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
@@ -602,6 +591,7 @@ pub async fn read_response_body_capped(
                 max_bytes,
             });
         }
+        reservation.grow_to(bytes.len() + chunk.len()).await?;
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
@@ -699,18 +689,12 @@ fn per_event_capped_byte_stream(
 fn budgeted_sse_byte_stream(
     inner: impl futures::Stream<Item = reqwest::Result<bytes::Bytes>> + Send + 'static,
     max_bytes: usize,
-    budget: Arc<tokio::sync::Semaphore>,
+    reservation: ResponseReservation,
 ) -> BoxStream<'static, Result<bytes::Bytes, CappedStreamError>> {
     let capped = per_event_capped_byte_stream(inner, max_bytes);
     futures::stream::try_unfold(
-        (
-            capped,
-            0u64,
-            EventBoundaryState::default(),
-            None::<tokio::sync::OwnedSemaphorePermit>,
-        ),
-        move |(mut stream, count, boundary, mut permit)| {
-            let budget = Arc::clone(&budget);
+        (capped, 0u64, EventBoundaryState::default(), reservation),
+        move |(mut stream, count, boundary, mut reservation)| {
             async move {
                 let Some(chunk) = stream.next().await else {
                     return Ok(None);
@@ -724,20 +708,10 @@ fn budgeted_sse_byte_stream(
                         CappedResponseBodyError::BudgetExhausted,
                     ));
                 }
-                let required = (required_bytes as usize).div_ceil(RESPONSE_BUDGET_QUANTUM);
-                let reserved = permit
-                    .as_ref()
-                    .map_or(0, tokio::sync::OwnedSemaphorePermit::num_permits);
-                if required > reserved {
-                    let additional = acquire_response_permit(budget, (required - reserved) as u32)
-                        .await
-                        .map_err(CappedStreamError::Budget)?;
-                    if let Some(permit) = permit.as_mut() {
-                        permit.merge(additional);
-                    } else {
-                        permit = Some(additional);
-                    }
-                }
+                reservation
+                    .grow_to(required_bytes as usize)
+                    .await
+                    .map_err(CappedStreamError::Budget)?;
                 let (count, boundary) =
                     account_event_bytes(&chunk, count, boundary, max_bytes as u64).map_err(
                         |event_bytes| CappedStreamError::TooLarge {
@@ -745,7 +719,7 @@ fn budgeted_sse_byte_stream(
                             max_bytes,
                         },
                     )?;
-                Ok(Some((chunk, (stream, count, boundary, permit))))
+                Ok(Some((chunk, (stream, count, boundary, reservation))))
             }
         },
     )
@@ -873,7 +847,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         let capped = budgeted_sse_byte_stream(
             response.bytes_stream(),
             self.max_bytes,
-            Arc::clone(&self.response_budget),
+            self.budgets.reservation(ResponseClass::Call),
         );
         Ok(SseStream::from_bytes_stream(capped).boxed())
     }
@@ -913,6 +887,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         let expected_response_id = jsonrpc_message_id(&message);
         let request_expects_response = matches!(&message, ClientJsonRpcMessage::Request(_));
         let method_header = jsonrpc_method_header(&message);
+        let response_class = ResponseClass::for_method(method_header.as_ref());
         let is_discover_request = method_header
             .as_ref()
             .is_some_and(|method| method.as_bytes() == b"server/discover");
@@ -1007,8 +982,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
                     format!("HTTP {status}{}", retry_after_suffix(response.headers())),
                 )));
             }
-            let _permit = self.acquire_response_budget().await?;
-            let body_bytes = read_body_capped(response, self.max_bytes).await?;
+            let (body_bytes, _reservation) = self.read_reserved(response, response_class).await?;
             let status_must_not_downgrade = is_discover_request
                 && (matches!(
                     status,
@@ -1055,7 +1029,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
                 let capped = budgeted_sse_byte_stream(
                     response.bytes_stream(),
                     self.max_bytes,
-                    Arc::clone(&self.response_budget),
+                    self.budgets.reservation(response_class),
                 );
                 Ok(StreamableHttpPostResponse::Sse(
                     SseStream::from_bytes_stream(capped).boxed(),
@@ -1063,8 +1037,8 @@ impl StreamableHttpClient for BodyCappedHttpClient {
                 ))
             }
             Some(ct) if ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes()) => {
-                let _permit = self.acquire_response_budget().await?;
-                let body_bytes = read_body_capped(response, self.max_bytes).await?;
+                let (body_bytes, _reservation) =
+                    self.read_reserved(response, response_class).await?;
                 match serde_json::from_slice::<ServerJsonRpcMessage>(&body_bytes) {
                     Ok(message) => Ok(StreamableHttpPostResponse::Json(
                         message,
@@ -1491,6 +1465,10 @@ mod tests {
         }
     }
 
+    fn call_reservation(budget: &Arc<tokio::sync::Semaphore>) -> ResponseReservation {
+        ResponseBudgets::fixed_for_tests(Arc::clone(budget)).reservation(ResponseClass::Call)
+    }
+
     #[test]
     fn caller_limit_cannot_exceed_the_aggregate_budget() {
         let client = build(AGGREGATE_RESPONSE_BUDGET_BYTES + 1);
@@ -1529,14 +1507,77 @@ mod tests {
             assert_eq!(event.data.as_deref(), Some("hello"));
         }
         // Retain all streams: a normal response must still have memory admission.
-        drop(
-            client
-                .acquire_response_budget()
-                .await
-                .expect("tiny SSE streams must leave room for ordinary responses"),
-        );
+        client
+            .budgets
+            .reservation(ResponseClass::Call)
+            .grow_to(client.max_bytes)
+            .await
+            .expect("tiny SSE streams must leave room for ordinary responses");
         drop(streams);
         assert_eq!(budget.available_permits(), 20 * 1024);
+    }
+
+    /// Answers that arrive slowly occupy only what they have delivered, so
+    /// neither calls to another server nor its catalog listing wait for them.
+    #[tokio::test]
+    async fn slow_answers_from_one_server_leave_other_servers_usable() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_url: Arc<str> = format!("http://{}/mcp", listener.local_addr().unwrap()).into();
+        let (answering, mut answers) = tokio::sync::mpsc::unbounded_channel();
+        let slow_server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                assert!(stream.read(&mut [0_u8; 4096]).await.unwrap() > 0);
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 3000000\r\n\r\n{")
+                    .await
+                    .unwrap();
+                tokio::spawn(async move {
+                    let _open = stream;
+                    std::future::pending::<()>().await;
+                });
+                answering.send(()).unwrap();
+            }
+        });
+        let healthy = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#,
+                "application/json",
+            ))
+            .mount(&healthy)
+            .await;
+        let max_bytes = 24 * 1024 * 1024;
+        let slow_client = build(max_bytes);
+        let mut slow_calls = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let client = slow_client.clone();
+            let url = Arc::clone(&slow_url);
+            slow_calls.spawn(async move {
+                let call = jsonrpc_request_with_method("tools/call");
+                drop(
+                    client
+                        .post_message(url, call, None, None, HashMap::new())
+                        .await,
+                );
+            });
+            answers.recv().await.unwrap();
+        }
+
+        for rpc in ["tools/call", "tools/list"] {
+            build(max_bytes)
+                .post_message(
+                    format!("{}/mcp", healthy.uri()).into(),
+                    jsonrpc_request_with_method(rpc),
+                    None,
+                    None,
+                    HashMap::new(),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{rpc} on the other server: {error}"));
+        }
+        slow_calls.shutdown().await;
+        slow_server.abort();
     }
 
     #[tokio::test]
@@ -1546,7 +1587,7 @@ mod tests {
             Ok(bytes::Bytes::from(vec![b'a'; 700])),
             Ok(bytes::Bytes::from(vec![b'b'; 700])),
         ]);
-        let mut stream = budgeted_sse_byte_stream(chunks, 4096, Arc::clone(&budget));
+        let mut stream = budgeted_sse_byte_stream(chunks, 4096, call_reservation(&budget));
         assert_eq!(stream.next().await.unwrap().unwrap().len(), 700);
         assert_eq!(budget.available_permits(), 0);
         assert!(matches!(
@@ -1571,7 +1612,7 @@ mod tests {
         let mut stream = SseStream::from_bytes_stream(budgeted_sse_byte_stream(
             chunks,
             1024,
-            Arc::clone(&budget),
+            call_reservation(&budget),
         ));
         let mut count = 0;
         while let Some(event) = stream.next().await {
@@ -1587,8 +1628,8 @@ mod tests {
         let budget = Arc::new(tokio::sync::Semaphore::new(1));
         let retained = Arc::clone(&budget).acquire_owned().await.unwrap();
         let result = tokio::time::timeout(
-            RESPONSE_BUDGET_WAIT * 3,
-            acquire_response_permit(Arc::clone(&budget), 1),
+            response_budget::RESPONSE_BUDGET_WAIT * 3,
+            call_reservation(&budget).grow_to(1),
         )
         .await
         .expect("admission must not wait for a long-lived SSE stream to close");
@@ -1597,14 +1638,10 @@ mod tests {
             Err(CappedResponseBodyError::BudgetExhausted)
         ));
         drop(retained);
-        drop(
-            acquire_response_permit(Arc::clone(&budget), 1)
-                .await
-                .unwrap(),
-        );
+        call_reservation(&budget).grow_to(1).await.unwrap();
         budget.close();
         assert!(matches!(
-            acquire_response_permit(budget, 1).await,
+            call_reservation(&budget).grow_to(1).await,
             Err(CappedResponseBodyError::BudgetClosed)
         ));
     }
@@ -1615,7 +1652,7 @@ mod tests {
         drop(rustls::crypto::ring::default_provider().install_default());
         for request_count in [10_usize, 100, 1000] {
             let per_response = 10 * 1024 * 1024;
-            let permits_per_response = per_response / RESPONSE_BUDGET_QUANTUM;
+            let permits_per_response = per_response / response_budget::RESPONSE_BUDGET_QUANTUM;
             let budget = Arc::new(tokio::sync::Semaphore::new(permits_per_response * 8));
             let client = BodyCappedHttpClient::with_response_budget(
                 reqwest::Client::new(),
@@ -1630,7 +1667,8 @@ mod tests {
                 let active = Arc::clone(&active);
                 let peak = Arc::clone(&peak);
                 tasks.spawn(async move {
-                    let _permit = client.acquire_response_budget().await.unwrap();
+                    let mut reservation = client.budgets.reservation(ResponseClass::Call);
+                    reservation.grow_to(per_response).await.unwrap();
                     let current = active.fetch_add(1, Ordering::SeqCst) + 1;
                     peak.fetch_max(current, Ordering::SeqCst);
                     tokio::task::yield_now().await;

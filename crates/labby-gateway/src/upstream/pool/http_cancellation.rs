@@ -229,7 +229,8 @@ pub(super) async fn build_http_cancellation_sender(
             (client, url.to_string())
         }
     };
-    let capped = http_client::BodyCappedHttpClient::new(base_client, max_response_bytes());
+    let capped = http_client::BodyCappedHttpClient::new(base_client, max_response_bytes())
+        .for_upstream(&config.name);
     let client = if let Some((subject, cache)) = oauth {
         let capped = capped.with_scope_challenge_handler(
             cache
