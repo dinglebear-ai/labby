@@ -1,6 +1,6 @@
-//! First-run self-bootstrap: create a minimal `~/.labby/.env` so the server can
-//! start locally. Guided configuration uses `labby setup`. A no-op when
-//! the file already exists, so it is safe to call unconditionally at startup.
+//! First-run self-bootstrap: save a generated bearer token in `~/.labby/.env`
+//! so the server can start locally. Guided configuration uses `labby setup`.
+//! A no-op when the file already holds a token.
 
 use std::path::{Path, PathBuf};
 
@@ -11,8 +11,10 @@ use crate::dispatch::error::ToolError;
 
 use super::client::env_path;
 use super::dispatch::map_merge_err;
+use super::saved_token::{SavedToken, ServerAddress};
 use super::token::generate_mcp_token;
 
+const TOKEN_ENV: &str = "LABBY_MCP_HTTP_TOKEN";
 const TOKEN_ENCRYPTION_KEY_ENV: &str = "LABBY_TOKEN_ENCRYPTION_KEY";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,13 +111,23 @@ pub fn ensure_oauth_encryption_key_at(env: &Path) -> Result<OAuthEncryptionKeyOu
 
 /// Result of a first-run bootstrap attempt.
 ///
-/// `Created` carries the freshly generated token so callers (serve) can make
-/// it authoritative in-process without depending on a successful env reload.
-/// `AlreadyPresent` means the operator already has a `~/.labby/.env` — it is left
-/// byte-for-byte untouched (the don't-clobber-operator-creds safety property).
+/// `Created` and `AlreadyPresent` carry the saved token so callers (serve) can
+/// make it authoritative in-process without depending on an env reload.
+/// A saved token is never replaced (the don't-clobber-operator-creds safety
+/// property).
 pub enum BootstrapOutcome {
-    Created { env_path: PathBuf, token: String },
-    AlreadyPresent { env_path: PathBuf },
+    Created {
+        env_path: PathBuf,
+        token: String,
+    },
+    AlreadyPresent {
+        env_path: PathBuf,
+        token: String,
+    },
+    /// The file belongs to another setup, so no token was saved in it.
+    Declined {
+        reason: String,
+    },
 }
 
 /// Decide whether `labby serve` should self-bootstrap: only when there is no
@@ -126,73 +138,121 @@ pub fn should_bootstrap(token_configured: bool, oauth_mode: bool) -> bool {
     !token_configured && !oauth_mode
 }
 
-/// Create `~/.labby/.env` with a generated bearer token + loopback MCP defaults
-/// when it does not exist. Non-destructive — returns
-/// [`BootstrapOutcome::AlreadyPresent`] when the file is already there.
-pub fn bootstrap() -> Result<BootstrapOutcome, ToolError> {
-    bootstrap_at(&env_path())
+/// Save a generated bearer token in `~/.labby/.env` for the server at `own`,
+/// unless the file already holds one. Every other setting is preserved.
+pub fn bootstrap(own: &ServerAddress) -> Result<BootstrapOutcome, ToolError> {
+    bootstrap_at(&env_path(), own)
 }
 
-/// MCP/CLI dispatch adapter: run [`bootstrap`] and serialize to the stable JSON
-/// envelope `{ "created": bool, "env_path": string, "token": string|null }`.
+/// MCP/CLI dispatch adapter: create a missing `~/.labby/.env` and serialize to
+/// the stable JSON envelope
+/// `{ "created": bool, "env_path": string, "token": string|null }`.
+/// An existing file is left untouched: only `labby serve` knows whether the
+/// effective configuration calls for a static token.
 pub fn bootstrap_action() -> Result<Value, ToolError> {
-    Ok(match bootstrap()? {
-        BootstrapOutcome::Created { env_path, token } => json!({
+    let env = env_path();
+    if !env.exists()
+        && let BootstrapOutcome::Created { env_path, token } = bootstrap(&ServerAddress::default())?
+    {
+        return Ok(json!({
             "created": true,
             "env_path": env_path.display().to_string(),
             "token": token,
-        }),
-        BootstrapOutcome::AlreadyPresent { env_path } => json!({
-            "created": false,
-            "env_path": env_path.display().to_string(),
-            "token": Value::Null,
-        }),
-    })
+        }));
+    }
+    Ok(json!({
+        "created": false,
+        "env_path": env.display().to_string(),
+        "token": Value::Null,
+    }))
 }
 
 /// Path-parameterized core of [`bootstrap`]. Kept separate so unit tests can
 /// drive it against a temp path without mutating `LABBY_HOME` — the crate forbids
 /// `unsafe_code`, so env mutation inside tests is unavailable (see `state.rs`).
-pub(crate) fn bootstrap_at(env: &Path) -> Result<BootstrapOutcome, ToolError> {
-    if env.exists() {
-        return Ok(BootstrapOutcome::AlreadyPresent {
-            env_path: env.to_path_buf(),
-        });
-    }
-
+pub(crate) fn bootstrap_at(env: &Path, own: &ServerAddress) -> Result<BootstrapOutcome, ToolError> {
     let token = generate_mcp_token();
-    let entries = vec![
-        EnvEntry::new("LABBY_MCP_HTTP_TOKEN", token.clone()),
-        EnvEntry::new("LABBY_MCP_TRANSPORT", "http"),
-        EnvEntry::new("LABBY_MCP_HTTP_HOST", "127.0.0.1"),
-        EnvEntry::new("LABBY_MCP_HTTP_PORT", "8765"),
-        EnvEntry::new("LABBY_AUTH_MODE", "bearer"),
-    ];
+    // Another writer may save a token between the read and the merge; read the
+    // file again then, so that its token is the one both sides use.
+    for _ in 0..3 {
+        let expected_mtime = env_merge::snapshot_mtime(env);
+        let saved = SavedToken::read(env)?;
+        if let Some(url) = saved.other_server(own, true) {
+            return Ok(BootstrapOutcome::Declined {
+                reason: saved.other_server_message(url),
+            });
+        }
+        if let Some(token) = saved.token() {
+            return Ok(BootstrapOutcome::AlreadyPresent {
+                env_path: env.to_path_buf(),
+                token: token.to_string(),
+            });
+        }
+        if let Some(mode) = saved
+            .auth_mode()
+            .filter(|mode| !mode.eq_ignore_ascii_case("bearer"))
+        {
+            return Ok(BootstrapOutcome::Declined {
+                reason: format!(
+                    "{} selects LABBY_AUTH_MODE={mode}, so no static bearer token was added to it",
+                    env.display()
+                ),
+            });
+        }
 
-    // `env_merge::merge` creates the parent dir (`create_dir_all`) and applies
-    // 0600 perms on Unix, so no manual create_dir_all is needed here. Reuse the
-    // canonical merge-error mapper so failures carry the stable `kind` from
-    // docs/dev/ERRORS.md (merge_write_conflict, merge_temp_create, …).
-    env_merge::merge(
-        env,
-        MergeRequest {
-            entries,
-            force: false,
-            expected_mtime: None,
-        },
-    )
-    .map_err(map_merge_err)?;
-
-    Ok(BootstrapOutcome::Created {
-        env_path: env.to_path_buf(),
-        token,
+        let mut token_entry = EnvEntry::new(TOKEN_ENV, token.clone());
+        // Replace only an assignment that was just read as blank; the mtime
+        // check fences that read.
+        token_entry.force = saved.has_blank_token();
+        // `env_merge::merge` creates the parent dir (`create_dir_all`) and applies
+        // 0600 perms on Unix, so no manual create_dir_all is needed here. Reuse the
+        // canonical merge-error mapper so failures carry the stable `kind` from
+        // docs/dev/ERRORS.md (merge_write_conflict, merge_temp_create, …).
+        match env_merge::merge(
+            env,
+            MergeRequest {
+                entries: vec![
+                    token_entry,
+                    EnvEntry::new("LABBY_MCP_TRANSPORT", "http"),
+                    EnvEntry::new("LABBY_MCP_HTTP_HOST", "127.0.0.1"),
+                    EnvEntry::new("LABBY_MCP_HTTP_PORT", "8765"),
+                    EnvEntry::new("LABBY_AUTH_MODE", "bearer"),
+                ],
+                force: false,
+                expected_mtime,
+            },
+        ) {
+            Ok(outcome) if !outcome.skipped.iter().any(|key| key.contains(TOKEN_ENV)) => {
+                return Ok(BootstrapOutcome::Created {
+                    env_path: env.to_path_buf(),
+                    token,
+                });
+            }
+            Ok(_) | Err(env_merge::MergeError::WriteConflict { .. }) => {}
+            Err(error) => return Err(map_merge_err(error)),
+        }
+    }
+    Err(ToolError::Sdk {
+        sdk_kind: "merge_write_conflict".into(),
+        message: format!("{} keeps changing; try again", env.display()),
     })
 }
 
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
-    use super::{BootstrapOutcome, bootstrap_at, ensure_oauth_encryption_key_at, should_bootstrap};
+    use super::{
+        BootstrapOutcome, ServerAddress, ensure_oauth_encryption_key_at, should_bootstrap,
+    };
+
+    fn bootstrap_at(env: &std::path::Path) -> Result<BootstrapOutcome, super::ToolError> {
+        let own = ServerAddress {
+            host: Some("127.0.0.1".into()),
+            port: Some(9321),
+            public_url: None,
+        };
+        super::bootstrap_at(env, &own)
+    }
 
     #[test]
     fn should_bootstrap_only_without_token_and_oauth() {
@@ -210,7 +270,7 @@ mod tests {
         let first = bootstrap_at(&env_file).expect("first bootstrap");
         let token = match first {
             BootstrapOutcome::Created { token, .. } => token,
-            BootstrapOutcome::AlreadyPresent { .. } => panic!("expected Created on first run"),
+            _ => panic!("expected Created on first run"),
         };
         assert_eq!(token.len(), 64);
 
@@ -218,10 +278,10 @@ mod tests {
         assert!(body.contains("LABBY_MCP_HTTP_TOKEN="));
         assert!(body.contains("LABBY_AUTH_MODE=bearer"));
 
-        // Second call must be a no-op (file already exists).
+        // Second call must be a no-op (the token is already saved).
         let second = bootstrap_at(&env_file).expect("second bootstrap");
         assert!(
-            matches!(second, BootstrapOutcome::AlreadyPresent { .. }),
+            matches!(second, BootstrapOutcome::AlreadyPresent { token: saved, .. } if saved == token),
             "expected AlreadyPresent on second run"
         );
     }
@@ -247,6 +307,86 @@ mod tests {
             body.contains("preexisting-operator-token"),
             "operator credentials must be preserved byte-for-byte"
         );
+    }
+
+    #[test]
+    fn bootstrap_adds_a_token_to_an_existing_env_without_one() {
+        for original in [
+            "",
+            "# operator comment\nAPPRISE_URL=http://localhost\n",
+            "LABBY_MCP_HTTP_TOKEN=\nLABBY_AUTH_MODE=bearer\n",
+            "LABBY_SERVER_URL=http://localhost:9321\n",
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let env = dir.path().join(".env");
+            std::fs::write(&env, original).expect("seed env");
+            let BootstrapOutcome::Created { token, .. } =
+                bootstrap_at(&env).expect("bootstrap existing env")
+            else {
+                panic!("expected a generated token for {original:?}")
+            };
+            let saved = super::SavedToken::read(&env).expect("read env");
+            assert_eq!(saved.token(), Some(token.as_str()));
+            assert_eq!(saved.auth_mode(), Some("bearer"));
+            let body = std::fs::read_to_string(&env).expect("read env");
+            for line in original
+                .lines()
+                .filter(|line| !line.starts_with("LABBY_MCP_HTTP_TOKEN"))
+            {
+                assert!(body.lines().any(|kept| kept == line), "{line} in {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn bootstrap_declines_an_env_that_belongs_to_another_setup() {
+        for (original, named) in [
+            (
+                "LABBY_SERVER_URL=https://a.example\nLABBY_MCP_HTTP_TOKEN=\n",
+                "https://a.example",
+            ),
+            (
+                "LABBY_SERVER_URL=http://127.0.0.1:8765\n",
+                "http://127.0.0.1:8765",
+            ),
+            ("LABBY_AUTH_MODE=oauth\n", "LABBY_AUTH_MODE=oauth"),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let env = dir.path().join(".env");
+            std::fs::write(&env, original).expect("seed env");
+            let BootstrapOutcome::Declined { reason } =
+                bootstrap_at(&env).expect("bootstrap declines")
+            else {
+                panic!("expected Declined for {original:?}")
+            };
+            assert!(reason.contains(named), "{reason}");
+            assert_eq!(std::fs::read_to_string(&env).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn concurrent_bootstraps_agree_on_one_token() {
+        for original in [None, Some("APPRISE_URL=http://localhost\n")] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let env = dir.path().join(".env");
+            if let Some(original) = original {
+                std::fs::write(&env, original).expect("seed env");
+            }
+            let tokens = std::thread::scope(|scope| {
+                let runs = [0; 4].map(|_| scope.spawn(|| bootstrap_at(&env)));
+                runs.map(|run| match run.join().expect("bootstrap thread") {
+                    Ok(
+                        BootstrapOutcome::Created { token, .. }
+                        | BootstrapOutcome::AlreadyPresent { token, .. },
+                    ) => token,
+                    _ => panic!("every run must end with a token"),
+                })
+            });
+            let saved = super::SavedToken::read(&env).expect("read env");
+            for token in &tokens {
+                assert_eq!(saved.token(), Some(token.as_str()));
+            }
+        }
     }
 
     #[test]
