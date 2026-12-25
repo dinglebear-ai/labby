@@ -1,5 +1,6 @@
 from pathlib import Path
 import ast
+import json
 import os
 import re
 import subprocess
@@ -153,6 +154,138 @@ class MergePathFailureReportTests(unittest.TestCase):
         script = job["steps"][0]["with"]["script"]
         self.assertIn("state: 'closed'", script, "a recovered run must close the issue")
         self.assertIn("merge-path-failure:${run.workflow_id}", script)
+
+
+class AlertIssueOwnerTests(unittest.TestCase):
+    """Automated alerts update and close only issues github-actions[bot] opened.
+
+    Each selector is executed as shipped, against a stubbed GitHub API. The
+    REST API reports issues opened with GITHUB_TOKEN as `github-actions[bot]`.
+    """
+
+    MERGE_PATH_MARKER = "<!-- merge-path-failure:7 -->"
+    SELECTORS = {
+        "merge-path-failures.yml": {"title": "Main-branch failure: CI", "body": MERGE_PATH_MARKER},
+        "release-publish-reminder.yml": {"title": "Draft release is waiting to be published"},
+        "mcp-upstream-drift.yml": {"title": "MCP upstream drift requires Labby updates"},
+        "manage-release-incident.sh": {"title": "Release publication is incomplete"},
+    }
+    RUN_SCRIPT = """
+const fixture = JSON.parse(process.argv[1]);
+const writes = [];
+const write = (kind) => async (args) => {
+  writes.push([kind, args.issue_number ?? null]);
+  return { data: { number: 99 } };
+};
+const issues = {
+  listForRepo: async () => ({ data: fixture.issues }),
+  create: write('create'), update: write('update'), createComment: write('comment'),
+};
+const repos = { listReleases: async () => ({ data: fixture.releases }) };
+const actions = { listJobsForWorkflowRun: async () => ({ data: [] }) };
+const github = {
+  rest: { issues, repos, actions },
+  paginate: async (call, args) => (await call(args)).data,
+};
+const context = {
+  repo: { owner: 'acme', repo: 'labby' }, serverUrl: 'https://github.test', workflow: 'w', runId: 1,
+  payload: { workflow_run: {
+    id: 1, workflow_id: 7, name: 'CI', event: 'push', run_number: 1,
+    html_url: 'https://github.test/run', head_sha: '0123456789abcdef', conclusion: fixture.conclusion,
+  } },
+};
+const core = { info() {}, notice() {} };
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github, context, core, require)
+  .then(() => console.log(JSON.stringify(writes)))
+  .catch((error) => { console.error(error); process.exit(1); });
+"""
+
+    def writes(self, selector: str, issues: list[dict], *, failing: bool) -> list[list]:
+        """Run one selector and return its issue writes as [kind, issue number]."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            env = dict(os.environ)
+            if selector.endswith(".sh"):
+                (work / "reconciliation.json").write_text("{}", encoding="utf-8")
+                gh = work / "gh"
+                gh.write_text(
+                    '#!/bin/sh\nif [ "$2" = --paginate ]; then printf "%s" "$ISSUES"; '
+                    'else echo "$3 $4" >>"$CALLS"; fi\n',
+                    encoding="utf-8",
+                )
+                gh.chmod(0o755)
+                calls = work / "calls"
+                calls.touch()
+                env |= {
+                    "PATH": f"{work}:{env['PATH']}", "ISSUES": json.dumps(issues), "CALLS": str(calls),
+                    "GITHUB_REPOSITORY": "acme/labby", "GITHUB_SERVER_URL": "https://github.test",
+                    "GITHUB_RUN_ID": "1",
+                }
+                command = ["bash", str(ROOT / "scripts/ci" / selector), "false" if failing else "true"]
+            else:
+                (work / "target").mkdir()
+                (work / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
+                workflow = yaml.safe_load((WORKFLOW_DIR / selector).read_text(encoding="utf-8"))
+                script = next(
+                    step["with"]["script"] for job in workflow["jobs"].values() for step in job["steps"]
+                    if "listForRepo" in step.get("with", {}).get("script", "")
+                )
+                draft = {"id": 1, "draft": True, "tag_name": "v1", "created_at": "2026-01-01T00:00:00Z", "assets": []}
+                fixture = {
+                    "script": script, "issues": issues, "releases": [draft] if failing else [],
+                    "conclusion": "failure" if failing else "success",
+                }
+                command = ["node", "-e", self.RUN_SCRIPT, json.dumps(fixture)]
+            result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(0, result.returncode, result.stderr)
+            if not selector.endswith(".sh"):
+                return json.loads(result.stdout)
+            writes = []
+            for line in calls.read_text(encoding="utf-8").splitlines():
+                method, path = line.split()
+                number = re.search(r"/issues/(\d+)", path)
+                kind = "comment" if path.endswith("/comments") else "update" if method == "PATCH" else "create"
+                writes.append([kind, int(number[1]) if number else None])
+            return writes
+
+    def issues_by_others(self, selector: str) -> list[dict]:
+        alert = {"body": None} | self.SELECTORS[selector]
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        return [
+            alert | {"number": 1, "user": {"login": "someone", "type": "User"}},
+            alert | {"number": 2, "user": {"login": "github-actions", "type": "User"}},
+            alert | {"number": 3, "user": {"login": "another-app[bot]", "type": "Bot"}},
+            alert | {"number": 4, "user": None},
+            alert | {"number": 5, "user": bot, "pull_request": {}},
+            {"number": 6, "title": "Unrelated", "body": None, "user": bot},
+        ]
+
+    def test_issue_opened_by_anyone_else_is_never_the_alert(self) -> None:
+        for selector in self.SELECTORS:
+            with self.subTest(selector=selector):
+                others = self.issues_by_others(selector)
+                self.assertEqual([["create", None]], self.writes(selector, others, failing=True))
+                if selector != "mcp-upstream-drift.yml":  # it never closes its issue
+                    self.assertEqual([], self.writes(selector, others, failing=False))
+
+    def test_alert_opened_by_the_workflow_token_is_reused_and_closed(self) -> None:
+        for selector, alert in self.SELECTORS.items():
+            with self.subTest(selector=selector):
+                own = alert | {"number": 17, "user": {"login": "github-actions[bot]", "type": "Bot"}}
+                issues = [*self.issues_by_others(selector), own]
+                kind = "comment" if selector == "merge-path-failures.yml" else "update"
+                self.assertEqual([[kind, 17]], self.writes(selector, issues, failing=True))
+                if selector != "mcp-upstream-drift.yml":
+                    self.assertEqual(
+                        [["comment", 17], ["update", 17]], self.writes(selector, issues, failing=False)
+                    )
+
+    def test_every_open_issue_selector_is_covered(self) -> None:
+        sources = [*WORKFLOW_DIR.glob("*.y*ml"), *(ROOT / "scripts").rglob("*.sh")]
+        listing = re.compile(r"issues\.listForRepo|/issues\?|gh issue list|search\.issues")
+        found = {path.name for path in sources if listing.search(path.read_text(encoding="utf-8"))}
+        self.assertEqual(set(self.SELECTORS), found)
 
 
 def evaluate_condition(expression: str | None, context: dict) -> bool:

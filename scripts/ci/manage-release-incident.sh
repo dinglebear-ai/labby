@@ -12,8 +12,10 @@ esac
 
 title='Release publication is incomplete'
 issues_json=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100")
+# Only an issue opened with GITHUB_TOKEN is the incident.
 number=$(jq -sr --arg title "$title" '
-  [.[][] | select((has("pull_request") | not) and .title == $title) | .number][0] // empty
+  [.[][] | select((has("pull_request") | not) and .user.login == "github-actions[bot]"
+    and .title == $title) | .number][0] // empty
 ' <<<"$issues_json")
 
 if [[ "$complete" == true ]]; then

@@ -54,8 +54,10 @@ jobs:
             const open = await github.paginate(github.rest.issues.listForRepo, {
               owner, repo, state: 'open', per_page: 100,
             });
+            // Only an issue opened with GITHUB_TOKEN is the alert.
             const existing = open.find(
-              (issue) => !issue.pull_request && (issue.body || '').includes(marker),
+              (issue) => !issue.pull_request && issue.user?.login === 'github-actions[bot]'
+                && (issue.body || '').includes(marker),
             );
 
             if (run.conclusion === 'success') {

@@ -280,8 +280,15 @@ smoke, or `CodeQL` fails on main, it opens one issue per workflow (marked
 `<!-- merge-path-failure:<workflow id> -->`), comments on it for each further
 failure, and closes it when a later main-branch run passes. It runs from the
 default branch with `actions: read` and `issues: write`, and never checks out
-code. To run the
-extended set for a pull request before merge, dispatch `CI` on its branch:
+code.
+
+Every workflow that keeps such an alert issue (this one, the release publish
+reminder, its release incident, and `MCP upstream drift`) reuses, comments on,
+or closes only an open issue that `github-actions[bot]` opened. An issue anyone
+else opened with the same title or marker is left alone, and the workflow opens
+its own.
+
+To run the extended set for a pull request before merge, dispatch `CI` on its branch:
 
 ```bash
 gh workflow run ci.yml --ref <branch>
