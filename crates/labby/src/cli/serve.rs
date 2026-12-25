@@ -1733,21 +1733,41 @@ fn notify_systemd_ready(service: &'static str) {
 static EARLY_RELOAD_SIGNAL: std::sync::Mutex<Option<tokio::signal::unix::Signal>> =
     std::sync::Mutex::new(None);
 
-/// Catch SIGUSR1 from now on. The supervisor accepts a reload as soon as the
-/// process exists, and the signal's default action ends the process. One that
-/// arrives during the start is applied once the listener is ready.
-pub(crate) fn hold_reload_signal() {
+/// Catch SIGUSR1 from now on when `args` run `labby serve`. The supervisor
+/// accepts a reload as soon as the process exists, and the signal's default
+/// action ends the process. One that arrives during the start is applied once
+/// the listener is ready.
+///
+/// `main` calls this first: argument parsing alone takes noticeable time in a
+/// debug build. Another command with a `serve` argument merely ignores the
+/// signal. Programs Labby starts are unaffected, since a caught signal gets its
+/// default action back in them.
+pub fn hold_reload_signal(args: impl IntoIterator<Item = std::ffi::OsString>) {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
 
-        // Tracing is not set up yet. `wait_for_reload_signals` registers again
-        // when nothing is held here, and reports the error.
+        if !args.into_iter().skip(1).any(|arg| arg == "serve") {
+            return;
+        }
+        // Tokio registers a signal only inside a runtime. The registration and
+        // the stream belong to the process, so they outlive this small one,
+        // which starts no thread. Tracing is not set up yet:
+        // `wait_for_reload_signals` registers again when nothing is held here,
+        // and reports the error.
+        let held = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .and_then(|runtime| {
+                let _context = runtime.enter();
+                signal(SignalKind::user_defined1())
+            });
         *EARLY_RELOAD_SIGNAL
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            signal(SignalKind::user_defined1()).ok();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = held.ok();
     }
+    #[cfg(not(unix))]
+    let _ = args;
 }
 
 #[cfg(unix)]
