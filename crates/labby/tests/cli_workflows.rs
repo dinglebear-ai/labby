@@ -168,22 +168,50 @@ name = "secret-fixture"
 url = "https://user:url-password@example.invalid/mcp?api_key=query-secret"
 headers = { X_Arbitrary_Credential = "header-secret" }
 env = { STRANGE_PRIVATE_VALUE = "env-secret" }
+
+[[upstream]]
+name = "postgres"
+command = "npx"
+args = ["-y", "server-postgres", "postgres://reader:database-password@db.invalid/app", "sk-ant-api03-provider-key", "ghp_repository_token"]
+
+[[upstream_pending]]
+name = "socket"
+url = "wss://user:socket-password@example.invalid/mcp?token=socket-token"
 "#;
     std::fs::write(&path, content).unwrap();
     let before = std::fs::read(&path).unwrap();
     let shown = run(home.path(), &["--json", "config", "show"]).await;
-    success(&shown);
+    let snapshot = success(&shown);
+    assert_eq!(
+        snapshot["config"]["upstream"][1]["args"],
+        json!([
+            "-y",
+            "server-postgres",
+            "[REDACTED]db.invalid/app",
+            "[REDACTED]",
+            "[REDACTED]"
+        ])
+    );
+    let text = run(home.path(), &["config", "show"]).await;
+    assert!(text.status.success());
     assert!(!String::from_utf8_lossy(&shown.stdout).contains("do-not-print-config-secret"));
     for secret in [
         "url-password",
         "query-secret",
         "header-secret",
         "env-secret",
+        "database-password",
+        "provider-key",
+        "repository_token",
+        "socket-password",
+        "socket-token",
     ] {
-        assert!(
-            !String::from_utf8_lossy(&shown.stdout).contains(secret),
-            "config show leaked a credential fixture"
-        );
+        for output in [&shown.stdout, &text.stdout] {
+            assert!(
+                !String::from_utf8_lossy(output).contains(secret),
+                "config show leaked a credential fixture"
+            );
+        }
     }
     assert_eq!(
         success(&run(home.path(), &["--json", "config", "check"]).await)["valid"],

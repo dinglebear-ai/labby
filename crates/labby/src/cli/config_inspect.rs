@@ -6,18 +6,19 @@ use std::process::ExitCode;
 fn diagnostic_config(mut config: crate::config::LabConfig) -> anyhow::Result<serde_json::Value> {
     // These maps contain operator-supplied values, not merely secret references.
     // Their arbitrary keys cannot establish whether a value is safe to disclose.
-    for upstream in config
+    let upstreams = config
         .upstream
         .iter_mut()
         .chain(&mut config.upstream_pending)
-    {
-        for value in upstream
-            .env
-            .values_mut()
-            .chain(upstream.headers.values_mut())
-        {
-            *value = "[redacted]".to_owned();
-        }
+        .flat_map(|upstream| [&mut upstream.env, &mut upstream.headers]);
+    let host = &mut config.agent_host;
+    let agents = [&mut host.claude, &mut host.codex]
+        .into_iter()
+        .flatten()
+        .map(|launch| &mut launch.env)
+        .chain(host.agents.values_mut().map(|agent| &mut agent.env));
+    for value in upstreams.chain(agents).flat_map(|map| map.values_mut()) {
+        *value = "[redacted]".to_owned();
     }
     Ok(super::helpers::diagnostic_value(
         &serde_json::to_value(config)?,
@@ -183,5 +184,35 @@ X-Custom-Auth = "unique-header-credential"
             output["upstream_pending"][0]["url"],
             "https://example.invalid/mcp"
         );
+    }
+
+    #[test]
+    fn configuration_masks_agent_environment_values_and_arguments() {
+        let raw = r#"
+[agent_host.house-agent]
+command = "house-agent"
+args = ["--acp", "postgres://agent:unique-database-password@db.invalid/app"]
+env = { HOUSE_LOGIN = "unique-opaque-credential" }
+
+[agent_host.claude]
+command = "claude-adapter"
+env = { HOUSE_LOGIN = "unique-claude-credential" }
+
+[agent_host.codex]
+command = "codex-adapter"
+env = { HOUSE_LOGIN = "unique-codex-credential" }
+"#;
+        let config = crate::config::parse_snapshot(raw).unwrap();
+        let output = diagnostic_config(config).unwrap();
+        assert!(!output.to_string().contains("unique"), "{output}");
+        for name in ["house-agent", "claude", "codex"] {
+            assert_eq!(
+                output["agent_host"][name]["env"],
+                json!({"HOUSE_LOGIN": "[redacted]"})
+            );
+        }
+        let agent = &output["agent_host"]["house-agent"];
+        assert_eq!(agent["command"], "house-agent");
+        assert_eq!(agent["args"], json!(["--acp", "[REDACTED]db.invalid/app"]));
     }
 }

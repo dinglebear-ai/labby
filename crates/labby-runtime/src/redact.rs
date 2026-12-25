@@ -18,6 +18,11 @@ use url::Url;
 /// Tailscale auth keys, `Bearer` authorization values, PEM private-key blocks,
 /// and URL-embedded credentials (`scheme://user:pass@`).
 ///
+/// A URL login may leave the user name empty (`redis://:pass@host`) and may
+/// hold an unescaped `@`; the last `@` before the host ends it. The part after
+/// the first `@` stops at a quote, backslash, `?` or `#`, so a query string or
+/// the next field of compact JSON is not taken for more of the login.
+///
 /// This is defense-in-depth, not a guarantee. Novel or provider-specific token
 /// formats pass through unrecognized, and a PEM body split across lines is only
 /// caught from its `-----BEGIN` header onward. Never treat text that survived
@@ -25,7 +30,7 @@ use url::Url;
 /// the first place.
 static SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82}|glpat-[A-Za-z0-9_-]{20}|xox[bp]-[A-Za-z0-9-]+|tskey-[A-Za-z0-9-]+|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?i:bearer)[ \t]+[A-Za-z0-9._~+/-]{8,}=*|(?i:basic)[ \t]+[A-Za-z0-9+/]{8,}={0,2}|-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END[A-Z ]*PRIVATE KEY-----|$)|[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@)",
+        r"(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82}|glpat-[A-Za-z0-9_-]{20}|xox[bp]-[A-Za-z0-9-]+|tskey-[A-Za-z0-9-]+|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?i:bearer)[ \t]+[A-Za-z0-9._~+/-]{8,}=*|(?i:basic)[ \t]+[A-Za-z0-9+/]{8,}={0,2}|-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END[A-Z ]*PRIVATE KEY-----|$)|[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*(?:@[^/\s:@\x22\\?#]*)*:[^/\s@]+@(?:[^/\s@\x22\\?#]*@)*)",
     )
     .expect("secret regex is valid")
 });
@@ -832,6 +837,57 @@ mod tests {
         assert!(!url.contains("hunter2"), "{url}");
         assert!(url.contains("[REDACTED]"));
         assert!(url.contains("db.local"));
+    }
+
+    #[test]
+    fn redacts_url_logins_without_a_user_name_or_with_at_signs() {
+        for (input, expected) in [
+            (
+                "redis://:only-password@cache.local:6379/0",
+                "[REDACTED]cache.local:6379/0",
+            ),
+            (
+                "postgres://admin:first@second@db.local/app",
+                "[REDACTED]db.local/app",
+            ),
+            (
+                "postgres://admin:trailing@@db.local/app",
+                "[REDACTED]db.local/app",
+            ),
+            (
+                "postgres://admin@tenant:password@db.local/app",
+                "[REDACTED]db.local/app",
+            ),
+        ] {
+            assert_eq!(redact_secret_like_segments(input), expected);
+            assert_eq!(
+                redact_secret_like_segments(&format!("--dsn={input} --verbose")),
+                format!("--dsn={expected} --verbose")
+            );
+        }
+    }
+
+    #[test]
+    fn url_login_redaction_stops_at_the_host() {
+        for text in [
+            "https://db.local:5432/users/@me",
+            "ssh://git@host.local:22/repo",
+            "ssh://git@host.local/repo:v1@main",
+            r#"{"repo":"ssh://git@host.local","contact":"a@b.local"}"#,
+        ] {
+            assert_eq!(redact_secret_like_segments(text), text);
+        }
+        assert_eq!(
+            redact_secret_like_segments("postgres://u:p@db.local?contact=a@b.local"),
+            "[REDACTED]db.local?contact=a@b.local"
+        );
+        // Compact JSON has no spaces, so fields after a login must survive.
+        assert_eq!(
+            redact_secret_like_segments(
+                r#"{"url":"postgres://u:p@db.local","contact":"a@b.local"}"#
+            ),
+            r#"{"url":"[REDACTED]db.local","contact":"a@b.local"}"#
+        );
     }
 
     #[test]
