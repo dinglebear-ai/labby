@@ -49,6 +49,9 @@ export type BrowserSessionState =
     }
   | {
       status: 'auth_error'
+      /** Sign-in methods the server advertised before this check failed. */
+      loginAvailable?: boolean
+      bearerLoginAvailable?: boolean
       kind?: string
       message: string
       requestId?: string
@@ -266,6 +269,19 @@ export function getBrowserSessionEpoch() {
   return sessionGeneration
 }
 
+/**
+ * The sign-in methods the server last advertised. Only a session answer states
+ * them, so a refused or failed check and a local sign-out carry them over.
+ */
+function advertisedSignInMethods() {
+  if (currentState.status === 'loading') return {}
+  const { loginAvailable, bearerLoginAvailable } = currentState
+  return {
+    ...(typeof loginAvailable === 'boolean' ? { loginAvailable } : {}),
+    ...(typeof bearerLoginAvailable === 'boolean' ? { bearerLoginAvailable } : {}),
+  }
+}
+
 export async function loadBrowserSession() {
   const generationAtStart = sessionGeneration
   let next: BrowserSessionState
@@ -280,11 +296,12 @@ export async function loadBrowserSession() {
       const payload = (await response.json()) as SessionPayload
       next = normalizePayload(payload)
     } else if (response.status === 401 || response.status === 403) {
-      next = { status: 'unauthenticated' }
+      next = { status: 'unauthenticated', ...advertisedSignInMethods() }
     } else {
       const payload = (await response.json().catch(() => null)) as SessionErrorPayload | null
       next = {
         status: 'auth_error',
+        ...advertisedSignInMethods(),
         kind: payload?.kind,
         message: payload?.message || SESSION_ERROR_MESSAGE,
         requestId: response.headers.get('x-request-id') ?? undefined,
@@ -292,10 +309,11 @@ export async function loadBrowserSession() {
     }
   } catch (error) {
     if (error instanceof MalformedAuthorityResponseError) {
-      next = { status: 'auth_error', kind: 'incompatible_authority', message: error.message }
+      next = { status: 'auth_error', ...advertisedSignInMethods(), kind: 'incompatible_authority', message: error.message }
     } else {
     next = {
       status: 'auth_error',
+      ...advertisedSignInMethods(),
       kind: 'network_error',
       message: SESSION_ERROR_MESSAGE,
     }
@@ -362,12 +380,7 @@ export class LogoutRevocationError extends Error {
  */
 export async function logoutBrowserSession() {
   const csrfToken = getSessionCsrfToken()
-  const loginMethods = currentState.status === 'authenticated' || currentState.status === 'unauthenticated'
-    ? {
-        ...(typeof currentState.loginAvailable === 'boolean' ? { loginAvailable: currentState.loginAvailable } : {}),
-        ...(typeof currentState.bearerLoginAvailable === 'boolean' ? { bearerLoginAvailable: currentState.bearerLoginAvailable } : {}),
-      }
-    : {}
+  const loginMethods = advertisedSignInMethods()
   let failure: LogoutRevocationError | undefined
   try {
     const response = await fetch('/auth/logout', {

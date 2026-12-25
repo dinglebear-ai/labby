@@ -260,6 +260,23 @@ test('marks the token invalid when a refusal carries no message', async () => {
   }
 })
 
+for (const status of [401, 403]) {
+  test(`keeps offering every sign-in method when the session check answers ${status}`, async () => {
+    const view = await renderSignIn({ loginAvailable: true, fetch: accepted(() => new Response('', { status })) })
+    try {
+      await submitToken('operator-token')
+      await waitFor(() =>
+        assert.deepEqual(alertTexts(), ['Labby accepted the exchange but did not create a browser session.']),
+      )
+      assert.doesNotMatch(document.body.textContent ?? '', /no interactive browser sign-in method/)
+      assert.match(document.body.textContent ?? '', /Continue with sign-in provider/)
+      assert.equal(tokenField().invalid, null)
+    } finally {
+      await view.unmount()
+    }
+  })
+}
+
 const setupLink = `http://127.0.0.1/settings/?tab=core#setup_handoff=${'a'.repeat(43)}`
 
 test('says that the server is unreachable when a setup link cannot be checked', async () => {
@@ -286,8 +303,10 @@ test('announces a sign-in failure when the screen has no token field', async () 
     await view.unmount()
   }
 
-  // A refused session check withdraws the token form together with its message slot.
-  view = await renderSignIn({ fetch: accepted(() => new Response('', { status: 403 })) })
+  // A server that stops offering token sign-in withdraws the form together with its message slot.
+  view = await renderSignIn({
+    fetch: accepted(() => Response.json({ authenticated: false, login_available: false, bearer_login_available: false })),
+  })
   try {
     await submitToken('operator-token')
     await waitFor(() =>
