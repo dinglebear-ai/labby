@@ -168,3 +168,40 @@ async fn stdio_lifecycle_initialize_override_opens_with_initialize() {
         "a lifecycle=initialize upstream must open with initialize, got: {first}"
     );
 }
+
+/// A live child that rejects discovery with the "method not found" code speaks
+/// the `initialize` lifecycle, however it words the message.
+#[tokio::test]
+async fn stdio_upstream_falls_back_on_the_method_not_found_code_whatever_its_message() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("terse-legacy.sh");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=`printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'`
+  case "$line" in
+    *'"server/discover"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no"}}\n' "$id" ;;
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"terse","version":"1"}}}\n' "$id" ;;
+    *'"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+  esac
+done
+"#,
+    )
+    .expect("write fixture");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let mut config = test_upstream_config();
+    config.name = "terse-legacy".to_string();
+    config.command = Some(script.to_string_lossy().into_owned());
+    let command = config.command.as_deref().expect("command");
+
+    let (_connection, tools) =
+        connect_stdio_upstream(command, &config.args, &config, None, None, (), None)
+            .await
+            .expect("a method-not-found rejection should lead to initialize");
+    assert_eq!(tools.len(), 1);
+}

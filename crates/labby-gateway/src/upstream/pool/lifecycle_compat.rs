@@ -85,6 +85,18 @@ fn modern_discovery_error_must_not_downgrade(error: &anyhow::Error) -> bool {
     })
 }
 
+/// The peer answered discovery with the standard "method not found" code. The
+/// code decides; the message is free text that each server words its own way.
+fn discovery_method_not_found(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ClientInitializeError>(),
+            Some(ClientInitializeError::JsonRpcError(error))
+                if error.code == ErrorCode::METHOD_NOT_FOUND
+        )
+    })
+}
+
 // Older middleware uses generic JSON-RPC error codes rather than the modern
 // typed protocol contract. Require the attempted version and an advertised
 // supported retry version, not merely a message mentioning a protocol error.
@@ -156,7 +168,7 @@ pub(super) fn compatibility_retry(
         }
     }
 
-    if legacy_jsonrpc_version_rejection(error) {
+    if discovery_method_not_found(error) || legacy_jsonrpc_version_rejection(error) {
         return Some(LifecycleAttempt::LegacyInitialize);
     }
 
@@ -282,6 +294,54 @@ mod tests {
                     compatibility_retry(&anyhow::anyhow!(message), transport),
                     Some(LifecycleAttempt::LegacyInitialize),
                     "{message} over {transport:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn retries_on_the_method_not_found_code_whatever_its_message() {
+        for message in [
+            "",
+            "no",
+            "Not found",
+            "Unauthorized method",
+            "unsupported protocol version",
+        ] {
+            let error = anyhow::Error::new(ClientInitializeError::JsonRpcError(
+                rmcp::model::ErrorData::new(ErrorCode::METHOD_NOT_FOUND, message, None),
+            ))
+            .context("connect upstream");
+            for transport in [LifecycleTransport::Network, LifecycleTransport::Stdio] {
+                assert_eq!(
+                    compatibility_retry(&error, transport),
+                    Some(LifecycleAttempt::LegacyInitialize),
+                    "{message:?} over {transport:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn method_not_found_code_quoted_in_other_text_is_not_legacy_evidence() {
+        let typed = |code, message: &'static str| {
+            anyhow::Error::new(ClientInitializeError::JsonRpcError(
+                rmcp::model::ErrorData::new(ErrorCode(code), message, None),
+            ))
+        };
+        for error in [
+            typed(-32603, "backend answered -32601: Not found"),
+            typed(-32000, "Unauthorized (-32601)"),
+            typed(-32001, "Not found"),
+            anyhow::anyhow!("tools/list failed: -32601: Not found"),
+            anyhow::anyhow!("HTTP 401 Unauthorized: -32601: Not found"),
+            anyhow::anyhow!("HTTP 403 Forbidden: -32601: server/discover"),
+        ] {
+            for transport in [LifecycleTransport::Network, LifecycleTransport::Stdio] {
+                assert_eq!(
+                    compatibility_retry(&error, transport),
+                    None,
+                    "{error:#} over {transport:?}"
                 );
             }
         }
