@@ -217,7 +217,10 @@ impl AcpMapper {
                 if ended {
                     dispatcher.consume_queued(&rewind.chat);
                 }
-                self.with(session, |live| live.rewinding = None);
+                self.with(session, |live| {
+                    live.rewinding = None;
+                    live.cursors_before = None;
+                });
                 self.tell_went_back(provider, dispatcher, session);
             }
             Some(error) => {
@@ -244,11 +247,11 @@ impl AcpMapper {
                 );
                 let unsent = self.with(session, |live| {
                     live.rewinding = None;
-                    if rewind.how == GoBack::Fork {
-                        if live.root.history.take().is_some() {
-                            live.cursors = std::mem::take(&mut live.replaced_cursors);
-                        }
-                        live.cursors.forget_new();
+                    // The session it was copied from goes on, with its own.
+                    let before = live.cursors_before.take();
+                    if let Some(before) = before.filter(|_| rewind.how == GoBack::Fork) {
+                        live.root.history = None;
+                        live.cursors = before;
                     }
                     let Some(waiting) = live.deferred.take() else {
                         // One a client has sent whose turn has not come here yet.

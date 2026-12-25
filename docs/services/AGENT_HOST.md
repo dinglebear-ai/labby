@@ -292,7 +292,8 @@ undo it. How the agent goes back depends on what it offers there:
 - The whole chat can only be cut that way when it shows all that its agent has.
   It does not after a restart whose history could not be read, such as while
   Claude has the session open in a terminal, or with an agent that cannot tell
-  its history again.
+  its history again. The host does not notice messages that another program added
+  after the chat was shown: a cut of the whole chat leaves those behind too.
 - The chat is cut at once, and a stopped agent is started for it. A message sent
   right after waits until the agent has gone back.
 - If the agent refuses, exits or takes over a minute, the turns come back, the

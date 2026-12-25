@@ -24,7 +24,7 @@ const MAX_CURSORS: usize = 1_024;
 const MAX_LISTED: usize = 64;
 const MAX_CURSOR_BYTES: usize = 2 * 1_024;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Cursor {
     /// The subagent it is in, `None` for the session itself. An id means
     /// nothing in another conversation.
@@ -52,7 +52,7 @@ fn is_usable(capabilities: &Map<String, Value>) -> bool {
 }
 
 /// A session's cursors in the order the agent announced them.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Cursors(Vec<Cursor>);
 
 impl Cursors {
@@ -161,11 +161,6 @@ impl Cursors {
     /// cursors that it announced itself.
     pub(super) fn forget_old(&mut self) {
         self.0.retain(|cursor| !cursor.old);
-    }
-
-    /// The copy that announced the others did not last.
-    pub(super) fn forget_new(&mut self) {
-        self.0.retain(|cursor| cursor.old);
     }
 
     /// Where a cursor of the session's own conversation is.

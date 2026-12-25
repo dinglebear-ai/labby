@@ -236,6 +236,9 @@ struct Live {
     cursors: Cursors,
     /// Those from before a replay that announces them again.
     replaced_cursors: Cursors,
+    /// Those from before the agent stopped to go back, for a copy that does not
+    /// last.
+    cursors_before: Option<Cursors>,
     /// The chat the session's turns run in.
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
@@ -431,6 +434,7 @@ impl Live {
             shown_before: self.shown_before || self.shown,
             children: self.children.stopped(),
             cursors: std::mem::take(&mut self.cursors),
+            cursors_before: self.cursors_before.take(),
             // Its request is answered with the exit, which puts the turns back.
             rewinding: self.rewinding.take(),
             refused_turn: self.refused_turn.take(),
@@ -2900,10 +2904,22 @@ where
         // The closed adapter answers nothing it was asked, so no cancel,
         // deferred turn or question waits on it.
         self.stop(dispatcher, session);
+        let goes_back = dispatcher.is_rewinding(&dispatcher.session_uri(session));
         self.lock()
-            .get(session)
-            .map(|live| live.lost.clone())
+            .get_mut(session)
+            .map(|live| {
+                if goes_back && live.cursors_before.is_none() {
+                    live.cursors_before = Some(live.cursors.clone());
+                }
+                live.lost.clone()
+            })
             .unwrap_or_default()
+    }
+
+    fn settings_kept(&self, session: &SessionId, settings: &Map<String, Value>) {
+        self.with(session, |live| {
+            live.lost.retain(|key, _| !settings.contains_key(key));
+        });
     }
 
     fn turn_failed(&self, session: &SessionId, turn_id: &str) {
