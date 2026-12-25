@@ -236,9 +236,9 @@ What a client may reach:
   of the folder it is in, also when it is swapped in while a request runs. An
   absolute link is refused even when it leads back into the folder. The link
   itself can be listed, moved and deleted. A hard link is the file itself, so one
-  to a file elsewhere on the disk works. A watch set up in the very moment that
-  a folder is swapped for a link can report names, not contents, from where the
-  link leads.
+  to a file elsewhere on the disk works. A watch that takes in a folder in the
+  very moment that it is swapped for a link can report names, not contents, from
+  where the link leads.
 - **Not Labby's own state**, even for a session in a folder around it, such as
   the home folder: everything under the installation root is closed, except a
   session's own private folder. So is `/proc`. A folder with the installation
@@ -260,7 +260,7 @@ OS user can (see [Contract](#contract)).
 | `resourceDelete` | a link goes, not what it leads to |
 | `resourceResolve` | `etag` for files. It is weak: made of the inode, size and times, so two changes of the same size within one tick of the file system's clock can share one |
 | `resourceRequest` | succeeds for what is open already, and is refused for the rest: nobody is asked |
-| `createResourceWatch` | changes are merged for 100 ms. More than 1,000 changed files at once, or changes the system lost, come as one `updated` of the watched root: read it again. With `includes`, so does a folder that is moved away. A file moved or saved over another shows as `added`, or as `updated` when only that file is watched. Changes before the first `subscribe` are kept for it. Links are not followed. A pattern can be a plain path. When the watched folder is deleted, moved or replaced, the watch reports it `deleted` and ends. After a reconnect the watch is gone; make a new one. A recursive watch is refused when Labby has no access to one of the folders in it |
+| `createResourceWatch` | changes are merged for 100 ms. More than 1,000 changed files at once, or changes the system lost, come as one `updated` of the watched root: read it again. With `includes`, so does a folder that is moved away, or on macOS a file. A file moved or saved over another shows as `added`, or as `updated` when only that file is watched. Changes before the first `subscribe` are kept for it. Links are not followed. A pattern can be a plain path. When the watched folder is deleted, moved or replaced, the watch reports it `deleted` and ends. After a reconnect the watch is gone; make a new one. A recursive watch is refused when Labby has no access to one of the folders in it |
 
 `ifMatch` and `failIfExists` hold between all clients of one owner. Another
 owner's client, or a program, that changes the same file at the same moment can

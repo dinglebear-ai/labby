@@ -615,7 +615,10 @@ fn copy_file(
 ) -> Result<(), RpcError> {
     let mut options = OpenOptions::new();
     options.read(true);
-    let (mut source, meta) = open_file(from_dir, from, None, options, &p.source)?;
+    let seen = from_dir
+        .symlink_metadata(from)
+        .map_err(|error| failed(&error, &p.source))?;
+    let (mut source, meta) = open_file(from_dir, from, Some(&seen), options, &p.source)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(overwrite.is_none());
     let (mut target, there) = open_file(to_dir, to, overwrite, options, &p.destination)?;

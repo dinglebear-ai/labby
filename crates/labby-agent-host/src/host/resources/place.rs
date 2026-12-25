@@ -434,7 +434,9 @@ fn resolve(root: &Dir, rest: &Path, last: Last) -> io::Result<PathBuf> {
     let Some(name) = rest.file_name() else {
         return Ok(PathBuf::new());
     };
-    if last == Last::Follow {
+    // A pipe, socket or device is its own end, as a missing file is.
+    let odd = |meta: Metadata| !(meta.is_file() || meta.is_dir() || meta.is_symlink());
+    if last == Last::Follow && !root.symlink_metadata(rest).is_ok_and(odd) {
         match real(root, rest) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             found => return found,

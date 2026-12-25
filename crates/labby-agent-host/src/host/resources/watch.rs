@@ -13,13 +13,15 @@ use std::time::Duration;
 
 use ahp_types::commands::CreateResourceWatchParams;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use notify::event::{CreateKind, ModifyKind, RenameMode};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, oneshot};
 
-use super::place::{Fence, Id, Last, ambient_id, failed, id_of};
+use super::place::{Closed, Fence, Id, Last, ambient_id, failed, id_of, step};
 use super::{invalid, rpc_error};
 use crate::host::dispatchable::{file_uri, new_watch_uri};
 use crate::host::server::Dispatcher;
@@ -58,6 +60,13 @@ struct Pending {
     /// What may be new directories. The OS says nothing of what was put in
     /// them before they were watched too.
     fresh: BTreeSet<PathBuf>,
+    /// What a client did not ask for, but may have held what it did, moved away.
+    left: BTreeSet<PathBuf>,
+    /// The watched directory was deleted. Another one may be there now, and
+    /// even have its inode.
+    gone: bool,
+    /// The OS dropped events, so new directories may not be watched yet.
+    watch_again: bool,
     /// Some changes were lost or were too many.
     look_again: bool,
 }
@@ -97,6 +106,7 @@ impl Pending {
     fn lost(&mut self) {
         self.changes.clear();
         self.fresh.clear();
+        self.left.clear();
         self.look_again = true;
     }
 }
@@ -111,8 +121,10 @@ fn matches(set: &GlobSet, path: &Path) -> bool {
 struct Watched {
     /// The watched directory, free of links, as the OS names it.
     real: PathBuf,
-    /// Which directory that was at first.
+    /// Which directory that was at first. It is not held open: the OS tells of
+    /// a deleted directory only once nobody has it open.
     id: Id,
+    closed: Closed,
     recursive: bool,
     /// The file watched in it, when the client named a file.
     only: Option<OsString>,
@@ -159,8 +171,18 @@ impl Watched {
 
     fn handle(&self, event: notify::Result<Event>) {
         let mut pending = self.pending();
+        let mut wake = false;
         match event {
             Ok(event) if !event.need_rescan() => {
+                let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+                if event.kind == renamed
+                    && let [from, to] = event.paths.as_slice()
+                    && !to.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                    && let Some(from) = self.below(from)
+                {
+                    // It was only a file.
+                    pending.left.remove(from);
+                }
                 for path in &event.paths {
                     let change = match event.kind {
                         EventKind::Create(_) => Change::Added,
@@ -180,23 +202,27 @@ impl Watched {
                         )) if path.symlink_metadata().is_err() => Change::Deleted,
                         _ => Change::Updated,
                     };
-                    let known_file = event.kind == EventKind::Create(CreateKind::File);
+                    // The watched directory itself went: `take` looks.
+                    if change == Change::Deleted && *path == self.real {
+                        wake = true;
+                        pending.gone |= matches!(event.kind, EventKind::Remove(_));
+                    }
+                    let moved = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
+                    let came = change != Change::Deleted
+                        && (moved || change == Change::Added)
+                        && event.kind != EventKind::Create(CreateKind::File);
                     if self.recursive
-                        && matches!(change, Change::Added | Change::Moved)
-                        && !known_file
+                        && !pending.look_again
                         && let Some(below) = self.below(path)
                     {
-                        pending.fresh.insert(below.to_owned());
-                    }
-                    // A directory moved away may have held files that are
-                    // wanted, and nobody can tell which.
-                    if self.includes.is_some()
-                        && matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)))
-                        && change == Change::Deleted
-                        && self.below(path).is_some()
-                        && self.reported(path).is_none()
-                    {
-                        pending.lost();
+                        if came {
+                            pending.fresh.insert(below.to_owned());
+                        } else if moved && self.reported(path).is_none() {
+                            pending.left.insert(below.to_owned());
+                        }
+                        if pending.fresh.len() + pending.left.len() > MAX_CHANGES {
+                            pending.lost();
+                        }
                     }
                     if let Some(path) = self.reported(path) {
                         pending.add(path, change);
@@ -204,10 +230,24 @@ impl Watched {
                 }
             }
             // The OS dropped events, or the watcher failed at some of them.
-            Ok(_) | Err(_) => pending.lost(),
+            Ok(_) => {
+                pending.lost();
+                pending.watch_again = true;
+            }
+            Err(_) => pending.lost(),
         }
-        if pending.look_again || !pending.changes.is_empty() || !pending.fresh.is_empty() {
+        let some =
+            !(pending.changes.is_empty() && pending.fresh.is_empty() && pending.left.is_empty());
+        if wake || some || pending.look_again {
             self.ready.notify_one();
+        }
+    }
+
+    const fn mode(&self) -> RecursiveMode {
+        if self.recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
         }
     }
 
@@ -216,18 +256,28 @@ impl Watched {
         ambient_id(&self.real).is_ok_and(|id| id == self.id)
     }
 
+    /// Open a directory below the root, through no link and nothing closed.
+    fn open(&self, below: &Path) -> std::io::Result<Dir> {
+        let mut dir = Dir::open_ambient_dir(&self.real, ambient_authority())?;
+        if id_of(&dir.dir_metadata()?) != self.id {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        for part in below.components() {
+            dir = step(&dir, part.as_ref(), self.closed)?.0;
+        }
+        Ok(dir)
+    }
+
     /// Add what is in the new directories.
     fn look_into(&self, pending: &mut Pending) {
-        let mut look: Vec<PathBuf> = std::mem::take(&mut pending.fresh)
-            .into_iter()
-            .map(|below| self.real.join(below))
-            .filter(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
-            .collect();
+        let mut look: Vec<PathBuf> = std::mem::take(&mut pending.fresh).into_iter().collect();
         let mut seen = 0;
-        while let Some(dir) = look.pop() {
-            // One that is gone again, or unreadable, has nothing to report.
-            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let path = entry.path();
+        while let Some(at) = look.pop() {
+            // One that is a file, gone again or unreadable has nothing to add.
+            let entries = self.open(&at).and_then(|dir| dir.entries());
+            for entry in entries.into_iter().flatten().flatten() {
+                let below = at.join(entry.file_name());
+                let path = self.real.join(&below);
                 seen += 1;
                 if seen > MAX_SEEN {
                     pending.lost();
@@ -238,25 +288,33 @@ impl Watched {
                 if self.below(&path).is_none() {
                     continue;
                 }
-                if let Some(below) = self.reported(&path)
-                    && !pending.changes.contains_key(&below)
+                if self.reported(&path).is_some()
+                    && matches!(pending.changes.get(&below), None | Some(Change::Deleted))
                 {
-                    pending.add(below, Change::Added);
+                    pending.add(below.clone(), Change::Added);
                 }
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    look.push(path);
+                    look.push(below);
                 }
             }
         }
     }
 
     /// The changes to send now, in AHP's form, and whether they are the last.
-    fn take(&self) -> (Vec<Value>, bool) {
+    fn take(&self, watcher: &mut RecommendedWatcher) -> (Vec<Value>, bool) {
         let mut pending = std::mem::take(&mut *self.pending());
         let one = |kind| vec![json!({"uri": file_uri(&self.asked), "type": kind})];
-        if !self.in_place() {
+        if pending.gone || !self.in_place() {
             // It would go on to report files that are elsewhere now.
             return (one("deleted"), true);
+        }
+        if pending.watch_again && cfg!(target_os = "linux") {
+            // Adds the directories inside that are not watched yet. What fails
+            // here failed for the OS before: the client looks again anyway.
+            drop(watcher.watch(&self.real, self.mode()));
+        }
+        if !pending.left.is_empty() {
+            pending.lost();
         }
         self.look_into(&mut pending);
         if pending.look_again {
@@ -338,20 +396,19 @@ pub(super) fn create(
         (Some(parent), Some(name)) if !place.is_dir() => (parent.to_owned(), Some(name.to_owned())),
         _ => (found, None),
     };
-    let id = match (&only, &place.meta) {
-        (None, Some(meta)) => id_of(meta),
-        _ => id_of(&place.dir.dir_metadata().map_err(fail)?),
-    };
-    let recursive = p.recursive == Some(true);
-    let mode = if recursive && only.is_none() {
-        RecursiveMode::Recursive
+    let root = if only.is_some() {
+        place.dir.try_clone()
     } else {
-        RecursiveMode::NonRecursive
-    };
+        place.open_dir()
+    }
+    .map_err(fail)?;
+    let id = id_of(&root.dir_metadata().map_err(fail)?);
+    let recursive = p.recursive == Some(true);
     let watched = Arc::new(Watched {
         real: real.clone(),
         id,
-        recursive: mode == RecursiveMode::Recursive,
+        closed: fence.closed(),
+        recursive: recursive && only.is_none(),
         only,
         asked: Fence::path(&p.uri)?,
         private: fence
@@ -369,7 +426,7 @@ pub(super) fn create(
     let mut watcher = RecommendedWatcher::new(move |event| sink.handle(event), config)
         .map_err(|error| not_watched(&error, &p.uri))?;
     let mut tries = 0;
-    while let Err(error) = watcher.watch(&real, mode) {
+    while let Err(error) = watcher.watch(&real, watched.mode()) {
         // A directory inside can go away while it is being added.
         tries += 1;
         if tries == 3 || !is_missing(&error) || !watched.in_place() {
@@ -432,7 +489,7 @@ async fn run(
     dispatcher: Dispatcher,
     uri: String,
     watched: Arc<Watched>,
-    watcher: RecommendedWatcher,
+    mut watcher: RecommendedWatcher,
     mut stopped: oneshot::Receiver<()>,
 ) {
     let send = async {
@@ -443,9 +500,17 @@ async fn run(
                 tokio::time::sleep(BATCH).await;
             }
             let look = Arc::clone(&watched);
-            let taken = tokio::task::spawn_blocking(move || look.take()).await;
-            let (changes, last) = taken.unwrap_or_default();
+            let taken = tokio::task::spawn_blocking(move || {
+                let taken = look.take(&mut watcher);
+                (watcher, taken)
+            });
+            let taken = taken.await;
             let mut core = dispatcher.lock();
+            let Ok((back, (changes, last))) = taken else {
+                core.end_watch(&uri);
+                break;
+            };
+            watcher = back;
             if !changes.is_empty() && !core.watch_changed(&uri, &changes) {
                 break;
             }
@@ -459,5 +524,4 @@ async fn run(
         () = send => {}
         _ = &mut stopped => {}
     }
-    drop(watcher);
 }

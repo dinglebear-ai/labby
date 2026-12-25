@@ -773,6 +773,17 @@ async fn pipes_and_devices_are_not_opened() {
         );
     }
     assert_eq!(desk.text("work/a.txt"), "hello");
+    // They are there all the same.
+    let found = desk.ok("resourceResolve", json!({"uri": uri})).await;
+    assert_eq!(found["type"], "file");
+    let code = desk.code("resourceMkdir", json!({"uri": uri})).await;
+    assert_eq!(code, ahp::ALREADY_EXISTS);
+    // Through a link and as a folder, neither waits for a writer.
+    symlink("pipe", desk.top.join("work/to-pipe")).unwrap();
+    for path in ["work/to-pipe", "work/pipe/x"] {
+        let uri = desk.uri(path);
+        desk.code("resourceRead", json!({"uri": uri})).await;
+    }
 }
 
 #[tokio::test]
@@ -1194,6 +1205,15 @@ async fn a_watch_tells_replaced_files_and_folders_apart() {
     std::fs::remove_file(desk.top.join("work/a.txt")).unwrap();
     let heard = desk.batch(&folder).await;
     assert_eq!(heard, [("a.txt".to_owned(), "deleted".to_owned())]);
+    // With patterns, a rename of something else stays unsaid.
+    let text = json!({"uri": work, "recursive": true, "includes": {"items": ["**/*.txt"]}});
+    let channel = desk.watch(text).await;
+    desk.write("work/a.tmp", "1");
+    desk.write("work/b.tmp", "1");
+    std::fs::rename(desk.top.join("work/a.tmp"), desk.top.join("work/a.txt")).unwrap();
+    std::fs::rename(desk.top.join("work/b.tmp"), desk.top.join("work/b.o")).unwrap();
+    let heard = desk.batch(&channel).await;
+    assert_eq!(heard, [("a.txt".to_owned(), "added".to_owned())]);
     // Wanted files left with a folder that is not itself asked for.
     let text = json!({"uri": work, "recursive": true, "includes": {"items": ["**/*.txt"]}});
     let text = desk.watch(text).await;
@@ -1247,4 +1267,81 @@ async fn a_watch_that_cannot_reach_all_says_so() {
     let answer = desk.alice.call("createResourceWatch", params).await;
     let message = answer["error"]["message"].as_str().unwrap();
     assert!(message.contains("no access to a folder in it"), "{message}");
+}
+
+/// New folders are looked into later, when a link may be in their place.
+#[tokio::test]
+async fn a_watch_does_not_look_through_a_link_put_in_place_of_a_new_folder() {
+    let mut desk = Desk::new().await;
+    desk.write("labby/agent-host/secret-name", "");
+    symlink("../labby", desk.top.join("work/link")).unwrap();
+    let work = desk.uri("work");
+    let params = json!({"uri": work, "recursive": true});
+    let made = desk.ok("createResourceWatch", params).await;
+    let channel = made["channel"].as_str().unwrap().to_owned();
+    let (b, inner, link) = (
+        desk.uri("work/b"),
+        desk.uri("work/b/agent-host"),
+        desk.uri("work/link"),
+    );
+    // One at a time, so that the watch sees both.
+    for folder in [&b, &inner] {
+        desk.ok("resourceMkdir", json!({"uri": folder})).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    desk.ok("resourceDelete", json!({"uri": b, "recursive": true}))
+        .await;
+    desk.ok("resourceMove", json!({"source": link, "destination": b}))
+        .await;
+    desk.alice
+        .call("subscribe", json!({"channel": channel}))
+        .await;
+    desk.write("work/last", "");
+    let mut heard = desk.changes(&channel, ("last", "added")).await;
+    heard.retain(|(path, _)| path.contains("secret") || path.contains("workspaces"));
+    assert_eq!(heard, []);
+}
+
+#[tokio::test]
+async fn a_folder_made_again_is_reported_as_it_is_now() {
+    let mut desk = Desk::new().await;
+    let work = desk.uri("work");
+    let channel = desk.watch(json!({"uri": work, "recursive": true})).await;
+    let dist = desk.top.join("work/dist");
+    for round in 0..15 {
+        drop(std::fs::remove_dir_all(&dist));
+        std::fs::create_dir(&dist).unwrap();
+        std::fs::write(dist.join("f.js"), "x").unwrap();
+        let done = format!("done{round}");
+        desk.write(&format!("work/{done}"), "");
+        // The next batches hold all of this round.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let heard = desk.changes(&channel, (&done, "added")).await;
+        let last = heard.iter().rfind(|(path, _)| path == "dist/f.js");
+        assert_ne!(last.unwrap().1, "deleted", "{heard:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_watched_file_that_leaves_with_its_folder_is_reported() {
+    let mut desk = Desk::new().await;
+    let file = desk.uri("work/src/b.txt");
+    let channel = desk.watch(json!({"uri": file})).await;
+    std::fs::rename(desk.top.join("work/src"), desk.top.join("work/away")).unwrap();
+    let heard = desk.batch(&channel).await;
+    assert_eq!(heard, [("src/b.txt".to_owned(), "deleted".to_owned())]);
+    desk.no_watches().await;
+}
+
+#[tokio::test]
+async fn a_watch_ends_when_its_folder_is_deleted_and_made_again() {
+    let mut desk = Desk::new().await;
+    let src = desk.uri("work/src");
+    for _ in 0..10 {
+        let channel = desk.watch(json!({"uri": src, "recursive": true})).await;
+        std::fs::remove_dir_all(desk.top.join("work/src")).unwrap();
+        std::fs::create_dir(desk.top.join("work/src")).unwrap();
+        desk.changes(&channel, ("src", "deleted")).await;
+        desk.no_watches().await;
+    }
 }
