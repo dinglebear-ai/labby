@@ -956,6 +956,14 @@ resolves the target URL and auth mode from the named `[[upstream]]` entry. For
 OAuth upstreams, Labby uses the upstream OAuth credential stored for the shared
 Gateway subject `gateway`.
 
+The Protected route field of the Add Server and Edit Server forms creates such
+a route on the host of the public MCP address: `LABBY_MCP_GATEWAY_URL` or
+`[public_urls].mcp_gateway`, otherwise the public app URL. It needs an HTTPS
+address. Changing the path keeps the route's scopes and health path. The field
+manages only the enabled route that publishes this server on that host. When
+another route already has the server's name, the save is refused; edit that
+route on the Protected routes page.
+
 On the first `tools/list` for a protected route, Labby resolves the route's
 finite allowlist of enabled, non-OAuth upstreams before building the raw tool
 contract. This prevents a cold protected route from advertising an empty

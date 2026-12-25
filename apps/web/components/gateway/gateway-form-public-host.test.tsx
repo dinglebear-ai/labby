@@ -54,7 +54,7 @@ async function mount({ publicUrls, routes = [], gateway = null }: { publicUrls: 
     const { action } = JSON.parse(String(init?.body ?? '{}'))
     if (action === 'gateway.protected_route.list_state') return Response.json(routes)
     if (action === 'gateway.public_urls.get') {
-      return publicUrls ? Response.json(publicUrls) : Response.json({ kind: 'forbidden', message: 'administrator required' }, { status: 403 })
+      return publicUrls ? Response.json(await publicUrls) : Response.json({ kind: 'forbidden', message: 'administrator required' }, { status: 403 })
     }
     return Response.json([])
   }) as typeof fetch
@@ -134,4 +134,49 @@ test('a loadout or backend route that only shares the server name is not this se
       assert.equal(saves[0].protected_route, undefined)
     } finally { await cleanup() }
   }
+})
+
+test('a path never takes over a different route that already has the server name', async () => {
+  const others: ProtectedMcpRoute[] = [
+    { ...route, upstream: null, backend_url: 'http://node.example:3100/mcp', public_path: '/raw' },
+    { ...route, enabled: false },
+    { ...route, public_host: 'old.example.test' },
+  ]
+  for (const other of others) {
+    const { saves, cleanup } = await mount({ publicUrls, routes: [other], gateway: server })
+    try {
+      await type('protected-public-path', 'fresh')
+      await save()
+      assert.equal(saves.length, 0)
+      assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /route named tools already exists.*Protected routes page/)
+    } finally { await cleanup() }
+  }
+})
+
+test('a path that another server publishes on is refused by name', async () => {
+  const { saves, cleanup } = await mount({ publicUrls, routes: [{ ...route, name: 'search', upstream: 'search', public_path: '/search' }], gateway: server })
+  try {
+    await type('protected-public-path', 'search')
+    await save()
+    assert.equal(saves.length, 0)
+    assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /\/search is already assigned to search/)
+  } finally { await cleanup() }
+})
+
+test('while the public address is being read the field says so and does not blame the setup', async () => {
+  let answer: (value: unknown) => void = () => {}
+  const { saves, cleanup } = await mount({ publicUrls: new Promise((resolve) => { answer = resolve }), gateway: server })
+  try {
+    await type('protected-public-path', 'mytools')
+    await save()
+    assert.equal(saves.length, 0)
+    assert.match(document.body.textContent ?? '', /Still reading the public address/)
+    assert.doesNotMatch(document.body.textContent ?? '', /LABBY_MCP_GATEWAY_URL/)
+    await act(async () => { answer(publicUrls) })
+    await settle()
+    await save()
+    assert.equal(saves.length, 1)
+    assert.ok(saves[0].protected_route?.operation === 'upsert')
+    assert.equal(saves[0].protected_route.route.public_host, 'mcp.example.test')
+  } finally { await cleanup() }
 })

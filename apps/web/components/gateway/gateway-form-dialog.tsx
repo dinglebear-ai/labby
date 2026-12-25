@@ -837,6 +837,14 @@ export function GatewayFormDialog({
         409,
       )
     }
+    // Saving by name replaces the route that has it. Only this server's own
+    // route may be replaced from here.
+    if (!existingProtectedRoute && protectedRoutes.some((item) => item.name === route.name)) {
+      throw new GatewayApiError(
+        `A protected route named ${route.name} already exists. Edit it on the Protected routes page.`,
+        409,
+      )
+    }
     return {
       operation: 'upsert',
       ...(existingProtectedRoute ? { name: existingProtectedRoute.name } : {}),
