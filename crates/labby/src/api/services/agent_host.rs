@@ -189,6 +189,7 @@ async fn handle_action(
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
     identity: Option<Extension<VerifiedIdentity>>,
+    grant: Option<Extension<VerifiedOAuthGrant>>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let auth = match auth {
@@ -196,6 +197,7 @@ async fn handle_action(
         Some(Extension(auth)) if request.action == usage::REPORT => auth,
         auth => require_admin(auth)?,
     };
+    grant_holds(&state, &auth, grant).await?;
     let caller = UsageCaller {
         is_admin: is_admin(&auth),
         people: if is_admin(&auth) && usage::is_for_everyone(&request.params) {
@@ -356,18 +358,18 @@ impl SignedIn {
         }
     }
 
-    /// Refuse to open a connection for a sign-in that is over, although its
+    /// Refuse what a sign-in that is over asks for, although its
     /// access token has yet to expire.
     async fn admit(&self) -> Result<(), ApiError> {
         let (sdk_kind, message) = match self.ask().await {
             EventAuthorityDecision::Current => return Ok(()),
             EventAuthorityDecision::Revoked => (
                 "auth_failed",
-                "Labby did not open the agent host: you signed out, or are no administrator here any more. Sign in again",
+                "your sign-in is over: you signed out, or are no administrator here any more. Sign in again",
             ),
             EventAuthorityDecision::RefreshRequired => (
                 "service_unavailable",
-                "Labby did not open the agent host, because it could not check your sign-in: open the connection again",
+                "Labby could not check your sign-in, so it did nothing: try again",
             ),
         };
         tracing::warn!(
@@ -375,7 +377,7 @@ impl SignedIn {
             service = accounts::SERVICE,
             kind = sdk_kind,
             reason = message,
-            "refused an agent host connection"
+            "refused an ended or unchecked sign-in"
         );
         Err(ApiError::new(ToolError::Sdk {
             sdk_kind: sdk_kind.to_owned(),
@@ -423,6 +425,24 @@ impl SignedIn {
             }
         }
     }
+}
+
+/// Refuse a single request with an access token whose grant is over. Every
+/// other sign-in was asked about when the request came.
+async fn grant_holds(
+    state: &AppState,
+    auth: &AuthContext,
+    grant: Option<Extension<VerifiedOAuthGrant>>,
+) -> Result<(), ApiError> {
+    let Some(Extension(grant)) = grant.filter(|grant| grant.is_named()) else {
+        return Ok(());
+    };
+    let signed_in = SignedIn {
+        state: state.clone(),
+        subject: auth.sub.clone(),
+        proof: Proof::Grant(grant),
+    };
+    signed_in.admit().await
 }
 
 impl EventAuthorizer for SignedIn {
@@ -595,9 +615,11 @@ async fn device_action(
     Path(name): Path<String>,
     auth: Option<Extension<AuthContext>>,
     identity: Option<Extension<VerifiedIdentity>>,
+    grant: Option<Extension<VerifiedOAuthGrant>>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Response, ApiError> {
     let auth = require_admin(auth)?;
+    grant_holds(&state, &auth, grant).await?;
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     let answer = async {
@@ -927,6 +949,24 @@ mod tests {
             assert_eq!(refused.status(), 401, "/{path}");
         }
         server.abort();
+        let list = || {
+            let request = serde_json::json!({ "action": "agent_host.accounts.list" });
+            Json(serde_json::from_value(request).unwrap())
+        };
+        let state = State(named.state.clone());
+        let admin = Some(Extension(unreadable().1));
+        let sent = Some(Extension(grant.clone()));
+        let to_device = device_action(
+            state.clone(),
+            Path("other".into()),
+            admin.clone(),
+            None,
+            sent.clone(),
+            list(),
+        );
+        assert_eq!(to_device.await.unwrap_err().error.kind(), "auth_failed");
+        let here = handle_action(state, None, HeaderMap::new(), admin, None, sent, list());
+        assert_eq!(here.await.unwrap_err().error.kind(), "auth_failed");
         assert_eq!(unnamed.check().await, EventAuthorityDecision::Current);
         assert_eq!(named.ended().await, SIGNED_OUT);
     }
@@ -972,6 +1012,7 @@ mod tests {
             Some(Extension(crate::access::test_support::browser(
                 "owner-subject",
             ))),
+            None,
             Json(request),
         )
         .await
@@ -997,6 +1038,7 @@ mod tests {
                 Some(Extension(crate::access::test_support::browser(
                     "owner-subject",
                 ))),
+                None,
                 Json(request),
             )
             .await

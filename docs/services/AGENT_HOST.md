@@ -595,8 +595,9 @@ accept an SSH key of the OS user this Labby runs as. The
   suspended person. With the other logins a suspended person keeps the grants
   they have, so remove their address too. A token without a grant to renew, such
   as a machine client's or one from before this version, holds a connection only
-  until it expires. A new connection with a sign-in that is over is refused at
-  once, with `auth_failed`, although its access token has not expired. Code 1013 means that Labby could not check: open the
+  until it expires. A new connection or account action with a sign-in that is
+  over is refused at once, with `auth_failed`, although its access token has not
+  expired. Code 1013 means that Labby could not check: open the
   connection again.
 - **Removing it** closes its connections and removes the programs and the
   service. Chats, accounts, settings and the token in `~/.labby-device` stay,
