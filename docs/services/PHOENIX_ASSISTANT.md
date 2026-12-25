@@ -32,6 +32,13 @@ where the operator scrolls it until the answer is given. A button points to anot
 one that arrives meanwhile. An answer that could not be sent is reported in the chat
 it belongs to.
 
+The open chat is live: a turn that another client of the host starts there shows
+as it runs, with its approvals and questions, and can be steered, stopped and
+answered in Phoenix. What another client answers goes from the panel. A chat that
+another client closes stops waiting for its turn and keeps its transcript. While the
+connection is down the panel shows what it last had. A running turn opens the
+connection again; an idle chat catches up at the next thing Phoenix asks of the host.
+
 The operator answers an agent's question there: picks from its choices, or types an
 answer where the agent allows one, or declines. When an answer misses something the
 agent requires, the host asks again and says what, with the answers kept. When the host
@@ -134,7 +141,8 @@ The focused suite covers:
 - an approval card that shows the whole input of its call, with hidden characters by their code;
 - a conversation that stays put while an approval or a question waits;
 - a chat title that is saved only when it was changed;
-- each unavailable reason in the table above.
+- each unavailable reason in the table above;
+- turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`).
 
 Browser regression coverage should additionally exercise paste, steering while
 streaming, expansion and collapse, keyboard focus, and screenshot comparison
