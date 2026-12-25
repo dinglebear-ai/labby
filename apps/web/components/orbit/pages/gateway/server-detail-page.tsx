@@ -259,6 +259,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     setSelectedRowToolNames([])
     setManageToolsMode(false)
     setExposureChangedRemotely(false)
+    setExposureSaveError(null)
   }, [currentExposedToolNames, gateway?.id, toolExposureSignature, manageToolsMode])
 
   useEffect(() => {
@@ -485,17 +486,20 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   }
 
   const handleSaveExposureDraft = async () => {
+    // The answer can arrive after another server was opened in this same page.
+    const stillOpen = () => exposureSnapshot.current.id === gateway.id
     setIsSavingExposure(true)
     setExposureSaveError(null)
     try {
       const policy = buildExposurePolicyFromDraft(allToolNames, draftSelectedToolNames)
       await setExposurePolicy(gateway.id, policy)
       toast.success('Tool exposure updated successfully')
+      if (!stillOpen()) return
       setManageToolsMode(false)
       setSelectedRowToolNames([])
     } catch (error) {
       const message = getErrorMessage(error, 'Failed to update tool exposure')
-      setExposureSaveError(`Could not save these exposure changes. Your draft is still local. ${message}`)
+      if (stillOpen()) setExposureSaveError(`Could not save these exposure changes. Your draft is still local. ${message}`)
       toast.error(message)
     } finally {
       setIsSavingExposure(false)
