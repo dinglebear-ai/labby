@@ -31,7 +31,7 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
 use ahp_types::state::Turn;
 
-pub use automations::OwnerGate;
+pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 

@@ -262,6 +262,9 @@ pub(super) fn misplaced(kind: Kind, action: &StateAction) -> Option<String> {
 /// `None` when the host should accept the action, otherwise the reason it
 /// rejects it.
 pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Option<String> {
+    if let Some(reason) = misplaced(kind, action) {
+        return Some(reason);
+    }
     match kind {
         Kind::Root => validate_root(env, action),
         Kind::Session => env

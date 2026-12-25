@@ -395,15 +395,7 @@ where
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let idle = inner.dispatcher.lock().take_idle();
-                for uri in idle {
-                    tracing::info!(
-                        surface = "agent_host",
-                        action = "idle_reap",
-                        session = uri,
-                        "stopping idle agent"
-                    );
-                }
+                inner.dispatcher.lock().take_idle();
             }
         })
     }
@@ -1023,18 +1015,20 @@ fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp
 /// Set the values a client gave `createSession` before the session is ready,
 /// so its first prompt already runs under them. One the agent does not take
 /// reaches clients under `_meta.acp`, and all of them stay under
-/// `_meta.refusedConfig`, each with why.
+/// `_meta.refusedConfig`, each with why. Returns those.
 async fn apply_start_config<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
     session: &SessionId,
     config: &serde_json::Map<String, Value>,
-) where
+) -> serde_json::Map<String, Value>
+where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    let mut unset_values = serde_json::Map::new();
     if !config.is_empty() {
         let context = MapContext {
             provider: &inner.provider,
@@ -1050,10 +1044,11 @@ async fn apply_start_config<S, P, A, M>(
             );
         }
         if !refused.is_empty() {
-            let refused: serde_json::Map<String, Value> = refused
+            unset_values = refused
                 .into_iter()
                 .map(|unset| (unset.key, json!(unset.why)))
                 .collect();
+            let refused = unset_values.clone();
             drop(inner.dispatcher.update_meta(uri, |meta| {
                 meta.insert("refusedConfig".to_owned(), Value::Object(refused));
             }));
@@ -1066,6 +1061,7 @@ async fn apply_start_config<S, P, A, M>(
         .map(|config| config.values)
         .unwrap_or_default();
     publish_values(&mut core, uri, &values);
+    unset_values
 }
 
 /// How long a resume waits for a session disposed just before it to go.
@@ -1349,9 +1345,15 @@ async fn run_session<S, P, A, M>(
                 config,
             } => {
                 let outcome = attach(&inner, &uri, account, resume, fork).await;
-                let outcome = outcome.map(|(record, _)| record);
+                let mut outcome = outcome.map(|(record, _)| record);
                 if outcome.is_ok() {
-                    apply_start_config(&inner, &uri, &session, &config).await;
+                    let refused = apply_start_config(&inner, &uri, &session, &config).await;
+                    // Nobody is there to see that a run goes on without them.
+                    if !refused.is_empty() && inner.dispatcher.lock().is_for_run(&uri) {
+                        let refused = Value::Object(refused);
+                        outcome =
+                            Err(format!("the agent did not take session.config: {refused}").into());
+                    }
                 }
                 inner.dispatcher.lock().finish_create(&uri, outcome);
             }

@@ -4,28 +4,23 @@
 use jiff::Timestamp;
 
 use super::*;
-use crate::host::OwnerGate;
+use crate::host::{Admission, OwnerGate};
 use crate::store::SqliteSessionStore;
 
 const CATALOGUE: &str = "ahp-automations://";
 const A: &str = "ahp-automation:/a";
 
-/// Refuses the owners named here.
+/// Answers `Yes`, but for the owners named here.
 #[derive(Default, Clone)]
-struct Gate(Arc<Mutex<Vec<&'static str>>>);
+struct Gate(Arc<Mutex<HashMap<&'static str, Admission>>>);
 
 impl OwnerGate for Gate {
     fn admits<'a>(
         &'a self,
         owner: &'a OwnerId,
-    ) -> std::pin::Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send + 'a>> {
-        Box::pin(async move {
-            let refused = self.0.lock().unwrap().contains(&owner.as_str());
-            if refused {
-                return Err("no longer an administrator".to_owned());
-            }
-            Ok(())
-        })
+    ) -> std::pin::Pin<Box<dyn Future<Output = Admission> + Send + 'a>> {
+        let answer = self.0.lock().unwrap().get(owner.as_str()).cloned();
+        Box::pin(async { answer.unwrap_or(Admission::Yes) })
     }
 }
 
@@ -178,16 +173,22 @@ async fn an_owner_sees_and_runs_only_its_own() {
     let kept = rig.entry("alice", |_| true).await;
     assert_eq!(kept["definition"]["message"]["text"], "go");
 
+    let hold = json!({"message": {"text": "hold", "origin": {"kind": "automation"}}});
+    update(&mut alice, 2, hold).await;
     let made = run(&mut alice, "r").await["result"]["resource"].clone();
-    rig.entry("alice", last_is("completed")).await;
+    rig.entry("alice", last_is("running")).await;
     let answer = bob.call("subscribe", json!({"channel": made})).await;
     assert!(answer.get("error").is_some(), "{answer}");
     let cancel = json!({"type": "automationRun/cancelRequested"});
     bob.dispatch(made.as_str().unwrap(), 3, cancel).await;
     bob.call("ping", json!({"channel": "ahp-root://"})).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    rig.entry("alice", last_is("running")).await;
     let leaked = |m: &Value| {
         let text = m.to_string();
-        text.contains("\"go\"") || text.contains("Leap day") && !text.contains("bob's")
+        text.contains("\"hold\"")
+            || text.contains("\"go\"")
+            || text.contains("Leap day") && !text.contains("bob's")
     };
     assert!(!bob.seen.iter().any(leaked), "{:#?}", bob.seen);
 }
@@ -371,7 +372,12 @@ async fn an_owner_who_may_no_longer_start_agents_gets_no_runs() {
     let mut alice = rig.client("alice").await;
     create(&mut alice, 1, A, definition("go")).await;
     let at = next_of(&rig.entry("alice", |_| true).await);
-    rig.gate.0.lock().unwrap().push("alice");
+    let answer = |answer| drop(rig.gate.0.lock().unwrap().insert("alice", answer));
+    // A lookup that fails is no reason to lose the run.
+    answer(Admission::Unknown("locked".into()));
+    rig.host.tick_automations(at).await;
+    rig.entry("alice", last_is("pending")).await;
+    answer(Admission::No("no longer an administrator".into()));
     rig.host.tick_automations(at).await;
     let entry = rig.entry("alice", last_is("failed")).await;
     let error = &entry["runs"][0]["lifecycle"]["error"];
@@ -511,7 +517,7 @@ async fn what_the_host_will_not_do_is_refused() {
         .await;
     assert!(answer["params"].get("rejectionReason").is_none());
 
-    let list = json!({"channel": CATALOGUE});
+    let list = json!({"channel": "ahp-root://"});
     let answer = alice.call("listAutomationTriggerDefinitions", list).await;
     assert_eq!(answer["result"], json!({"items": []}));
     let elsewhere = json!({"channel": "ahp-root://", "automation": A, "requestId": "r"});
@@ -605,4 +611,82 @@ async fn a_client_that_comes_back_hears_its_own_changes_only() {
     let text = answer["result"].to_string();
     assert!(text.contains("New"), "{answer}");
     assert!(!text.contains("bob's"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_run_does_not_start_without_the_settings_it_asks_for() {
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    let mut careful = definition("go");
+    // The recorder's agent takes no settings.
+    careful["session"]["config"] = json!({"mode": "plan"});
+    create(&mut alice, 1, A, careful).await;
+    run(&mut alice, "r").await;
+    let entry = rig.entry("alice", last_is("failed")).await;
+    let error = entry["runs"][0]["lifecycle"]["error"]["message"].clone();
+    assert!(error.as_str().unwrap().contains("mode"), "{error}");
+    // Nothing of it stays: neither the agent nor the session.
+    let gone = async || {
+        let sessions = rig.sessions.0.lock().unwrap().is_empty();
+        sessions && rig.provider.calls().iter().any(|c| c.starts_with("close"))
+    };
+    for _ in 0..100 {
+        if gone().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(gone().await, "{:?}", rig.provider.calls());
+    let listed = alice
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    assert_eq!(listed["result"]["items"], json!([]));
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_be_stored_is_not_said_to_be_over() {
+    let limits = Limits {
+        max_running_sessions: 1,
+        ..Limits::default()
+    };
+    let rig = rig_on(SqliteSessionStore::memory().unwrap(), limits).await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, definition("go")).await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    let made = run(&mut alice, "r").await["result"]["resource"].clone();
+    let made = made.as_str().unwrap();
+    rig.entry("alice", last_is("pending")).await;
+    let cancel = json!({"type": "automationRun/cancelRequested"});
+    rig.store.refuse_run_changes(true).await;
+    alice.dispatch(made, 2, cancel.clone()).await;
+    let refused = refusal(&mut alice, 2).await;
+    assert!(refused.contains("could not be stopped"), "{refused}");
+    rig.entry("alice", last_is("pending")).await;
+    // With room, its start is not stored either, so it does not start.
+    alice
+        .call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    rig.host.tick_automations(Timestamp::now()).await;
+    rig.entry("alice", last_is("pending")).await;
+    assert_eq!(rig.starts(), 1);
+    rig.store.refuse_run_changes(false).await;
+    rig.host.tick_automations(Timestamp::now()).await;
+    rig.entry("alice", last_is("completed")).await;
+}
+
+#[tokio::test]
+async fn a_run_ends_with_the_chat_it_was_to_start_in() {
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, definition("hold")).await;
+    let gate = rig.provider.hold_starts();
+    run(&mut alice, "r").await;
+    let entry = rig.entry("alice", last_is("running")).await;
+    let session = entry["runs"][0]["primarySession"].clone();
+    let state = alice.call("subscribe", json!({"channel": session})).await;
+    let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+    alice.call("disposeChat", json!({"channel": chat})).await;
+    rig.entry("alice", last_is("cancelled")).await;
+    gate.add_permits(10);
 }

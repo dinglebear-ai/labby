@@ -4,13 +4,14 @@
 //! every connection. An automation runs without one, so this asks the same of
 //! its owner each time: a configured administrator still, or the static token
 //! while it is accepted. Every other credential gets no automations, because
-//! nothing here could tell when it was revoked.
+//! nothing here could tell when it was revoked. That includes an allowed
+//! person who is no administrator but holds an OAuth token with `lab:admin`.
 
 use std::pin::Pin;
 use std::sync::Arc;
 
 use labby_agent_host::OwnerId;
-use labby_agent_host::host::OwnerGate;
+use labby_agent_host::host::{Admission, OwnerGate};
 use labby_auth::state::AuthState;
 
 use crate::access::AccessRuntime;
@@ -41,12 +42,19 @@ impl AdministratorGate {
         }
     }
 
-    async fn check(&self, owner: &OwnerId) -> Result<(), String> {
+    /// `Err` when a lookup failed.
+    async fn check(&self, owner: &OwnerId) -> Result<Admission, &'static str> {
         const REFUSED: &str = "automations run only for a configured Labby administrator, or for the static token while Labby accepts it";
         if owner.as_str() == STATIC_BEARER {
-            return self.static_token.then_some(()).ok_or(REFUSED.to_owned());
+            return Ok(if self.static_token {
+                Admission::Yes
+            } else {
+                Admission::No(REFUSED.to_owned())
+            });
         }
-        let auth = self.auth.as_ref().ok_or(REFUSED)?;
+        let Some(auth) = &self.auth else {
+            return Ok(Admission::No(REFUSED.to_owned()));
+        };
         let known = auth.store.known_inbound_identities().await;
         let known = known.map_err(|_| "Labby could not look up its sign-ins")?;
         for person in known {
@@ -61,13 +69,22 @@ impl AdministratorGate {
                 continue;
             };
             // As the socket names an owner: by the first login they had.
-            let first = self.access.first_subject(identity).await;
-            let first = first.map_err(|_| "Labby could not look up its accounts")?;
-            if first.as_ref().unwrap_or(&person.subject) == owner.as_str() {
-                return Ok(());
+            let unread = "Labby could not look up its accounts";
+            let first = self.access.first_subject(identity.clone()).await;
+            let first = first.map_err(|_| unread)?;
+            if first.as_ref().unwrap_or(&person.subject) != owner.as_str() {
+                continue;
             }
+            // Where a sign-in would turn a suspended person away, so does this.
+            if auth.inbound_provider.kind().open_to_anyone() {
+                let refusal = self.access.sign_in_refusal(identity, person.email).await;
+                if let Some(refusal) = refusal.map_err(|_| unread)? {
+                    return Ok(Admission::No(refusal.to_string()));
+                }
+            }
+            return Ok(Admission::Yes);
         }
-        Err(REFUSED.to_owned())
+        Ok(Admission::No(REFUSED.to_owned()))
     }
 }
 
@@ -75,8 +92,11 @@ impl OwnerGate for AdministratorGate {
     fn admits<'a>(
         &'a self,
         owner: &'a OwnerId,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(self.check(owner))
+    ) -> Pin<Box<dyn Future<Output = Admission> + Send + 'a>> {
+        Box::pin(async {
+            let answer = self.check(owner).await;
+            answer.unwrap_or_else(|why| Admission::Unknown(why.to_owned()))
+        })
     }
 }
 
@@ -127,7 +147,7 @@ mod tests {
                 .unwrap();
         }
         let gate = AdministratorGate::new(Arc::clone(&access), Some(state), true);
-        let admits = async |owner: &str| gate.check(&OwnerId::new(owner)).await.is_ok();
+        let admits = async |owner: &str| gate.admits(&OwnerId::new(owner)).await == Admission::Yes;
         assert!(admits("owner-subject").await);
         assert!(!admits("guest").await);
         assert!(!admits("nobody").await);
@@ -138,13 +158,15 @@ mod tests {
         let state = auth(&directory, &["other@corp.example"]).await;
         let gate = AdministratorGate::new(Arc::clone(&access), Some(state), false);
         for owner in ["owner-subject", STATIC_BEARER] {
-            assert!(gate.check(&OwnerId::new(owner)).await.is_err(), "{owner}");
+            let answer = gate.admits(&OwnerId::new(owner)).await;
+            assert!(matches!(answer, Admission::No(_)), "{owner}: {answer:?}");
         }
 
-        // While accounts cannot be read, nobody is let through by guess.
+        // While accounts cannot be read, nobody is let through or turned away.
         let state = auth(&directory, &["owner@corp.example"]).await;
         let locked = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
         let gate = AdministratorGate::new(Arc::new(locked), Some(state), false);
-        assert!(gate.check(&OwnerId::new("owner-subject")).await.is_err());
+        let answer = gate.admits(&OwnerId::new("owner-subject")).await;
+        assert!(matches!(answer, Admission::Unknown(_)), "{answer:?}");
     }
 }

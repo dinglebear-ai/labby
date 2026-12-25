@@ -37,6 +37,8 @@ pub(in crate::host) enum Signal {
 
 struct Held {
     record: AutomationRecord,
+    /// The record's [`AutomationRecord::next_run_at`].
+    next: Option<jiff::Timestamp>,
     /// Its runs, oldest first.
     runs: Vec<String>,
     /// How many ended runs its entry shows.
@@ -176,7 +178,7 @@ impl Core {
         self.automations
             .held
             .iter()
-            .filter(|held| held.record.is_due(now))
+            .filter(|held| held.record.is_due(held.next, now))
             .map(|held| {
                 let busy = held.runs.iter().filter_map(|uri| runs.get(uri));
                 let busy = busy
@@ -210,10 +212,11 @@ impl Core {
         pending.into_iter().map(|(_, run)| run).collect()
     }
 
-    /// The owner's runs that are not over.
-    pub(in crate::host) fn active_runs(&self, owner: &OwnerId) -> usize {
+    /// The runs the owner asked for that are not over.
+    pub(in crate::host) fn requested_runs(&self, owner: &OwnerId) -> usize {
         let runs = self.automations.runs.values();
-        runs.filter(|entry| entry.run.owner == *owner && !entry.run.is_over())
+        runs.map(|entry| &entry.run)
+            .filter(|run| run.owner == *owner && run.trigger().is_none() && !run.is_over())
             .count()
     }
 
@@ -232,17 +235,22 @@ impl Core {
                 .filter(|entry| entry.attached || creating(entry))
                 .count()
         };
-        self.attached_count() + new.max(starting) < most
+        // One that is starting counts twice for a moment, which only makes the
+        // next one wait. Too few would make it fail.
+        self.attached_count() + new + starting < most
             && (!triggered || automatic() < (most / 2).max(1))
     }
 
     fn hold(&mut self, record: AutomationRecord) -> usize {
+        let next = record.next_run_at();
         if let Some(at) = self.position(&record.owner, &record.resource) {
             self.automations.held[at].record = record;
+            self.automations.held[at].next = next;
             return at;
         }
         self.automations.held.push(Held {
             record,
+            next,
             runs: Vec::new(),
             shown: RUN_PAGE,
         });
@@ -290,7 +298,7 @@ impl Core {
         AutomationEntry {
             resource: record.resource.clone(),
             definition: record.definition.clone(),
-            next_run_at: record.next_run_at().map(|at| at.to_string()),
+            next_run_at: held.next.map(|at| at.to_string()),
             run_count: record.run_count,
             runs,
             runs_next_cursor: (ended > held.shown).then(|| held.shown.to_string()),
@@ -519,7 +527,7 @@ impl Core {
         jobs
     }
 
-    fn default_chat(&self, session: &str) -> Option<String> {
+    pub(super) fn default_chat(&self, session: &str) -> Option<String> {
         self.sessions.get(session)?.state.default_chat.clone()
     }
 
@@ -602,14 +610,18 @@ impl Core {
         self.run_ended(&session, end);
     }
 
+    /// Whether a session was started for a run.
+    pub(in crate::host) fn is_for_run(&self, uri: &str) -> bool {
+        let entry = self.sessions.get(uri);
+        entry.is_some_and(|entry| entry.extras.origin.is_some())
+    }
+
     /// How long a session's agent stays with nobody watching. One made for a
     /// run stops soon after it, or frequent runs would take every slot.
     pub(super) fn idle_timeout_of(&self, uri: &str) -> std::time::Duration {
         let timeout = self.limits.idle_timeout;
-        let for_run = self
-            .sessions
-            .get(uri)
-            .is_some_and(|entry| entry.extras.origin.is_some() && entry.reopens);
+        let reopens = self.sessions.get(uri).is_some_and(|entry| entry.reopens);
+        let for_run = reopens && self.is_for_run(uri);
         if for_run {
             timeout.min(RUN_IDLE)
         } else {

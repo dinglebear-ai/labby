@@ -985,20 +985,27 @@ impl Core {
                 }
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
             }
-            Err(failed) => self.commit_internal(
-                uri,
-                action(json!({
-                    "type": "session/creationFailed",
-                    "error": {
-                        "errorType": if failed.held_elsewhere {
-                            super::HELD_ELSEWHERE
-                        } else {
-                            "creationFailed"
+            Err(failed) => {
+                self.commit_internal(
+                    uri,
+                    action(json!({
+                        "type": "session/creationFailed",
+                        "error": {
+                            "errorType": if failed.held_elsewhere {
+                                super::HELD_ELSEWHERE
+                            } else {
+                                "creationFailed"
+                            },
+                            "message": failed.message,
                         },
-                        "message": failed.message,
-                    },
-                })),
-            ),
+                    })),
+                );
+                if self.is_for_run(uri) {
+                    // The run says why. Without a person to delete them, the
+                    // sessions of one that keeps failing would pile up.
+                    self.dispose(uri, None);
+                }
+            }
         }
     }
 
@@ -1357,6 +1364,10 @@ impl Core {
                 action(json!({"type": "chat/turnCancelled", "turnId": turn.id, "duration": 0}));
             self.commit_internal(uri, cancel);
         }
+        if self.default_chat(&session).as_deref() == Some(uri) {
+            // The message of a run that was yet to start goes with it.
+            self.run_ended(&session, RunEnd::Cancelled);
+        }
         self.drop_chat(uri);
         self.sync_input_needed(&session, uri, Vec::new());
         self.commit_internal(
@@ -1460,7 +1471,6 @@ impl Core {
         raw: &Value,
     ) -> Option<Opened> {
         let client_id = self.client_id(conn)?;
-        let kind = kind_of(channel)?;
         self.visible_inc(conn, channel)?;
         let origin = json!({"clientId": client_id, "clientSeq": client_seq});
         let Ok(parsed) = serde_json::from_value::<StateAction>(raw.clone()) else {
@@ -1476,10 +1486,6 @@ impl Core {
                 .and_then(|r| r.dedupe.lookup(client_seq, &dedupe_key))
         {
             let reason = format!("duplicate of the action accepted at serverSeq {seq}");
-            self.reject(conn, channel, canon, &origin, &reason);
-            return None;
-        }
-        if let Some(reason) = dispatchable::misplaced(kind, &parsed) {
             self.reject(conn, channel, canon, &origin, &reason);
             return None;
         }
@@ -2663,7 +2669,7 @@ impl Core {
             })
     }
 
-    pub(super) fn take_idle(&mut self) -> Vec<String> {
+    pub(super) fn take_idle(&mut self) {
         let idle: Vec<String> = self
             .sessions
             .iter()
@@ -2671,12 +2677,17 @@ impl Core {
             .map(|(uri, _)| uri.clone())
             .collect();
         for uri in &idle {
+            tracing::info!(
+                surface = "agent_host",
+                action = "idle_reap",
+                session = uri,
+                "stopping idle agent"
+            );
             if let Some(entry) = self.sessions.get_mut(uri) {
                 entry.detaching = true;
             }
             self.enqueue(uri, Job::Detach);
         }
-        idle
     }
 
     /// Copies of state, for the mapper.

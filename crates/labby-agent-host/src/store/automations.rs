@@ -4,7 +4,6 @@
 //! allows one run for each occurrence of a trigger and each client request, so
 //! neither can start twice, whatever stops in between.
 
-use ahp_types::state::AutomationRunState;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::SqliteSessionStore;
@@ -63,6 +62,29 @@ fn prune(tx: &Transaction<'_>, owner: &str, automation: &str) -> Result<()> {
     Ok(())
 }
 
+/// What `read` makes of a row, or nothing when it cannot: one damaged row
+/// does not stop the other automations.
+fn readable<R, T>(
+    row: rusqlite::Result<R>,
+    read: impl FnOnce(R) -> serde_json::Result<T>,
+) -> Option<Result<T>> {
+    let row = match row {
+        Ok(row) => row,
+        Err(error) => return Some(Err(error.into())),
+    };
+    read(row)
+        .inspect_err(|error| {
+            tracing::error!(
+                surface = "agent_host",
+                action = "automation.load",
+                category = ?error.classify(),
+                "left out an automation or run that cannot be read"
+            );
+        })
+        .ok()
+        .map(Ok)
+}
+
 impl SqliteSessionStore {
     async fn transact<T: Send + 'static>(
         &self,
@@ -85,7 +107,7 @@ impl SqliteSessionStore {
             let mut query = db.prepare("SELECT record FROM agent_automations ORDER BY id")?;
             let records = query
                 .query_map([], |row| row.get::<_, String>(0))?
-                .map(|record| Ok(serde_json::from_str(&record?)?))
+                .filter_map(|record| readable(record, |record| serde_json::from_str(&record)))
                 .collect::<Result<_>>()?;
             let mut query = db.prepare(
                 "SELECT owner, request_id, state FROM agent_automation_runs
@@ -95,13 +117,13 @@ impl SqliteSessionStore {
                 .query_map([], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
                 })?
-                .map(|row| {
-                    let (owner, request_id, state): (String, _, _) = row?;
-                    let state: AutomationRunState = serde_json::from_str(&state)?;
-                    Ok(RunRecord {
-                        owner: OwnerId::new(owner),
-                        request_id,
-                        state,
+                .filter_map(|row| {
+                    readable(row, |(owner, request_id, state): (String, _, _)| {
+                        Ok(RunRecord {
+                            owner: OwnerId::new(owner),
+                            request_id,
+                            state: serde_json::from_str(&state)?,
+                        })
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -191,5 +213,21 @@ impl SqliteSessionStore {
                 .optional()?)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+impl SqliteSessionStore {
+    /// Fail every later change to a run, as a full disk would.
+    pub(crate) async fn refuse_run_changes(&self, refuse: bool) {
+        let sql = if refuse {
+            "CREATE TRIGGER refuse BEFORE UPDATE ON agent_automation_runs
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        } else {
+            "DROP TRIGGER refuse"
+        };
+        self.run(move |db| Ok(db.execute_batch(sql)?))
+            .await
+            .unwrap();
     }
 }

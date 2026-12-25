@@ -366,12 +366,13 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
 /// Provider events the host has not read yet; adapters wait when it is full.
 const PROVIDER_EVENT_BUFFER: usize = 256;
 
-/// The installation's agent host, its agents' Labby MCP tokens, and the
-/// runtime that owns its adapters.
+/// The installation's agent host, its agents' Labby MCP tokens, the runtime
+/// that owns its adapters, and the scheduler of its automations.
 type InstallationHost = (
     Connector,
     Option<Arc<mcp_tokens::AgentMcpTokens>>,
     Arc<AcpProviderRuntime>,
+    Option<tokio::task::JoinHandle<()>>,
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
@@ -442,16 +443,17 @@ pub async fn installation_host(
         }
         // Without its automations the host still serves chats, and says to its
         // clients that it has none.
-        if let Err(error) = host.start_automations(store, Arc::new(gate)).await {
+        let scheduler = host.start_automations(store, Arc::new(gate)).await;
+        let scheduler = scheduler.inspect_err(|error| {
             tracing::error!(service = SERVICE, kind = error.kind(), error = %error, "agent host automations could not be loaded and do not run");
-        }
+        }).ok();
         // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens, runtime))
+        Ok((host.connector(), tokens, runtime, scheduler))
     })
     .await
-    .map(|(connector, tokens, _)| (connector.clone(), tokens.clone()))
+    .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
 }
 
 /// Start the installation's agent host if it was ever used, so its automations
@@ -473,7 +475,11 @@ pub async fn resume_installation_host(
 /// own process group, so the signal that stops Labby does not reach it. Each
 /// adapter gets the runtime's shutdown grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
-    if let Some((_, _, runtime)) = HOST.get() {
+    if let Some((_, _, runtime, scheduler)) = HOST.get() {
+        // What is due now waits for the next start.
+        if let Some(scheduler) = scheduler {
+            scheduler.abort();
+        }
         runtime.shutdown().await;
     }
 }

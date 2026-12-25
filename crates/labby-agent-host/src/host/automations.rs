@@ -32,18 +32,28 @@ pub(super) const MAX_AUTOMATIONS: usize = 100;
 /// Most triggers in one automation.
 const MAX_TRIGGERS: usize = 50;
 /// Largest definition. Every change sends the whole of it to every client.
-const MAX_DEFINITION_BYTES: usize = 256 << 10;
+const MAX_DEFINITION_BYTES: usize = 32 << 10;
 /// An occurrence this late was missed.
 const LATE: SignedDuration = SignedDuration::from_secs(60);
 
 /// Whether an owner may still have agents started for them. A connection
 /// proves that; an automation runs without one.
 pub trait OwnerGate: Send + Sync {
-    /// `Err` says why not.
     fn admits<'a>(
         &'a self,
         owner: &'a OwnerId,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Admission> + Send + 'a>>;
+}
+
+/// An [`OwnerGate`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    /// They may.
+    Yes,
+    /// They may not, and why.
+    No(String),
+    /// It cannot tell now, and why. A run then waits.
+    Unknown(String),
 }
 
 /// One automation as it is stored.
@@ -312,11 +322,19 @@ impl AutomationRecord {
             .filter(|at| *at <= until)
     }
 
-    /// Whether [`Self::take_due`] has something to do.
-    pub(crate) fn is_due(&self, now: Timestamp) -> bool {
+    /// Whether [`Self::take_due`] has something to do. `next` is
+    /// [`Self::next_run_at`], which takes long to find.
+    pub(crate) fn is_due(&self, next: Option<Timestamp>, now: Timestamp) -> bool {
         self.definition.enabled
             && (after_date(&self.definition).is_some_and(|date| now > date)
-                || self.next_run_at().is_some_and(|at| at <= now))
+                || next.is_some_and(|at| at <= now))
+    }
+
+    /// Undo what a clock that was ahead for a while did.
+    pub(crate) fn not_ahead_of(&mut self, now: Timestamp) {
+        for considered in self.considered.values_mut() {
+            *considered = now.min(*considered);
+        }
     }
 
     /// Deal with what is due: mark it considered, count it, and return the run
@@ -331,7 +349,7 @@ impl AutomationRecord {
             return None;
         }
         let until = after_date(&self.definition).unwrap_or(Timestamp::MAX);
-        let mut run = None;
+        let mut oldest: Option<(Timestamp, AutomationTriggeredRunOrigin)> = None;
         for trigger in &self.definition.triggers {
             let AutomationTrigger::Schedule(trigger) = trigger else {
                 continue;
@@ -354,20 +372,24 @@ impl AutomationRecord {
                 }
                 continue;
             }
-            *from = at;
-            run = Some(AutomationTriggeredRunOrigin {
-                trigger_id: trigger.id.clone(),
-                scheduled_for: Some(at.to_string()),
-                catch_up: late.then_some(true),
-                event: None,
-            });
-            break;
+            // The others wait for their turn, so none is always passed over.
+            if oldest.as_ref().is_none_or(|(first, _)| at < *first) {
+                let origin = AutomationTriggeredRunOrigin {
+                    trigger_id: trigger.id.clone(),
+                    scheduled_for: Some(at.to_string()),
+                    catch_up: late.then_some(true),
+                    event: None,
+                };
+                oldest = Some((at, origin));
+            }
         }
-        if run.is_some()
-            && let Some(count) = &mut self.run_count
-        {
-            *count += 1;
-        }
+        let run = oldest.map(|(at, origin)| {
+            self.considered.insert(origin.trigger_id.clone(), at);
+            if let Some(count) = &mut self.run_count {
+                *count += 1;
+            }
+            origin
+        });
         self.disable_if_met(now);
         run
     }

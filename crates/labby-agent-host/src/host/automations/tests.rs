@@ -39,6 +39,10 @@ fn create(definition: Value) -> Result<AutomationRecord, String> {
     )
 }
 
+fn is_due(record: &AutomationRecord, now: Timestamp) -> bool {
+    record.is_due(record.next_run_at(), now)
+}
+
 fn patch(record: &AutomationRecord, changes: Value, now: &str) -> AutomationRecord {
     record
         .update(serde_json::from_value(changes).unwrap(), at(now))
@@ -55,17 +59,44 @@ fn skipping() -> Value {
 fn an_occurrence_is_taken_once() {
     let mut record = create(hourly()).unwrap();
     assert_eq!(record.next_run_at(), Some(at("2026-10-02T10:00:00Z")));
-    assert!(!record.is_due(at("2026-10-02T09:59:59Z")));
+    assert!(!is_due(&record, at("2026-10-02T09:59:59Z")));
     let now = at("2026-10-02T10:00:01Z");
-    assert!(record.is_due(now));
+    assert!(is_due(&record, now));
     let run = record.take_due(now, false).unwrap();
     assert_eq!(run.scheduled_for.as_deref(), Some("2026-10-02T10:00:00Z"));
     assert_eq!(run.catch_up, None);
-    assert!(!record.is_due(now));
+    assert!(!is_due(&record, now));
     assert_eq!(record.take_due(now, false), None);
     // Nor after the clock went back.
     assert_eq!(record.take_due(at("2026-10-02T09:59:00Z"), false), None);
     assert_eq!(record.take_due(now, false), None);
+}
+
+#[test]
+fn triggers_take_turns_by_how_long_they_wait() {
+    let trigger = |id: &str, expression: &str| {
+        json!({"kind": "schedule", "id": id,
+            "schedule": {"expression": expression, "timeZone": "UTC"}})
+    };
+    let mut record = create(with(json!({
+        "triggers": [trigger("often", "* * * * *"), trigger("daily", "0 10 * * *")],
+    })))
+    .unwrap();
+    // A run that takes longer than a minute, again and again.
+    let mut taken = Vec::new();
+    for minute in ["10:00", "10:02", "10:04"] {
+        let now = at(&format!("2026-10-02T{minute}:30Z"));
+        taken.push(record.take_due(now, false).unwrap().trigger_id);
+    }
+    assert!(taken.contains(&"daily".to_owned()), "{taken:?}");
+}
+
+#[test]
+fn a_clock_that_was_ahead_does_not_silence_a_schedule() {
+    let mut record = create(hourly()).unwrap();
+    record.take_due(at("2030-01-01T00:00:00Z"), false).unwrap();
+    record.not_ahead_of(at("2026-10-02T09:40:00Z"));
+    assert_eq!(record.next_run_at(), Some(at("2026-10-02T10:00:00Z")));
 }
 
 #[test]
@@ -164,23 +195,23 @@ fn a_date_switches_it_off_after_its_last_occurrence() {
     // The occurrence at the date itself still runs, a moment after it.
     let mut record = until("2026-10-02T10:00:00Z");
     let now = at("2026-10-02T10:00:00.2Z");
-    assert!(record.is_due(now));
+    assert!(is_due(&record, now));
     assert!(record.take_due(now, false).is_some());
     assert!(!record.definition.enabled);
 
     // One that was missed is not made up for after the date.
     let mut record = until("2026-10-02T10:30:00Z");
     let now = at("2026-10-02T11:00:00Z");
-    assert!(record.is_due(now));
+    assert!(is_due(&record, now));
     assert_eq!(record.take_due(now, false), None);
     assert!(!record.definition.enabled);
 
     // With none left before it, there is no next run, and it ends on time.
     let mut record = until("2026-10-02T09:45:00Z");
     assert_eq!(record.next_run_at(), None);
-    assert!(!record.is_due(at("2026-10-02T09:40:00Z")));
+    assert!(!is_due(&record, at("2026-10-02T09:40:00Z")));
     let now = at("2026-10-02T09:46:00Z");
-    assert!(record.is_due(now));
+    assert!(is_due(&record, now));
     assert_eq!(record.take_due(now, false), None);
     assert!(!record.definition.enabled);
 

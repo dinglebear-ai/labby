@@ -129,8 +129,8 @@ The limits are fixed in code:
 | Running agents | 20 | `N agents are running, the limit; close a session before starting another` |
 | New sessions | 10 a minute | `N sessions were created in the last 60s; wait before creating more` |
 | Idle stop | 30 minutes, checked every 5 | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
-| Automations | 100 for each owner, 50 triggers and 256 KiB each | the change is refused with the reason |
-| Runs started by a schedule | half of the running agents and of the new sessions a minute | the run waits as `pending`, so people can still start sessions |
+| Automations | 100 for each owner, 50 triggers and 32 KiB each | the change is refused with the reason |
+| Runs started by a schedule | half of the running agents and of the new sessions a minute | the run waits as `pending`, so people can still start sessions. All owners share this half, so runs that wait for an answer can hold up others |
 | Runs a client asks for | as many waiting or running for each owner as agents can run | `runAutomation` answers Conflict |
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
@@ -486,7 +486,7 @@ client asks. Its owner's clients create, change, remove and run it on the
 `ahp-automations://` channel, and follow or cancel each run on the run's own.
 
 - **Schedules** are the five cron fields that AHP names, in a named time zone.
-  A time the clocks skip has no run, and one they repeat has one. When both day
+  A time the clocks skip has no run, and one they repeat has two. When both day
   fields are limited, either one matching is enough. There are no event
   triggers, so `listAutomationTriggerDefinitions` is empty.
 - **One occurrence makes at most one run**, and so does one `requestId`. Both
@@ -497,16 +497,22 @@ client asks. Its owner's clients create, change, remove and run it on the
   `catchUp`, or none with the misfire policy `skip`. An automation has one
   scheduled run at a time: an occurrence during it waits, or is skipped by the
   same policy. A run that waits for a person's answer goes on until it has one.
-- **Who may.** Creating, changing and running need the same as a connection:
-  the owner must still be a configured administrator, or the static token while
-  Labby accepts it. This is checked before every run. A run of someone who no
-  longer is one fails with `ownerNotAllowed` and starts nothing. Other
-  credentials, such as a Unix peer's or a project's, cannot have automations.
+- **Who may.** Beyond what a connection needs, the owner must be a configured
+  administrator, or the static token while Labby accepts it. This is checked on
+  every create and change and before every run. A run of someone who no longer
+  is one fails with `ownerNotAllowed` and starts nothing. One whose owner cannot
+  be checked at the moment waits. Everybody else is refused: a Unix peer, a
+  project credential, and an allowed person who is no administrator.
 - **A run ends** with its session's first turn: completed, failed or
-  cancelled. Removing the automation or the session stops it. Its agent stops
-  30 seconds after it when nobody watches the session, which stays in the list
-  and goes on like any other. An agent that cannot open a session again keeps
-  running for the usual idle time and stops then, which ends that conversation.
+  cancelled. Removing the automation or the session stops it.
+- **Its session stays** in the list like any other until somebody deletes it, so
+  frequent automations fill it. Only one that could not start is removed again.
+  The agent of such a session stops within about 90 seconds of nobody watching
+  it, also after a person went on with it, and its next turn reattaches it. An
+  agent that cannot open a session again stops after the usual idle time, which
+  ends that conversation.
+- **Settings are not optional.** When the agent refuses a value in
+  `session.config`, the run fails and says which, and sends no message.
 - **Permissions are not relaxed.** An automation that should not wait for a
   person has to choose a mode for that in its `session.config`.
 - **Labby's tools** come from the owner's OAuth connection to this process, so

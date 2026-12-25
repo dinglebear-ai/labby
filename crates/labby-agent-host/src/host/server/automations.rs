@@ -16,7 +16,7 @@ use ahp_types::state::{
 use jiff::Timestamp;
 
 use super::*;
-use crate::host::automations::{AutomationRecord, OwnerGate, RunRecord};
+use crate::host::automations::{Admission, AutomationRecord, OwnerGate, RunRecord};
 use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
 use crate::host::state::{RunEnd, Signal};
 use crate::store::SqliteSessionStore;
@@ -147,13 +147,23 @@ where
         store: SqliteSessionStore,
         gate: Arc<dyn OwnerGate>,
     ) -> crate::Result<JoinHandle<()>> {
-        let (records, mut runs) = store.load_automations().await?;
+        let (mut records, mut runs) = store.load_automations().await?;
+        for record in &mut records {
+            record.not_ahead_of(Timestamp::now());
+        }
         for run in &mut runs {
             if matches!(run.state.lifecycle, AutomationRunLifecycle::Running(_)) {
                 let why = error_info("hostRestarted", "Labby restarted during the run");
                 if let Some(failed) = ended(run, RunEnd::Failed(why)) {
                     *run = failed;
-                    store.put_run(run).await?;
+                    if let Err(error) = store.put_run(run).await {
+                        tracing::warn!(
+                            surface = "agent_host",
+                            action = "automation.settle",
+                            kind = error.kind(),
+                            "could not store that a run was cut off"
+                        );
+                    }
                 }
             }
         }
@@ -195,7 +205,7 @@ where
                             && let Some(automations) = inner.automations.get()
                         {
                             let _changing = automations.changes.lock().await;
-                            settle(&inner, automations, &run, end).await;
+                            drop(settle(&inner, automations, &run, end).await);
                         }
                     }
                 }
@@ -236,12 +246,7 @@ where
     }
     let pending = inner.dispatcher.lock().pending_runs();
     for run in pending {
-        let triggered = run.trigger().is_some();
-        let starting = inner.starting.load(Ordering::SeqCst);
-        let room = inner.dispatcher.lock().has_room(starting, triggered);
-        if room && inner.storm.admit_quietly(&inner.limits, triggered) {
-            start(inner, automations, run).await;
-        }
+        start(inner, automations, run).await;
     }
     inner.dispatcher.lock().take_idle();
 }
@@ -274,6 +279,8 @@ async fn claim<S, P, A, M>(
         Err(crate::AgentHostError::Store(error))
             if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
         {
+            next.run_count = record.run_count;
+            next.definition.enabled = record.definition.enabled;
             automations.store.put_automation(&next).await?;
             inner.dispatcher.lock().set_automation(next);
         }
@@ -282,7 +289,8 @@ async fn claim<S, P, A, M>(
     Ok(())
 }
 
-/// Start a run's session, or record why it cannot.
+/// Start a run's session, or record why it cannot. It goes on waiting when
+/// there is no room for it now.
 async fn start<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     automations: &Automations,
@@ -293,9 +301,23 @@ async fn start<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    let triggered = run.trigger().is_some();
+    let starting = inner.starting.load(Ordering::SeqCst);
+    if !inner.dispatcher.lock().has_room(starting, triggered) {
+        return;
+    }
     let refused = match automations.gate.admits(&run.owner).await {
-        Ok(()) => None,
-        Err(why) => Some(error_info("ownerNotAllowed", why)),
+        Admission::Yes => None,
+        Admission::No(why) => Some(error_info("ownerNotAllowed", why)),
+        Admission::Unknown(why) => {
+            tracing::warn!(
+                surface = "agent_host",
+                action = "automation.start",
+                why,
+                "a run waits until its owner can be checked"
+            );
+            return;
+        }
     };
     let (record, agents) = {
         let core = inner.dispatcher.lock();
@@ -315,8 +337,15 @@ async fn start<S, P, A, M>(
     );
     let plan = match planned {
         Ok(plan) => plan,
-        Err(error) => return settle(inner, automations, &uri, RunEnd::Failed(error)).await,
+        Err(error) => {
+            // One that cannot be stored waits, and is refused again.
+            drop(settle(inner, automations, &uri, RunEnd::Failed(error)).await);
+            return;
+        }
     };
+    if !inner.storm.admit_quietly(&inner.limits, triggered) {
+        return;
+    }
     let session = dispatchable::session_uri(&uuid::Uuid::new_v4().to_string());
     if let AutomationRunLifecycle::Pending(pending) = &run.state.lifecycle {
         run.state.lifecycle = AutomationRunLifecycle::Running(AutomationRunningRunLifecycle {
@@ -328,8 +357,13 @@ async fn start<S, P, A, M>(
     run.state.primary_session = Some(session.clone());
     // Stored first: after a stop from here on, it counts as started.
     if let Err(error) = automations.store.put_run(&run).await {
-        let why = error_info("internal", format!("the run could not be saved: {error}"));
-        return settle(inner, automations, &uri, RunEnd::Failed(why)).await;
+        tracing::warn!(
+            surface = "agent_host",
+            action = "automation.start",
+            kind = error.kind(),
+            "a run waits because its start could not be stored"
+        );
+        return;
     }
     let jobs = {
         let mut core = inner.dispatcher.lock();
@@ -351,18 +385,25 @@ async fn start<S, P, A, M>(
     tokio::spawn(run_session(Arc::downgrade(inner), session, jobs));
 }
 
-/// Record how a run ended. The caller holds the change lock.
+/// Record how a run ended. The caller holds the change lock. Fails for a run
+/// that did not start yet and cannot be stored, since that would start after a
+/// restart: it goes on waiting.
 async fn settle<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     automations: &Automations,
     uri: &str,
     end: RunEnd,
-) {
-    let run = inner.dispatcher.lock().run(uri);
-    let Some(run) = run.and_then(|run| ended(&run, end)) else {
-        return;
+) -> crate::Result<()> {
+    let Some(before) = inner.dispatcher.lock().run(uri) else {
+        return Ok(());
+    };
+    let Some(run) = ended(&before, end) else {
+        return Ok(());
     };
     if let Err(error) = automations.store.put_run(&run).await {
+        if before.state.sessions.is_empty() {
+            return Err(error);
+        }
         // It has ended all the same. After a restart it shows as failed.
         tracing::warn!(
             surface = "agent_host",
@@ -372,6 +413,7 @@ async fn settle<S, P, A, M>(
         );
     }
     inner.dispatcher.lock().set_run(&run);
+    Ok(())
 }
 
 /// A client's action on the catalogue or on a run.
@@ -397,15 +439,21 @@ pub(super) async fn dispatch<S, P, A, M>(
         (opened, owner)
     };
     let origin = (opened.origin.clone(), conn);
+    let misplaced = dispatchable::kind_of(channel)
+        .and_then(|kind| dispatchable::misplaced(kind, &opened.parsed));
     // An automation that could never run is not accepted.
-    let admitted = match &opened.parsed {
+    let refused = match &opened.parsed {
+        _ if misplaced.is_some() => misplaced,
         StateAction::AutomationCreateRequested(_) | StateAction::AutomationUpdateRequested(_) => {
-            automations.gate.admits(&owner).await
+            match automations.gate.admits(&owner).await {
+                Admission::Yes => None,
+                Admission::No(why) | Admission::Unknown(why) => Some(why),
+            }
         }
-        _ => Ok(()),
+        _ => None,
     };
     let outcome = match &opened.parsed {
-        _ if admitted.is_err() => admitted.map(|()| 0),
+        _ if refused.is_some() => Err(refused.unwrap_or_default()),
         StateAction::AutomationCreateRequested(create) => {
             let record = change(inner, automations, &owner, None, |_, agents| {
                 if automation_id_of(&create.resource).is_none() {
@@ -520,24 +568,23 @@ async fn cancel<S, P, A, M>(
     action: &StateAction,
     (origin, conn): (Value, ConnId),
 ) -> Result<u64, String> {
-    let (seq, run) = {
-        let mut core = inner.dispatcher.lock();
-        let run = core.run(uri).filter(|run| !run.is_over());
-        let run = run.ok_or("the run is already over")?;
-        let seq = core.accept_cancel(uri, action.clone(), origin, conn)?;
-        for session in &run.state.sessions {
-            core.stop_run(session);
-        }
-        (seq, run)
-    };
+    let run = inner.dispatcher.lock().run(uri);
+    let run = run.filter(|run| !run.is_over());
+    let run = run.ok_or("the run is already over")?;
     // One that has a session ends with it.
     if run.state.sessions.is_empty() {
-        settle(inner, automations, uri, RunEnd::Cancelled).await;
+        let stopped = settle(inner, automations, uri, RunEnd::Cancelled).await;
+        stopped.map_err(|error| format!("the run could not be stopped: {error}"))?;
+    }
+    let mut core = inner.dispatcher.lock();
+    let seq = core.accept_cancel(uri, action.clone(), origin, conn)?;
+    for session in &run.state.sessions {
+        core.stop_run(session);
     }
     Ok(seq)
 }
 
-/// The commands of the catalogue's channel; `None` for any other.
+/// The commands about automations; `None` for any other.
 pub(super) async fn command<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -552,10 +599,14 @@ pub(super) async fn command<S, P, A, M>(
     }
     let automations = inner.automations.get()?;
     let owner = inner.dispatcher.lock().owner_of(conn)?;
-    if raw["channel"] != AUTOMATIONS_URI {
+    let channel = match method {
+        "listAutomationTriggerDefinitions" => ahp_types::common::ROOT_RESOURCE_URI,
+        _ => AUTOMATIONS_URI,
+    };
+    if raw["channel"] != channel {
         return Some(Err(rpc_error(
             rpc_codes::INVALID_PARAMS,
-            format!("{method} goes to {AUTOMATIONS_URI}"),
+            format!("{method} goes to {channel}"),
         )));
     }
     Some(match method {
@@ -607,7 +658,10 @@ async fn run_automation<S, P, A, M>(
                 format!("automation not found: {}", p.automation),
             ));
         }
-        let (active, most) = (core.active_runs(owner), inner.limits.max_running_sessions);
+        let (active, most) = (
+            core.requested_runs(owner),
+            inner.limits.max_running_sessions,
+        );
         if active >= most {
             return Err(rpc_error(
                 ahp_codes::CONFLICT,
