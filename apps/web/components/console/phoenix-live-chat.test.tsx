@@ -28,11 +28,14 @@ const command = (id: string, title: string): Action[] => [
  * the host tells about the chat comes from another client of it, unless this
  * one asked for it.
  */
-async function openChat(t: TestContext) {
+async function openChat(t: TestContext, { retries }: { retries?: number[] } = {}) {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work', setItem: () => undefined, removeItem: () => undefined } })
   const turns = [finished('t0', 'First')]
   /** What else the host's snapshot of the session has. */
   const known: Action = {}
+  /** What else its snapshot of the chat has. */
+  const knownChat: Action = {}
+  let away = false
   const log: string[] = []
   const dispatched: Array<{ channel: string; action: Action }> = []
   let seq = 0
@@ -45,6 +48,7 @@ async function openChat(t: TestContext) {
   let far: ReturnType<typeof InMemoryTransport.pair>[1]
   const open = async () => {
     opened += 1
+    if (away) throw new Error('refused')
     const [near, end] = InMemoryTransport.pair()
     far = end
     void (async () => {
@@ -63,7 +67,7 @@ async function openChat(t: TestContext) {
           const uri = String(params.channel)
           const state = uri.startsWith('ahp-session:')
             ? { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: uri.replace('session', 'chat'), ...(uri === SESSION ? known : {}) }
-            : { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: uri === CHAT ? turns : [] }
+            : { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: uri === CHAT ? [...turns] : [], ...(uri === CHAT ? knownChat : {}) }
           result = { snapshot: { resource: uri, fromSeq: seq, state } }
         }
         const answer = () => { void end.send(JSON.stringify({ jsonrpc: '2.0', id, result })) }
@@ -75,7 +79,7 @@ async function openChat(t: TestContext) {
     client.connect()
     return client as unknown as AgentHostClient
   }
-  const phoenix = new PhoenixAgentHost(open, async () => ['claude'])
+  const phoenix = new PhoenixAgentHost(open, async () => ['claude'], retries)
   __setPhoenixHostForTests(phoenix)
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
   const { PhoenixAvailability } = await import('./console-global-tools.tsx')
@@ -88,6 +92,12 @@ async function openChat(t: TestContext) {
     __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   })
   const settle = (ms = 200) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
+  /** Waits for `ready`, for as long as a busy machine takes. */
+  const when = async (ready: () => boolean) => {
+    for (let step = 0; step < 250 && !ready(); step += 1) await settle(20)
+    assert.ok(ready(), String(ready))
+    await settle(150)
+  }
   const press = (label: string, within = document.body as ParentNode) => act(async () => {
     const button = [...within.querySelectorAll<HTMLButtonElement>('button')].find((entry) => entry.getAttribute('aria-label') === label || entry.textContent?.trim() === label)
     assert.ok(button, `no button ${label}`)
@@ -101,7 +111,7 @@ async function openChat(t: TestContext) {
   await press('Shared chat')
   await settle(50)
   return {
-    turns, known, dispatched, log, settle, press, toggle, composer,
+    phoenix, turns, known, knownChat, dispatched, log, settle, when, press, toggle, composer,
     opened: () => opened,
     subscribed: () => subscribed,
     finishCreate: () => finishCreate?.(),
@@ -121,6 +131,8 @@ async function openChat(t: TestContext) {
     begin: (id: string, text: string): Action => ({ type: 'chat/turnStarted', turnId: id, startedAt: '2026-12-19T10:05:00.000Z', message: user(text) }),
     notify: (method: string, params: Action) => far.send(JSON.stringify({ jsonrpc: '2.0', method, params })),
     drop: () => far.close(),
+    /** Whether a new connection is refused. */
+    leave: (gone: boolean) => { away = gone },
     messages: () => [...document.querySelectorAll('[data-phoenix-message]')].map((entry) => entry.querySelector('.phoenix-msg-user, p')?.textContent),
     approvals: () => [...document.querySelectorAll('[aria-label="Approval request"] .phoenix-approval-action')].map((entry) => entry.textContent),
     working: () => [...document.querySelectorAll('[data-phoenix-panel] [role=status]')].some((entry) => entry.textContent?.includes('Working')),
@@ -295,13 +307,193 @@ test('a connection that drops during a turn of another client is opened again, w
   assert.equal(chat.working(), false)
 })
 
-test('a connection that drops on an idle chat keeps what it last showed and opens no new one by itself', async (t) => {
+/** The turn this page sent last, as a snapshot of the host has it while it waits for an approval. */
+const running = (action: Action): Action => ({ activeTurn: { id: action.turnId, startedAt, message: action.message, responseParts: [{ kind: 'toolCall', toolCall: { toolCallId: 'c1', toolName: 'execute', displayName: 'Terminal', status: 'pending-confirmation', invocationMessage: 'rm -rf build', confirmationTitle: 'rm -rf build', options: [{ id: 'yes', label: 'Allow', kind: 'approve' }] } }] } })
+const starts = (dispatched: Array<{ action: Action }>) => dispatched.filter(({ action }) => action.type === 'chat/turnStarted').length
+
+async function sendMine(chat: Awaited<ReturnType<typeof openChat>>) {
+  await chat.write('Mine')
+  await chat.submit()
+  await chat.settle(20)
+  return chat.dispatched.at(-1)!.action
+}
+
+test('a message the host has when the connection drops stays sent, and its turn goes on in the panel', async (t) => {
   const chat = await openChat(t)
+  const mine = await sendMine(chat)
+  Object.assign(chat.knownChat, running(mine))
   chat.drop()
-  await chat.settle(600)
+  await chat.settle(100)
+  assert.deepEqual([chat.composer().value, chat.working(), chat.messages().at(-1)], ['', true, 'Mine'], 'while the connection is down')
+  await chat.when(() => chat.approvals().length > 0)
+  assert.equal(chat.opened(), 2)
+  assert.deepEqual([chat.composer().value, chat.working(), chat.alert()], ['', true, undefined])
+  assert.deepEqual(chat.messages(), ['First', 'First is done', 'Mine'])
+  assert.deepEqual(chat.approvals(), ['rm -rf build'], 'what the turn waits for can be answered')
+  chat.tell({ type: 'chat/turnComplete', turnId: mine.turnId, duration: 5 })
+  await chat.settle()
+  assert.equal(chat.working(), false)
+  assert.equal(starts(chat.dispatched), 1)
+})
+
+test('a message whose turn ended while the connection was down shows its answer and is not given back', async (t) => {
+  const chat = await openChat(t)
+  const mine = await sendMine(chat)
+  chat.turns.push(finished(String(mine.turnId), 'Mine'))
+  chat.drop()
+  await chat.when(() => !chat.working())
+  assert.deepEqual(chat.messages(), ['First', 'First is done', 'Mine', 'Mine is done'])
+  assert.deepEqual([chat.composer().value, chat.working(), chat.alert()], ['', false, undefined])
+})
+
+test('a message the host does not have after a drop goes back to the composer, before what was typed since', async (t) => {
+  const chat = await openChat(t)
+  await sendMine(chat)
+  await chat.write('and more')
+  chat.drop()
+  await chat.when(() => !chat.working())
+  assert.equal(chat.composer().value, 'Mine\nand more')
+  assert.match(chat.alert() ?? '', /before the agent host had this message/)
   assert.deepEqual(chat.messages(), ['First', 'First is done'])
   assert.equal(chat.working(), false)
-  assert.equal(chat.opened(), 1)
+})
+
+test('a connection that drops twice during one turn still keeps the message', async (t) => {
+  const chat = await openChat(t, { retries: [20, 20, 20] })
+  const mine = await sendMine(chat)
+  Object.assign(chat.knownChat, running(mine))
+  chat.drop()
+  await chat.when(() => chat.approvals().length > 0)
+  delete chat.knownChat.activeTurn
+  chat.turns.push(finished(String(mine.turnId), 'Mine'))
+  chat.drop()
+  await chat.when(() => !chat.working())
+  assert.equal(chat.opened(), 3)
+  assert.deepEqual([chat.messages().at(-1), chat.composer().value, chat.working()], ['Mine is done', '', false])
+})
+
+test('an idle chat catches up by itself after its connection drops', async (t) => {
+  const chat = await openChat(t)
+  chat.tellSession(added(), needsApproval('rm -rf old'))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['rm -rf old'])
+  chat.turns.push(finished('t1', 'Theirs'))
+  chat.drop()
+  await chat.settle(100)
+  assert.deepEqual(chat.messages(), ['First', 'First is done'], 'what it last had, until then')
+  await chat.when(() => chat.messages().length > 2)
+  assert.equal(chat.opened(), 2)
+  assert.deepEqual(chat.messages(), ['First', 'First is done', 'Theirs', 'Theirs is done'])
+  assert.deepEqual(chat.approvals(), [], 'what was answered elsewhere is no longer asked')
+  chat.tell(chat.begin('t2', 'Next'))
+  await chat.settle()
+  assert.deepEqual([chat.messages().at(-1), chat.working()], ['Next', true], 'and it is live again')
+})
+
+test('a new connection leaves a transcript cut for an edit as it is, unless the chat changed', async (t) => {
+  const chat = await openChat(t, { retries: [20, 20] })
+  await chat.press('Edit message')
+  const cut = chat.messages()
+  chat.drop()
+  await chat.when(() => chat.log.filter((line) => line === `subscribe ${CHAT}`).length === 2)
+  assert.deepEqual(chat.messages(), cut)
+  chat.turns.push(finished('t1', 'Theirs'))
+  chat.drop()
+  await chat.when(() => chat.messages().includes('Theirs'))
+})
+
+test('a host that stays away is tried a few times, then the panel says so, and the message waits for the next connection', async (t) => {
+  const chat = await openChat(t, { retries: [10, 20, 30] })
+  const mine = await sendMine(chat)
+  chat.leave(true)
+  chat.drop()
+  await chat.when(() => chat.alert() !== undefined)
+  assert.equal(chat.opened(), 4, 'three more after the first')
+  assert.match(chat.alert() ?? '', /lost its connection to the agent host/)
+  assert.deepEqual([chat.composer().value, chat.messages().at(-1)], ['', 'Mine'], 'nobody knows yet whether the host has it')
+  chat.leave(false)
+  chat.turns.push(finished(String(mine.turnId), 'Mine'))
+  await chat.toggle()
+  await chat.settle(50)
+  await chat.toggle()
+  await chat.when(() => !chat.working())
+  assert.equal(chat.opened(), 5)
+  assert.deepEqual([chat.messages().at(-1), chat.composer().value, chat.working(), chat.alert()], ['Mine is done', '', false, undefined])
+  assert.equal(starts(chat.dispatched), 1)
+})
+
+test('an idle chat whose host stays away says so, until something reaches the host again', async (t) => {
+  const chat = await openChat(t, { retries: [10, 10] })
+  chat.leave(true)
+  chat.drop()
+  await chat.when(() => chat.alert() !== undefined)
+  assert.equal(chat.opened(), 3)
+  assert.match(chat.alert() ?? '', /lost its connection to the agent host/)
+  assert.deepEqual(chat.messages(), ['First', 'First is done'])
+  chat.leave(false)
+  await chat.write('/')
+  await chat.when(() => chat.alert() === undefined)
+  assert.equal(chat.opened(), 4)
+  assert.equal(chat.alert(), undefined)
+})
+
+test('a connection that opens and drops over and over is not opened without end', async (t) => {
+  const chat = await openChat(t, { retries: [5, 5, 5] })
+  for (let step = 0; step < 10; step += 1) {
+    chat.drop()
+    await chat.settle(60)
+  }
+  assert.equal(chat.opened(), 4)
+})
+
+test('a closed panel follows its own turn over a dropped connection, and then lets the chat go', async (t) => {
+  const chat = await openChat(t, { retries: [20, 20, 20] })
+  const mine = await sendMine(chat)
+  Object.assign(chat.knownChat, running(mine))
+  await chat.toggle()
+  await chat.when(() => chat.log.filter((line) => line === `subscribe ${CHAT}`).length === 2)
+  delete chat.knownChat.activeTurn
+  chat.turns.push(finished(String(mine.turnId), 'Mine'))
+  chat.log.length = 0
+  chat.drop()
+  await chat.when(() => chat.log.includes(`unsubscribe ${SESSION}`))
+  assert.equal(chat.log.at(-1), `unsubscribe ${SESSION}`)
+  await chat.toggle()
+  await chat.settle()
+  assert.deepEqual([chat.messages().at(-1), chat.composer().value, chat.working()], ['Mine is done', '', false])
+})
+
+test('no connection is opened again once the panel is closed or the identity changes', async (t) => {
+  const chat = await openChat(t, { retries: [100, 100, 100] })
+  chat.leave(true)
+  chat.drop()
+  await chat.settle(20)
+  await chat.toggle()
+  await chat.settle(500)
+  assert.equal(chat.opened(), 1, 'closed before the first try')
+  chat.leave(false)
+  await chat.toggle()
+  await chat.settle(50)
+  assert.equal(chat.opened(), 2)
+  await sendMine(chat)
+  chat.drop()
+  await chat.settle(20)
+  await act(() => chat.phoenix.shutdown())
+  await chat.settle(500)
+  assert.equal(chat.opened(), 2, 'another identity ends the wait of its own turn too')
+})
+
+test('a chat whose panel closes while its connection comes back is let go', async (t) => {
+  const chat = await openChat(t, { retries: [10] })
+  chat.hold()
+  chat.log.length = 0
+  chat.drop()
+  for (let step = 0; step < 30 && !chat.log.includes(`subscribe ${SESSION}`); step += 1) await chat.settle(20)
+  await chat.toggle()
+  chat.answer()
+  await chat.settle()
+  const left = (uri: string) => chat.log.filter((line) => line === `subscribe ${uri}`).length - chat.log.filter((line) => line === `unsubscribe ${uri}`).length
+  assert.deepEqual([left(SESSION), left(CHAT)], [0, 0])
 })
 
 test('a chat Phoenix left, by another chat or a closed panel, is not drawn any more', async (t) => {
