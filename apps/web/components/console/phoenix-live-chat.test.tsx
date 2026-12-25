@@ -293,6 +293,21 @@ test('a call that was approved asks again with its result, also when that comes 
   await chat.press('Approve')
   await chat.settle(20)
   assert.equal(chat.dispatched.at(-1)!.action.type, 'chat/toolCallResultConfirmed')
+  // The answer to the call is done, so this refusal is the result's.
+  chat.refuse('try again')
+  await chat.settle()
+  assert.match(chat.alert() ?? '', /try again/)
+  assert.deepEqual(chat.approvals(), ['Could not read it'])
+})
+
+test('a result stops waiting when its turn is stopped', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Look'), ...command('t1', 'Read the file'), ran())
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['Read the open file'])
+  chat.tell({ type: 'chat/turnCancelled', turnId: 't1', duration: 1 })
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), [])
 })
 
 test('a result comes into view although the approval of its call was read before', async (t) => {
