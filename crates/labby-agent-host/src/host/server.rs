@@ -221,6 +221,11 @@ impl Dispatcher {
         }
     }
 
+    /// Whether the agent of `chat` counts cached input as input too.
+    pub(crate) fn counts_cached_as_input(&self, chat: &str) -> bool {
+        self.lock().counts_cached_as_input(chat)
+    }
+
     /// Give a session's replayed turns what they used. `said` has the agent's
     /// ids of the messages it sent in each.
     pub(crate) fn restore_use(

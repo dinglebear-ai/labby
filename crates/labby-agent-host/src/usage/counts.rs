@@ -6,7 +6,7 @@
 //! that fits neither is refused: an unknown count is better than a wrong one.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 /// More tokens than any turn can use, so a count above it is an error.
 pub(super) const MAX_COUNT: u64 = 1_000_000_000_000;
@@ -82,6 +82,24 @@ impl Counts {
             known + cache_read * 0.05 + cache_write * 1.25,
             known + cache_read * 0.1 + cache_write * 2.0,
         )
+    }
+
+    /// These counts under ACP's names, as the agent itself gives them. With
+    /// `cached_in_input` it counts cached input as input too.
+    pub(crate) fn as_acp(self, cached_in_input: bool) -> Map<String, Value> {
+        let cached = self.cache_read.unwrap_or(0) + self.cache_write.unwrap_or(0);
+        let input = self
+            .input
+            .map(|input| input + if cached_in_input { cached } else { 0 });
+        [
+            ("inputTokens", input),
+            ("outputTokens", self.output),
+            ("cachedReadTokens", self.cache_read),
+            ("cachedWriteTokens", self.cache_write),
+        ]
+        .into_iter()
+        .filter_map(|(name, count)| Some((name.to_owned(), json!(count?))))
+        .collect()
     }
 
     pub(crate) fn add(&mut self, other: Self) {
@@ -202,7 +220,7 @@ fn model_name(name: &str) -> Option<String> {
 ///
 /// `_meta.quota` comes first: it splits the turn by model and, with Claude,
 /// also holds what the turn's subagents used, which `usage` does not.
-pub(super) fn of_prompt(
+pub(crate) fn of_prompt(
     result: &Value,
     model: Option<&str>,
 ) -> Result<Vec<(Option<String>, Counts)>, &'static str> {
@@ -228,4 +246,12 @@ pub(super) fn of_prompt(
         .filter(|usage| usage.is_object())
         .ok_or("the agent did not say what it used")?;
     Ok(vec![(model.map(str::to_owned), Counts::read(usage)?)])
+}
+
+/// Whether an answer says that nothing was used. From a turn that was stopped
+/// it only means that the agent had not counted yet.
+pub(crate) fn all_zero(models: &[(Option<String>, Counts)]) -> bool {
+    models
+        .iter()
+        .all(|(_, counts)| counts.total().unwrap_or(0) == 0)
 }
