@@ -795,6 +795,24 @@ fn a_codex_session_is_copied_and_only_its_newest_copy_counts() {
     assert!(codex::copy_session(&a, &b, "../x").is_err());
 }
 
+/// A delete takes no original from a fork that lives in the same home.
+#[test]
+fn a_copy_that_a_fork_needs_is_not_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let [first, fork] = [1, 2].map(|n| uuid::Uuid::from_u128(n).to_string());
+    let day = dir.path().join("sessions/2026/12/25");
+    let free = || codex::has_free_copy(dir.path(), &first).unwrap();
+    assert!(!free(), "it is not there");
+    std::fs::create_dir_all(&day).unwrap();
+    let file = |id: &str| day.join(format!("rollout-x-{id}.jsonl"));
+    std::fs::write(file(&first), "{\"payload\":{}}\n").unwrap();
+    assert!(free());
+    let meta = serde_json::json!({"payload": {"history_base": {"thread_id": first}}});
+    std::fs::write(file(&fork), format!("{meta}\n")).unwrap();
+    assert!(!free());
+    assert!(codex::has_free_copy(dir.path(), &fork).unwrap());
+}
+
 /// Codex 0.180 does not open a fork without the file of its original.
 #[test]
 fn a_codex_fork_brings_its_originals_along() {

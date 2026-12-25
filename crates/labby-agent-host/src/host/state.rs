@@ -188,6 +188,8 @@ pub(super) struct SessionEntry {
     partial: bool,
     /// Its agent is deleting it for a client, so no chat comes or goes.
     deleting: bool,
+    /// It may be moving to another account, whose copy a delete would miss.
+    moving: bool,
     /// How many times its agent is still to open it again, for a change of its
     /// folders or MCP servers.
     pub(super) reopening: usize,
@@ -1297,6 +1299,7 @@ impl Core {
                 rewinding: false,
                 partial: false,
                 deleting: false,
+                moving: false,
                 reopening: 0,
                 cuts: Cuts::default(),
                 lost: BTreeMap::new(),
@@ -1738,6 +1741,12 @@ impl Core {
                 "the agent is still going back in the session to delete",
             ));
         }
+        if entries.iter().any(|uri| self.sessions[uri].moving) {
+            return Err(rpc_error(
+                ahp_codes::CONFLICT,
+                "the session to delete is moving to another account; try again in a moment",
+            ));
+        }
         if entries.iter().any(|uri| self.sessions[uri].reopening > 0) {
             return Err(rpc_error(
                 ahp_codes::CONFLICT,
@@ -1753,6 +1762,22 @@ impl Core {
                 (uri, inc, record)
             })
             .collect())
+    }
+
+    /// Have no client delete the session at `uri` while it moves from `account`.
+    /// `None` when it cannot move, or not from there.
+    pub(super) fn begin_move(&mut self, uri: &str, account: &AccountId) -> Option<SessionRecord> {
+        let entry = self.sessions.get_mut(uri)?;
+        let record = entry.record.clone()?;
+        let can = entry.reopens && !entry.rewinding && !entry.deleting;
+        entry.moving = can && record.account.as_ref() == Some(account);
+        entry.moving.then_some(record)
+    }
+
+    pub(super) fn end_move(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.moving = false;
+        }
     }
 
     /// A client's delete goes to the agents, or came back. A cut meanwhile would

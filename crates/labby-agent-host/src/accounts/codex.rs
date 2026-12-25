@@ -106,10 +106,32 @@ pub(super) fn copy_session(from: &Path, to: &Path, session: &str) -> Result<()> 
 
 /// The file of a session: `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, with
 /// `.zst` when Codex compressed it.
-pub(super) fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
+fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
     let id = uuid::Uuid::parse_str(session)
         .map_err(|_| AgentHostError::InvalidRequest("the Codex session id is malformed".into()))?;
     let names = ["jsonl", "jsonl.zst"].map(|kind| format!("-{id}.{kind}"));
+    find(home, |file| {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        names.iter().any(|end| name.ends_with(end))
+    })
+}
+
+/// Whether `home` holds `session`, and no fork there that needs it: Codex opens
+/// none without its original. A compressed fork is not read, but Codex itself
+/// refuses to delete the original of one that it knows.
+pub(super) fn has_free_copy(home: &Path, session: &str) -> Result<bool> {
+    if rollout(home, session)?.is_none() {
+        return Ok(false);
+    }
+    let fork = find(home, |file| {
+        file.extension().is_some_and(|kind| kind == "jsonl")
+            && original(file).is_ok_and(|id| id.as_deref() == Some(session))
+    })?;
+    Ok(fork.is_none())
+}
+
+/// The first of the session files in `home` that `wanted` takes.
+fn find(home: &Path, wanted: impl Fn(&Path) -> bool) -> Result<Option<PathBuf>> {
     let mut folders = vec![home.join("archived_sessions"), home.join("sessions")];
     while let Some(folder) = folders.pop() {
         let entries = match std::fs::read_dir(&folder) {
@@ -118,10 +140,9 @@ pub(super) fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
         };
         for entry in entries {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
             if entry.file_type()?.is_dir() {
                 folders.push(entry.path());
-            } else if names.iter().any(|end| name.ends_with(end)) {
+            } else if wanted(&entry.path()) {
                 return Ok(Some(entry.path()));
             }
         }

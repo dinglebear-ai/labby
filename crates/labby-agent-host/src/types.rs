@@ -836,8 +836,8 @@ pub trait AccountResolver: Send + Sync {
         async { Ok(None) }
     }
 
-    /// The owner's other accounts that hold `session`, the agent's own id: ones
-    /// it moved from, or that hold it for a fork that moved.
+    /// The owner's other accounts that hold a copy of `session`, the agent's
+    /// own id, that nothing there needs any more.
     fn copies(
         &self,
         _owner: &OwnerId,
