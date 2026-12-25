@@ -159,20 +159,49 @@ export function gatewayNeedsAttention(gateway: GatewayOperationalInput): boolean
   return describeGatewayOperationalState(gateway).needsAttention
 }
 
+const AUTHENTICATION = /\b401\b|unauthorized|invalid[_ ]token|authentication is required/i
+const ACCESS = /\b403\b|forbidden/i
+const TIMEOUT = /timeout|timed out/i
+const CAUSES = [AUTHENTICATION, ACCESS, TIMEOUT]
+const CAUSE_WORD = /^(?:401|403|unauthorized|invalid[_ ]token|authentication is required|forbidden|timeout|timed out)$/i
+
 const ADDRESS = /\b[a-z][a-z0-9+.-]{0,20}:\/\/\S+/gi
+/** An absolute, home or relative file path, or a scoped package such as `@scope/name`. */
+const PATH = /(?<![\w@.~\\/-])(?:~|\.{1,2}|[a-z]:|@[\w.-]+)?[\\/][^\s'"`:<>]*/gi
+
+/** What the operator called the server and the command it runs. */
+type GatewayLabels = { name?: string; config?: { command?: string; args?: ReadonlyArray<string> } }
+
+/**
+ * The part of an error that says what went wrong. Addresses, file paths and the server's own name, command and
+ * arguments can hold any word or number, such as port 403 or a server named `srv-403`.
+ */
+function causeOf(reason: string, server: GatewayLabels): string {
+  let cause = reason.replace(ADDRESS, '')
+  const labels = [server.name, server.config?.command, ...(server.config?.args ?? [])]
+    .map((label) => label?.trim() ?? '')
+    .filter((label) => CAUSES.some((pattern) => pattern.test(label)))
+    .sort((left, right) => right.length - left.length)
+  for (const label of new Set(labels)) {
+    const literal = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    // A server may be named exactly `timeout`: that word is its name only where the message names the server.
+    const named = CAUSE_WORD.test(label) ? '(?<=\\b(?:upstream|executable)\\s|[`\'"])' : '(?<![\\w-])'
+    cause = cause.replace(new RegExp(`${named}${literal}(?![\\w-])`, 'g'), '')
+  }
+  return cause.replace(PATH, '')
+}
 
 /** Calm recovery copy; raw backend diagnostics stay available in the inspector. */
-export function gatewayRecoverySummary(state: GatewayOperationalState): string {
+export function gatewayRecoverySummary(state: GatewayOperationalState, server: GatewayLabels = {}): string {
   if (!state.needsAttention) return state.reason
-  // An address can hold any word or number, such as port 403: only the rest says what went wrong.
-  const cause = state.reason.replace(ADDRESS, '')
-  if (/\b401\b|unauthorized|invalid[_ ]token|authentication is required/i.test(cause)) {
+  const cause = causeOf(state.reason, server)
+  if (AUTHENTICATION.test(cause)) {
     return 'Upstream authentication failed. Review the credentials, then test the connection.'
   }
-  if (/\b403\b|forbidden/i.test(cause)) {
+  if (ACCESS.test(cause)) {
     return 'Upstream access was denied. Review the account permissions, then test the connection.'
   }
-  if (/timeout|timed out/i.test(cause)) {
+  if (TIMEOUT.test(cause)) {
     return 'The upstream did not respond in time. Check its availability, then test the connection.'
   }
   return 'The server needs attention. Review its connection settings and technical diagnostics.'
