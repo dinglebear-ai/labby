@@ -483,7 +483,10 @@ pub async fn dispatch(
         "agent_host.webhooks.open" => {
             let automation = require_str(&params, "automation")?;
             let trigger = require_str(&params, "trigger_id")?;
-            let webhooks = installation_webhooks().ok_or_else(host_unavailable)?;
+            let webhooks = installation_webhooks().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "the agent host is not running, so webhooks cannot be opened; Labby's log says why".into(),
+            })?;
             let opened = webhooks
                 .open(owner, automation, trigger)
                 .await

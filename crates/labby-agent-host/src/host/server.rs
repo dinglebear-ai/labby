@@ -3264,7 +3264,7 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     let session = session_id_of(uri).unwrap_or(uri).to_owned();
     let provider = inner.dispatcher.lock().provider_of(uri);
     let provider = provider.map(ProviderKind::as_str);

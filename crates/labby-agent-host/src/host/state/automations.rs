@@ -110,10 +110,10 @@ fn created_at(lifecycle: &AutomationRunLifecycle) -> jiff::Timestamp {
 }
 
 /// How long a session made for a run keeps its agent when nobody watches it.
-const RUN_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+const RUN_IDLE: Duration = Duration::from_secs(30);
 /// The same when more events of its conversation may come: an agent that still
 /// runs answers them sooner.
-const CONVERSATION_IDLE: std::time::Duration = std::time::Duration::from_mins(5);
+const CONVERSATION_IDLE: Duration = Duration::from_mins(5);
 
 impl Core {
     pub(in crate::host) fn start_automations(
@@ -826,7 +826,7 @@ impl Core {
 
     /// How long a session's agent stays with nobody watching. One made for a
     /// run stops soon after it, or frequent runs would take every slot.
-    pub(in crate::host) fn idle_timeout_of(&self, uri: &str) -> std::time::Duration {
+    pub(in crate::host) fn idle_timeout_of(&self, uri: &str) -> Duration {
         let timeout = self.limits.idle_timeout;
         let entry = self.sessions.get(uri).filter(|entry| entry.reopens);
         match entry.map(|entry| &entry.extras) {
