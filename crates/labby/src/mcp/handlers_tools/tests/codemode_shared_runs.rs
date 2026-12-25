@@ -104,6 +104,8 @@ struct Outcome {
     execution_ids: BTreeSet<String>,
     /// Requests that were answered with the `cancelled` error.
     cancelled: usize,
+    /// The execution id of every history entry the runs left.
+    history: Vec<String>,
 }
 
 /// Start `RUNS` identical runs together and wait for all of them.
@@ -220,11 +222,20 @@ async fn identical_runs(
         assert_ne!(result.is_error, Some(true), "{result:?}");
         execution_ids.insert(structured["execution_id"].as_str().unwrap().to_string());
     }
+    // History is written after the answer. Leave room for a surplus entry too.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let history = manager
+        .code_mode_history_snapshot()
+        .await
+        .into_iter()
+        .map(|entry| entry.execution_id.unwrap())
+        .collect();
     Outcome {
         upstream_calls: counter.calls.load(Ordering::SeqCst),
         upstream_peak: counter.peak.load(Ordering::SeqCst),
         execution_ids,
         cancelled,
+        history,
     }
 }
 
@@ -242,6 +253,8 @@ async fn identical_write_capable_runs_each_execute() {
         .await;
         assert_eq!(outcome.upstream_calls, RUNS, "{tool} upstream calls");
         assert_eq!(outcome.execution_ids.len(), RUNS, "{tool} execution ids");
+        assert_eq!(outcome.history.len(), RUNS, "{tool} history entries");
+        assert_eq!(BTreeSet::from_iter(outcome.history), outcome.execution_ids);
     }
 }
 
@@ -258,6 +271,7 @@ async fn identical_read_only_runs_share_one_execution() {
     .await;
     assert_eq!(outcome.upstream_calls, 1);
     assert_eq!(outcome.execution_ids.len(), 1);
+    assert_eq!(outcome.history, Vec::from_iter(outcome.execution_ids));
 }
 
 #[tokio::test]
@@ -274,6 +288,7 @@ async fn cancelling_the_first_shared_run_leaves_the_others_a_result() {
     assert_eq!(outcome.cancelled, 1, "only the cancelled request");
     assert_eq!(outcome.execution_ids.len(), 1, "the others share again");
     assert_eq!(outcome.upstream_calls, 2, "the cancelled call and one more");
+    assert_eq!(outcome.history.len(), 2, "one entry for each execution");
 }
 
 #[tokio::test]
