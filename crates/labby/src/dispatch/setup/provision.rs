@@ -1044,6 +1044,32 @@ files:
         }
     }
 
+    /// The plan alone decides whether the Android step runs, so its script must
+    /// install without `LABBY_ENABLE_ANDROID_SDK` in the environment.
+    #[cfg(unix)]
+    #[test]
+    fn android_sdk_action_installs_without_the_environment_variable() {
+        let script = provision_action_script("android-sdk").unwrap();
+        // A function shadows apt-get, and an empty PATH leaves no other command.
+        let empty_path = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new("/bin/bash")
+            .args(["--noprofile", "--norc", "-c"])
+            .arg(format!(
+                "apt-get() {{ printf 'apt-get %s\\n' \"$*\"; }}\n{script}"
+            ))
+            .env_clear()
+            .env("PATH", empty_path.path())
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let calls = stdout.lines().collect::<Vec<_>>();
+        assert_eq!(calls.len(), 2, "{stdout}");
+        assert_eq!(calls[0], "apt-get update");
+        assert!(calls[1].starts_with("apt-get install -y adb android-sdk "));
+    }
+
     #[test]
     fn skip_deps_plan_is_service_only() {
         let text = provision_plan_text(true);

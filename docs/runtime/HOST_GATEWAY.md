@@ -47,9 +47,11 @@ Python, Rust/Go, `claude`, `codex`, `gemini`, mise, chezmoi, and crgx.
 The plan and pinned action bodies come from
 `crates/labby/src/dispatch/setup/provision.rs` and `.config/provision/labby-host.yaml`.
 
-Provisioning does not install the optional Android SDK or `adb` by default, or
-expose root package/user/systemd mutation through
-MCP, HTTP, Code Mode, or remote admin actions.
+Provisioning does not install the optional Android SDK or `adb` by default. To
+add them, set `install_android_sdk = true` under `[setup]` in `config.toml`, or
+set `LABBY_ENABLE_ANDROID_SDK=1`; either one is enough. Provisioning does not
+expose root package/user/systemd mutation through MCP, HTTP, Code Mode, or
+remote admin actions.
 
 Supply-chain trust is intentionally explicit: the Labby release install path
 requires GitHub CLI and verifies the archive attestation's repository, release
