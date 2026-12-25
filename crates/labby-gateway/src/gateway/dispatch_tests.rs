@@ -3452,57 +3452,49 @@ async fn supported_services_payload_is_an_array() {
     let _services = value.as_array().expect("array");
 }
 
-// CANNOT be re-fixtured without a production change (out of test-only scope): it
-// relies on `filter_built_in_upstream_apis(reg, false)` removing `deploy`/`setup`,
-// but post-pivot that filter is a documented no-op — no `BuiltInUpstreamApi`
-// services remain (all surviving services are `BootstrapOperator`). See
-// `registry::tests::upstream_api_filter_is_noop_after_gateway_pivot`. So `deploy`
-// and `setup` are never omitted and the assertions can't hold. Re-enabling needs a
-// real `BuiltInUpstreamApi` service to exist again — a production change.
+/// Switching the built-in upstream APIs off gives a running manager a registry
+/// without them (`refresh_built_in_upstream_registry` in the `labby` crate). What
+/// that registry leaves out is tested there, in `registry::tests`.
 #[tokio::test]
-#[ignore = "filter_built_in_upstream_apis is a no-op post-pivot (no BuiltInUpstreamApi services left); deploy/setup are never omitted — prod change required"]
-async fn supported_services_omits_upstreams_when_policy_disabled() {
-    // NOTE: the default-registry builder + upstream-API filter live in the `lab`
-    // binary, not `labby-gateway`. This test is permanently `#[ignore]`d (the filter
-    // is a no-op post-pivot), so an `EmptyServiceRegistry` keeps it compiling here.
-    let registry = std::sync::Arc::new(crate::gateway::service_registry::EmptyServiceRegistry);
-    let manager = test_manager().with_builtin_service_registry(registry);
-    let value = dispatch_with_manager(&manager, "gateway.supported_services", json!({}))
+async fn supported_services_omits_services_a_replaced_registry_lacks() {
+    let manager = test_manager();
+    let listed = async || {
+        let services = dispatch_with_manager(&manager, "gateway.supported_services", json!({}))
+            .await
+            .expect("supported services");
+        services
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|service| service["key"].as_str().expect("key").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed().await, ["deploy", "fixture-service"]);
+
+    manager.set_builtin_service_registry(std::sync::Arc::new(
+        crate::gateway::service_registry::EmptyServiceRegistry,
+    ));
+    assert_eq!(listed().await, Vec::<String>::new());
+}
+
+/// See `supported_services_omits_services_a_replaced_registry_lacks`.
+#[tokio::test]
+async fn service_actions_rejects_a_service_a_replaced_registry_lacks() {
+    let manager = test_manager();
+    let params = json!({"service": "deploy"});
+    dispatch_with_manager(&manager, "gateway.service_actions", params.clone())
         .await
-        .expect("supported services");
+        .expect("a registered service lists its actions");
 
-    let services = value.as_array().expect("array");
-    assert!(!services.iter().any(|service| service["key"] == "deploy"));
-    assert!(!services.iter().any(|service| service["key"] == "setup"));
+    manager.set_builtin_service_registry(std::sync::Arc::new(
+        crate::gateway::service_registry::EmptyServiceRegistry,
+    ));
+    let error = dispatch_with_manager(&manager, "gateway.service_actions", params)
+        .await
+        .expect_err("a service the registry lacks is unknown");
+    assert_eq!(error.kind(), "invalid_param");
 }
 
-// CANNOT be re-fixtured without a production change (out of test-only scope): same
-// root cause as `supported_services_omits_upstreams_when_policy_disabled` —
-// `filter_built_in_upstream_apis(reg, false)` is a no-op post-pivot, so `deploy`
-// stays in the registry and `service_actions` returns its catalog instead of
-// erroring. Re-enabling needs a real `BuiltInUpstreamApi` service.
-#[tokio::test]
-#[ignore = "filter_built_in_upstream_apis is a no-op post-pivot; deploy is never filtered out so service_actions does not error — prod change required"]
-async fn service_actions_rejects_disabled_upstream_service() {
-    // See note above: builder + filter live in `lab`; permanently ignored here.
-    let registry = std::sync::Arc::new(crate::gateway::service_registry::EmptyServiceRegistry);
-    let manager = test_manager().with_builtin_service_registry(registry);
-    let err = dispatch_with_manager(
-        &manager,
-        "gateway.service_actions",
-        json!({"service": "deploy"}),
-    )
-    .await
-    .expect_err("disabled service should be unknown");
-
-    assert_eq!(err.kind(), "invalid_param");
-}
-
-// CANNOT be re-fixtured without a production change (out of test-only scope):
-// `gateway.service_config.set` with `GATEWAY_ALPHA_*` requires a service_meta-resolvable
-// service that declares those env fields. Only `deploy` resolves post-pivot and it
-// declares none, so the write is rejected. Needs a service_meta service with env
-// fields.
 #[tokio::test]
 async fn setting_service_config_writes_canonical_env_backed_fields() {
     let manager = test_manager();

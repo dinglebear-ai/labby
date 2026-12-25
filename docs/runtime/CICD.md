@@ -158,7 +158,9 @@ caller makes the runner boundary visible and testable in this repository.
 The caller checkout lives in `caller/`, not `target/` or `vendor/`: the pinned
 checker excludes Cargo manifests beneath those build/dependency directory names.
 
-The repository-contract job runs `scripts/ci/check_repository_contract.py`
+The repository-contract job first runs `scripts/ci/test_environment_gated_tests.py`:
+a Rust test that waits for a `LABBY_*` variable nobody sets has to be `#[ignore]`d
+(see [Testing](../dev/TESTING.md#tests-that-need-an-operators-setup)). It then runs `scripts/ci/check_repository_contract.py`
 against that immutable fleet implementation. The adapter verifies the checker
 SHA-256 before loading it, executes the complete fleet check driver, and retains
 every finding except the two exact legacy symlink-direction diagnostics. It
@@ -572,6 +574,8 @@ just test-integration
 ```
 
 Integration tests must be marked `#[ignore]` so `cargo nextest run` skips them without explicit opt-in.
+Each fails when what it needs is missing. See
+[Testing](../dev/TESTING.md#tests-that-need-an-operators-setup) for how to run one by name.
 
 ## Release Process
 

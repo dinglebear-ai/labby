@@ -205,3 +205,60 @@ done
             .expect("a method-not-found rejection should lead to initialize");
     assert_eq!(tools.len(), 1);
 }
+
+/// A child gets the allowlisted parent variables and what its own config
+/// declares, and nothing else of Labby's environment. The parent's variables
+/// have to be real ones, so this runs in a subprocess that has them.
+#[tokio::test]
+async fn stdio_child_gets_only_allowlisted_and_declared_environment() {
+    let path = std::env::var("PATH").expect("PATH");
+    if crate::upstream::test_isolation::run(
+        "upstream::pool::connect_stdio_tests::stdio_child_gets_only_allowlisted_and_declared_environment",
+        &[
+            ("PATH", &path),
+            ("LANG", "C"),
+            ("LABBY_CHILD_ENV_CANARY", "parent-only"),
+            ("CHILD_ENV_CANARY", "parent-only"),
+        ],
+    )
+    .await
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let receipt = dir.path().join("environment");
+    let mut config = test_upstream_config();
+    config.name = "reports-its-environment".to_string();
+    config.command = Some("sh".to_string());
+    config.args = vec![
+        "-c".to_string(),
+        "env > \"$1\"".to_string(),
+        "environment-fixture".to_string(),
+        receipt.to_string_lossy().into_owned(),
+    ];
+    config
+        .env
+        .insert("DECLARED_FOR_CHILD".to_string(), "declared".to_string());
+
+    connect_stdio_upstream("sh", &config.args, &config, None, None, (), None)
+        .await
+        .expect_err("the fixture speaks no MCP");
+
+    let environment = std::fs::read_to_string(&receipt).expect("the child's environment");
+    let lines: Vec<&str> = environment.lines().collect();
+    assert_eq!(
+        std::env::var("LABBY_CHILD_ENV_CANARY").as_deref(),
+        Ok("parent-only")
+    );
+    assert!(!environment.contains("parent-only"), "{environment}");
+    assert!(!environment.contains("CANARY"), "{environment}");
+    assert!(
+        lines.contains(&format!("PATH={path}").as_str()),
+        "{environment}"
+    );
+    assert!(lines.contains(&"LANG=C"), "{environment}");
+    assert!(
+        lines.contains(&"DECLARED_FOR_CHILD=declared"),
+        "{environment}"
+    );
+}
