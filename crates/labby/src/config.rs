@@ -4899,6 +4899,31 @@ future = "keep"
         assert_eq!(google.google.client_id, "old-google");
     }
 
+    /// Setup clears a provider that is no longer used by this list, so a
+    /// documented setting that is missing here would be left behind.
+    #[test]
+    fn provider_settings_hold_every_documented_variable_of_each_provider() {
+        let reference = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/generated/env-reference.md"),
+        )
+        .expect("generated environment reference");
+        for provider in auth_config::InboundProviderKind::ALL {
+            let prefix = format!("LABBY_{}_", provider.as_str().to_ascii_uppercase());
+            let documented: std::collections::BTreeSet<&str> = reference
+                .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+                .filter(|word| word.starts_with(&prefix))
+                .collect();
+            assert!(!documented.is_empty(), "{prefix}* is documented");
+            for key in documented {
+                assert!(
+                    provider_settings(provider).contains(&key),
+                    "{key} is a setting of {}",
+                    provider.as_str()
+                );
+            }
+        }
+    }
+
     #[test]
     fn doctor_projection_uses_resolved_file_only_authelia_provider() {
         let cfg = AuthFileConfig {
