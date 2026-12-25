@@ -271,6 +271,9 @@ export function SnippetsPageContent() {
   const [createName, setCreateName] = React.useState('')
   const [createDescription, setCreateDescription] = React.useState('')
   const [createBody, setCreateBody] = React.useState('async () => {\n  return { ok: true }\n}')
+  // The code last typed by hand and the draft it was typed over.
+  const [typedCode, setTypedCode] = React.useState<{ text: string; over: string }>()
+  const [replacementDraft, setReplacementDraft] = React.useState<string>()
   const [createStep, setCreateStep] = React.useState(0)
   const [createIntent, setCreateIntent] = React.useState<'inspect' | 'transform' | 'fanout' | 'custom'>('inspect')
 
@@ -297,6 +300,7 @@ export function SnippetsPageContent() {
     setToolSchemas({});setInputValues({});setFixtureJson({});setExecutionPreview(undefined)
     setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEdit(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('');
     setCreateStep(0);setCreateIntent('inspect');setExpertCreate(false);setCreateName('');setCreateDescription('');setCreateError(null);setEditDescription('');setEditError(null);setDiscardDraft(null)
+    setTypedCode(undefined);setReplacementDraft(undefined)
   }, [authorityEpoch])
 
   const reload = React.useCallback(async () => {
@@ -528,7 +532,22 @@ export function SnippetsPageContent() {
       execution,
       '```',
     ].join('\n')
+    const typed = typedCode?.text === createBody && typedCode.over !== createBody
+    if (typed && body !== createBody) { setReplacementDraft(body); return }
     setCreateBody(body)
+    setCreateStep(2)
+  }
+
+  const typeCode = (text: string) => {
+    setTypedCode({ text, over: typedCode?.text === createBody ? typedCode.over : createBody })
+    setCreateBody(text)
+  }
+
+  /** Both answers continue to the review step: with the new draft, or with the code as it was typed. */
+  const answerReplacement = (draft: string | undefined) => {
+    setReplacementDraft(undefined)
+    if (draft === undefined) setExpertCreate(true)
+    else setCreateBody(draft)
     setCreateStep(2)
   }
 
@@ -1172,7 +1191,7 @@ export function SnippetsPageContent() {
             ) : (
               <div className="grid gap-3">
                 <div className="flex items-center justify-between"><div><strong className="text-sm">Runnable draft</strong><p className="text-xs text-aurora-text-muted">Validation checks the real Labby snippet parser. Runtime errors remain visible after save.</p></div><Button type="button" size="sm" variant="outline" disabled={creating} onClick={() => setExpertCreate((value) => !value)}>{expertCreate ? 'Guided view' : 'Edit code'}</Button></div>
-                {expertCreate ? <Textarea id="snippet-body" aria-label="Snippet source" disabled={creating} value={createBody} onChange={(event) => setCreateBody(event.target.value)} className="min-h-64 font-mono text-[12px] leading-5" spellCheck={false} /> : <pre className="max-h-64 overflow-auto rounded-aurora-2 border border-aurora-border-subtle bg-aurora-page-bg/60 p-4 font-mono text-xs leading-5 text-aurora-text-muted whitespace-pre-wrap">{createBody}</pre>}
+                {expertCreate ? <Textarea id="snippet-body" aria-label="Snippet source" disabled={creating} value={createBody} onChange={(event) => typeCode(event.target.value)} className="min-h-64 font-mono text-[12px] leading-5" spellCheck={false} /> : <pre className="max-h-64 overflow-auto rounded-aurora-2 border border-aurora-border-subtle bg-aurora-page-bg/60 p-4 font-mono text-xs leading-5 text-aurora-text-muted whitespace-pre-wrap">{createBody}</pre>}
               </div>
             )}
             {createError ? <p role="alert" className="text-sm text-aurora-error">{createError}</p> : null}
@@ -1236,6 +1255,15 @@ export function SnippetsPageContent() {
         cancelLabel="Keep editing"
         onOpenChange={(open) => { if (!open) setDiscardDraft(null) }}
         onConfirm={() => { if (discardDraft) closeDraft(discardDraft) }}
+      />
+      <ActionConfirmationDialog
+        open={replacementDraft !== undefined}
+        title="Replace your edited code?"
+        description="Building the draft replaces the code you typed. Keep my code reopens it without the changes from the guided steps."
+        confirmLabel="Replace my code"
+        cancelLabel="Keep my code"
+        onOpenChange={(open) => { if (!open) answerReplacement(undefined) }}
+        onConfirm={() => answerReplacement(replacementDraft)}
       />
       <ActionConfirmationDialog
         open={removeConfirmKey !== null}

@@ -1401,6 +1401,76 @@ test('choosing the source editor during a guided edit starts from the saved sour
   assert.equal(saved, body(code))
 })
 
+const source = () => document.body.querySelector<HTMLTextAreaElement>('#snippet-body')
+const typeSource = async (value: string) => act(async () => reactChange(source()!, value))
+const shownDraft = () => Array.from(document.body.querySelectorAll('pre')).find((pre) => pre.textContent?.includes('```js'))?.textContent ?? source()?.value
+
+test('code typed into a draft is replaced by a new build only after the author agrees', async () => {
+  const body = (code: string) => `---\nname: flow\ndescription: Flow\n---\n\n\`\`\`js\n${code}\n\`\`\``
+  const { saved } = await editedWorkflow(body, async () => {
+    await press('Build draft')
+    await press('Edit code')
+    const built = source()!.value
+    await typeSource('async () => 42')
+    await press('Back')
+    await press('Build draft')
+    assert.match(discardQuestion()?.textContent ?? '', /Replace your edited code\?/)
+
+    await press('Keep my code')
+    assert.equal(discardQuestion() === null, true)
+    assert.equal(source()?.value, 'async () => 42')
+
+    await press('Back')
+    await press('Build draft')
+    await pressEscape()
+    assert.equal(discardQuestion() === null, true)
+    assert.equal(source()?.value, 'async () => 42', 'Escape keeps the code')
+
+    await press('Back')
+    await press('Build draft')
+    await press('Replace my code')
+    assert.equal(discardQuestion() === null, true)
+    assert.equal(shownDraft(), built)
+
+    await press('Back')
+    await press('Build draft')
+    assert.equal(discardQuestion() === null, true, 'a built draft is rebuilt without a question')
+
+    await typeSource('async () => 1')
+    await typeSource(built)
+    await press('Back')
+    await setField('snippet-description', 'Changed')
+    await press('Build draft')
+    assert.equal(discardQuestion() === null, true, 'typing that was undone leaves nothing to lose')
+    assert.match(shownDraft() ?? '', /description: Changed/)
+
+    await typeSource('async () => 7')
+    await press('Back')
+    await press('Build draft')
+    await press('Keep my code')
+  })
+  assert.equal(saved, 'async () => 7')
+})
+
+test('code written from scratch is kept when the author switches to a guided pattern', async () => {
+  const { saved } = await editedWorkflow((code) => `---\nname: flow\n---\n\n\`\`\`js\n${code}\n\`\`\``, async () => {
+    const pick = async (text: string) => act(async () => { Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes(text))!.click() })
+    await press('Back')
+    await pick('Start from code')
+    await press('Use this pattern')
+    await press('Review code')
+    await typeSource('async () => "mine"')
+    await press('Back')
+    await press('Back')
+    await pick('Gather in parallel')
+    await press('Use this pattern')
+    await press('Build draft')
+    assert.ok(discardQuestion(), 'the build asks first')
+    await press('Keep my code')
+  })
+  assert.equal(saved, 'async () => "mine"')
+})
+
 test('a builder draft does not carry over to another signed-in user', async () => {
   const { loadBrowserSession } = await import('@/lib/auth/session-store')
   let user = 'first'
