@@ -5835,8 +5835,6 @@ mod tests {
             "/browsers/",
             "/stash",
             "/stash/",
-            "/projects",
-            "/projects/",
         ] {
             let response = app
                 .clone()

@@ -91,6 +91,8 @@ file whose basename is not `index.html`; do not infer cache policy from the
 HTML content type. Keep mutable bootstrap artifacts aligned with this explicit
 policy when adding exports. The product adapter preserves these headers
 and adds the [console response headers](../../docs/surfaces/HTTP_API.md#web-console-response-headers).
+It sends `no-store` instead when it answers a
+[missing address](../../docs/surfaces/HTTP_API.md#addresses-without-a-console-page) with `404.html`.
 
 ## Embedded bundle lifecycle
 

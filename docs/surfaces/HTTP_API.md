@@ -32,6 +32,23 @@ reverse proxy can add a stricter policy, for example one with `frame-ancestors`.
 Browsers enforce every policy they receive, so a proxy cannot loosen this one by
 adding another; it would have to replace the header.
 
+## Addresses without a console page
+
+The console is mounted as the final fallback of the listener, so it also
+receives requests for API and protocol routes that do not exist. The host keeps
+an exact list of console page addresses (`is_web_navigation` in
+`crates/labby/src/api/web.rs`, including each page under `/settings/`); a new
+page needs an entry there. Any other address that is not a file of the export
+answers `404 Not Found`:
+
+| Request | Body |
+| --- | --- |
+| `GET` or `HEAD` whose `Accept` names `text/html`, as a browser opening a page sends | The console's not-found page (`404.html` of the export) with a link to Home, the headers above and `Cache-Control: no-store` |
+| Any other request, including `Accept: */*` | Empty |
+
+Clients must decide on the status, not on the body. An export without `404.html`
+answers with an empty body in both cases.
+
 ## Palette capability routes
 
 Authenticated callers browse compact entries through `GET /v1/palette/catalog` or explicit `GET /v1/palette/search?q=...&limit=...`. Search rows contain a `contractHash` but omit schemas.
