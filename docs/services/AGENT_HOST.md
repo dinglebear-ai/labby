@@ -490,6 +490,8 @@ callback, `https://<this labby>/auth/upstream/callback`, in
 here, or if the link's `url` changes: a sign-in is never sent to another address. Removing
 somebody's access here (`auth.allowed_user.remove`) also forgets their sign-ins.
 
+Turning a link off (`enabled = false`) refuses new connections and sign-ins to it.
+
 A link with one credential for everybody (`bearer_token_env`, a machine grant or the
 central Google login) opens no person's sessions. Only a caller that uses this Labby's
 static token can relay over a `bearer_token_env` link: it names nobody, and gets the

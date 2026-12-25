@@ -222,11 +222,7 @@ impl Links {
     /// The upgrade request for upstream NAME's agent host as this caller,
     /// after checking that NAME is a linked Labby, and the sign-in it uses.
     pub async fn request(&self, name: &str) -> Result<(PeerRequest, Option<SignIn>), ToolError> {
-        let config = self
-            .manager
-            .upstream_config(name)
-            .await
-            .ok_or_else(|| unknown(name))?;
+        let config = self.turned_on(name).await?;
         match &self.caller {
             LinkCaller::Person(person) => {
                 self.check_personal(&config).await?;
@@ -255,14 +251,28 @@ impl Links {
         }
     }
 
-    /// Start this person's own sign-in to linked Labby NAME.
-    pub async fn sign_in(&self, name: &str) -> Result<Value, ToolError> {
-        let person = self.person(name)?;
+    /// The link NAME, unless an administrator turned it off.
+    async fn turned_on(&self, name: &str) -> Result<UpstreamConfig, ToolError> {
         let config = self
             .manager
             .upstream_config(name)
             .await
             .ok_or_else(|| unknown(name))?;
+        if !config.enabled {
+            return Err(ToolError::InvalidParam {
+                message: format!(
+                    "the link to `{name}` is turned off: an administrator can turn it on again with `gateway.update` and `enabled` true"
+                ),
+                param: "upstream".to_string(),
+            });
+        }
+        Ok(config)
+    }
+
+    /// Start this person's own sign-in to linked Labby NAME.
+    pub async fn sign_in(&self, name: &str) -> Result<Value, ToolError> {
+        let person = self.person(name)?;
+        let config = self.turned_on(name).await?;
         self.check_personal(&config).await?;
         let filed = person.filed_under(config.url.as_deref());
         let oauth = self.oauth(name, &filed).await?;
@@ -938,5 +948,22 @@ mod tests {
         let fixture = Fixture::new().await;
         let error = fixture.person("ana").request("attic").await.unwrap_err();
         assert_eq!(error.kind(), "unknown_instance");
+    }
+
+    #[tokio::test]
+    async fn a_link_that_is_turned_off_opens_for_nobody() {
+        let fixture = Fixture::new().await;
+        fixture.signed_in("ana", "anas-token").await;
+        fixture.relink(|config| config.enabled = false).await;
+        let ana = fixture.person("ana");
+        for error in [
+            ana.request("den").await.unwrap_err(),
+            ana.sign_in("den").await.unwrap_err(),
+            fixture.static_token().request("den").await.unwrap_err(),
+        ] {
+            assert!(error.user_message().contains("is turned off"), "{error}");
+        }
+        // Leaving stays possible.
+        ana.sign_out("den").await.unwrap();
     }
 }
