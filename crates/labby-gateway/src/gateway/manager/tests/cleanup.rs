@@ -1,10 +1,7 @@
 #![allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
-//! Upstream process cleanup pattern + matcher tests.
+//! Upstream process cleanup: only processes the runtime journal proves this
+//! installation started may be signalled.
 #![allow(clippy::panic)]
-
-#[cfg(target_os = "linux")]
-use crate::gateway::runtime::process_matches_patterns;
-use crate::gateway::runtime::upstream_cleanup_patterns;
 
 use super::*;
 
@@ -38,124 +35,6 @@ fn stdio_upstream(name: &str, command: &str, args: Vec<&str>) -> UpstreamConfig 
         imported_from: None,
         priority: 1.0,
     }
-}
-
-#[test]
-fn ssh_cleanup_patterns_use_full_runtime_argv_not_shared_identity_paths() {
-    let upstream = stdio_upstream(
-        "host-shell",
-        "/usr/bin/ssh",
-        vec![
-            "-i",
-            "/tmp/shared-host-key",
-            "-o",
-            "UserKnownHostsFile=/tmp/shared-known-hosts",
-            "tester@192.0.2.10",
-            "/opt/tools/shell-mcp",
-            "serve",
-        ],
-    );
-
-    let patterns = upstream_cleanup_patterns(&upstream, false);
-    assert_eq!(patterns.len(), 1, "{patterns:?}");
-    assert!(patterns[0].contains("/opt/tools/shell-mcp serve"));
-    assert!(
-        !patterns
-            .iter()
-            .any(|pattern| pattern == "/tmp/shared-host-key")
-    );
-    assert!(
-        !patterns
-            .iter()
-            .any(|pattern| pattern == "UserKnownHostsFile=/tmp/shared-known-hosts")
-    );
-
-    #[cfg(target_os = "linux")]
-    {
-        let sibling = "/usr/bin/ssh -i /tmp/shared-host-key -o UserKnownHostsFile=/tmp/shared-known-hosts tester@192.0.2.10 /opt/tools/other-mcp serve";
-        assert!(
-            !process_matches_patterns(sibling, &patterns),
-            "another live upstream on the same SSH identity must not match: {patterns:?}"
-        );
-    }
-}
-
-#[test]
-fn ssh_cleanup_patterns_do_not_prefix_match_sibling_upstream_names() {
-    let upstream = stdio_upstream(
-        "worker",
-        "/usr/bin/ssh",
-        vec![
-            "-i",
-            "/tmp/worker",
-            "tester@worker-host",
-            "/opt/tools/worker.exe",
-            "serve",
-        ],
-    );
-    let patterns = upstream_cleanup_patterns(&upstream, false);
-    assert_eq!(patterns.len(), 1, "{patterns:?}");
-
-    #[cfg(target_os = "linux")]
-    {
-        let sibling =
-            "/usr/bin/ssh -i /tmp/worker-wsl tester@worker-host /opt/tools/worker-wsl serve";
-        assert!(!process_matches_patterns(sibling, &patterns));
-    }
-}
-
-#[test]
-fn github_chat_cleanup_patterns_cover_uv_wrappers() {
-    let upstream = UpstreamConfig {
-        secret_env: Default::default(),
-        display_name: None,
-        lifecycle: None,
-        enabled: true,
-        name: "github-chat".to_string(),
-        url: None,
-        transport: None,
-        socket_path: None,
-        headers: Default::default(),
-        headers_env: Default::default(),
-        agent_host_url: None,
-        bearer_token_env: None,
-        command: Some("uvx".to_string()),
-        args: vec!["github-chat-mcp".to_string()],
-        env: BTreeMap::new(),
-        proxy_resources: false,
-        proxy_prompts: false,
-        expose_tools: None,
-        expose_resources: None,
-        expose_prompts: None,
-        proxy_skills: false,
-        proxy_apps: false,
-        expose_skills: None,
-        code_mode_hint: None,
-        oauth: None,
-        imported_from: None,
-        priority: 1.0,
-    };
-
-    let patterns = upstream_cleanup_patterns(&upstream, false);
-    assert!(patterns.contains(&"github-chat-mcp".to_string()));
-    assert!(patterns.contains(&"uvx github-chat-mcp".to_string()));
-    assert!(patterns.contains(&"uv tool uvx github-chat-mcp".to_string()));
-    assert!(patterns.contains(&"uv run github-chat-mcp".to_string()));
-    assert!(patterns.contains(&"github-chat".to_string()));
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn process_matcher_uses_joined_cmdline_text() {
-    let patterns = vec!["uvx github-chat-mcp".to_string(), "github-chat".to_string()];
-    assert!(process_matches_patterns(
-        "uvx github-chat-mcp --transport stdio",
-        &patterns,
-    ));
-    assert!(!process_matches_patterns(
-        "python -m unrelated-service",
-        &patterns,
-    ));
 }
 
 #[tokio::test]
@@ -220,75 +99,320 @@ async fn cleanup_upstream_processes_invalidates_cached_upstream_catalog() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn cleanup_upstream_processes_kills_matching_github_chat_runtime() {
-    use std::os::unix::process::CommandExt;
+mod ownership {
+    use super::*;
+    use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("config.toml");
-    let manager = GatewayManager::new(path, GatewayRuntimeHandle::default());
-    let upstream_name = "github-chat-cleanup-manager";
-    let runtime_arg = "github-chat-cleanup-manager-mcp";
+    const NAME: &str = "owned-cleanup";
+    const SLEEP: &str = "import time; time.sleep(120)";
 
-    manager
-        .replace_config_for_tests(vec![UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
-            name: upstream_name.to_string(),
-            url: None,
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
-            command: Some("uvx".to_string()),
-            args: vec![runtime_arg.to_string()],
-            env: BTreeMap::new(),
-            proxy_resources: false,
-            proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
-            proxy_apps: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
-        }])
-        .await;
-
-    let mut command = Command::new("python3");
-    command
-        .args(["-c", "import time; time.sleep(60)", runtime_arg])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // The cleanup path kills process groups for child runtimes. Keep this
-    // stand-in out of nextest's process group so the test process survives.
-    command.process_group(0);
-    let mut child = command.spawn().expect("spawn github chat stand-in");
-
-    tokio::time::sleep(Duration::from_millis(150)).await;
-
-    let _cleanup = manager
-        .cleanup_upstream_processes(upstream_name, false, false)
-        .await
-        .expect("cleanup");
-
-    for _ in 0..20 {
-        if child.try_wait().expect("try_wait").is_some() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    /// Fields after `comm` in `/proc/<pid>/stat`; `None` once the process is
+    /// gone or only its zombie is left.
+    fn stat(pid: u32) -> Option<Vec<String>> {
+        let raw = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let fields: Vec<_> = raw
+            .rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        (fields[0] != "Z").then_some(fields)
     }
 
-    drop(child.kill());
-    panic!("github-chat stand-in process was not terminated by cleanup");
+    fn alive(pid: u32) -> bool {
+        stat(pid).is_some()
+    }
+
+    async fn eventually(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{what}");
+    }
+
+    /// A process that outlived the parent that started it.
+    struct Leftover {
+        pid: u32,
+        parent: u32,
+    }
+
+    impl Leftover {
+        async fn spawn(script: &str) -> Self {
+            let launcher = Command::new("sh")
+                .args([
+                    "-c",
+                    "setsid python3 -c \"$1\" >/dev/null 2>&1 & echo $!",
+                    "sh",
+                    script,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("spawn launcher");
+            let parent = launcher.id();
+            let output = launcher.wait_with_output().expect("launcher exits");
+            let pid = String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .parse()
+                .expect("leftover pid");
+            let leftover = Self { pid, parent };
+            eventually("leftover leads its own group", || {
+                stat(pid).is_some_and(|fields| fields[2] == pid.to_string())
+            })
+            .await;
+            leftover
+        }
+
+        fn row(&self, upstream: &str) -> serde_json::Value {
+            let ticks: u64 = stat(self.pid).expect("alive")[19].parse().expect("ticks");
+            serde_json::json!({
+                "upstream": upstream,
+                "pid": self.pid,
+                "pgid": self.pid,
+                "process_start_ticks": ticks,
+                "gateway_pid": self.parent,
+            })
+        }
+    }
+
+    impl Drop for Leftover {
+        fn drop(&mut self) {
+            // Usually already gone; the test decided the outcome.
+            let _gone = crate::process::unix::terminate_process_group_sigkill(self.pid);
+        }
+    }
+
+    async fn manager(dir: &std::path::Path, rows: Vec<serde_json::Value>) -> GatewayManager {
+        std::fs::write(
+            dir.join("config.runtime.json"),
+            serde_json::json!({ "entries": rows }).to_string(),
+        )
+        .expect("write journal");
+        let manager = GatewayManager::new(dir.join("config.toml"), GatewayRuntimeHandle::default());
+        manager
+            .replace_config_for_tests(vec![
+                stdio_upstream(NAME, "python3", vec!["-c", SLEEP]),
+                fixture_http_upstream("web"),
+            ])
+            .await;
+        manager
+    }
+
+    #[tokio::test]
+    async fn programs_the_gateway_did_not_start_are_never_signalled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = manager(dir.path(), Vec::new()).await;
+        // One names Labby and the upstream in its arguments, the other runs the
+        // upstream's exact command; each leads its own process group.
+        let mut bystanders =
+            [vec!["-c", SLEEP, "labby mcp", NAME], vec!["-c", SLEEP]].map(|args| {
+                Command::new("python3")
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .expect("spawn bystander")
+            });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        for name in ["web", NAME] {
+            for aggressive in [false, true] {
+                let view = manager
+                    .cleanup_upstream_processes(name, aggressive, false)
+                    .await
+                    .expect("cleanup");
+                assert_eq!(
+                    (
+                        view.gateway_matched,
+                        view.local_matched,
+                        view.aggressive_matched,
+                        view.gateway_killed + view.local_killed + view.aggressive_killed,
+                    ),
+                    (0, 0, 0, 0),
+                    "{view:?}"
+                );
+            }
+        }
+        for bystander in &mut bystanders {
+            assert!(
+                bystander.try_wait().expect("try_wait").is_none(),
+                "an unrelated program must survive cleanup"
+            );
+            bystander.kill().expect("stop bystander");
+            bystander.wait().expect("reap bystander");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_journaled_leftover_and_its_group_are_reaped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let member = dir.path().join("member");
+        let leftover = Leftover::spawn(&format!(
+            "import subprocess, time\n\
+             p = subprocess.Popen(['sleep', '120'])\n\
+             open({member:?}, 'w').write(str(p.pid) + '.')\n\
+             time.sleep(120)"
+        ))
+        .await;
+        let read = || std::fs::read_to_string(&member).unwrap_or_default();
+        eventually("group member started", || read().ends_with('.')).await;
+        let member: u32 = read().trim_end_matches('.').parse().expect("member pid");
+        let manager = manager(dir.path(), vec![leftover.row(NAME)]).await;
+
+        let other = manager
+            .cleanup_upstream_processes("web", true, false)
+            .await
+            .expect("cleanup of another upstream");
+        assert_eq!(other.gateway_matched, 0);
+        let preview = manager
+            .cleanup_upstream_processes(NAME, false, true)
+            .await
+            .expect("preview");
+        assert_eq!((preview.gateway_matched, preview.dry_run), (1, true));
+        assert_eq!(preview.gateway_matches[0].pids, vec![leftover.pid]);
+        assert!(
+            alive(leftover.pid) && alive(member),
+            "a preview stops nothing"
+        );
+
+        let view = manager
+            .cleanup_upstream_processes(NAME, false, false)
+            .await
+            .expect("cleanup");
+        assert_eq!((view.gateway_matched, view.gateway_killed), (1, 1));
+        eventually("leftover and its group member stop", || {
+            !alive(leftover.pid) && !alive(member)
+        })
+        .await;
+        let again = manager
+            .cleanup_upstream_processes(NAME, false, false)
+            .await
+            .expect("second cleanup");
+        assert_eq!(again.gateway_matched, 0);
+    }
+
+    #[tokio::test]
+    async fn detached_descendants_are_reaped_only_when_aggressive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let detached = dir.path().join("detached");
+        let leftover = Leftover::spawn(&format!(
+            "import subprocess, time\n\
+             p = subprocess.Popen(['sleep', '120'], start_new_session=True)\n\
+             open({detached:?}, 'w').write(str(p.pid) + '.')\n\
+             time.sleep(120)"
+        ))
+        .await;
+        let read = || std::fs::read_to_string(&detached).unwrap_or_default();
+        eventually("detached child started", || read().ends_with('.')).await;
+        let detached: u32 = read().trim_end_matches('.').parse().expect("detached pid");
+        let manager = manager(dir.path(), vec![leftover.row(NAME)]).await;
+
+        let plain = manager
+            .cleanup_upstream_processes(NAME, false, true)
+            .await
+            .expect("preview");
+        assert_eq!(plain.aggressive_matched, 0);
+        let view = manager
+            .cleanup_upstream_processes(NAME, true, false)
+            .await
+            .expect("aggressive cleanup");
+        assert_eq!((view.aggressive_matched, view.aggressive_killed), (1, 1));
+        assert_eq!(view.aggressive_matches[0].pids, vec![detached]);
+        eventually("the whole tree stops", || {
+            !alive(leftover.pid) && !alive(detached)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_row_that_does_not_prove_ownership_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let leftover = Leftover::spawn(SLEEP).await;
+        let row = leftover.row(NAME);
+        let with = |field: &str, value: serde_json::Value| {
+            let mut row = row.clone();
+            row[field] = value;
+            row
+        };
+        let parent: u32 = stat(leftover.pid).expect("alive")[1].parse().expect("ppid");
+        for (why, row) in [
+            ("recycled pid", with("process_start_ticks", 1.into())),
+            (
+                "no start identity",
+                with("process_start_ticks", serde_json::Value::Null),
+            ),
+            (
+                "no recorded gateway",
+                with("gateway_pid", serde_json::Value::Null),
+            ),
+            ("its gateway still runs", with("gateway_pid", parent.into())),
+            ("another upstream's row", with("upstream", "web".into())),
+        ] {
+            let manager = manager(dir.path(), vec![row]).await;
+            let view = manager
+                .cleanup_upstream_processes(NAME, true, false)
+                .await
+                .expect("cleanup");
+            assert_eq!(view.gateway_matched, 0, "{why}");
+            assert!(alive(leftover.pid), "{why}");
+        }
+        // This test process is journaled as a runtime: never signal ourselves.
+        let own = std::process::id();
+        let fields = stat(own).expect("self");
+        let manager = manager(
+            dir.path(),
+            vec![serde_json::json!({
+                "upstream": NAME, "pid": own, "pgid": own, "gateway_pid": 1,
+                "process_start_ticks": fields[19].parse::<u64>().expect("ticks"),
+            })],
+        )
+        .await;
+        let view = manager
+            .cleanup_upstream_processes(NAME, true, true)
+            .await
+            .expect("cleanup");
+        assert_eq!(view.gateway_matched, 0);
+    }
+
+    #[tokio::test]
+    async fn status_counts_as_stale_exactly_what_cleanup_would_stop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let leftover = Leftover::spawn(SLEEP).await;
+        let mut copy = Command::new("python3")
+            .args(["-c", SLEEP])
+            .stdin(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("spawn copy of the command");
+        let manager = manager(dir.path(), vec![leftover.row(NAME)]).await;
+        let stale = |rows: Vec<crate::gateway::types::GatewayMcpRuntimeView>| {
+            rows.into_iter()
+                .find(|row| row.name == NAME)
+                .expect("row")
+                .likely_stale_count
+        };
+        let scope = crate::gateway::params::GatewayEnrichmentScope::default();
+        assert_eq!(
+            stale(manager.mcp_runtime_list(None, &scope).await.expect("list")),
+            1
+        );
+        manager
+            .cleanup_upstream_processes(NAME, false, false)
+            .await
+            .expect("cleanup");
+        eventually("leftover stops", || !alive(leftover.pid)).await;
+        // Outlive the one-second process snapshot cache.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(
+            stale(manager.mcp_runtime_list(None, &scope).await.expect("list")),
+            0
+        );
+        copy.kill().expect("stop copy");
+        copy.wait().expect("reap copy");
+    }
 }

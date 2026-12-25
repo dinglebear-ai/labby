@@ -1837,7 +1837,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "aggressive",
                 ty: "boolean",
                 required: false,
-                description: "When true, use broader host-wide process matching during cleanup",
+                description: "When true, cleanup also stops processes that a leftover runtime started outside its own process group",
             },
         ],
     },
@@ -1854,7 +1854,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "aggressive",
                 ty: "boolean",
                 required: false,
-                description: "When true, use broader host-wide process matching during cleanup",
+                description: "When true, cleanup also stops processes that a leftover runtime started outside its own process group",
             },
             ParamSpec {
                 name: "wait_ms",
@@ -1866,7 +1866,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "gateway.mcp.cleanup",
-        description: "Kill or preview running processes associated with one upstream MCP server",
+        description: "Stop or preview the processes Labby started for one upstream MCP server",
         destructive: false,
         requires_admin: true,
         returns: "GatewayCleanupView",
@@ -1879,7 +1879,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "aggressive",
                 ty: "boolean",
                 required: false,
-                description: "When true, use broader host-wide process matching during cleanup",
+                description: "When true, cleanup also stops processes that a leftover runtime started outside its own process group",
             },
             ParamSpec {
                 name: "dry_run",

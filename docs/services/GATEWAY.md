@@ -167,9 +167,9 @@ continue to require staged route actions and a restart.
 `gateway.mcp.restart` replaces one enabled upstream's live connection without
 touching its desired configuration. It is one transaction on that upstream's
 connect gate: the owned connection is shut down, stale runtime processes left by
-earlier gateway generations are reaped with the same process matching as
-`gateway.mcp.cleanup` (`aggressive` widens the match to the upstream name), and
-the replacement connects. The response is `{completed, gateway, cleanup}`: the
+earlier gateway generations are reaped by the same
+[ownership rule](#runtime-process-cleanup) as `gateway.mcp.cleanup`, and the
+replacement connects. The response is `{completed, gateway, cleanup}`: the
 scoped `GatewayView` plus the `GatewayCleanupView` for that reap. When the
 restart is still running after the 20-second wait, the action returns
 `{completed: false}` and the restart finishes in the background; a later
@@ -194,12 +194,34 @@ under the connect gate, an HTTP 429
 [holds new connects](./UPSTREAM.md#rate-limits-http-429) (kind `rate_limited`;
 nothing is stopped), or the process cleanup failed.
 
-On Linux, cleanup snapshots registered runtime ownership after scanning
-processes. It excludes another live upstream's PID, process group, and
-descendants even when command fragments overlap, including aggressive cleanup.
-Persisted runtime identities also record process start ticks to fence PID reuse; older
-journal rows retain the PID/PGID fallback until rewritten. Source:
-[gateway runtime](../../crates/labby-gateway/src/gateway/runtime.rs).
+### Runtime Process Cleanup
+
+`gateway.mcp.restart`, `gateway.mcp.cleanup`, and `gateway.mcp.disable` with
+`cleanup` signal only processes Labby can prove it started. The proof is the
+runtime journal (`config.runtime.json` beside the configuration), which records
+each registered stdio runtime's PID, process group, start ticks, and the gateway
+process that started it whenever a reload, restart, cleanup, or
+`gateway.mcp.list` observes it. Command lines and server names are never
+matched, so another program is out of reach even when it runs the same command.
+
+A recorded process is stopped, with the process group Labby created for it, when
+all of these hold:
+
+- its PID still has the recorded start ticks and still leads its own group;
+- the gateway that started it is this one or has exited (another running Labby
+  that shares the configuration keeps its children);
+- it is not registered to another upstream.
+
+`aggressive` also stops descendants of those processes that moved to a process
+group of their own. `dry_run` lists the same processes without signalling them,
+and `likely_stale_count` in `gateway.mcp.list` counts exactly the leftovers a
+cleanup would stop. A process that Labby did not record, or an older journal row
+without a complete identity, is reported by neither and must be stopped by hand.
+The `local_*` fields of the cleanup result are retained for clients and are
+always zero.
+
+Process identity is available on Linux only; elsewhere cleanup signals nothing.
+Source: [owned processes](../../crates/labby-gateway/src/gateway/runtime/owned_process.rs).
 
 OAuth upstreams are projected per calling subject: `gateway.get`,
 `gateway.list`, and `gateway.mcp.list` report that subject's connection,
