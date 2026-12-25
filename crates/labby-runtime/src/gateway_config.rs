@@ -2161,6 +2161,22 @@ pub enum ConfigError {
         /// Rejected notification timeout in milliseconds.
         value: u64,
     },
+    #[error("{}", unsupported_config_version_message(*found, *supported))]
+    /// The file declares a schema version this build does not read.
+    UnsupportedConfigVersion {
+        /// `config_version` in the file.
+        found: u32,
+        /// The one version this build reads.
+        supported: u32,
+    },
+    #[error("invalid [{section}] configuration: {reason}")]
+    /// A `config.toml` section without a variant of its own failed validation.
+    InvalidSection {
+        /// Table name, without brackets.
+        section: &'static str,
+        /// Explanation of the validation failure.
+        reason: String,
+    },
     #[error("invalid proxy configuration: {reason}")]
     /// Proxy preferences failed cross-field validation.
     InvalidProxyConfig {
@@ -2237,6 +2253,15 @@ pub enum ConfigError {
         /// Provider label with the invalid OAuth upstream reference.
         label: String,
     },
+}
+
+fn unsupported_config_version_message(found: u32, supported: u32) -> String {
+    let problem = if found > supported {
+        "was written by a newer Labby"
+    } else {
+        "is unsupported"
+    };
+    format!("config_version {found} {problem}; this version reads {supported}")
 }
 
 // ─── Outbound OAuth ──────────────────────────────────────────────────────────

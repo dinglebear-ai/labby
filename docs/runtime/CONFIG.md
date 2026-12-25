@@ -64,6 +64,10 @@ remain accepted and are preserved by supported gateway/settings mutations.
 `setup check` and Doctor report each one as a non-fatal `config_key_ignored`
 problem.
 
+A `config_version` above the one this Labby reads fails with
+`config_version 2 was written by a newer Labby; this version reads 1`. Run that
+newer Labby, or restore a `config.toml` this version wrote.
+
 A value of the wrong type, a missing required field or an unknown enum value
 fails with the dotted key, its line and column, and the expected type, for
 example ``key `mcp.port` (line 2, column 8): wrong type, expected u16``.

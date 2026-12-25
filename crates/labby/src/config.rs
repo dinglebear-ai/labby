@@ -676,18 +676,17 @@ impl From<&LabConfig> for GatewayConfig {
 impl LabConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.config_version != CURRENT_CONFIG_VERSION {
-            return Err(ConfigError::InvalidProxyConfig {
-                reason: format!(
-                    "config_version {} is unsupported; expected {}",
-                    self.config_version, CURRENT_CONFIG_VERSION
-                ),
+            return Err(ConfigError::UnsupportedConfigVersion {
+                found: self.config_version,
+                supported: CURRENT_CONFIG_VERSION,
             });
         }
         self.code_mode.validate()?;
         self.skills
             .validate()
-            .map_err(|reason| ConfigError::InvalidProxyConfig {
-                reason: format!("invalid [skills] configuration: {reason}"),
+            .map_err(|reason| ConfigError::InvalidSection {
+                section: "skills",
+                reason,
             })?;
         self.file_stash.validate()?;
         self.proxy
@@ -2257,10 +2256,9 @@ impl FileStashPreferences {
             && (1..=3_600).contains(&self.janitor_interval_seconds)
             && self.janitor_backoff_max_seconds >= self.janitor_interval_seconds;
         if !valid {
-            return Err(ConfigError::InvalidProxyConfig {
-                reason:
-                    "file_stash limits must be positive and within their documented safety bounds"
-                        .into(),
+            return Err(ConfigError::InvalidSection {
+                section: "file_stash",
+                reason: "limits must be positive and within their documented safety bounds".into(),
             });
         }
         Ok(())
@@ -3635,9 +3633,40 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         assert_eq!(legacy.config_version, CURRENT_CONFIG_VERSION);
         legacy.validate().unwrap();
 
-        let future: LabConfig = toml::from_str("config_version = 999\n").unwrap();
-        let error = future.validate().unwrap_err();
-        assert!(error.to_string().contains("config_version 999"));
+        for (raw, expected) in [
+            (
+                "config_version = 2\n",
+                "config_version 2 was written by a newer Labby; this version reads 1",
+            ),
+            (
+                "config_version = 0\n",
+                "config_version 0 is unsupported; this version reads 1",
+            ),
+        ] {
+            let config: LabConfig = toml::from_str(raw).unwrap();
+            assert_eq!(config.validate().unwrap_err().to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn section_errors_name_the_section_they_came_from() {
+        for (raw, expected) in [
+            (
+                "[[skills.sources]]\nname = \"team\"\nurl = \"\"\n",
+                "invalid [skills] configuration: source \"team\" has an invalid url",
+            ),
+            (
+                "[file_stash]\npage_size = 0\n",
+                "invalid [file_stash] configuration: limits must be positive and within their documented safety bounds",
+            ),
+            (
+                "[proxy]\nshutdown_grace_ms = 0\n",
+                "invalid proxy configuration: proxy shutdown_grace_ms=0 is invalid; expected 1..=60000",
+            ),
+        ] {
+            let config: LabConfig = toml::from_str(raw).unwrap();
+            assert_eq!(config.validate().unwrap_err().to_string(), expected);
+        }
     }
 
     /// The backends `[phoenix]` configured are gone; a file that still has the
