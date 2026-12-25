@@ -47,6 +47,31 @@ fn homes(dir: &tempfile::TempDir) -> usize {
     std::fs::read_dir(dir.path().join("codex")).map_or(0, Iterator::count)
 }
 
+/// Agents can write in the shared temporary folder, also from a sandbox.
+#[tokio::test]
+async fn a_sign_in_keeps_its_settings_in_labbys_private_folder() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (dir, accounts) = signing_in();
+    let jake = owner("user-jake");
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let started = accounts.sign_in(&jake, new(provider, "work")).await;
+        let folder = signing_in_home(&dir);
+        for private in [folder.as_path(), folder.parent().unwrap()] {
+            let mode = private.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", private.display());
+        }
+        accounts.cancel_sign_in(&jake, &started.unwrap().sign_in_id);
+        for _ in 0..200 {
+            if homes(&dir) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(homes(&dir), 0, "the folder stayed");
+    }
+}
+
 #[tokio::test]
 async fn claude_signs_in_with_the_code_from_its_page() {
     let (_dir, accounts) = signing_in();
