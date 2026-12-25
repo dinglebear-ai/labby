@@ -3539,6 +3539,40 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         );
     }
 
+    /// A gateway reload checks the file against the gateway's own slice, so a
+    /// section only the full config reads must never count as retired there.
+    #[test]
+    fn sections_labby_reads_are_never_reported_as_removed() {
+        #[derive(serde::Deserialize)]
+        struct ReadsNothing {}
+
+        let rendered = toml::to_string(&LabConfig::default()).expect("render defaults");
+        let written = rendered.parse::<toml::Table>().expect("defaults parse");
+        let names = written
+            .keys()
+            .map(String::as_str)
+            .chain(OWNED_TOP_LEVEL_KEYS.iter().copied());
+        for name in names {
+            assert_eq!(
+                labby_runtime::gateway_config::ignored_config_keys::<ReadsNothing>(
+                    &format!("[{name}]\nanything = 1\n"),
+                    &[],
+                ),
+                Vec::<String>::new(),
+                "{name}"
+            );
+        }
+        for name in LEGACY_VIRTUAL_SERVER_KEYS {
+            assert_eq!(
+                labby_runtime::gateway_config::ignored_config_keys::<LabConfig>(
+                    &format!("[[{name}]]\nid = \"plex\"\n"),
+                    OWNED_TOP_LEVEL_KEYS,
+                ),
+                [*name]
+            );
+        }
+    }
+
     #[test]
     fn inherited_app_surface_sections_name_only_the_absent_tables() {
         // An existing config.toml written before Code Mode and the Labby MCP

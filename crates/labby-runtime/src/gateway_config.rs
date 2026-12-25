@@ -670,7 +670,8 @@ const TOP_LEVEL_ONLY_KEYS: &[&str] = &[
     "gateway_import_mode",
 ];
 
-/// Former Labby sections that can still be present in an upgraded config.
+/// Former Labby sections that can still be present in an upgraded config. A
+/// name Labby reads again must leave this list.
 const RETIRED_TOP_LEVEL_KEYS: &[&str] = &[
     "dev_containers",
     "phoenix",
@@ -682,9 +683,11 @@ const RETIRED_TOP_LEVEL_KEYS: &[&str] = &[
 
 /// Dotted paths of keys in a `config.toml` document that `T` does not read.
 ///
-/// Reports retired top-level sections and keys under a top-level name in
-/// `owned`. Foreign extension tables stay quiet. Unparseable input yields
-/// nothing; the loader owns that error.
+/// Reports keys under a top-level name in `owned`, and retired top-level
+/// sections. Foreign extension tables stay quiet, and so does an empty retired
+/// array: older releases wrote `virtual_servers = []` on every gateway write, so
+/// it holds no setting that stopped applying. Unparseable input yields nothing;
+/// the loader owns that error.
 #[must_use]
 pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     raw: &str,
@@ -701,8 +704,15 @@ pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     if parsed.is_err() {
         return Vec::new();
     }
+    let table = raw.parse::<toml::Table>().unwrap_or_default();
+    let is_empty_array = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .is_some_and(Vec::is_empty)
+    };
     ignored.retain(|path| {
-        RETIRED_TOP_LEVEL_KEYS.contains(&path.as_str())
+        (RETIRED_TOP_LEVEL_KEYS.contains(&path.as_str()) && !is_empty_array(path))
             || owned.contains(&path.split('.').next().unwrap_or_default())
     });
     ignored
@@ -2895,6 +2905,29 @@ enabled = true
                 "workspace",
             ],
             "each retired section should be warned about once and extension tables should stay quiet"
+        );
+        assert_eq!(
+            ignored_config_key_message("virtual_servers"),
+            "config.toml section `virtual_servers` was removed and is ignored"
+        );
+        assert_eq!(
+            ignored_config_key_message("gateway.workspace"),
+            "config.toml key `gateway.workspace` is not a Labby setting and is ignored"
+        );
+    }
+
+    /// Older releases wrote both arrays on every gateway write, so an upgraded
+    /// config holds them even when nobody configured a virtual server.
+    #[test]
+    fn empty_retired_arrays_are_not_reported() {
+        let ignored = |raw: &str| ignored_config_keys::<GatewayConfig>(raw, &[]);
+        assert_eq!(
+            ignored("virtual_servers = []\nquarantined_virtual_servers = []\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            ignored("virtual_servers = []\n\n[[quarantined_virtual_servers]]\nid = \"radarr\"\n"),
+            ["quarantined_virtual_servers"]
         );
     }
 
