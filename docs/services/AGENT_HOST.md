@@ -492,7 +492,7 @@ somebody's access here (`auth.allowed_user.remove`) also forgets their sign-ins.
 
 Turning a link off (`enabled = false`) refuses new connections and sign-ins to it. Within a
 few seconds of a link being turned off, removed, or given another address or credential,
-its open connections close with the reason, terminals included.
+its open connections close with the reason, those to its terminals included. A shell there keeps running until its owner comes back or nobody has watched it for 30 minutes.
 
 A link with one credential for everybody (`bearer_token_env`, a machine grant or the
 central Google login) opens no person's sessions. Only a caller that uses this Labby's
