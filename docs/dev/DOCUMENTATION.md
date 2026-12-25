@@ -259,9 +259,13 @@ help in `bash`, `sh`, `shell`, and `console` fences in the shipped
 `using-labby` skill and its Markdown references. It also checks shell fences
 and inline commands in the [CLI](../surfaces/CLI.md) and
 [upstream](../services/UPSTREAM.md) references. Command words and options must
-exist, and commands that take no operands reject extra words. For commands
-that accept operands, the checker leaves their values and counts to the CLI.
-The CLI resource-group table must name exactly the public top-level commands.
+exist, and commands that take no operands reject extra words. Operand and option
+values, operand counts, and missing arguments are not judged. In a `console`
+fence with `$ ` prompts, only the prompted lines are commands. Keep each skill
+example on one line or continue it with a trailing backslash: a quotation left
+open at the end of a line is reported. Inline commands in the skill are not
+checked, because its tables abbreviate them. The CLI resource-group table must
+name exactly the public top-level commands.
 In canonical documentation, every `README.md`, and the rest of `docs/`
 except plans and protected or archived trees, each `just NAME` command in a shell
 fence or inline code must name a recipe or alias of the [Justfile](../../Justfile);

@@ -449,9 +449,14 @@ def documented_cli_invocations(
     include_inline: bool = True,
     shell_errors: list[tuple[int, str]] | None = None,
 ) -> list[tuple[int, list[str]]]:
-    """Collect a program's arguments from shell fences and inline code, by line."""
+    """Collect a program's arguments from shell fences and inline code, by line.
+
+    An unreadable command is read word by word, or only added to `shell_errors` when given.
+    """
     found: list[tuple[int, list[str]]] = []
     prefix = r"(?:\w+=\S*|sudo)"  # `NAME=value labby ...` and `sudo labby ...`
+    # A quoted value may hold spaces, and a condition or a group may open the command.
+    leading = re.compile(r"(?s:\w+=.*)|sudo|if|elif|then|else|while|until|do|!|\{")
 
     def collect(line: int, source: str) -> None:
         # Drop the descriptor of `2>&1` and keep `a#b` from starting a comment.
@@ -465,10 +470,19 @@ def documented_cli_invocations(
         except ValueError as error:
             shell_error = str(error)
             tokens = [*source.split(), ";"]
+        operator = re.compile(r"[();<>|&]+")
+        # A redirection and its target may stand anywhere among the arguments.
+        redirection = re.compile(r"[<>|&]*[<>][<>|&]*")
+        tokens = [
+            token
+            for before, token in zip(["", *tokens], tokens)
+            if not redirection.fullmatch(token)
+            and (operator.fullmatch(token) or not redirection.fullmatch(before))
+        ]
         start = 0
         for index, token in enumerate(tokens):
-            if token and set(token) <= set("();<>|&"):
-                while re.fullmatch(prefix, tokens[start]):
+            if operator.fullmatch(token):
+                while leading.fullmatch(tokens[start]):
                     start += 1
                 if tokens[start] == program:
                     if shell_error is not None and shell_errors is not None:
@@ -482,14 +496,20 @@ def documented_cli_invocations(
 
     fence = re.compile(
         r"(?ms)^[ \t]*(?P<mark>`{3,}|~{3,})(?P<language>[^`\n]*)\n(?P<body>.*?)"
-        r"^[ \t]*(?P=mark)[`~]*[ \t]*$"
+        r"(?:^[ \t]*(?P=mark)[`~]*[ \t]*$|\Z)"  # An unclosed fence runs to the end of the file.
     )
     for match in fence.finditer(text):
-        if match["language"].strip() not in {"bash", "sh", "shell", "console"}:
+        language = match["language"].strip()
+        if language not in {"bash", "sh", "shell", "console"}:
             continue
         line = text.count("\n", 0, match.start("body")) + 1
-        for command in re.findall(r"(?:[^\n]*\\\n)*[^\n]*\n", match["body"]):
-            collect(line, command.replace("\\\n", " ").strip().removeprefix("$ "))
+        # Unprompted lines of a prompted console session are output.
+        session = language == "console" and re.search(r"(?m)^[ \t]*\$ ", match["body"])
+        for command in re.findall(r"(?:[^\n]*\\\n)*[^\n]*\n", match["body"] + "\n"):
+            if not session or command.lstrip().startswith("$ "):
+                source = command.replace("\\\n", " ").strip().removeprefix("$ ")
+                # `<name>` is a placeholder, not a redirection that ends the arguments.
+                collect(line, re.sub(r"(?<!<)<\w(?:[^<>]*[^<>\s])?>", "VALUE", source))
             line += command.count("\n")
     if not include_inline:
         return found
