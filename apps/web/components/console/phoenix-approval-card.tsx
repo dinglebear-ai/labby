@@ -85,6 +85,7 @@ export function PhoenixApprovalCard({ approval, onAnswer }: { approval: PhoenixP
       : <span className="text-xs text-aurora-warn">No input came with this call, so Phoenix cannot show what it does.</span>}
     {rows > ROWS && <span className="phoenix-meta">Scroll to read all {characters.toLocaleString()} characters.</span>}
     {marked && <span className="text-xs text-aurora-warn">Hidden characters are shown by their code, such as [U+202E].</span>}
-    <div className="flex flex-wrap gap-1.5">{options.map((option) => <Button key={option.id ?? `plain ${option.kind}`} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => onAnswer(option)}>{visible(option.label)}</Button>)}</div>
+    {!options.some((option) => option.kind === 'approve') && <span className="text-xs text-aurora-warn">This request came with no answer that approves it, so it can only be denied.</span>}
+    <div className="flex flex-wrap gap-1.5">{options.map((option) => <Button key={option.id === undefined ? `plain ${option.kind}` : `option ${option.id}`} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => onAnswer(option)}>{visible(option.label)}</Button>)}</div>
   </section>
 }

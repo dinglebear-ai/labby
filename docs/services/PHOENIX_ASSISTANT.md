@@ -30,7 +30,8 @@ change the direction of text show by their code, such as `[U+202E]`. The row of 
 The buttons are the options that the host offers. An approval without options has
 Approve and Deny, which answer without naming an option. Only Deny is there when the
 host says that an approval [has to name an option](AGENT_HOST.md#answers-to-a-permission-question)
-and offers none, or when it offers only options of a kind that Phoenix does not know.
+and offers none, or when none of its options approves in a way that Phoenix knows. The
+card then says that the request can only be denied.
 When no option denies, the card adds Deny, so every approval can be turned down.
 
 An approval or a question comes into view once, a question first when both wait, and
