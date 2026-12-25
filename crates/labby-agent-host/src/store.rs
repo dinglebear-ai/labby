@@ -147,7 +147,9 @@ impl SessionStore for SqliteSessionStore {
         let created = timestamp_ns(record.created_at)?;
         let updated = timestamp_ns(record.updated_at)?;
         self.run(move |db| {
-            db.execute(
+            // Rolls back when dropped. The store's lock keeps others out.
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
                 &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
                 params![
                     record.id.as_str(),
@@ -162,6 +164,13 @@ impl SessionStore for SqliteSessionStore {
                     record.read_only,
                 ],
             )?;
+            if let (true, Some(id)) = (record.read_only, &record.provider_session_id) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO agent_read_only_sessions VALUES (?1)",
+                    [id],
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
         .await
@@ -204,6 +213,18 @@ impl SessionStore for SqliteSessionStore {
             .optional()?
             .map(RawRecord::into_record)
             .transpose()
+        })
+        .await
+    }
+
+    async fn only_reads(&self, provider_session_id: &str) -> Result<bool> {
+        let id = provider_session_id.to_owned();
+        self.run(move |db| {
+            Ok(db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM agent_read_only_sessions WHERE provider_session_id = ?1)",
+                [id],
+                |row| row.get(0),
+            )?)
         })
         .await
     }

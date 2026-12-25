@@ -433,6 +433,40 @@ async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
     }
 }
 
+/// The chat stays with its agent, so what is known of it stays too, and an index
+/// of an earlier build is no exception.
+#[tokio::test]
+async fn an_agent_session_that_only_read_is_known_after_its_row_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let store = SqliteSessionStore::open_at(&path).unwrap();
+    for (id, agent, read_only) in [
+        ("a", Some("reads"), true),
+        ("b", Some("writes"), false),
+        ("c", None, true),
+        ("d", Some("earlier"), true),
+    ] {
+        let mut session = record(id, "jake", 0);
+        session.provider_session_id = agent.map(str::to_owned);
+        session.read_only = read_only;
+        store.put_session(&session).await.unwrap();
+    }
+    store.delete_session(&SessionId::new("a")).await.unwrap();
+    store.delete_session(&SessionId::new("b")).await.unwrap();
+    assert!(store.only_reads("reads").await.unwrap());
+    assert!(!store.only_reads("writes").await.unwrap());
+
+    // As a build before this table left it.
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch("DROP TABLE agent_read_only_sessions;")
+        .unwrap();
+    assert!(store.only_reads("earlier").await.is_err());
+    let store = SqliteSessionStore::open_at(&path).unwrap();
+    store.delete_session(&SessionId::new("d")).await.unwrap();
+    assert!(store.only_reads("earlier").await.unwrap());
+    assert!(!store.only_reads("writes").await.unwrap());
+}
+
 /// The others are there, and an operator can find out which one is not.
 #[tokio::test]
 async fn one_damaged_row_does_not_hide_the_other_sessions() {
