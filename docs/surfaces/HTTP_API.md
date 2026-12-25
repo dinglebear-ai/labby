@@ -16,7 +16,7 @@ pages:
 
 | Response | Header | Effect |
 | --- | --- | --- |
-| Every HTML page | `Content-Security-Policy: object-src 'none'` | The page cannot load `<object>` or `<embed>` content. |
+| Every HTML page | `Content-Security-Policy: frame-ancestors 'none'; object-src 'none'` | No page, on the same origin or another, can show the console in a frame. The page cannot load `<object>` or `<embed>` content. |
 | Every page and asset | `X-Content-Type-Options: nosniff` | A browser uses the declared content type and does not guess another. |
 
 The policy sets no limit on scripts, styles, images, fonts, connections, frames,
@@ -24,12 +24,10 @@ forms or the `<base>` element. The static export starts from inline scripts that
 differ on every page, and `srcdoc` and `blob:` frames inherit the policy of the
 page that opens them: a script limit on the console page would also stop the
 inline scripts of an MCP App shown in the Code Mode inspector. Such a frame
-inherits the `object-src` limit. Console pages declare the `no-referrer` policy
-in their own markup.
+inherits the `object-src` limit; `frame-ancestors` does not apply to it. Console
+pages declare the `no-referrer` policy in their own markup.
 
-The policy does not decide which pages may show the console in a frame. A
-reverse proxy can add a stricter policy, for example one with `frame-ancestors`.
-Browsers enforce every policy they receive, so a proxy cannot loosen this one by
+A reverse proxy can add a stricter policy. Browsers enforce every policy they receive, so a proxy cannot loosen this one by
 adding another; it would have to replace the header.
 
 ## Addresses without a console page

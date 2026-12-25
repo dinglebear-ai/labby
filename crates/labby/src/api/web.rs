@@ -28,8 +28,8 @@ pub fn embedded_web_assets_available() -> bool {
 /// and the static export starts from inline scripts that differ on every page.
 /// Keep directives that limit scripts, styles, connections, images, frames,
 /// forms or the base URL out of it, or MCP Apps shown in the console stop
-/// working. It does not decide which pages may show the console in a frame.
-pub(super) const PAGE_CONTENT_SECURITY_POLICY: &str = "object-src 'none'";
+/// working. `frame-ancestors` does not apply to those frames.
+pub(super) const PAGE_CONTENT_SECURITY_POLICY: &str = "frame-ancestors 'none'; object-src 'none'";
 
 /// Turn a resolved asset into an axum response, honoring `HEAD` (headers only).
 #[cfg(feature = "web-ui")]
@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn console_pages_refuse_plugins_and_type_guessing() {
+    async fn console_pages_refuse_framing_plugins_and_type_guessing() {
         let (_dir, app) = console_from_directory();
         for method in [Method::GET, Method::HEAD] {
             for path in [
@@ -292,6 +292,11 @@ mod tests {
                 let headers = headers(&app, method.clone(), path).await;
                 let policy = policy(&headers)
                     .unwrap_or_else(|| panic!("{method} {path} has no Content-Security-Policy"));
+                assert_eq!(
+                    sources(policy, "frame-ancestors"),
+                    Some("'none'"),
+                    "{path}: {policy}"
+                );
                 assert_eq!(
                     sources(policy, "object-src"),
                     Some("'none'"),
