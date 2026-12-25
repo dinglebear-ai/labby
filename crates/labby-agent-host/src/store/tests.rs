@@ -216,6 +216,16 @@ fn extras() -> SessionExtras {
         archived: true,
         agent_archived: true,
         replaced_title: Some("Its own".into()),
+        annotations: vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "n1",
+                "origin": {"session": "ahp-session:/s1"},
+                "resource": "file:///a.rs",
+                "resolved": false,
+                "entries": [{"id": "e1", "text": "why?"}],
+            }))
+            .unwrap(),
+        ],
     }
 }
 

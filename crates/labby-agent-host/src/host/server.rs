@@ -122,6 +122,12 @@ impl Dispatcher {
         self.lock().is_renaming(uri)
     }
 
+    /// The comments clients left on files in a session, with their channel.
+    pub(crate) fn annotations(&self, uri: &str) -> (String, Vec<ahp_types::state::Annotation>) {
+        let kept = self.lock().annotations(uri);
+        (dispatchable::annotations_uri(uri), kept)
+    }
+
     /// The agent no longer has the prompt with the session's instructions.
     pub(crate) fn instructions_due(&self, uri: &str) {
         self.lock().instructions_due(uri);
@@ -825,6 +831,10 @@ where
             config,
         },
     )?;
+    if let Some(token) = p.progress_token {
+        let mut core = inner.dispatcher.lock();
+        core.start_progress(conn, &p.channel, token);
+    }
     tokio::spawn(run_session(Arc::downgrade(inner), p.channel, jobs));
     Ok(())
 }
@@ -1179,12 +1189,12 @@ async fn keep_extras<S, P, A, M>(
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
-            "could not keep a session's MCP servers, instructions, settings, offered choices and archive state"
+            "could not keep a session's MCP servers, instructions, settings, offered choices, archive state and annotations"
         );
         crate::map::pass_through(
             &inner.dispatcher,
             session,
-            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings and archive state could not be saved, so a Labby restart loses them"}),
+            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings, archive state and annotations could not be saved, so a Labby restart loses them"}),
         );
     }
 }

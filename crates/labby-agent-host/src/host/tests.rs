@@ -1763,7 +1763,10 @@ async fn wait_ready(client: &mut Client, uri: &str) -> bool {
         _ => {}
     }
     let ended = client
-        .wait(|m| action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        .wait(|m| {
+            m["params"]["channel"] == uri
+                && (action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        })
         .await;
     action_of(&ended, "session/ready")
 }
@@ -2439,7 +2442,58 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
     );
 }
 
+mod annotations;
 mod archive;
 mod manage;
 mod tcp;
 mod windows;
+
+#[tokio::test]
+async fn a_client_that_asks_hears_how_a_start_goes() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let mut phone = Client::new(&host, "alice");
+    phone.initialize("c2").await;
+    let frames = |client: &Client| -> Vec<Value> {
+        let all = client.seen.iter();
+        let own = all.filter(|m| m["method"] == "root/progress");
+        own.map(|m| m["params"].clone()).collect()
+    };
+    let create = |uri: &str| {
+        json!({"channel": uri, "provider": "claude", "progressToken": uri,
+            "workingDirectories": ["file:///tmp/work"]})
+    };
+    // One that works, one that fails, and one disposed before it is ready.
+    alice.call("createSession", create("ahp-session:/s1")).await;
+    alice.wait(|m| m["params"]["total"] == 1).await;
+    provider.fail_next_resume("gone");
+    let mut refused = create("ahp-session:/s2");
+    refused["_meta"] = json!({"acp": {"sessionId": "gone"}});
+    alice.call("createSession", refused).await;
+    alice
+        .wait(|m| m["params"]["total"] == 1 && m["params"]["progressToken"] == "ahp-session:/s2")
+        .await;
+    let gate = provider.hold_starts();
+    alice.call("createSession", create("ahp-session:/s3")).await;
+    assert_eq!(frames(&alice).len(), 5);
+    alice
+        .call("disposeSession", json!({"channel": "ahp-session:/s3"}))
+        .await;
+    gate.add_permits(4);
+    let mut expected = Vec::new();
+    for uri in ["ahp-session:/s1", "ahp-session:/s2", "ahp-session:/s3"] {
+        expected.push(
+            json!({"channel": "ahp-root://", "progressToken": uri, "progress": 0,
+            "message": "Starting the agent"}),
+        );
+        expected.push(
+            json!({"channel": "ahp-root://", "progressToken": uri, "progress": 1,
+            "total": 1}),
+        );
+    }
+    assert_eq!(frames(&alice), expected);
+    // Nobody else hears of it, nor does a client that did not ask.
+    ready_session(&mut phone, "ahp-session:/s4").await;
+    assert_eq!(frames(&phone), [Value::Null; 0]);
+}

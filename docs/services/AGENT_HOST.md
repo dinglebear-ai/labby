@@ -500,6 +500,29 @@ not hold up the others.
   `lastAppliedServerSeq`, or gets a new snapshot when the host no longer
   has every action after it.
 
+## Comments on files
+
+Every session has an [annotations channel](https://microsoft.github.io/agent-host-protocol/reference/annotations),
+which its summary names in `annotations.resource` with the number of comments. A
+client leaves, answers, resolves and removes comments there with the
+`annotations/*` actions, and every client of the owner sees them.
+
+- They are kept with the session and outlive a restart. A session's take no more
+  than 1 MiB together. A fork starts with none.
+- The host rejects, with the reason, a comment with no entry or two entries of
+  one id, one whose `origin` is another session, and the removal of a comment's
+  last entry.
+- The agent does not see them by itself. A message with an `annotations`
+  attachment gives it the named ones, or all, as text: file, lines and columns
+  counted from 1, and every entry. A message that names a comment that is gone,
+  or another session's, is refused.
+
+## Progress of a start
+
+A `createSession` with a `progressToken` gets one `root/progress` when its agent
+starts, with no `total` since nobody can tell how long that takes, and a last one
+when the session is ready, failed or was disposed.
+
 ## Port forwarding
 
 A client can reach a program that listens on the machine Labby runs on, such as

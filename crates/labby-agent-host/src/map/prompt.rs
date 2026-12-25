@@ -6,6 +6,8 @@
 //! runtime checks the blocks against the agent's `promptCapabilities` before
 //! it sends the prompt.
 
+use ahp_types::common::StringOrMarkdown;
+use ahp_types::state::Annotation;
 use serde_json::{Value, json};
 
 use super::turns::text;
@@ -13,7 +15,59 @@ use super::turns::text;
 const ALLOW: &[&str] = &["allow_once", "allow_always"];
 const REJECT: &[&str] = &["reject_once", "reject_always"];
 
-fn attachment_block(attachment: &Value) -> Result<Option<Value>, String> {
+/// A session's comments on files, and the channel they are on.
+pub(super) type Annotations = (String, Vec<Annotation>);
+
+/// The comments an attachment names, as the agent reads them.
+fn comments(attachment: &Value, label: &str, kept: &Annotations) -> Result<String, String> {
+    let (channel, kept) = kept;
+    if text(attachment, "resource") != Some(channel) {
+        return Err(format!(
+            "attachment {label} is not of this session's annotations"
+        ));
+    }
+    let named: Vec<&Annotation> = match attachment.get("annotationIds").and_then(Value::as_array) {
+        None => kept.iter().collect(),
+        Some(ids) => ids
+            .iter()
+            .map(|id| kept.iter().find(|annotation| *id == *annotation.id))
+            .collect::<Option<_>>()
+            .ok_or_else(|| format!("attachment {label} names a comment that is gone"))?,
+    };
+    let mut said = format!("Comments on files ({label}):");
+    if named.is_empty() {
+        said.push_str(" none");
+    }
+    for annotation in named {
+        said.push_str("\n\n");
+        said.push_str(&annotation.resource);
+        if let Some(range) = &annotation.range {
+            // Editors and agents count lines and columns from 1.
+            said.push_str(&format!(
+                ", line {} column {} to line {} column {}",
+                range.start.line.saturating_add(1),
+                range.start.character.saturating_add(1),
+                range.end.line.saturating_add(1),
+                range.end.character.saturating_add(1)
+            ));
+        }
+        if annotation.resolved {
+            said.push_str(" (resolved)");
+        }
+        for entry in &annotation.entries {
+            let (StringOrMarkdown::Plain(body) | StringOrMarkdown::Markdown { markdown: body }) =
+                &entry.text;
+            said.push_str("\n- ");
+            said.push_str(&body.replace('\n', "\n  "));
+        }
+    }
+    Ok(said)
+}
+
+fn attachment_block(
+    attachment: &Value,
+    annotations: &Annotations,
+) -> Result<Option<Value>, String> {
     let label = text(attachment, "label").unwrap_or("attachment");
     match text(attachment, "type") {
         Some("simple") => Ok(text(attachment, "modelRepresentation")
@@ -42,6 +96,8 @@ fn attachment_block(attachment: &Value) -> Result<Option<Value>, String> {
                 "resource": {"uri": uri, "mimeType": mime, "blob": data},
             })))
         }
+        Some("annotations") => comments(attachment, label, annotations)
+            .map(|body| Some(json!({"type": "text", "text": body}))),
         other => Err(format!(
             "{} attachments are not supported by this host yet",
             other.unwrap_or("untyped")
@@ -50,7 +106,10 @@ fn attachment_block(attachment: &Value) -> Result<Option<Value>, String> {
 }
 
 /// An AHP message as an ACP prompt: its text, then one block per attachment.
-pub(super) fn to_acp_prompt(message: &Value) -> Result<Vec<Value>, String> {
+pub(super) fn to_acp_prompt(
+    message: &Value,
+    annotations: &Annotations,
+) -> Result<Vec<Value>, String> {
     let mut blocks = Vec::new();
     if let Some(said) = text(message, "text").filter(|said| !said.is_empty()) {
         blocks.push(json!({"type": "text", "text": said}));
@@ -61,7 +120,7 @@ pub(super) fn to_acp_prompt(message: &Value) -> Result<Vec<Value>, String> {
         .into_iter()
         .flatten()
     {
-        blocks.extend(attachment_block(attachment)?);
+        blocks.extend(attachment_block(attachment, annotations)?);
     }
     if blocks.is_empty() {
         return Err("the message is empty".to_owned());

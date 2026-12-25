@@ -307,6 +307,8 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// The comments clients left on files in the session.
+    pub annotations: Vec<ahp_types::state::Annotation>,
 }
 
 impl SessionExtras {
@@ -320,6 +322,7 @@ impl SessionExtras {
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && self.annotations.is_empty()
     }
 }
 
@@ -335,6 +338,7 @@ impl fmt::Debug for SessionExtras {
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("annotations", &self.annotations.len())
             .finish()
     }
 }

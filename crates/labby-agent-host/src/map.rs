@@ -633,7 +633,7 @@ impl AcpMapper {
         P: ProviderRuntime + Clone + 'static,
     {
         let now = now_ms();
-        let blocks = prompt::to_acp_prompt(message);
+        let blocks = prompt::to_acp_prompt(message, &annotations(context));
         let (actions, send) = self.with(context.session, |live| {
             live.chat = Some(chat.to_owned());
             live.cursors.reopen(turn_id);
@@ -1040,7 +1040,7 @@ impl AcpMapper {
         if sent {
             return;
         }
-        match prompt::to_acp_prompt(message) {
+        match prompt::to_acp_prompt(message, &annotations(context)) {
             Ok(blocks) => {
                 self.spawn_request(
                     context.provider,
@@ -2480,6 +2480,12 @@ fn set_instead(now: Option<&Value>) -> String {
         || NOT_OFFERED.to_owned(),
         |now| format!("the agent set it to {now} instead"),
     )
+}
+
+/// The session's comments on files, which a message can name.
+fn annotations<P>(context: &MapContext<'_, P>) -> prompt::Annotations {
+    let session = context.dispatcher.session_uri(context.session);
+    context.dispatcher.annotations(&session)
 }
 
 /// A change's settings in the order they go to the agent: `mode` last, since

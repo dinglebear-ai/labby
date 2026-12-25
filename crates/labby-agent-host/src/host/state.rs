@@ -34,6 +34,7 @@ use super::window::{Incoming, Out, Windows};
 use super::{Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
+mod annotations;
 mod tcp;
 mod windows;
 
@@ -105,6 +106,9 @@ pub(super) struct SessionEntry {
     pub(super) state: SessionState,
     created_at: String,
     subs: HashSet<ConnId>,
+    annotation_subs: HashSet<ConnId>,
+    /// Who asked to hear how the start goes, and their token for it.
+    progress: Option<(ConnId, String)>,
     published: Value,
     /// Whether an adapter currently runs this session.
     pub(super) attached: bool,
@@ -413,6 +417,7 @@ impl Core {
             Kind::Root => Some(&mut self.root_subs),
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
+            Kind::Annotations => self.annotated_mut(uri).map(|s| &mut s.annotation_subs),
         }
     }
 
@@ -429,6 +434,10 @@ impl Core {
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
                 .unwrap_or_default(),
+            Some(Kind::Annotations) => self
+                .annotated(uri)
+                .map(|s| s.annotation_subs.iter().copied().collect())
+                .unwrap_or_default(),
             None => Vec::new(),
         }
     }
@@ -442,6 +451,7 @@ impl Core {
                 let chat = self.chats.get(uri)?;
                 self.sessions.get(&chat.session).map(|s| &s.owner)
             }
+            Kind::Annotations => self.annotated(uri).map(|s| &s.owner),
         }
     }
 
@@ -460,6 +470,10 @@ impl Core {
                 let chat = self.chats.get(uri)?;
                 (self.channel_owner(uri) == Some(owner)).then_some(chat.inc)
             }
+            Kind::Annotations => self
+                .annotated(uri)
+                .filter(|s| &s.owner == owner)
+                .map(|s| s.inc),
         }
     }
 
@@ -693,6 +707,7 @@ impl Core {
             Kind::Root => to_value(&self.root),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
             Kind::Chat => to_value(&self.chats.get(uri)?.state),
+            Kind::Annotations => annotations::snapshot(self.annotated(uri)?),
         };
         let floor = self.seq;
         if let Some(key) = self.client_key(conn)
@@ -824,6 +839,8 @@ impl Core {
                 state,
                 created_at,
                 subs: HashSet::new(),
+                annotation_subs: HashSet::new(),
+                progress: None,
                 published: Value::Null,
                 attached: false,
                 reopens: true,
@@ -1003,6 +1020,7 @@ impl Core {
         if !self.sessions.contains_key(uri) {
             return;
         }
+        self.end_progress(uri);
         match outcome {
             Ok(record) => {
                 if let Some(entry) = self.sessions.get_mut(uri) {
@@ -1028,6 +1046,32 @@ impl Core {
                 })),
             ),
         }
+    }
+
+    /// Tell the client that asked that its session's agent is starting. How
+    /// long that takes, a download included, is not known.
+    pub(super) fn start_progress(&mut self, conn: ConnId, uri: &str, token: String) {
+        let params =
+            json!({"progressToken": token, "progress": 0, "message": "Starting the agent"});
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.progress = Some((conn, token));
+            self.progress(conn, params);
+        }
+    }
+
+    /// The start is over, whether or not it worked.
+    fn end_progress(&mut self, uri: &str) {
+        let entry = self.sessions.get_mut(uri);
+        if let Some((conn, token)) = entry.and_then(|entry| entry.progress.take()) {
+            let params = json!({"progressToken": token, "progress": 1, "total": 1});
+            self.progress(conn, params);
+        }
+    }
+
+    fn progress(&mut self, conn: ConnId, mut params: Value) {
+        let root = ahp_types::common::ROOT_RESOURCE_URI;
+        params["channel"] = json!(root);
+        self.send_on(conn, root, notification("root/progress", params), None);
     }
 
     /// Where a new session of this client branches off its session `uri`: at
@@ -1257,6 +1301,7 @@ impl Core {
         for chat in chats {
             self.drop_chat(&chat);
         }
+        self.end_progress(uri);
         self.notify_root_owner(
             uri,
             "root/sessionRemoved",
@@ -1266,6 +1311,11 @@ impl Core {
             for conn in entry.subs {
                 if let Some(c) = self.conns.get_mut(&conn) {
                     c.forget(uri);
+                }
+            }
+            for conn in entry.annotation_subs {
+                if let Some(c) = self.conns.get_mut(&conn) {
+                    c.forget(&dispatchable::annotations_uri(uri));
                 }
             }
         }
@@ -1495,7 +1545,7 @@ impl Core {
         }
         let reason = {
             let (session, chat) = match kind {
-                Kind::Root => (None, None),
+                Kind::Root | Kind::Annotations => (None, None),
                 Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1516,7 +1566,13 @@ impl Core {
                     .and_then(|uri| self.sessions.get(&uri))
                     .is_some_and(|entry| entry.rewinding),
             };
-            dispatchable::validate(kind, &env, &parsed)
+            dispatchable::validate(kind, &env, &parsed).or_else(|| {
+                let uri = self.session_of(channel)?;
+                let entry = self.sessions.get(&uri)?;
+                (kind == Kind::Annotations)
+                    .then(|| annotations::refusal(&uri, entry, &parsed))
+                    .flatten()
+            })
         };
         if let Some(reason) = reason {
             self.reject(conn, channel, canon, &origin, &reason);
@@ -1675,6 +1731,10 @@ impl Core {
                 &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
                 &action,
             ),
+            Kind::Annotations => annotations::apply(
+                self.annotated_mut(channel).ok_or("unknown channel")?,
+                &action,
+            ),
         };
         match outcome {
             ReduceOutcome::Applied => {}
@@ -1712,7 +1772,10 @@ impl Core {
                         | StateAction::ChatTurnCancelled(_)
                         | StateAction::ChatToolCallComplete(_)
                 ));
-        if notify_mapper && let Some(session) = self.session_of(channel) {
+        if notify_mapper
+            && kind != Kind::Annotations
+            && let Some(session) = self.session_of(channel)
+        {
             self.enqueue(
                 &session,
                 Job::Action {
@@ -1723,6 +1786,12 @@ impl Core {
         }
         match kind {
             Kind::Root => {}
+            Kind::Annotations => {
+                if let Some(session) = self.session_of(channel) {
+                    self.enqueue(&session, Job::PersistExtras);
+                    self.publish_summary(&session);
+                }
+            }
             Kind::Session => {
                 if matches!(action, StateAction::SessionReady(_)) {
                     let chats: Vec<String> = self.sessions[channel]
@@ -1817,6 +1886,8 @@ impl Core {
                 .contains_key(channel)
                 .then(|| channel.to_owned()),
             Kind::Chat => self.chats.get(channel).map(|c| c.session.clone()),
+            Kind::Annotations => dispatchable::session_of_annotations(channel)
+                .filter(|uri| self.sessions.contains_key(uri)),
         }
     }
 
@@ -1987,6 +2058,7 @@ impl Core {
             "createdAt": entry.created_at,
             "modifiedAt": modified,
             "chats": chats,
+            "annotations": annotations::summary(uri, entry),
         });
         if let Some(text) = activity_text {
             summary["activity"] = json!(text);
@@ -2731,6 +2803,14 @@ impl Core {
                     None,
                 ));
                 self.chats.get_mut(channel).ok_or("no default chat")?.state = from_fixture(state)?;
+            }
+            Kind::Annotations => {
+                self.seed_for_test(
+                    "ahp-chat:/fixture",
+                    to_value(&empty_chat("ahp-chat:/fixture", &at)),
+                )?;
+                let entry = self.annotated_mut(channel).ok_or("no session")?;
+                entry.extras.annotations = from_fixture(state["annotations"].clone())?;
             }
         }
         Ok(())
