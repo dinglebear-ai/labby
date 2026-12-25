@@ -545,20 +545,15 @@ async fn turns(host: &Host, report: &Report, peer: &Peer, session: &Session) {
                 ["first", "second"].map(|id| has(&state["turns"], |turn| turn["id"] == id))
             };
             let cursor = &state["turnsNextCursor"];
-            // A host may ignore the view and show every turn, but then nothing
-            // shows that it can fetch one.
-            ensure(
-                shown(state) != [true, true],
-                "the host holds no turn back, so none can be fetched",
-            )?;
             ensure(
                 shown(state) == [false, true] && cursor.is_string(),
-                format!("not the newest turn and a cursor: {state}"),
+                format!("not the newest turn with a cursor: {state}"),
             )?;
             let params = json!({"channel": chat, "cursor": cursor});
             peer.call::<FetchTurnsResult>("fetchTurns", params).await?;
             peer.action(chat, "chat/turnsLoaded", |action| {
                 has(&action["turns"], |turn| turn["id"] == "first")
+                    && action["turnsNextCursor"].is_null()
             })
             .await?;
             let state = peer.state(chat).await?;
@@ -1349,6 +1344,36 @@ pub(crate) async fn recovering(host: &Host, report: &Report) -> Check {
             )
         })
         .await;
+    // The next message goes to a session of the agent that has nothing before it:
+    // a copy, or a new one of an agent that offers no way back.
+    let plain = peer.session(host, "talker", json!({})).await?;
+    peer.say(&plain.chat, "cut").await?;
+    peer.ended(&plain.chat, "cut").await?;
+    for (case, agent, chat, method) in [
+        ("ok-copy", "rewinder", chat, "session/fork"),
+        ("ok-anew", "talker", &plain.chat, "session/new"),
+    ] {
+        report
+            .check(&format!("action/chat/truncated/{case}"), async {
+                let before = host.sent(agent, method).len();
+                peer.act(chat, json!({"type": "chat/truncated"})).await?;
+                peer.say(chat, "after").await?;
+                peer.ended(chat, "after").await?;
+                let started = host.sent(agent, method).len();
+                ensure(
+                    started == before + 1,
+                    format!("{method}: {before}, then {started}"),
+                )?;
+                let state = peer.state(chat).await?;
+                let turns = state["turns"].as_array().map(Vec::len);
+                ensure(
+                    turns == Some(1) && state["turns"][0]["id"] == "after",
+                    format!("{state}"),
+                )
+            })
+            .await;
+    }
+    plain.watcher.conforms().await?;
     watcher.conforms().await?;
     peer.conforms().await
 }

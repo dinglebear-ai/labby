@@ -109,7 +109,7 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("action/chat/configChanged", &["ok", "refused"]),
     ("action/chat/inputAnswerChanged", &["ok", "refused", "refused-invalid"]),
     ("action/chat/inputCompleted", &["ok", "refused", "refused-incomplete"]),
-    ("action/chat/truncated", &["ok", "refused"]),
+    ("action/chat/truncated", &["ok", "ok-copy", "ok-anew", "refused"]),
     ("action/terminal/input", &["ok"]),
     ("action/terminal/resized", &["ok"]),
     ("action/terminal/claimed", &["ok", "refused"]),

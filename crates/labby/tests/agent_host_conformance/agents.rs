@@ -100,26 +100,32 @@ fn crasher(once: &str) -> Value {
     })
 }
 
-/// Starts once it is told to, with a setting. Offers to go back to before each
-/// message, and does.
+/// Starts once it is told to, with a setting. Goes back to before its second
+/// message, only forks before its first, and offers neither later.
 fn rewinder(go: &str) -> Value {
     let exchange = |n: usize| {
         let (asked, said) = (format!("u{n}"), format!("m{n}"));
+        let taken = if n == 1 { "fork" } else { "rewind" };
         json!([["answer", asked], state("running"),
             ["update", {"sessionUpdate": "user_message", "messageId": asked,
                 "content": [{"type": "text", "text": asked}]}],
             ["update", {"sessionUpdate": "cursor_update", "cursorId": format!("c{n}"),
-                "capabilities": {"rewind": {}},
+                "capabilities": {taken: {}},
                 "anchor": {"type": "user_message", "messageId": asked, "position": "before"}}],
             says(&said), state("idle")])
     };
+    let settings = json!([{"configId": "speed", "name": "Speed",
+        "type": "select", "currentValue": "slow", "options": [
+            {"value": "slow", "name": "Slow"}, {"value": "fast", "name": "Fast"}]}]);
     json!({
+        "capabilities": {"session": {"fork": {}}},
+        "setup": {"configOptions": settings},
         "prompts": [exchange(1), exchange(2)],
+        "prompt": [["answer", "later"], state("running"), says("m3"), state("idle")],
         "on": {
+            "session/fork": {"result": {"sessionId": "s-2", "configOptions": settings}},
             "session/new": {"steps": [["wait_file", go]], "result": {
-                "sessionId": "s-1", "configOptions": [{"configId": "speed", "name": "Speed",
-                    "type": "select", "currentValue": "slow", "options": [
-                        {"value": "slow", "name": "Slow"}, {"value": "fast", "name": "Fast"}]}]}},
+                "sessionId": "s-1", "configOptions": settings}},
             "session/rewind": {"steps": [
                 ["update", {"sessionUpdate": "session_rewound", "cursorId": "c2"}]]},
         },

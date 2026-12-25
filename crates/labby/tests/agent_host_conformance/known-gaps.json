@@ -61,7 +61,6 @@
   "request/createTcpConnection/refused": "createTcpConnection: -32601 method not supported: createTcpConnection",
   "request/fetchAutomationRuns/ok": "fetchAutomationRuns: -32601 method not supported: fetchAutomationRuns",
   "request/fetchAutomationRuns/refused": "fetchAutomationRuns: -32601 method not supported: fetchAutomationRuns",
-  "request/fetchTurns/ok": "the host holds no turn back, so none can be fetched",
   "request/initialize/refused-lists-versions": "the error lists no supported versions: null",
   "request/invokeChangesetOperation/ok": "the session offers no changeset",
   "request/invokeChangesetOperation/refused": "invokeChangesetOperation: -32601 method not supported: invokeChangesetOperation",
