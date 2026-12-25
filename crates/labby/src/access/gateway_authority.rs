@@ -29,6 +29,8 @@ pub(crate) struct GatewayActionAuthorization {
     identity: VerifiedIdentity,
     owner: OwnerScope,
     capability: Capability,
+    /// The admitted decision, kept so it can be taken again later.
+    request: AuthorityRequest,
     lease: AuthorityLease,
     action: String,
 }
@@ -49,6 +51,24 @@ impl GatewayActionAuthorization {
             .map_err(|_| denied())
     }
 
+    /// Take the admission decision again from current durable facts.
+    ///
+    /// The lease only covers starting work: it expires after seconds, and any
+    /// policy change in the installation retires it. Neither says that this
+    /// caller lost authority, so a check after the work decides afresh and
+    /// requires the same Principal, resource and capability as at admission.
+    pub(crate) async fn confirm_current_authority(&self) -> Result<(), ToolError> {
+        let current =
+            authorize_action(&self.store, self.request.clone().reissued_at(now_millis()?))
+                .await
+                .map_err(|error| map_authority_error(&self.action, error))?;
+        if current.binding() == self.lease.binding() {
+            Ok(())
+        } else {
+            Err(denied())
+        }
+    }
+
     /// Fence response disclosure without misclassifying an executed mutation
     /// as a denial before dispatch. No operation result is retained here.
     pub(crate) async fn validate_after_external_effect(&self) -> Result<(), ToolError> {
@@ -57,7 +77,7 @@ impl GatewayActionAuthorization {
             AgentSideEffectRisk,
         };
 
-        self.validate_before_external_effect().await.map_err(|error| {
+        self.confirm_current_authority().await.map_err(|error| {
             ToolError::contract(
                 "authority_changed",
                 "Gateway authority could not be confirmed after the operation executed",
@@ -322,34 +342,33 @@ pub(crate) async fn authorize_gateway_action(
         ResourceId::new(resource_id).map_err(|_| denied())?,
     );
     let now = now_millis()?;
-    let lease = authorize_action(
-        &store,
-        AuthorityRequest::new(
-            identity.clone(),
-            ActionAuthoritySpec::SCHEMA_VERSION,
-            action_ref.clone(),
-            resource,
-            ceiling,
-            None,
-            now,
-            vec![
-                AuthoritySafeBoundary::BeforeDispatch,
-                AuthoritySafeBoundary::BeforeExternalEffect,
-            ],
-            vec![ActionAuthoritySpec::new(
-                action_ref,
-                ResourceFamily::Gateway,
-                capability,
-            )],
-        ),
-    )
-    .await
-    .map_err(|error| map_authority_error(action, error))?;
+    let request = AuthorityRequest::new(
+        identity.clone(),
+        ActionAuthoritySpec::SCHEMA_VERSION,
+        action_ref.clone(),
+        resource,
+        ceiling,
+        None,
+        now,
+        vec![
+            AuthoritySafeBoundary::BeforeDispatch,
+            AuthoritySafeBoundary::BeforeExternalEffect,
+        ],
+        vec![ActionAuthoritySpec::new(
+            action_ref,
+            ResourceFamily::Gateway,
+            capability,
+        )],
+    );
+    let lease = authorize_action(&store, request.clone())
+        .await
+        .map_err(|error| map_authority_error(action, error))?;
     Ok(Some(GatewayActionAuthorization {
         store,
         identity,
         owner,
         capability,
+        request,
         lease,
         action: action.to_owned(),
     }))
@@ -697,6 +716,158 @@ mod tests {
             qualify_team_gateway_params("gateway.protected_route.add", None, params.clone())
                 .unwrap(),
             params
+        );
+    }
+
+    /// Work may outlast the lease, and others may change policy meanwhile.
+    /// Neither takes the caller's authority, so the outcome stays theirs.
+    #[tokio::test]
+    async fn finished_work_is_refused_only_when_authority_is_really_gone() {
+        let directory = crate::access::test_support::secure_tempdir();
+        let runtime = AccessRuntime::initialize(directory.path().join("access.db")).await;
+        runtime
+            .bootstrap_owner(
+                crate::access::BootstrapOwnerInput::new(
+                    static_bearer_identity(),
+                    "Local",
+                    "Default",
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let store = runtime.store().await.unwrap();
+        let admit = async |team: Option<&str>, action: &str| {
+            authorize_gateway_action(
+                &runtime,
+                static_bearer_identity(),
+                AuthorityCeiling::trusted_local(),
+                None,
+                team,
+                action,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        let mut slow = admit(None, "gateway.add").await;
+        let team = admit(Some("bootstrap-initial-team"), "gateway.loadout.add").await;
+        let personal = admit(None, "gateway.oauth.authorize").await;
+
+        store
+            .create_team(
+                crate::access::CreateTeamInput::new(static_bearer_identity(), "other", "Other")
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let epochs = crate::access::refresh_authority_epochs(
+            &store,
+            static_bearer_identity(),
+            slow.owner.clone(),
+            slow.capability,
+        )
+        .await
+        .unwrap();
+        let now = now_millis().unwrap();
+        slow.lease = AuthorityLease::new(
+            slow.lease.binding().clone(),
+            &epochs,
+            now - 60_000,
+            now - 30_000,
+            [AuthoritySafeBoundary::BeforeExternalEffect],
+        )
+        .unwrap();
+        for grant in [&slow, &team, &personal] {
+            grant
+                .validate_after_external_effect()
+                .await
+                .unwrap_or_else(|error| panic!("{}: {error}", grant.action));
+        }
+        // Starting work still needs the unexpired, unchanged lease.
+        assert_eq!(
+            slow.validate_before_external_effect()
+                .await
+                .unwrap_err()
+                .kind(),
+            "forbidden"
+        );
+
+        store
+            .execute_test_statement(
+                "UPDATE platform_administrators SET status='revoked', revoked_at=11;
+                 UPDATE groups SET status='suspended' WHERE group_id='bootstrap-initial-team';",
+            )
+            .await
+            .unwrap();
+        for grant in [&slow, &team] {
+            let error = grant.validate_after_external_effect().await.unwrap_err();
+            assert_eq!(error.kind(), "authority_changed", "{}", grant.action);
+            assert_eq!(error.to_agent_value()["original_kind"], "forbidden");
+        }
+        personal.validate_after_external_effect().await.unwrap();
+        store
+            .execute_test_statement("UPDATE principals SET status='disabled', updated_at=12")
+            .await
+            .unwrap();
+        assert_eq!(
+            personal
+                .validate_after_external_effect()
+                .await
+                .unwrap_err()
+                .kind(),
+            "authority_changed"
+        );
+    }
+
+    /// The same sign-in may come to name another account while work runs. That
+    /// account's authority does not cover what the first one started.
+    #[tokio::test]
+    async fn finished_work_belongs_to_the_principal_that_started_it() {
+        let directory = crate::access::test_support::secure_tempdir();
+        let runtime = AccessRuntime::initialize(directory.path().join("access.db")).await;
+        runtime
+            .bootstrap_owner(
+                crate::access::BootstrapOwnerInput::new(
+                    static_bearer_identity(),
+                    "Local",
+                    "Default",
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let grant = authorize_gateway_action(
+            &runtime,
+            static_bearer_identity(),
+            AuthorityCeiling::trusted_local(),
+            None,
+            None,
+            "gateway.add",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        runtime
+            .store()
+            .await
+            .unwrap()
+            .execute_test_statement(
+                "INSERT INTO principals(principal_id,organization_id,kind,status,display_name,created_at,updated_at)
+                   VALUES('second-admin','bootstrap-local','user','active',NULL,2,2);
+                 INSERT INTO platform_administrators(principal_id,status,authority_epoch,granted_by,created_at,updated_at,revoked_at)
+                   VALUES('second-admin','active',1,'bootstrap-owner',2,2,NULL);
+                 UPDATE principal_links SET principal_id='second-admin';",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            grant
+                .validate_after_external_effect()
+                .await
+                .unwrap_err()
+                .kind(),
+            "authority_changed"
         );
     }
 
