@@ -11,7 +11,7 @@
 //! Concurrency model: a bounded set of long-lived runners, one execution per
 //! runner at a time. `size` permits gate access to pooled runners; when all are
 //! busy the caller spawns a bounded ephemeral (overflow) runner instead of
-//! queueing unboundedly. A runner that reports Error/unqualified Done, crashes, times out, or reaches the
+//! queueing unboundedly. Beyond that, callers take turns ([`admission`]). A runner that reports Error/unqualified Done, crashes, times out, or reaches the
 //! recycle-after-K threshold is evicted and a fresh one is spawned.
 //!
 //! Kill switch: `LABBY_CODE_MODE_POOL_SIZE=0` disables pooling entirely and the
@@ -97,12 +97,26 @@ pub(crate) async fn spawn_before_deadline(
     Ok(runner)
 }
 
+tokio::task_local! {
+    /// Set while an execution holds a runner, for the calls it makes.
+    static HOLDS_RUNNER: ();
+}
+
+/// Drive EXECUTION, which holds a runner already. An execution it starts and
+/// waits for does not take a turn: its caller has executions running, so it
+/// would come last while they wait for it.
+pub(crate) fn holding_runner<F: Future>(execution: F) -> impl Future<Output = F::Output> {
+    HOLDS_RUNNER.scope((), execution)
+}
+
 struct PoolState {
     free_slots: VecDeque<usize>,
     refilling: std::collections::BTreeSet<usize>,
     shutting_down: bool,
 }
 
+mod admission;
+use admission::AdmissionQueue;
 pub(crate) mod config;
 mod lease;
 pub(crate) use lease::RunnerLease;
@@ -171,6 +185,8 @@ pub struct RunnerPool {
     drained: Arc<Notify>,
     /// Bounds simultaneous ephemeral (overflow) runners when the pool is saturated.
     overflow_permits: Arc<Semaphore>,
+    /// Turns among callers once every runner is taken.
+    admission: Arc<AdmissionQueue>,
 }
 
 impl RunnerPool {
@@ -219,6 +235,7 @@ impl RunnerPool {
         // reduce resource pressure; only avoid a zero-permit deadlock.
         let overflow = config.max_overflow.max(1);
         Self {
+            admission: AdmissionQueue::new(config.capacity()),
             config,
             spawn,
             microsandbox,
@@ -242,6 +259,24 @@ impl RunnerPool {
     #[cfg(test)]
     pub(crate) fn available_overflow_permits(&self) -> usize {
         self.overflow_permits.available_permits()
+    }
+
+    /// Check out a runner for one execution of the caller with SUBJECT, in turn
+    /// with other callers' executions when all runners are taken.
+    pub(crate) async fn checkout_for(
+        &self,
+        subject: Option<&str>,
+        deadline: tokio::time::Instant,
+    ) -> Result<RunnerLease, ToolError> {
+        if HOLDS_RUNNER.try_with(|()| ()).is_ok() {
+            return self.checkout(deadline).await;
+        }
+        let admission = tokio::time::timeout_at(deadline, self.admission.admit(subject))
+            .await
+            .map_err(|_| admission_timeout())?;
+        let mut lease = self.checkout(deadline).await?;
+        lease.admission = Some(admission);
+        Ok(lease)
     }
 
     /// Check out a runner for one execution.

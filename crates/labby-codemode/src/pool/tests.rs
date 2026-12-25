@@ -409,3 +409,53 @@ async fn replaced_external_runner_must_confirm_the_protocol_before_receiving_sou
     pool.checkout(deadline()).await.unwrap().release().await;
     pool.shutdown().await;
 }
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn one_callers_waiting_executions_do_not_hold_up_another_caller() {
+    let pool = Arc::new(RunnerPool::with_config_and_spawn(
+        cfg(1, 100, 1),
+        RunnerSpawn {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"read hello; echo '{"type":"protocol_version","version":2}'; cat"#.into(),
+            ],
+        },
+        None,
+    ));
+    let deadline = || tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let first = pool.checkout_for(Some("busy"), deadline()).await.unwrap();
+    let second = pool.checkout_for(Some("busy"), deadline()).await.unwrap();
+    let mut waiting: Vec<_> = (0..8)
+        .map(|_| Box::pin(pool.checkout_for(Some("busy"), deadline())))
+        .collect();
+    for wait in &mut waiting {
+        assert!(futures::poll!(wait).is_pending());
+    }
+    let mut bystander = Box::pin(pool.checkout_for(None, deadline()));
+    assert!(futures::poll!(&mut bystander).is_pending());
+
+    first.release().await;
+    let bystander = tokio::time::timeout(std::time::Duration::from_secs(5), bystander)
+        .await
+        .expect("the first freed runner goes to the other caller")
+        .unwrap();
+
+    // An execution started by one that holds a runner does not take a turn.
+    second.release().await;
+    let nested = holding_runner(pool.checkout_for(Some("busy"), deadline()));
+    let nested = tokio::time::timeout(std::time::Duration::from_secs(5), nested)
+        .await
+        .expect("a nested execution uses the free runner")
+        .unwrap();
+    nested.release().await;
+    bystander.release().await;
+    for wait in waiting {
+        wait.await
+            .expect("queued executions run in turn")
+            .release()
+            .await;
+    }
+    pool.shutdown().await;
+}
