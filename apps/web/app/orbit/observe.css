@@ -48,6 +48,11 @@
   color: var(--aurora-text-muted);
 }
 
+/* Phones hide the source (globals.css); the time taken keeps a column, so the copy button stays on the line. */
+@media (max-width: 640px) {
+  [data-observe-page] .observe-log-row { grid-template-columns: 64px 46px minmax(0, 1fr) 48px 28px !important; }
+}
+
 [data-observe-page] .observe-log-head + div > .observe-log-row { border-top: 0; }
 [data-observe-page] .observe-log-line { cursor: pointer; }
 [data-observe-page] .observe-log-line:hover, [data-observe-page] .observe-log-line:focus-visible { background: var(--aurora-hover-bg); outline: none; }

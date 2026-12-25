@@ -34,6 +34,8 @@ The Logs page and the Logs tab have a button that pauses this.
   goes. Pause to keep it.
 - The column names stay at the top while lines scroll under them. A line reached
   with the keyboard stops below them, never behind them.
+- On a phone the source column is left out; the source is among an opened line's
+  fields.
 - Enter or Space on a line opens or closes its fields. On the line's copy
   button they copy the line. A browser without a clipboard, such as on a page
   served over plain HTTP, gets a message that nothing was copied.
