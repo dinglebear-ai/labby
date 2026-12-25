@@ -272,6 +272,39 @@ relayed, and none that named itself anything but `labby` when the gateway connec
 Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` for each
 one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
 
+## Devices
+
+A device is another machine that this Labby installed itself on over SSH. An
+administrator adds it from the web UI. Beforehand, the machine only has to
+accept an SSH key of the OS user this Labby runs as. The
+[design](../design/AGENT_HOST_DEVICES.md) has the actions and the reasons.
+
+- **What it does there.** Labby runs as a service of the SSH user and listens
+  on loopback only. Agents and terminals see that user's files.
+- **Opening it.** `GET /v1/agent-host/peers/{name}` relays its agent host, as
+  for a linked Labby, and `POST` on that path takes the
+  `agent_host.accounts.*` actions for the accounts there. Every connection is
+  an `ssh` of its own, so there is nothing to repair after sleep or a restart:
+  open it again.
+- **Whose it is.** A device belongs to who added it, and nobody else sees or
+  opens it. That is not a wall between administrators: the SSH key is this
+  Labby's, so another administrator can add the same machine, and gets the
+  same chats there.
+- **Host keys.** Labby shows the fingerprint of a machine it does not know and
+  keeps the key only once you confirm it, in
+  `agent-host/device_known_hosts`. It also trusts the keys its OS user already
+  knows. A machine whose key changed is refused (`device_host_key_changed`).
+- **What is stored.** `agent-host/devices.json` holds names, hosts and ports.
+  Each connection reads the token of the Labby there over SSH and forgets it.
+- **Removing it** closes its connections and removes what was installed. Chats
+  and accounts on the machine stay. For a machine that is gone, `forget` only
+  drops it here. From the machine's side, delete this Labby's key from
+  `authorized_keys` and stop its open `sshd` sessions.
+
+**Whoever controls this Labby as an administrator controls every machine its
+SSH keys reach**, added as a device or not. Give the OS user of a Labby on the
+internet no key for a machine you would not open to it.
+
 ## Why this is not the retired ACP service
 
 Labby retired its standalone ACP service in July 2026 because of scope. Two

@@ -1,0 +1,391 @@
+//! Against a stand-in for `ssh` that runs on this machine: `known` says it
+//! knows the host key, `refuses` that the device takes no key, and `setup`
+//! holds what the setup script prints there.
+
+use std::os::unix::fs::PermissionsExt as _;
+
+use futures::{SinkExt as _, StreamExt as _};
+use tokio_tungstenite::tungstenite::Message;
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
+
+use super::*;
+
+const SSH: &str = r#"#!/bin/bash
+d=$(cd "$(dirname "$0")" && pwd)
+echo "$*" >> "$d/calls"
+for a; do
+  case "$previous" in -W) port=${a##*:} ;; esac
+  case "$a" in
+    PreferredAuthentications=none) probe=1 ;;
+    UserKnownHostsFile=*) file=${a#*\"}; file=${file%\"} ;;
+    install|remove) setup=$a ;;
+  esac
+  previous=$a
+done
+if [ -n "$probe" ]; then
+  echo "dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$file"
+  echo "me@dev: Permission denied (publickey)." >&2; exit 255
+fi
+[ -f "$d/down" ] && { echo "ssh: connect to host dev port 22: No route to host" >&2; exit 255; }
+[ -f "$d/known" ] || grep -q ssh-ed25519 "$d/agent-host/device_known_hosts" 2>/dev/null \
+  || { echo "Host key verification failed." >&2; exit 255; }
+[ -f "$d/refuses" ] && { echo "me@dev: Permission denied (publickey)." >&2; exit 255; }
+if [ -n "$port" ]; then
+  exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 255
+  cat <&3 & cat >&3; wait; exit
+fi
+if [ -n "$setup" ]; then cat > /dev/null; . "$d/setup"; fi
+exec sh -s
+"#;
+
+const FINGERPRINT: &str = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
+
+struct Fixture {
+    directory: tempfile::TempDir,
+    devices: Devices,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("ssh");
+        std::fs::write(&program, SSH).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let devices = Devices::open(&directory.path().join("agent-host"), program).unwrap();
+        Self { directory, devices }
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        std::fs::write(self.directory.path().join(name), text).unwrap();
+    }
+
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.directory.path().join("calls")).unwrap_or_default()
+    }
+
+    async fn act(&self, owner: &str, action: &str, params: Value) -> Result<Value, ToolError> {
+        self.devices
+            .dispatch(
+                &OwnerId::new(owner),
+                &format!("agent_host.devices.{action}"),
+                &params,
+                async |name| name == "den",
+            )
+            .await
+    }
+
+    async fn add(&self, owner: &str) -> Result<Value, ToolError> {
+        self.act(owner, "add", json!({"name": "dev", "ssh": "dev"}))
+            .await
+    }
+
+    async fn listed(&self, owner: &str) -> Vec<Value> {
+        let list = self.act(owner, "list", json!({})).await.unwrap();
+        list["devices"].as_array().unwrap().clone()
+    }
+
+    /// Wait until OWNER's list is DONE, and return it.
+    async fn until(&self, owner: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        for _ in 0..400 {
+            let list = self.listed(owner).await;
+            if done(&list) {
+                return list;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the list never got there: {:?}", self.listed(owner).await);
+    }
+
+    /// A Labby on the device, on PORT, that `setup` reports.
+    fn labby(&self, port: u16) {
+        let home = self.directory.path().join("its home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".env"), "A=b\nLABBY_MCP_HTTP_TOKEN=made-up\n").unwrap();
+        self.put("known", "");
+        self.put(
+            "setup",
+            &format!(
+                "[ $setup = remove ] && {{ echo absent; exit 0; }}\necho step labby\necho 'ready 3.0.0 {port} {}'\nexit 0\n",
+                home.display()
+            ),
+        );
+    }
+
+    async fn added(owner: &str, server: &MockServer) -> Self {
+        Mock::given(matchers::path("/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(server)
+            .await;
+        let fixture = Self::new();
+        fixture.labby(server.address().port());
+        fixture.add(owner).await.unwrap();
+        fixture
+            .until(owner, |list| list[0]["state"] == "ready")
+            .await;
+        fixture
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_host_key_is_shown_and_kept_only_once_confirmed() {
+    let fixture = Fixture::new();
+    let seen = fixture
+        .act("ana", "check", json!({"ssh": "dev"}))
+        .await
+        .unwrap();
+    assert_eq!(seen["host_key"]["known"], false);
+    assert_eq!(seen["host_key"]["fingerprint"], FINGERPRINT);
+    assert_eq!(seen["signed_in"], false);
+
+    let error = fixture.add("ana").await.unwrap_err();
+    assert_eq!(error.kind(), "device_host_key_unknown");
+    let params = |key: &str| json!({"name": "dev", "ssh": "dev", "host_key_fingerprint": key});
+    let error = fixture
+        .act("ana", "add", params("SHA256:other"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), "invalid_param");
+    assert!(!fixture.devices.ssh.known_hosts.exists());
+    assert!(fixture.listed("ana").await.is_empty());
+
+    fixture.put("setup", "exit 1");
+    fixture
+        .act("ana", "add", params(FINGERPRINT))
+        .await
+        .unwrap();
+    let seen = fixture
+        .act("ana", "check", json!({"ssh": "dev"}))
+        .await
+        .unwrap();
+    assert_eq!(seen["signed_in"], true, "{seen}");
+}
+
+#[tokio::test]
+async fn a_machine_that_takes_no_key_is_not_added() {
+    let fixture = Fixture::new();
+    fixture.put("known", "");
+    fixture.put("refuses", "");
+    let seen = fixture
+        .act("ana", "check", json!({"ssh": "dev"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&seen["host_key"]["known"], &seen["signed_in"]),
+        (&json!(true), &json!(false))
+    );
+    let error = fixture.add("ana").await.unwrap_err();
+    assert_eq!(error.kind(), "device_sign_in_refused");
+    assert!(fixture.listed("ana").await.is_empty());
+}
+
+#[tokio::test]
+async fn what_reaches_ssh_is_never_an_option() {
+    let fixture = Fixture::new();
+    for host in ["-oProxyCommand=touch x", "dev;id", ""] {
+        let error = fixture
+            .act("ana", "check", json!({"ssh": host}))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), "invalid_param" | "missing_param"),
+            "{host}: {error}"
+        );
+    }
+    assert_eq!(fixture.calls(), "");
+}
+
+#[tokio::test]
+async fn a_setup_that_fails_says_why_and_can_be_tried_again() {
+    let fixture = Fixture::new();
+    fixture.put("known", "");
+    fixture.put(
+        "setup",
+        "echo step node\necho error missing_tool curl is missing\nexit 1",
+    );
+    assert_eq!(fixture.add("ana").await.unwrap()["state"], "installing");
+    let list = fixture
+        .until("ana", |list| list[0]["state"] == "failed")
+        .await;
+    assert_eq!(list[0]["error"]["kind"], "device_missing_tool");
+    assert_eq!(list[0]["error"]["message"], "curl is missing");
+    fixture.add("ana").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_device_is_its_owners_alone_and_no_secret_is_kept() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    assert!(fixture.listed("ben").await.is_empty());
+    let ben = OwnerId::new("ben");
+    let error = fixture
+        .devices
+        .open_socket(&ben, "dev")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), "unknown_instance");
+    let error = fixture
+        .act("ben", "remove", json!({"name": "dev"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), "unknown_instance");
+    let kept = std::fs::read_to_string(&fixture.devices.file).unwrap();
+    assert!(!kept.contains("made-up"), "{kept}");
+    fixture.until("ana", |list| list[0]["online"] == true).await;
+    let taken = fixture
+        .act("ana", "add", json!({"name": "den", "ssh": "dev"}))
+        .await;
+    assert_eq!(taken.unwrap_err().kind(), "conflict");
+}
+
+#[tokio::test]
+async fn an_account_action_goes_to_the_device_with_its_token() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    Mock::given(matchers::path("/v1/agent-host"))
+        .and(matchers::header("authorization", "Bearer made-up"))
+        .and(matchers::body_json(
+            json!({"action": "agent_host.accounts.list", "params": {}}),
+        ))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({"kind": "odd"})))
+        .mount(&server)
+        .await;
+    let ana = OwnerId::new("ana");
+    let (status, body) = fixture
+        .devices
+        .call(&ana, "dev", "agent_host.accounts.list", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!((status.as_u16(), &body["kind"]), (422, &json!("odd")));
+    let error = fixture
+        .devices
+        .call(&ana, "dev", "agent_host.devices.list", &json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), "invalid_param");
+}
+
+#[tokio::test]
+async fn chats_go_both_ways_and_end_with_the_device() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fixture.labby(listener.local_addr().unwrap().port());
+    let echo = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            // The first connection asks for /health and is closed.
+            if let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await {
+                while let Some(Ok(message)) = socket.next().await {
+                    drop(socket.send(message).await);
+                }
+            }
+        }
+    });
+    fixture
+        .devices
+        .change(&OwnerId::new("ana"), "dev", |device| {
+            let setup = std::fs::read_to_string(fixture.directory.path().join("setup")).unwrap();
+            let ready = setup
+                .split("ready ")
+                .nth(1)
+                .unwrap()
+                .split('\'')
+                .next()
+                .unwrap();
+            device.place = Place::parse(ready);
+        });
+    let ana = OwnerId::new("ana");
+    let mut device = fixture.devices.open_socket(&ana, "dev").await.unwrap();
+    device.socket.send(Message::text("hello")).await.unwrap();
+    let back = device.socket.next().await.unwrap().unwrap();
+    assert_eq!(back.into_text().unwrap().as_str(), "hello");
+    assert!(
+        !fixture.calls().contains("made-up"),
+        "the token is on a command line"
+    );
+
+    fixture
+        .act("ana", "remove", json!({"name": "dev"}))
+        .await
+        .unwrap();
+    assert!(device.gone.is_cancelled());
+    fixture.until("ana", <[Value]>::is_empty).await;
+    echo.abort();
+}
+
+#[tokio::test]
+async fn a_machine_that_is_gone_can_be_forgotten() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    fixture.put("down", "");
+    fixture
+        .act("ana", "remove", json!({"name": "dev"}))
+        .await
+        .unwrap();
+    let list = fixture
+        .until("ana", |list| list[0]["state"] == "failed")
+        .await;
+    assert_eq!(list[0]["error"]["kind"], "device_unreachable");
+    fixture
+        .act("ana", "remove", json!({"name": "dev", "forget": true}))
+        .await
+        .unwrap();
+    assert!(fixture.listed("ana").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_labby_two_people_share_stays_until_the_last_one_removes_it() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    fixture.add("ben").await.unwrap();
+    fixture
+        .until("ben", |list| list[0]["state"] == "ready")
+        .await;
+    let removals = || fixture.calls().matches("-- remove").count();
+    fixture
+        .act("ana", "remove", json!({"name": "dev"}))
+        .await
+        .unwrap();
+    assert!(fixture.listed("ana").await.is_empty());
+    assert_eq!(removals(), 0);
+    fixture
+        .act("ben", "remove", json!({"name": "dev"}))
+        .await
+        .unwrap();
+    fixture.until("ben", <[Value]>::is_empty).await;
+    assert_eq!(removals(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_keeps_devices_and_ends_what_was_under_way() {
+    let fixture = Fixture::new();
+    fixture.put("known", "");
+    fixture.put("setup", "sleep 30");
+    fixture.add("ana").await.unwrap();
+    let again = Devices::open(
+        &fixture.directory.path().join("agent-host"),
+        fixture.directory.path().join("ssh"),
+    )
+    .unwrap();
+    let list = again.list(&OwnerId::new("ana"));
+    assert_eq!(list["devices"][0]["error"]["kind"], "device_interrupted");
+}
+
+#[test]
+fn a_place_is_a_port_and_an_absolute_home() {
+    let place = Place::parse("3.0.0 8765 /home/me/my labby").unwrap();
+    assert_eq!(
+        (place.port, place.home.as_str()),
+        (8765, "/home/me/my labby")
+    );
+    for bad in [
+        "",
+        "3.0.0 8765",
+        "3.0.0 0 /h",
+        "3.0.0 99999 /h",
+        "3.0.0 80 h",
+    ] {
+        assert_eq!(Place::parse(bad), None, "{bad}");
+    }
+}

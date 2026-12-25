@@ -35,11 +35,12 @@ machine's agent host opens through this Labby by name.
 
 ## Actions
 
-`POST /v1/agent-host`, `{"action", "params"}`, like the account actions.
+`POST /v1/agent-host`, `{"action", "params"}`, like the account actions. The
+existing `gateway.ssh_hosts.list` lists the hosts in this Labby's SSH
+configuration.
 
 | Action | Params | Returns |
 | --- | --- | --- |
-| `agent_host.devices.hosts` | none | `{"hosts":[{"ssh","hostname"?,"user"?}]}` from this Labby's SSH configuration |
 | `agent_host.devices.check` | `ssh` | `{"host_key":{"known":bool,"type"?,"fingerprint"?},"signed_in":bool,"os"?,"arch"?,"user"?}`. `signed_in` is false while the key is not known |
 | `agent_host.devices.add` | `ssh`, `name`, `host_key_fingerprint`? | the device, at once, in state `installing`. The fingerprint is required when the key is not known |
 | `agent_host.devices.list` | none | `{"devices":[device]}`, the caller's own |
@@ -47,7 +48,8 @@ machine's agent host opens through this Labby by name.
 
 A device is `{"name","ssh","state","step"?,"error"?:{"kind","message"},"online"?,"version"?}`.
 `state` is `installing`, `ready`, `removing` or `failed`. Clients poll `list`
-while a device is installing or removing. `online` is there only when `ready`.
+while a device is installing or removing; a removed one leaves the list. `online` is there only when `ready`,
+once the device was first tried.
 
 `GET /v1/agent-host/peers/{name}` opens the device's agent host, as it does for
 a linked Labby. `POST /v1/agent-host/peers/{name}` forwards an account action

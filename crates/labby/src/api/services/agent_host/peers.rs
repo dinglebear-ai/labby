@@ -5,19 +5,23 @@
 //! Labby opens that Labby's `/v1/agent-host` WebSocket as the person asking
 //! (`dispatch/agent_host/peers.rs`) and copies text frames both ways. Nothing
 //! is read or changed on the way; the peer checks its own scopes, owners and
-//! limits.
+//! limits. A device (`dispatch/agent_host/devices.rs`) is relayed the same way,
+//! over SSH.
 
 use axum::extract::ws::{Message, WebSocket};
 use futures::{SinkExt as _, StreamExt as _};
-use tokio_tungstenite::tungstenite;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_tungstenite::{WebSocketStream, tungstenite};
 
-use crate::dispatch::agent_host::peers::SignIn;
+pub(super) use labby_gateway::upstream::agent_host_peer::open_peer;
 
-pub(super) use labby_gateway::upstream::agent_host_peer::{PeerSocket, open_peer};
-
-/// Copy text frames both ways until either side closes, or the SIGN_IN the
-/// peer was opened with ends; a close on one side closes the other.
-pub(super) async fn relay(client: WebSocket, peer: PeerSocket, sign_in: Option<SignIn>) {
+/// Copy text frames both ways until either side closes, or what the peer was
+/// opened with has ENDED; a close on one side closes the other.
+pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
+    client: WebSocket,
+    peer: WebSocketStream<S>,
+    ended: impl Future<Output = ()>,
+) {
     let (mut client_sink, mut client_source) = client.split();
     let (mut peer_sink, mut peer_source) = peer.split();
     let up = async {
@@ -56,15 +60,9 @@ pub(super) async fn relay(client: WebSocket, peer: PeerSocket, sign_in: Option<S
         }
         drop(client_sink.close().await);
     };
-    let signed_out = async {
-        match &sign_in {
-            Some(sign_in) => sign_in.ended().await,
-            None => std::future::pending().await,
-        }
-    };
     tokio::select! {
         () = up => {}
         () = down => {}
-        () = signed_out => {}
+        () = ended => {}
     }
 }
