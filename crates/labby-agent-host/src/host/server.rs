@@ -32,7 +32,7 @@ use super::{
     GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Reopen, Rewind,
 };
 use crate::mcp_token::McpTokens;
-use crate::usage::{Place, Usage};
+use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
@@ -91,6 +91,19 @@ impl Dispatcher {
     #[must_use]
     pub fn session_state(&self, uri: &str) -> Option<SessionState> {
         self.lock().session_state(uri)
+    }
+
+    /// What the sessions of `owner`, or of everyone, do now.
+    #[must_use]
+    pub fn live(&self, owner: Option<&OwnerId>) -> super::Live {
+        self.lock().live(owner)
+    }
+
+    /// The sessions of `owner`, or of everyone, that run a further chat of
+    /// another one, which is the one people see.
+    #[must_use]
+    pub fn further_chats(&self, owner: Option<&OwnerId>) -> HashSet<String> {
+        self.lock().further_chats(owner)
     }
 
     /// Whether the host still has a session.
@@ -583,6 +596,14 @@ where
                             // waits for that starts in the next account.
                             let mut core = inner.dispatcher.lock();
                             if !core.of_subagent(&uri, params) {
+                                core.record_event(
+                                    &uri,
+                                    Some(&account),
+                                    Event {
+                                        reason: Some(Reason::Limit),
+                                        ..Event::new(EventKind::AtLimit)
+                                    },
+                                );
                                 core.enqueue(&uri, Job::AtLimit(account, began));
                             }
                         }
@@ -3027,6 +3048,14 @@ async fn switch_account<S, P, A, M>(
                 limit.pool
             ),
             Err(error) => {
+                let event = Event {
+                    reason: Some(Reason::of("", &error.with_advice())),
+                    to_account: Some(&to),
+                    ..Event::new(EventKind::AccountMoveFailed)
+                };
+                let core = inner.dispatcher.lock();
+                core.record_event(uri, Some(account), event);
+                drop(core);
                 tracing::warn!(
                     surface = "agent_host",
                     session = uri,
@@ -3131,6 +3160,11 @@ where
         "moved a session to another account"
     );
     let mut core = inner.dispatcher.lock();
+    let event = Event {
+        to_account: moved.account.as_ref(),
+        ..Event::new(EventKind::AccountMoved)
+    };
+    core.record_event(uri, record.account.as_ref(), event);
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
     }
@@ -3530,6 +3564,10 @@ where
     let (resumed, forked) = (resume.is_some(), fork.is_some());
     let outcome = attach_quietly(inner, uri, account, resume, fork, reading, has_slot).await;
     let elapsed_ms = began.elapsed().as_millis();
+    // One that only reads the history is no start a person asked for.
+    if !reading || outcome.is_err() {
+        record_start(inner, uri, &outcome, resumed, began);
+    }
     match &outcome {
         Ok((record, _)) => tracing::info!(
             surface = "agent_host",
@@ -3555,6 +3593,42 @@ where
         ),
     }
     outcome
+}
+
+/// Note how the start of a session's agent went in the record of activity.
+fn record_start<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    outcome: &Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>,
+    resumed: bool,
+    began: Instant,
+) {
+    let ms = |time: std::time::Duration| i64::try_from(time.as_millis()).ok();
+    let (account, event) = match outcome {
+        Ok((record, _)) => {
+            let kind = if resumed {
+                EventKind::StartedAgain
+            } else {
+                EventKind::Started
+            };
+            let amount = ms(began.elapsed());
+            let event = Event::new(kind);
+            (record.account.as_ref(), Event { amount, ..event })
+        }
+        Err(why) => {
+            let (kind, amount) = match why.set_aside {
+                Some(left) => (EventKind::SetAside, ms(left)),
+                None => (EventKind::StartFailed, ms(began.elapsed())),
+            };
+            let event = Event {
+                reason: Some(why.reason),
+                amount,
+                ..Event::new(kind)
+            };
+            (why.account.as_ref(), event)
+        }
+    };
+    inner.dispatcher.lock().record_event(uri, account, event);
 }
 
 /// [`attach`], without a word in the log.
@@ -3969,9 +4043,17 @@ where
                 && let Some(why) = crate::accounts::login_refused(said)
                 && let Some(told) = inner.accounts.login_refused(owner, &account_id, &why).await
             {
-                return Err(told.into());
+                return Err(NotStarted {
+                    reason: Reason::SignIn,
+                    account: Some(account_id),
+                    ..told.into()
+                });
             }
-            return Err(error.into());
+            return Err(NotStarted {
+                set_aside: inner.provider.left_alone(provider, &account_id),
+                account: Some(account_id),
+                ..error.into()
+            });
         }
     };
     Ok((account_id, picked, started))

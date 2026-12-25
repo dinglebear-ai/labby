@@ -1373,6 +1373,17 @@ impl ProviderRuntime for AcpProviderRuntime {
         }
     }
 
+    fn left_alone(&self, provider: ProviderKind, account: &AccountId) -> Option<Duration> {
+        let now = Instant::now();
+        let failing = lock(&self.failing);
+        let left = failing.iter().filter(|(key, _)| {
+            key.provider == provider && key.account.as_ref().is_none_or(|one| one == account)
+        });
+        left.map(|(_, failing)| failing.until.saturating_duration_since(now))
+            .filter(|left| !left.is_zero())
+            .max()
+    }
+
     async fn is_held_elsewhere(&self, session_id: &SessionId) -> bool {
         match self.entry(session_id) {
             Ok((process, id)) => process.is_held_elsewhere(&id).await,

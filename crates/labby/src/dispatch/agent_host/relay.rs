@@ -3,7 +3,7 @@
 //! through it. See `docs/design/AGENT_HOST_RELAY.md`.
 //!
 //! A machine that joins calls out and keeps that connection, so it needs no
-//! address of its own. [`hub`] is the main Labby's side, [`link`] a joined
+//! address of its own. [`hub`] is the main Labby's side, `link` a joined
 //! machine's. What both keep is in `labby_agent_host::accounts`; this module
 //! has what goes over the network, and the `agent_host.relay.*` actions.
 //!

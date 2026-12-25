@@ -13,17 +13,11 @@ import { useBrowserSession } from '@/lib/auth/session'
 import { getErrorMessage } from '@/lib/utils'
 import { bucketLabel, costText, dayBefore, fullCount, gaps, shortCount, TOKEN_KINDS, tokensOf, type TokenKind } from './agent-usage-numbers'
 import { AgentPlanUseCard } from './agent-plan-use-card'
+import { Choices, FRESH_MS, PERIODS, Tile } from './agent-usage-parts'
 
 const AgentUsageChart = dynamic(() => import('./agent-usage-chart').then((module) => module.AgentUsageChart), {
   loading: () => <div className="h-[240px]" />,
 })
-
-const PERIODS = [
-  { days: 0, label: 'Today' },
-  { days: 6, label: '7 days' },
-  { days: 29, label: '30 days' },
-  { days: 89, label: '90 days' },
-] as const
 
 const SPLITS: ReadonlyArray<{ id: UsageDimension; label: string; one: string }> = [
   { id: 'person', label: 'People', one: 'Person' },
@@ -37,9 +31,6 @@ const SPLITS: ReadonlyArray<{ id: UsageDimension; label: string; one: string }> 
 
 const nameOf = (split: UsageDimension): string => SPLITS.find(({ id }) => id === split)?.one ?? split
 
-/** Coming back to the page reads it again once it is this old. */
-const FRESH_MS = 60_000
-
 /** One value the report is narrowed to. */
 type Filter = { by: UsageDimension; key: string | null; name: string }
 
@@ -47,33 +38,6 @@ function failure(reason: unknown): string {
   return reason instanceof AgentAccountsApiError && reason.status === 404
     ? 'This gateway does not run agent chats, so it records no token use.'
     : getErrorMessage(reason, 'The token use could not be read.')
-}
-
-function Choices<Id extends string | number>({ label, options, value, onChange }: {
-  label: string
-  options: ReadonlyArray<{ id: Id; label: string }>
-  value: Id
-  onChange: (id: Id) => void
-}): React.ReactElement {
-  return (
-    <div className="orbit-chips" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button key={option.id} type="button" className="orbit-filter-chip" aria-pressed={option.id === value} onClick={() => onChange(option.id)}>{option.label}</button>
-      ))}
-    </div>
-  )
-}
-
-function Tile({ label, value, title, note }: { label: string; value: string; title?: string; note?: string }): React.ReactElement {
-  return (
-    <div className="orbit-card grid content-start gap-1 px-4 py-3.5">
-      <dt className="text-xs font-medium text-aurora-text-muted">{label}</dt>
-      <dd className="m-0 grid gap-0.5">
-        <span className="text-xl font-bold text-aurora-text-primary" title={title}>{value}</span>
-        {note ? <span className="text-xs text-aurora-text-muted">{note}</span> : null}
-      </dd>
-    </div>
-  )
 }
 
 const count = (value: number | null): React.ReactElement => (
@@ -110,8 +74,8 @@ function columns(split: UsageDimension, largest: number): OrbitColumn<UsageGroup
   ]
 }
 
-/** Workspace › Agent usage: who used how many tokens in agent chats. */
-export function AgentUsagePage(): React.ReactElement {
+/** Workspace › Agent usage › Tokens: who used how many tokens in agent chats. `views` leads to the page's other views. */
+export function AgentUsagePage({ views }: { views?: React.ReactNode }): React.ReactElement {
   const session = useBrowserSession()
   const admin = session.status === 'authenticated' && session.isAdmin === true
   // The server lets nobody else see other people's use.
@@ -214,6 +178,7 @@ export function AgentUsagePage(): React.ReactElement {
           title="Agent usage"
           sub="How many tokens agent chats on this gateway used, and whose they were."
           actions={<OrbitButton icon={<RefreshCw aria-hidden="true" className={loading ? 'animate-spin' : undefined} />} disabled={loading} onClick={() => void load()}>Refresh</OrbitButton>} />
+        {views}
         <div className="orbit-toolbar">
           <Choices label="Period" options={PERIODS.map(({ days: id, label }) => ({ id, label }))} value={days} onChange={setDays} />
           {filters.map((filter) => (

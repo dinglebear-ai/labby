@@ -100,6 +100,46 @@ impl SqliteSessionStore {
     }
 }
 
+impl SqliteSessionStore {
+    /// Everyone's sessions, newest activity first. Only an administrator may
+    /// learn of them.
+    pub async fn list_everyones(&self) -> Result<Vec<SessionRecord>> {
+        self.list(None).await
+    }
+
+    async fn list(&self, owner: Option<&OwnerId>) -> Result<Vec<SessionRecord>> {
+        let owner = owner.map(|owner| owner.as_str().to_owned());
+        let rows: Vec<RawRecord> = self
+            .run(move |db| {
+                let mut query = db.prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM agent_sessions {} ORDER BY updated_at DESC, id",
+                    owner
+                        .as_ref()
+                        .map_or("WHERE ?1 IS NULL", |_| "WHERE owner = ?1")
+                ))?;
+                let rows = query.query_map([owner], raw_row)?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let session = row.id.clone();
+            match row.into_record() {
+                Ok(record) => records.push(record),
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    action = "restore",
+                    %session,
+                    kind = error.kind(),
+                    %error,
+                    "left out a session whose row in the index is damaged"
+                ),
+            }
+        }
+        Ok(records)
+    }
+}
+
 impl SessionStore for SqliteSessionStore {
     async fn put_session(&self, record: &SessionRecord) -> Result<()> {
         let record = record.clone();
@@ -144,33 +184,7 @@ impl SessionStore for SqliteSessionStore {
 
     /// Newest activity first (`updated_at`), ties broken by id.
     async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
-        let owner = owner.as_str().to_owned();
-        let rows: Vec<RawRecord> = self
-            .run(move |db| {
-                let mut query = db.prepare_cached(&format!(
-                    "SELECT {COLUMNS} FROM agent_sessions WHERE owner = ?1 \
-                     ORDER BY updated_at DESC, id"
-                ))?;
-                let rows = query.query_map([owner], raw_row)?;
-                Ok(rows.collect::<rusqlite::Result<_>>()?)
-            })
-            .await?;
-        let mut records = Vec::with_capacity(rows.len());
-        for row in rows {
-            let session = row.id.clone();
-            match row.into_record() {
-                Ok(record) => records.push(record),
-                Err(error) => tracing::warn!(
-                    surface = "agent_host",
-                    action = "restore",
-                    %session,
-                    kind = error.kind(),
-                    %error,
-                    "left out a session whose row in the index is damaged"
-                ),
-            }
-        }
-        Ok(records)
+        self.list(Some(owner)).await
     }
 
     async fn find_by_provider_session(

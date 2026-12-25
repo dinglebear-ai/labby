@@ -11,8 +11,9 @@
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
 //! Codex accounts, pick defaults, group them in pools, share them with the
 //! caller's other machines, and open webhooks) and the caller's own sign-in to a
-//! linked Labby, bound to the caller as owner. Its `agent_host.usage.report`
-//! shows a caller their own token use without `lab:admin`, and everyone's with it.
+//! linked Labby, bound to the caller as owner. Its `agent_host.usage.report` and
+//! `agent_host.activity.*` show a caller their own token use and sessions without
+//! `lab:admin`, and everyone's with it.
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use std::collections::BTreeMap;
@@ -51,6 +52,7 @@ use crate::api::router::platform_admin_elevation::elevate_request;
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::state::AppState;
 use crate::dispatch::agent_events::{EventAuthorityDecision, EventAuthorizer, recheck_authority};
+use crate::dispatch::agent_host::activity;
 use crate::dispatch::agent_host::peers::Links;
 use crate::dispatch::agent_host::usage::{self, UsageCaller};
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
@@ -94,7 +96,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; gives webhook triggers their keys; installs or removes Labby on the caller's devices over SSH",
+                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use, the tokens chats used or how sessions went, also from linked Labbys; gives webhook triggers their keys; installs or removes Labby on the caller's devices over SSH",
             ),
         RouteDescriptor::new(
             "GET",
@@ -118,7 +120,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
         .side_effects(
-            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device",
+            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device, or reads how its sessions went",
         ),
     ]
 }
@@ -238,7 +240,11 @@ async fn handle_action(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let auth = match auth {
         // Anyone who is signed in may see what they used themselves.
-        Some(Extension(auth)) if request.action == usage::REPORT => auth,
+        Some(Extension(auth))
+            if request.action == usage::REPORT || activity::is_open(&request.action) =>
+        {
+            auth
+        }
         auth => require_admin(auth)?,
     };
     grant_holds(&state, &auth, grant).await?;
@@ -1113,7 +1119,7 @@ mod tests {
     /// Without `lab:admin` a person gets as far as the lookup for the report on
     /// token use, and no further than the door for anything else.
     #[tokio::test]
-    async fn only_the_usage_report_opens_without_admin() {
+    async fn only_reports_on_ones_own_chats_open_without_admin() {
         let ask = |action: &'static str| async move {
             let (state, mut auth) = unreadable();
             auth.scopes = vec!["lab".into()];
@@ -1135,7 +1141,9 @@ mod tests {
             .unwrap_err();
             refused.error.kind().to_owned()
         };
-        assert_eq!(ask(usage::REPORT).await, "service_unavailable");
+        for action in [usage::REPORT, activity::REPORT, activity::SESSIONS] {
+            assert_eq!(ask(action).await, "service_unavailable");
+        }
         for action in ["agent_host.accounts.list", "agent_host.usage.reports", ""] {
             assert_eq!(ask(action).await, "forbidden", "{action}");
         }

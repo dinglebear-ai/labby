@@ -523,7 +523,7 @@ async fn a_damaged_file_says_what_to_do() {
 fn turns_are_dropped_only_past_the_bound_and_are_told_as_lost() {
     let mut recorder = Recorder::new("here".into());
     let who = Who::new("ann", ProviderKind::Codex);
-    let turns = recorder::MAX_ROWS + 3;
+    let turns = MAX_ROWS + 3;
     for n in 0..turns {
         let turn = format!("t{n}");
         let now = i64::try_from(n).unwrap() + 1;
@@ -531,7 +531,7 @@ fn turns_are_dropped_only_past_the_bound_and_are_told_as_lost() {
         recorder.call(&who.at(Some(&turn)), None, &call(1, 0, 1), now);
     }
     let batch = recorder.batch();
-    assert_eq!(batch.rows.len(), recorder::MAX_ROWS);
+    assert_eq!(batch.rows.len(), MAX_ROWS);
     assert_eq!(batch.lost.iter().map(|lost| lost.turns).sum::<i64>(), 3);
     recorder.saved(&batch);
     assert!(recorder.batch_is_empty());

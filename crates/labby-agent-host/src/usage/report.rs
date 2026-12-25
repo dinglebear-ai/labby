@@ -6,7 +6,7 @@ use std::hash::{BuildHasher as _, RandomState};
 
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _, Unit};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::counts::{Counts, sum};
 use super::row::{TurnState, UsageRow};
@@ -14,9 +14,9 @@ use crate::{AgentHostError, OwnerId, Result};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Longest span of a report.
-const MAX_SPAN_MS: i64 = 400 * DAY_MS;
+pub(super) const MAX_SPAN_MS: i64 = 400 * DAY_MS;
 /// Spans up to this long are drawn by the hour.
-const HOURLY_MS: i64 = 2 * DAY_MS + 1;
+pub(super) const HOURLY_MS: i64 = 2 * DAY_MS + 1;
 /// Most groups a report lists.
 pub const MAX_GROUPS: usize = 500;
 
@@ -175,17 +175,17 @@ pub struct Bucket {
 }
 
 /// How recording goes.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recording {
     /// Whether use is saved as it comes in.
     pub ok: bool,
     /// Turns that wait to be saved. They are counted in the report.
     pub waiting: u64,
     /// Since when saving fails.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failing_since: Option<Timestamp>,
     /// Why, and what to do about it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
@@ -331,7 +331,7 @@ impl<'a> Builder<'a> {
         query.check()?;
         let span = query.until.as_millisecond() - query.since.as_millisecond();
         let hourly = span <= HOURLY_MS;
-        let starts = starts(query, hourly)?;
+        let starts = starts(query.since, query.until, &query.time_zone, hourly)?;
         Ok(Self {
             query,
             hourly,
@@ -466,17 +466,22 @@ impl<'a> Builder<'a> {
 
 /// Where each hour or day of the span begins. The first can begin before the
 /// span does. A day a clock changes in is as long as that day is.
-fn starts(query: &Query, hourly: bool) -> Result<Vec<i64>> {
+pub(super) fn starts(
+    since: Timestamp,
+    until: Timestamp,
+    time_zone: &TimeZone,
+    hourly: bool,
+) -> Result<Vec<i64>> {
     let out_of_range =
         |_| AgentHostError::InvalidRequest("the report's time is out of range".to_owned());
     let unit = if hourly { Unit::Hour } else { Unit::Day };
-    let since = query.since.to_zoned(query.time_zone.clone());
+    let since = since.to_zoned(time_zone.clone());
     let floor = jiff::ZonedRound::new()
         .smallest(unit)
         .mode(jiff::RoundMode::Floor);
     let mut at = since.round(floor).map_err(out_of_range)?;
     let mut starts = Vec::new();
-    while at.timestamp() < query.until {
+    while at.timestamp() < until {
         starts.push(at.timestamp().as_millisecond());
         let step = if hourly { 1.hour() } else { 1.day() };
         at = at.checked_add(step).map_err(out_of_range)?;
