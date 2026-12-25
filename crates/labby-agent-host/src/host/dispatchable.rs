@@ -748,7 +748,11 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                     } else {
                         ConfirmationOptionKind::Deny
                     };
-                    let picked = confirm.selected_option_id.as_ref()?;
+                    let Some(picked) = &confirm.selected_option_id else {
+                        return (confirm.approved && crate::map::needs_option(call)).then(|| {
+                            "an approval of this call has to name the option it picks in selectedOptionId".to_owned()
+                        });
+                    };
                     let mut offered = call.options.iter().flatten();
                     (!offered.any(|option| option.id == *picked && option.kind == wanted))
                         .then(|| format!("the agent offers no such answer {picked:?}"))

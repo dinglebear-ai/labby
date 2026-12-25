@@ -9,13 +9,17 @@
 use std::collections::HashSet;
 
 use ahp_types::common::StringOrMarkdown;
-use ahp_types::state::Annotation;
+use ahp_types::state::{Annotation, ToolCallPendingConfirmationState};
 use serde_json::{Value, json};
 
 use super::turns::text;
 
 const ALLOW: &[&str] = &["allow_once", "allow_always"];
 const REJECT: &[&str] = &["reject_once", "reject_always"];
+
+/// The key under a call's `_meta.labby` that says an approval has to name an
+/// option.
+const NEEDS_OPTION: &str = "needsOption";
 
 /// A session's comments on files, and the channel they are on.
 pub(super) type Annotations = (String, Vec<Annotation>);
@@ -194,9 +198,24 @@ pub(super) fn to_acp_prompt(
     Ok(blocks)
 }
 
+/// The id clients answer with to pick an option of a call's `question`, counted
+/// from 1. No two questions of a call share one, so an answer to an earlier one
+/// fits no later one. A first question has the agent's own ids, unless one looks
+/// like a later question's.
+fn answer_id(question: u32, id: &str) -> String {
+    let numbered = id.split_once('#').is_some_and(|(number, _)| {
+        !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+    });
+    if question == 1 && !numbered {
+        return id.to_owned();
+    }
+    format!("{question}#{id}")
+}
+
 /// ACP permission options as AHP confirmation options; approvals and denials
-/// go in separate groups.
-pub(super) fn confirmation_options(options: &[Value]) -> Vec<Value> {
+/// go in separate groups. One of a kind that ACP does not define is left out:
+/// nothing says whether it approves.
+pub(super) fn confirmation_options(question: u32, options: &[Value]) -> Vec<Value> {
     options
         .iter()
         .filter_map(|option| {
@@ -207,7 +226,7 @@ pub(super) fn confirmation_options(options: &[Value]) -> Vec<Value> {
                 return None;
             }
             Some(json!({
-                "id": id,
+                "id": answer_id(question, id),
                 "label": text(option, "name").unwrap_or(id),
                 "kind": if approve { "approve" } else { "deny" },
                 "group": i32::from(!approve),
@@ -216,30 +235,61 @@ pub(super) fn confirmation_options(options: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// The ACP option to answer with: the client's pick when it is one of ours,
-/// otherwise the first of the right kind, once before always.
-pub(super) fn choose_option(
-    options: &[Value],
-    approved: bool,
-    selected: Option<&str>,
-) -> Option<String> {
-    let wanted = if approved { ALLOW } else { REJECT };
-    let kind_of = |id: &str| {
-        options
-            .iter()
-            .find(|option| text(option, "optionId") == Some(id))
-            .and_then(|option| text(option, "kind"))
-    };
-    if let Some(selected) = selected
-        && kind_of(selected).is_some_and(|kind| wanted.contains(&kind))
-    {
-        return Some(selected.to_owned());
-    }
-    wanted.iter().find_map(|kind| {
+/// The first option of the first of these kinds that the question has.
+fn first_of<'a>(options: &'a [Value], kinds: &[&str]) -> Option<&'a str> {
+    kinds.iter().find_map(|kind| {
         options
             .iter()
             .find(|option| text(option, "kind") == Some(kind))
             .and_then(|option| text(option, "optionId"))
-            .map(str::to_owned)
     })
+}
+
+/// The ACP option of a call's `question` that stands for an approval that names
+/// none: only one for this time, and only where the approval cannot be for an
+/// earlier question.
+fn plain_approval(question: u32, options: &[Value]) -> Option<&str> {
+    first_of(options, &["allow_once"]).filter(|_| question == 1)
+}
+
+/// Have a question tell clients that an approval has to name an option, where
+/// one that names none stands for nothing.
+pub(super) fn mark_needs_option(ready: &mut Value, question: u32, options: &[Value]) {
+    if plain_approval(question, options).is_none() {
+        ready["_meta"]["labby"][NEEDS_OPTION] = json!(true);
+    }
+}
+
+/// Whether an approval of this call has to name an option.
+pub(crate) fn needs_option(call: &ToolCallPendingConfirmationState) -> bool {
+    let labby = call.meta.as_ref().and_then(|meta| meta.get("labby"));
+    labby.is_some_and(|labby| labby[NEEDS_OPTION] == true)
+}
+
+/// The agent's answer to a call's `question`. `None` when the client's is not
+/// for this question. A denial always is: the chat shows the call as denied.
+pub(super) fn outcome(
+    question: u32,
+    options: &[Value],
+    approved: bool,
+    selected: Option<&str>,
+) -> Option<Value> {
+    let wanted = if approved { ALLOW } else { REJECT };
+    let picked = selected.and_then(|selected| {
+        options
+            .iter()
+            .filter(|option| text(option, "kind").is_some_and(|kind| wanted.contains(&kind)))
+            .filter_map(|option| text(option, "optionId"))
+            .find(|id| answer_id(question, id) == selected)
+    });
+    let option = match (picked, approved) {
+        (Some(picked), _) => Some(picked),
+        (None, true) if selected.is_some() => return None,
+        (None, true) => Some(plain_approval(question, options)?),
+        (None, false) => first_of(options, REJECT),
+    };
+    Some(option.map_or_else(
+        || json!({"outcome": {"outcome": "cancelled"}}),
+        |option| json!({"outcome": {"outcome": "selected", "optionId": option}}),
+    ))
 }

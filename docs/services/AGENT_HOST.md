@@ -929,7 +929,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnCancelled` | `session/cancel`; what the agent still sends for that turn is dropped, and a turn started meanwhile sends its prompt once the cancelled one settles |
 | `chat/turnResume` | `session/prompt` again with the turn's message, after the host reattached the agent |
 | `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one |
-| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over, and as a call of its own when the call was refused or has ended. One about a client's tool that was refused gets the same answer again |
+| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over, and as a call of its own when the call was refused or has ended. One about a client's tool that was refused gets the same answer again. See [Answers to a permission question](#answers-to-a-permission-question) |
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
@@ -966,6 +966,28 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `subscribe` with `view.turns`, `turnsNextCursor` and `fetchTurns` | nothing: the host has the whole chat. See [Old turns in pages](#old-turns-in-pages) |
 | `session/metaChanged` `_meta.acp` | everything else, including any other agent request, which stays open for a client |
+
+### Answers to a permission question
+
+An answer goes only to the question it was given for. An agent can ask several
+times about one tool call, and each question has option ids of its own: the
+first has the agent's, a later one has the agent's behind its number, such as
+`2#allow_once`. The agent gets its own id back. Clients treat the ids as opaque.
+
+- `selectedOptionId` has to be one that the open question offers, for that
+  answer. Any other is refused, such as one of an earlier question, and the
+  question stays open.
+- An approval without `selectedOptionId` stands for the agent's `allow_once`
+  option. When the question has none, or is not the first about its call, the
+  call has `_meta.labby.needsOption`, and such an approval is refused. A lasting
+  approval is only ever given when a client picked it.
+- A denial without `selectedOptionId` is always taken. The agent gets its
+  `reject_once` option, else its `reject_always`, else `cancelled`.
+- An agent can ask again, with the same input, about a client's tool that a
+  person approved and its client is done with. It then gets `allow_once` with
+  no new question. When it offers only a lasting approval, the person is asked.
+- An option of a kind that ACP does not define is not shown and cannot be
+  picked. A question without an option that approves can only be denied.
 
 ### Old turns in pages
 
@@ -1775,6 +1797,7 @@ with `flowControl`.
   | a message whose `model` is not the one the agent is set to, or that names an `agent` | set the model with `session/configChanged` first |
   | `chat/inputCompleted` with `accept` that leaves a required question without an answer, or an answer that does not fit its question | the answer the reason describes; the question stays open |
   | `editedToolInput` or `userSuggestion` in `chat/toolCallConfirmed`, or a `selectedOptionId` that the question does not offer for that answer | deny the call, and send a message |
+  | an approval without `selectedOptionId` where the call has `_meta.labby.needsOption` | pick one of the call's options |
 
   A steering message that the agent already has cannot be taken back; removing
   it says so under `_meta.acp`.

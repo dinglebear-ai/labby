@@ -13,6 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use ahp_types::state::{ActiveTurn, ResponsePart};
 use serde_json::{Map, Value, json};
 
+use super::prompt;
 use crate::client_tools;
 use crate::provider::MARK;
 
@@ -125,10 +126,10 @@ struct Call {
     input: Option<String>,
     readied: bool,
     asked: bool,
-    /// The person was asked about it, whatever came of that.
-    put: bool,
     /// Its client can have run it with an input from before a newer question.
     ran_before: bool,
+    /// How many questions about it the person was asked, whatever came of them.
+    questions: u32,
     /// The host answered its question, as a client had asked for.
     by_setting: bool,
     finished: bool,
@@ -152,7 +153,7 @@ impl Call {
     /// A client's tool runs with the input that the person or the client was
     /// shown, so what the agent reports later is not the call's input.
     fn input_is_fixed(&self) -> bool {
-        self.client.is_some() && (self.put || self.readied || self.called)
+        self.client.is_some() && (self.questions > 0 || self.readied || self.called)
     }
 }
 
@@ -1187,21 +1188,18 @@ impl ChatMapper {
         Some(tool_complete(&turn.id, call, None))
     }
 
-    /// Puts the call in pending confirmation with the offered options,
-    /// starting it first if no update named it yet.
+    /// Puts the call in pending confirmation with the agent's options, starting
+    /// it first if no update named it yet. Also returns the question's number
+    /// among those about the call.
     pub(super) fn confirmation_ready(
         &mut self,
         tool_call: &Value,
-        options: Vec<Value>,
+        options: &[Value],
         asked: Asked<'_>,
-    ) -> Vec<Value> {
-        let Some(tool_call_id) = text(tool_call, "toolCallId") else {
-            return Vec::new();
-        };
-        let Some(turn) = self.turn.as_mut() else {
-            return Vec::new();
-        };
+    ) -> Option<(u32, Vec<Value>)> {
         let lent = self.lent.take();
+        let tool_call_id = text(tool_call, "toolCallId")?;
+        let turn = self.turn.as_mut()?;
         let mut actions = Vec::new();
         let turn_id = turn.id.clone();
         let known = turn.calls.contains_key(tool_call_id);
@@ -1221,7 +1219,8 @@ impl ChatMapper {
             call.input = Some(input);
         }
         call.asked = true;
-        call.put = true;
+        call.questions += 1;
+        let question = call.questions;
         call.by_setting = false;
         // A fresh confirmation waits on its own answer.
         call.readied = false;
@@ -1242,12 +1241,14 @@ impl ChatMapper {
             ready["toolInput"] = json!(input);
         }
         extend(&mut ready, intention_of(call));
-        if !options.is_empty() {
-            ready["options"] = Value::Array(options);
+        let shown = prompt::confirmation_options(question, options);
+        if !shown.is_empty() {
+            ready["options"] = Value::Array(shown);
         }
         extend(&mut ready, call_meta(call));
+        prompt::mark_needs_option(&mut ready, question, options);
         actions.push(ready);
-        actions
+        Some((question, actions))
     }
 
     /// The agent withdrew its question about a call, so it goes on without a

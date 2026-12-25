@@ -634,6 +634,15 @@ fn tool_states(turn_parts: &[ResponsePart]) -> Vec<&ToolCallState> {
         .collect()
 }
 
+/// A client's approval of the running turn's first call, with the first option.
+fn approval(f: &Fixture) -> Value {
+    let turn = f.chat_state().active_turn.unwrap();
+    let call = serde_json::to_value(tool_states(&turn.response_parts)[0]).unwrap();
+    json!({"type": "chat/toolCallConfirmed", "turnId": turn.id, "toolCallId": call["toolCallId"],
+        "approved": true, "confirmed": "user-action",
+        "selectedOptionId": call["options"][0]["id"]})
+}
+
 #[tokio::test]
 async fn a_turn_streams_text_reasoning_tools_and_usage() {
     let mut f = Fixture::new().await;
@@ -1615,31 +1624,6 @@ async fn titles_map_and_everything_else_passes_through() {
 }
 
 #[test]
-fn options_pick_the_clients_choice_or_the_first_of_its_kind() {
-    let options = vec![
-        json!({"optionId": "a", "kind": "allow_always"}),
-        json!({"optionId": "o", "kind": "allow_once"}),
-        json!({"optionId": "r", "kind": "reject_once"}),
-    ];
-    assert_eq!(
-        super::prompt::choose_option(&options, true, Some("a")).as_deref(),
-        Some("a")
-    );
-    assert_eq!(
-        super::prompt::choose_option(&options, true, Some("r")).as_deref(),
-        Some("o")
-    );
-    assert_eq!(
-        super::prompt::choose_option(&options, false, None).as_deref(),
-        Some("r")
-    );
-    assert_eq!(
-        super::prompt::choose_option(&options[..2], false, None),
-        None
-    );
-}
-
-#[test]
 fn messages_become_prompts_with_their_attachments() {
     let message = json!({
         "text": "look",
@@ -1692,11 +1676,7 @@ async fn a_tool_asked_again_holds_a_steer_until_its_second_answer() {
     };
     let (id, params) = ask(7).await;
     f.ask(id, "session/request_permission", params).await;
-    let confirm = json!({
-        "type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "call-1",
-        "approved": true,
-    });
-    f.dispatch(confirm.clone()).await;
+    f.dispatch(approval(&f)).await;
     f.eventually(|f| f.adapter.calls("respond").len() == 1)
         .await;
     let (id, params) = ask(8).await;
@@ -1719,7 +1699,7 @@ async fn a_tool_asked_again_holds_a_steer_until_its_second_answer() {
         f.chat_state().turns.is_empty(),
         "the split waits for the answer"
     );
-    f.dispatch(confirm).await;
+    f.dispatch(approval(&f)).await;
     f.eventually(|f| f.adapter.calls("respond").len() == 2)
         .await;
     assert_eq!(f.adapter.calls("respond")[1]["id"], 8);
@@ -1760,11 +1740,7 @@ async fn two_asks_about_one_call_are_answered_in_turn() {
             tool_states(&active.response_parts)[0],
             ToolCallState::PendingConfirmation(_)
         ));
-        f.dispatch(json!({
-            "type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "call-1",
-            "approved": true,
-        }))
-        .await;
+        f.dispatch(approval(&f)).await;
         f.eventually(|f| f.adapter.calls("respond").len() == answered)
             .await;
     }
@@ -1792,11 +1768,7 @@ async fn a_withdrawn_ask_makes_way_for_the_next_about_its_call() {
         json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
     )
     .await;
-    f.dispatch(json!({
-        "type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "call-1",
-        "approved": true,
-    }))
-    .await;
+    f.dispatch(approval(&f)).await;
     f.eventually(|f| f.adapter.calls("respond").len() == 1)
         .await;
     assert_eq!(f.adapter.calls("respond")[0]["id"], 8);
@@ -4215,6 +4187,7 @@ fn a_refused_message_stays_refused_when_the_agent_stops() {
 }
 
 mod activity;
+mod answers;
 mod approvals;
 /// Orderings that once left a question unseen or a turn open.
 mod edges;
@@ -5358,7 +5331,7 @@ async fn an_approval_does_not_answer_a_newer_question() {
     let to = |f: &Fixture, id: u64| f.adapter.calls("respond").iter().any(|it| it["id"] == id);
     assert_eq!(calls_of(&f)[0]["status"], "pending-confirmation");
     assert!(!to(&f, 8), "{:?}", f.adapter.calls("respond"));
-    f.dispatch(approve).await;
+    f.dispatch(approval(&f)).await;
     f.eventually(|f| to(f, 8)).await;
     f.ask(
         9,
@@ -5467,7 +5440,7 @@ async fn two_clients_answer_one_question() {
             );
             if queued {
                 assert_eq!(calls_of(&f)[0]["status"], "pending-confirmation");
-                f.dispatch(command_answer(true)).await;
+                f.dispatch(approval(&f)).await;
                 f.eventually(|f| f.adapter.calls("respond").len() == 2)
                     .await;
                 assert_eq!(f.adapter.calls("respond")[1]["id"], 8);
