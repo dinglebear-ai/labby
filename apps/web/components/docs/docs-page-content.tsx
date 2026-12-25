@@ -5,6 +5,7 @@ import { BookOpenText, FileText, Search } from 'lucide-react'
 import { useRouter, useSearchParams } from 'next/navigation'
 
 import { AppHeader } from '@/components/app-header'
+import { PageTitle } from '@/components/console/page-title'
 import { OrbitPageHead } from '@/components/orbit/orbit-page'
 import { AURORA_DISPLAY_2, AURORA_MUTED_LABEL } from '@/components/aurora/tokens'
 import { SafeMarkdown } from '@/components/markdown/safe-markdown'
@@ -220,6 +221,7 @@ export function DocsPageContent() {
 
   return (
     <div className="orbit-page" data-docs-page>
+      {selectedDoc ? <PageTitle name={selectedDoc.title} /> : null}
       <AppHeader breadcrumbs={[{ label: 'Documentation' }]} />
       <OrbitPageHead
         eyebrow="Docs"
