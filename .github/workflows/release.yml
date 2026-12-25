@@ -22,10 +22,13 @@ env:
   KACHE_S3_ENDPOINT: ${{ vars.KACHE_S3_ENDPOINT }}
   KACHE_S3_BUCKET: ${{ vars.KACHE_S3_BUCKET }}
   KACHE_S3_PREFIX: ${{ vars.KACHE_S3_PREFIX }}
-  # Release jobs must not inherit a host-level compiler wrapper. Cache-enabled
-  # jobs configure kache explicitly through setup-rust-kache (mirrors ci.yml).
+  # Release jobs must not inherit a host-level compiler wrapper.
   RUSTC_WRAPPER: ""
   CARGO_BUILD_RUSTC_WRAPPER: ""
+
+# Published files are built only from the tagged source and locked dependencies.
+# No job here restores a dependency or compiler cache that another run saved;
+# test_release_hardening.py checks every step.
 jobs:
   preflight:
     name: Release preflight
@@ -135,6 +138,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/build-gateway-admin
+        with:
+          enable-cache: "false"
       - name: Upload gateway-admin export
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -176,9 +181,10 @@ jobs:
         with:
           name: gateway-admin-out
           path: apps/web/out
-      - name: Install Rust and kache
+      - name: Install Rust
         uses: ./.github/actions/setup-rust-kache
         with:
+          enable-cache: "false"
           targets: ${{ matrix.target }}
 
       - name: Build natively
@@ -361,6 +367,7 @@ jobs:
       - uses: ./.github/actions/setup-rust-kache
         if: matrix.runner == 'ubuntu-24.04-arm' && steps.previous.outputs.mode == 'bootstrap'
         with:
+          enable-cache: "false"
           targets: aarch64-unknown-linux-gnu
       - name: Build first-release ARM64 N-1 source baseline
         if: matrix.runner == 'ubuntu-24.04-arm' && steps.previous.outputs.mode == 'bootstrap'
