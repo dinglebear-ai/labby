@@ -200,7 +200,8 @@ Two classifiers look at raw upstream transport failures, on purpose:
   and Unix-socket upstreams must preserve the same stable classification.
   A stdio command that is not installed is a `connection_error` whatever its
   name, so `oauth-proxy` or `token-server` does not get the longer
-  authentication retry wait. The gateway's server warnings take their `code`
+  authentication retry wait. A discovery timeout is a `timeout` whatever the
+  server's address holds. The gateway's server warnings take their `code`
   from this classifier, except where they carry a dependency hint.
 - `upstream_failure_kind` (`crates/labby/src/mcp/call_tool_upstream.rs`) runs
   on the live MCP call path and emits the model-facing kind.
