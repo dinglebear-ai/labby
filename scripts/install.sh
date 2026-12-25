@@ -805,7 +805,8 @@ install_from_source() {
             fail "source build failed"
         source_identity="$VERSION"
     fi
-    install_binary_atomic "$cargo_root/bin/labby" source "$source_identity"
+    install_binary_atomic "$cargo_root/bin/labby" source "$source_identity" ||
+        fail "could not activate the source build"
 }
 
 check_expected_installation() {

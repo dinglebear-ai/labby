@@ -1797,6 +1797,14 @@ EOF
         LABBY_TEST_PROGRAM=$'#!/nonexistent/loader\n' >"$case_root/out" 2>"$case_root/err" || status=$?
     [ "$status" = 3 ] || fail "a source build that cannot start exited $status"
     assert_upgraded_home_unchanged "a source build that cannot start"
+    make_failing_tools "$fake_bin"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' LABBY_TEST_FAIL_STATE=binary-activated \
+        >"$case_root/out" 2>"$case_root/err"; then
+        fail "a source build that could not be activated was reported as success"
+    fi
+    assert_contains "$case_root/err" "install.sh: could not activate the source build"
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "a source build that could not be activated replaced the binary"
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
         LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' >"$case_root/out" 2>"$case_root/err" ||
         fail "the source fallback did not follow a release binary that cannot start"
