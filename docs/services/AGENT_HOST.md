@@ -107,6 +107,10 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
 | `agent_host.accounts.usage` | `account_id` | returns `windows`, each with `name`, `used_percent`, `limit_reached`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
+| `agent_host.pools.list` | none | lists the caller's [pools](#pools), each with `id`, `provider`, `label`, `accounts` and `active` |
+| `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
+| `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order) and `active` | changes a pool |
+| `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
 
 `help` and `schema` describe these actions. A token is never returned.
 
@@ -130,6 +134,24 @@ of the plan can still take work.
 
 A limit that is not known is said to be unknown, never shown as unused.
 
+### Pools
+
+A pool groups a person's own accounts of one provider under a name. Its id
+stands in an account's place when a session starts: the account choice offers
+the pools too, and such a session runs under the pool's active account. That is
+the first one, until its owner picks another in Settings, Agent accounts, or
+with `labby auth account pool`:
+
+```sh
+labby auth account pool create main personal work --server https://labby.example
+labby auth account pool set main --active work --server https://labby.example
+```
+
+A session keeps the account it started under, so picking another one, or
+removing the pool, changes new sessions only. An account is in one pool at most.
+When the active account is removed, the pool's first remaining account takes its
+place; a pool with none left starts no session.
+
 ## Files and limits
 
 Everything lives under `<root>/agent-host/`:
@@ -137,7 +159,7 @@ Everything lives under `<root>/agent-host/`:
 | Path | Holds |
 | --- | --- |
 | `sessions.sqlite3` | the session index |
-| `accounts.sqlite3` | accounts and the sealed Claude tokens |
+| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens |
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |

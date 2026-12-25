@@ -20,12 +20,17 @@ type Reply = (call: Call) => Response
 const claude = { id: 'id-1', provider: 'claude', label: 'personal', is_default: true, created_at: '2026-12-01T09:00:00Z' }
 const codex = { id: 'id-2', provider: 'codex', label: 'work', is_default: false, created_at: '2026-12-02T09:00:00Z' }
 
+/** What the server has as pools. */
+let pools: unknown[] = []
+test.beforeEach(() => { pools = [] })
+
 async function open(reply: Reply, usageReply: (call: Call) => Response | Promise<Response> = (call) => Response.json({ account_id: call.params.account_id, windows: [], message: 'not known yet' })) {
   const calls: Call[] = []
   globalThis.fetch = async (url, init) => {
     const call = { url: String(url), ...JSON.parse(String(init?.body)) } as Call
     calls.push(call)
     if (call.action === 'agent_host.accounts.usage') return usageReply(call)
+    if (call.action === 'agent_host.pools.list') return Response.json(pools)
     return reply(call)
   }
   const { renderClient } = await import('@/lib/testing/dom-test-utils')
@@ -318,5 +323,57 @@ test('a new login does not show the old one\u2019s plan use, and only what chang
       await act(async () => { window.dispatchEvent(new Event('focus')); await new Promise((resolve) => setTimeout(resolve, 20)) })
     } finally { Date.now = now }
     assert.equal(reads(claude.id), 2)
+  } finally { await page.unmount() }
+})
+
+test('accounts of one agent are grouped, and one is picked', async () => {
+  const second = { ...claude, id: 'id-3', label: 'second', is_default: false }
+  const pool = { id: 'p-1', provider: 'claude', label: 'main', accounts: ['id-3', 'id-1'], active: 'id-3' }
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([claude, second, codex])
+    pools = call.action === 'agent_host.pools.remove' ? [] : [pool]
+    return Response.json(pool)
+  })
+  const box = (id: string) => document.getElementById(`agent-pool-${id}`) as HTMLButtonElement | null
+  const check = (id: string) => act(async () => box(id)!.click())
+  const sent = (action: string) => page.calls.filter((call) => call.action === `agent_host.pools.${action}`).map((call) => call.params)
+  try {
+    await page.click('New pool')
+    // Only the agent's own accounts are offered.
+    assert.equal(box('id-2'), null)
+    await page.type('agent-pool-label', ' main ')
+    assert.equal(page.button('Create pool')?.disabled, true)
+    await check('id-3')
+    await check('id-1')
+    await page.click('Create pool')
+    assert.deepEqual(sent('create'), [{ label: 'main', account_ids: ['id-3', 'id-1'] }])
+    assert.match(page.container.textContent ?? '', /Claude · second, personal/)
+    assert.equal(document.querySelector('[aria-label="Active account of Claude pool main"]')?.textContent, 'second')
+
+    // An account is in one pool at most.
+    await page.click('New pool')
+    assert.equal(box('id-1')?.disabled, true)
+    await page.click('Cancel')
+    await page.click('Edit Claude pool main')
+    await check('id-3')
+    await page.click('Save pool')
+    assert.deepEqual(sent('update'), [{ pool_id: 'p-1', label: 'main', account_ids: ['id-1'] }])
+    await page.click('Remove Claude pool main')
+    assert.deepEqual(sent('remove'), [{ pool_id: 'p-1' }])
+    assert.equal(page.button('Edit Claude pool main'), undefined)
+  } finally { await page.unmount() }
+})
+
+test('a pool that could not be made says why and keeps what was filled in', async () => {
+  const page = await open((call) => call.action === 'agent_host.accounts.list'
+    ? Response.json([claude])
+    : Response.json({ kind: 'conflict', message: 'a pool named `main` already exists' }, { status: 409 }))
+  try {
+    await page.click('New pool')
+    await page.type('agent-pool-label', 'main')
+    await act(async () => document.getElementById('agent-pool-id-1')!.click())
+    await page.click('Create pool')
+    assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /already exists/)
+    assert.equal((document.getElementById('agent-pool-label') as HTMLInputElement).value, 'main')
   } finally { await page.unmount() }
 })

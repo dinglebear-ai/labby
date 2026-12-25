@@ -39,7 +39,10 @@ async fn a_session_runs_under_the_pools_active_account_and_stays_there() {
         .create_pool(&jake, " main ", vec![home.clone(), work.clone()])
         .await
         .unwrap();
-    assert_eq!((pool.label.as_str(), &pool.active), ("main", &Some(home.clone())));
+    assert_eq!(
+        (pool.label.as_str(), &pool.active),
+        ("main", &Some(home.clone()))
+    );
     let launch = accounts
         .resolve(&jake, ProviderKind::Claude, Some(&pool.id))
         .await
@@ -68,7 +71,10 @@ async fn a_pool_whose_accounts_go_uses_what_is_left() {
         .unwrap();
     accounts.remove(&jake, &home).await.unwrap();
     let left = accounts.pools(&jake).await.unwrap().remove(0);
-    assert_eq!((left.accounts, left.active), (vec![work.clone()], Some(work.clone())));
+    assert_eq!(
+        (left.accounts, left.active),
+        (vec![work.clone()], Some(work.clone()))
+    );
     assert_eq!(runs_under(&accounts, &jake, &pool.id).await, work);
     accounts.remove(&jake, &work).await.unwrap();
     let empty = accounts
@@ -107,7 +113,10 @@ async fn a_pool_belongs_to_its_owner() {
             .await,
     ];
     for refused in forbidden {
-        assert!(matches!(refused, Err(AgentHostError::Forbidden)), "{refused:?}");
+        assert!(
+            matches!(refused, Err(AgentHostError::Forbidden)),
+            "{refused:?}"
+        );
     }
     let run = accounts
         .resolve(&eli, ProviderKind::Claude, Some(&pool.id))
@@ -161,7 +170,12 @@ async fn a_change_that_cannot_be_made_changes_nothing() {
 
     // A pool that goes gives its accounts back.
     accounts.remove_pool(&jake, &other.id).await.unwrap();
-    assert!(accounts.create_pool(&jake, "again", vec![work]).await.is_ok());
+    assert!(
+        accounts
+            .create_pool(&jake, "again", vec![work])
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -203,7 +217,10 @@ async fn the_account_pick_offers_pools_that_can_run() {
     assert_eq!(labels, ["home", "work", "main (pool, now work)"]);
     let codex = accounts.add_codex(&jake, "codex").await.unwrap().0;
     let offered = accounts.session_config_property(&jake, ProviderKind::Codex);
-    assert_eq!(offered.await.unwrap().unwrap().r#enum, Some(ids(&[&codex.id])));
+    assert_eq!(
+        offered.await.unwrap().unwrap().r#enum,
+        Some(ids(&[&codex.id]))
+    );
     // An empty one could only fail.
     accounts.remove(&jake, &work).await.unwrap();
     assert_eq!(pick().await.0, ids(&[&home]));
@@ -214,11 +231,15 @@ async fn the_account_pick_offers_pools_that_can_run() {
 async fn pools_leave_the_schema_version_alone() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("accounts.sqlite3");
-    let open = || Accounts::open(&database, dir.path().join("codex"), Arc::new(TestSealer)).unwrap();
+    let open =
+        || Accounts::open(&database, dir.path().join("codex"), Arc::new(TestSealer)).unwrap();
     let jake = owner("user-jake");
     let accounts = open();
     let home = claude(&accounts, &jake, "home").await;
-    let pool = accounts.create_pool(&jake, "main", vec![home]).await.unwrap();
+    let pool = accounts
+        .create_pool(&jake, "main", vec![home])
+        .await
+        .unwrap();
     drop(accounts);
     let file = Connection::open(&database).unwrap();
     let version: i64 = file

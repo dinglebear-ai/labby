@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use labby_agent_host::accounts::{Accounts, SecretSealer, SignInFor};
+use labby_agent_host::accounts::{Accounts, PoolChange, SecretSealer, SignInFor};
 use labby_agent_host::host::{Connector, Host, Limits};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
@@ -49,6 +49,13 @@ const SIGN_IN_ID: ParamSpec = ParamSpec {
     ty: "string",
     required: true,
     description: "Sign-in id from agent_host.accounts.sign_in",
+};
+
+const POOL_ID: ParamSpec = ParamSpec {
+    name: "pool_id",
+    ty: "string",
+    required: true,
+    description: "Pool id from agent_host.pools.list",
 };
 
 /// Action catalog for the agent host's accounts.
@@ -217,6 +224,75 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "CodexLogin",
         output_schema: None,
     },
+    ActionSpec {
+        name: "agent_host.pools.list",
+        description: "List your account pools with their accounts and the active one",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "Pool[]",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.create",
+        description: "Group accounts of one provider in a pool. A session that asks for the pool's id as its account runs under the active one, at first the first",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: true,
+                description: "Your name for the pool, unique per provider",
+            },
+            ParamSpec {
+                name: "account_ids",
+                ty: "string[]",
+                required: true,
+                description: "Its accounts, in order; an account is in one pool at most",
+            },
+        ],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.update",
+        description: "Rename a pool, change its accounts or pick its active one. Sessions that already run stay on their account",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            POOL_ID,
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: false,
+                description: "A new name",
+            },
+            ParamSpec {
+                name: "account_ids",
+                ty: "string[]",
+                required: false,
+                description: "All of its accounts, in order",
+            },
+            ParamSpec {
+                name: "active",
+                ty: "string",
+                required: false,
+                description: "The id of the account in it that new sessions run under",
+            },
+        ],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.remove",
+        description: "Remove a pool. Its accounts stay",
+        destructive: false,
+        requires_admin: true,
+        params: &[POOL_ID],
+        returns: "Pool",
+        output_schema: None,
+    },
 ];
 
 /// What a bound surface supplies: the verified owner and the account store.
@@ -323,8 +399,57 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.pools.list" => to_json(accounts.pools(owner).await.map_err(tool_error)?),
+        "agent_host.pools.create" => {
+            let label = require_str(&params, "label")?;
+            let ids = account_ids(&params)?.ok_or_else(|| ToolError::MissingParam {
+                message: "a pool needs the ids of its accounts".into(),
+                param: "account_ids".into(),
+            })?;
+            to_json(
+                accounts
+                    .create_pool(owner, label, ids)
+                    .await
+                    .map_err(tool_error)?,
+            )
+        }
+        "agent_host.pools.update" => {
+            let change = PoolChange {
+                label: optional_str(&params, "label")?.map(str::to_owned),
+                accounts: account_ids(&params)?,
+                active: optional_str(&params, "active")?.map(AccountId::new),
+            };
+            to_json(
+                accounts
+                    .update_pool(owner, &pool_id(&params)?, change)
+                    .await
+                    .map_err(tool_error)?,
+            )
+        }
+        "agent_host.pools.remove" => to_json(
+            accounts
+                .remove_pool(owner, &pool_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
         unknown => Err(unknown_action(unknown)),
     }
+}
+
+fn pool_id(params: &Value) -> Result<AccountId, ToolError> {
+    require_str(params, "pool_id").map(AccountId::new)
+}
+
+fn account_ids(params: &Value) -> Result<Option<Vec<AccountId>>, ToolError> {
+    let Some(ids) = params.get("account_ids") else {
+        return Ok(None);
+    };
+    serde_json::from_value(ids.clone())
+        .map(Some)
+        .map_err(|_| ToolError::InvalidParam {
+            message: "parameter `account_ids` must be a list of account ids".into(),
+            param: "account_ids".into(),
+        })
 }
 
 /// Which account a sign-in is for: an existing one, or a new one's provider
@@ -730,6 +855,45 @@ mod tests {
         for output in &outputs {
             assert!(!output.to_string().contains(NOT_A_REAL_TOKEN));
         }
+    }
+
+    #[tokio::test]
+    async fn pools_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let mut ids = Vec::new();
+        for label in ["home", "work"] {
+            let params = json!({ "provider": "codex", "label": label });
+            let added = dispatch(&context, "agent_host.accounts.add", params).await;
+            ids.push(added.unwrap()["account"]["id"].clone());
+        }
+        let call = |action: &'static str, params: Value| dispatch(&context, action, params);
+        for (params, param) in [
+            (json!({ "account_ids": ids }), "label"),
+            (json!({ "label": "main" }), "account_ids"),
+        ] {
+            let error = call("agent_host.pools.create", params).await.unwrap_err();
+            assert_eq!(error.kind(), "missing_param", "{param}");
+        }
+        let params = json!({ "label": "main", "account_ids": "home" });
+        let error = call("agent_host.pools.create", params).await.unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+
+        let params = json!({ "label": "main", "account_ids": ids });
+        let pool = call("agent_host.pools.create", params).await.unwrap();
+        assert_eq!((&pool["accounts"], &pool["active"]), (&json!(ids), &ids[0]));
+        let params = json!({ "pool_id": pool["id"], "active": ids[1], "label": "all" });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!((&pool["label"], &pool["active"]), (&json!("all"), &ids[1]));
+        let params = json!({ "pool_id": pool["id"], "account_ids": [ids[0]] });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!(pool["accounts"], json!([ids[0]]));
+        let listed = call("agent_host.pools.list", json!({})).await.unwrap();
+        assert_eq!(listed, json!([pool]));
+        let params = json!({ "pool_id": pool["id"] });
+        call("agent_host.pools.remove", params).await.unwrap();
+        let listed = call("agent_host.pools.list", json!({})).await.unwrap();
+        assert_eq!(listed, json!([]));
     }
 
     #[tokio::test]

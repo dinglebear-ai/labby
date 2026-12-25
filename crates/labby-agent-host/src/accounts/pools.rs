@@ -158,11 +158,7 @@ impl Accounts {
 
     /// The account to run under for `requested`: the active one when it is a
     /// pool, else itself.
-    pub(super) async fn picked(
-        &self,
-        owner: &OwnerId,
-        requested: &AccountId,
-    ) -> Result<AccountId> {
+    pub(super) async fn picked(&self, owner: &OwnerId, requested: &AccountId) -> Result<AccountId> {
         let (owner, id) = (owner.clone(), requested.clone());
         self.blocking(move |connection| match owned(connection, &owner, &id) {
             Ok(pool) => pool.active.ok_or_else(|| {
@@ -249,7 +245,7 @@ fn set_members(connection: &Connection, pool: &AccountId, accounts: &[AccountId]
         "DELETE FROM pool_members WHERE pool_id = ?1",
         [pool.as_str()],
     )?;
-    for (position, account) in accounts.iter().enumerate() {
+    for (position, account) in (0_i64..).zip(accounts) {
         connection
             .execute(
                 "INSERT INTO pool_members (account_id, pool_id, position) VALUES (?1, ?2, ?3)",

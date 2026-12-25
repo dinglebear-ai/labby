@@ -22,6 +22,8 @@ use crate::dispatch::error::ToolError;
 use crate::live_gateway::{self, LiveGateway};
 use crate::output::OutputFormat;
 
+mod pools;
+
 /// Largest token read from standard input, above the largest the daemon takes.
 const MAX_TOKEN_INPUT_BYTES: u64 = 16 * 1024;
 /// The longest one call takes: the server gives Claude a minute to check a
@@ -66,6 +68,8 @@ pub enum AccountCommand {
     /// Codex is asked now. Claude reports its limits only while a chat runs,
     /// so for Claude these are the last ones reported.
     Usage(AccountRef),
+    /// Group accounts of one provider, and pick the one new sessions run under.
+    Pool(pools::PoolArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -131,6 +135,9 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
             let listed = |_, _| async move { Ok(accounts) };
             let action = "agent_host.accounts.list".to_owned();
             return run_action_command(SERVICE, action, json!({}), format, listed).await;
+        }
+        AccountCommand::Pool(args) => {
+            return pools::run(args.command, live, &accounts, format).await;
         }
         AccountCommand::Add(args) if !args.no_browser => {
             let params = json!({ "provider": args.provider.as_str(), "label": args.label });
@@ -365,16 +372,25 @@ fn daemon_unavailable() -> ToolError {
 
 /// The listed account `wanted` names, by id or by its exact name.
 fn find_account<'a>(accounts: &'a Value, wanted: &AccountRef) -> Result<&'a Value, ToolError> {
+    let provider = wanted.provider.map(AccountProvider::as_str);
+    find(accounts, &wanted.account, provider, "account")
+}
+
+/// The one of `listed`, accounts or pools, that `name` is the id or name of.
+fn find<'a>(
+    listed: &'a Value,
+    name: &str,
+    provider: Option<&str>,
+    what: &str,
+) -> Result<&'a Value, ToolError> {
     let named = |key: &str| -> Vec<&'a Value> {
-        accounts
+        listed
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|account| {
-                wanted
-                    .provider
-                    .is_none_or(|provider| account["provider"].as_str() == Some(provider.as_str()))
-                    && account[key].as_str() == Some(wanted.account.trim())
+            .filter(|item| {
+                provider.is_none_or(|provider| item["provider"].as_str() == Some(provider))
+                    && item[key].as_str() == Some(name.trim())
             })
             .collect()
     };
@@ -383,18 +399,20 @@ fn find_account<'a>(accounts: &'a Value, wanted: &AccountRef) -> Result<&'a Valu
         found = named("label");
     }
     match found.as_slice() {
-        [account] => Ok(account),
+        [item] => Ok(item),
         [] => Err(ToolError::Sdk {
             sdk_kind: "not_found".into(),
             message: format!(
-                "You have no agent account named `{}` on this server. `labby auth account list` shows yours.",
-                wanted.account
+                "You have no{} agent {what} named `{name}` on this server. `labby auth account {}` shows yours.",
+                provider
+                    .map(|provider| format!(" {provider}"))
+                    .unwrap_or_default(),
+                if what == "pool" { "pool list" } else { "list" },
             ),
         }),
         _ => Err(ToolError::InvalidParam {
             message: format!(
-                "`{}` is both a Claude and a Codex account. Add --provider claude or --provider codex.",
-                wanted.account
+                "`{name}` is both a Claude and a Codex {what}. Add --provider claude or --provider codex."
             ),
             param: "provider".into(),
         }),
