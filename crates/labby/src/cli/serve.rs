@@ -904,18 +904,39 @@ async fn run_server(
         }
     }
     let project_session_state = if let Some(oauth_state) = oauth_state.as_ref() {
-        labby_auth::project_session::ProjectSessionState::from_store(
-            oauth_state.store.clone(),
-            "__Host-labby-session",
+        Some(
+            labby_auth::project_session::ProjectSessionState::from_store(
+                oauth_state.store.clone(),
+                "__Host-labby-session",
+            )
+            .expect("the fixed project session cookie name has a __Host- prefix"),
         )
-        .expect("the fixed project session cookie name has a __Host- prefix")
     } else {
-        labby_auth::project_session::ProjectSessionState::open(
+        // Without OAuth this store only holds project browser sessions, so the
+        // gateway serves its other clients without it.
+        match labby_auth::project_session::ProjectSessionState::open(
             auth_config.sqlite_path.clone(),
             "__Host-labby-session",
         )
         .await
-        .context("initialize project session store")?
+        {
+            Ok(sessions) => Some(sessions),
+            Err(error) => {
+                let detail = format!(
+                    "project browser sessions are off because the auth store {} cannot be used: {error}",
+                    auth_config.sqlite_path.display()
+                );
+                tracing::error!(
+                    subsystem = "startup",
+                    phase = "project_sessions.unavailable",
+                    kind = error.kind(),
+                    "{detail}"
+                );
+                capability_health
+                    .record_degraded(crate::runtime_health::BROWSER_SESSIONS_UNAVAILABLE, detail);
+                None
+            }
+        }
     };
 
     let web_assets_dir = resolve_web_assets_dir(&config.web);
@@ -1005,7 +1026,9 @@ async fn run_server(
             .with_access_credential_adapter(access_credential_adapter)
             .with_access_bootstrap_proof(access_bootstrap_proof);
     }
-    state = state.with_project_session_state(project_session_state);
+    if let Some(project_session_state) = project_session_state {
+        state = state.with_project_session_state(project_session_state);
+    }
     #[cfg(feature = "skills")]
     if let Some(skill_library_runtime) = skill_library_runtime {
         state = state
