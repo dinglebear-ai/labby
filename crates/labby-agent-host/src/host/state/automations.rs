@@ -718,7 +718,7 @@ impl Core {
             let cancelled = action(json!({
                 "type": "chat/turnCancelled",
                 "turnId": turn.id,
-                "duration": elapsed_ms(&turn.started_at),
+                "duration": chat.elapsed_ms(),
             }));
             // Its end is noticed like any other.
             self.commit_internal(&uri, cancelled);

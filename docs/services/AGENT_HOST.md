@@ -1097,6 +1097,18 @@ undo it. How the agent goes back depends on what it offers there:
   the title again for a copy or a new session, but one that takes no titles can
   still give its own. A subagent's chat is not cut.
 
+### Clocks
+
+A turn keeps the `startedAt` its client gave it. The host's own clock says when a
+chat and its session last changed (`modifiedAt`), so the order of `listSessions`
+and which session's settings a new one is offered do not depend on a device's
+clock. It also says how long a turn ran that the host itself ends. One that was
+resumed lasts from its `startedAt`.
+
+A client that applies the chat's actions with AHP's reducer works out a
+`modifiedAt` of its own from `startedAt`. The one in the session's catalog, in
+`listSessions` and in a chat's next snapshot is the host's.
+
 ### Left out
 
 - **A cut in the middle of a turn.** An agent that offers only such points can

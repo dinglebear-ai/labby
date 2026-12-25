@@ -3278,6 +3278,7 @@ mod automations;
 #[cfg(unix)]
 mod changesets;
 mod chats;
+mod clock;
 mod going_back;
 mod lending;
 mod logging;

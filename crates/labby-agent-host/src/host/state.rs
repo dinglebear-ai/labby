@@ -265,7 +265,8 @@ pub(super) struct ForkSource {
 }
 
 impl SessionEntry {
-    /// When the session last changed: its newest chat change, else its creation.
+    /// When the session last changed, by the host's clock: its newest chat
+    /// change, else its creation.
     fn modified_at(&self) -> &str {
         self.state
             .chats
@@ -292,6 +293,54 @@ struct ChatEntry {
     taken: Vec<String>,
     /// What telemetry needs of the turn in it.
     told: telemetry::Told,
+    /// The last turn a client started here and when that reached the host.
+    /// Its `startedAt` is of the client's clock. `None` once it is resumed: it
+    /// then lasts from its first start.
+    arrived: Option<(String, jiff::Timestamp)>,
+}
+
+impl ChatEntry {
+    /// Note when a turn that `action` starts or ends did so by the host's
+    /// clock. AHP's reducer goes by `startedAt`, and a client's clock can be
+    /// wrong, while the host puts sessions and chats of all clients in order.
+    fn note_time(&mut self, action: &StateAction, source: Source) {
+        match action {
+            StateAction::ChatTurnStarted(start) if source == Source::Client => {
+                self.arrived = Some((start.turn_id.clone(), jiff::Timestamp::now()));
+            }
+            StateAction::ChatTurnResume(_) => {
+                self.arrived = None;
+                return;
+            }
+            StateAction::ChatTurnStarted(_)
+            | StateAction::ChatTurnComplete(_)
+            | StateAction::ChatTurnCancelled(_)
+            | StateAction::ChatError(_) => {}
+            _ => return,
+        }
+        // A subagent's turns have the host's times, which can be of the past.
+        if self.state.interactivity != Some(ChatInteractivity::ReadOnly) {
+            self.state.modified_at = now();
+        }
+    }
+
+    /// When the open turn started, by the host's clock where it is known.
+    fn turn_began(&self) -> Option<jiff::Timestamp> {
+        let turn = self.state.active_turn.as_ref()?;
+        let arrived = self.arrived.as_ref().filter(|(id, _)| *id == turn.id);
+        arrived.map_or_else(|| turn.started_at.parse().ok(), |(_, at)| Some(*at))
+    }
+
+    /// How long the open turn has run, in milliseconds.
+    fn elapsed_ms(&self) -> i64 {
+        self.turn_began()
+            .and_then(|start| {
+                let ran = jiff::Timestamp::now().duration_since(start);
+                i64::try_from(ran.as_millis()).ok()
+            })
+            .unwrap_or(0)
+            .max(0)
+    }
 }
 
 /// What a subscriber has of a chat's turns when it asked for the newest ones.
@@ -1345,6 +1394,7 @@ impl Core {
                     held: false,
                     taken: Vec::new(),
                     told: telemetry::Told::default(),
+                    arrived: None,
                 },
             );
         }
@@ -2108,11 +2158,12 @@ impl Core {
             drop(self.dispose(&session));
             return Ok(());
         }
-        if let Some(turn) = self.chats[uri].state.active_turn.as_ref() {
+        let chat = &self.chats[uri];
+        if let Some(turn) = chat.state.active_turn.as_ref() {
             let cancel = action(json!({
                 "type": "chat/turnCancelled",
                 "turnId": turn.id,
-                "duration": elapsed_ms(&turn.started_at),
+                "duration": chat.elapsed_ms(),
             }));
             self.commit_internal(uri, cancel);
         }
@@ -2884,10 +2935,14 @@ impl Core {
                     .state,
                 &action,
             ),
-            Kind::Chat => apply_action_to_chat(
-                &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
-                &action,
-            ),
+            Kind::Chat => {
+                let chat = self.chats.get_mut(channel).ok_or("unknown channel")?;
+                let outcome = apply_action_to_chat(&mut chat.state, &action);
+                if matches!(outcome, ReduceOutcome::Applied) {
+                    chat.note_time(&action, source);
+                }
+                outcome
+            }
             Kind::AutomationRun => apply_action_to_automation_run(
                 self.run_state_mut(channel).ok_or("unknown channel")?,
                 &action,
@@ -3944,6 +3999,7 @@ impl Core {
                 held: false,
                 taken: Vec::new(),
                 told: telemetry::Told::default(),
+                arrived: None,
             };
             self.chats.insert(uri.to_owned(), entry);
         }
@@ -4320,9 +4376,10 @@ impl Core {
     /// no more of. A client's turn waits for the next start.
     pub(super) fn end_own_work(&mut self, uri: &str) {
         for chat_uri in self.own_chats(uri) {
-            let Some(chat) = self.chats.get(&chat_uri).map(|chat| &chat.state) else {
+            let Some(entry) = self.chats.get(&chat_uri) else {
                 continue;
             };
+            let chat = &entry.state;
             let worker = chat.interactivity == Some(ChatInteractivity::ReadOnly);
             let own = chat
                 .active_turn
@@ -4332,7 +4389,7 @@ impl Core {
                 json!({
                     "type": "chat/turnComplete",
                     "turnId": turn.id,
-                    "duration": elapsed_ms(&turn.started_at),
+                    "duration": entry.elapsed_ms(),
                 })
             });
             let work = chat.background_work.iter().flatten();
@@ -4371,18 +4428,18 @@ impl Core {
                     action(json!({"type": "chat/backgroundWorkRemoved", "id": id})),
                 );
             }
-            let Some(turn) = self
+            let Some((chat, turn)) = self
                 .chats
                 .get(&chat_uri)
                 .filter(|_| except != Some(chat_uri.as_str()))
-                .and_then(|c| c.state.active_turn.as_ref())
+                .and_then(|c| Some((c, c.state.active_turn.as_ref()?)))
             else {
                 continue;
             };
             let next = action(json!({
                 "type": "chat/error",
                 "turnId": turn.id,
-                "duration": elapsed_ms(&turn.started_at),
+                "duration": chat.elapsed_ms(),
                 "part": {
                     "kind": "error",
                     "error": {"errorType": kind, "message": reason},
@@ -4642,21 +4699,6 @@ fn is_active_client(state: &SessionState, client_id: &str) -> bool {
         .active_clients
         .iter()
         .any(|c| c.client_id == client_id)
-}
-
-fn elapsed_ms(started_at: &str) -> i64 {
-    started_at
-        .parse::<jiff::Timestamp>()
-        .ok()
-        .and_then(|start| {
-            jiff::Timestamp::now()
-                .duration_since(start)
-                .as_millis()
-                .try_into()
-                .ok()
-        })
-        .unwrap_or(0)
-        .max(0)
 }
 
 fn session_state(
