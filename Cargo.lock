@@ -3235,6 +3235,7 @@ dependencies = [
  "ahp-types",
  "base64 0.23.0",
  "jiff 0.2.24",
+ "pty-process",
  "rusqlite",
  "rustix",
  "serde",
@@ -5011,6 +5012,16 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "pty-process"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f0cff49b5194f464ce14bfaef7d6dba180889934e9bfa37ca5f2528ea515c0b"
+dependencies = [
+ "rustix",
+ "tokio",
 ]
 
 [[package]]

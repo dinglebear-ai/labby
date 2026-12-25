@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use ahp::reducers::{
     ReduceOutcome, apply_action_to_chat, apply_action_to_root, apply_action_to_session,
+    apply_action_to_terminal,
 };
 use ahp_types::actions::StateAction;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
@@ -22,6 +23,11 @@ use ahp_types::state::{
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
+
+#[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
+mod terminals;
+
+use terminals::TerminalEntry;
 
 use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
@@ -199,6 +205,12 @@ pub(super) struct Core {
     root_subs: HashSet<ConnId>,
     pub(super) sessions: HashMap<String, SessionEntry>,
     chats: HashMap<String, ChatEntry>,
+    terminals: HashMap<String, TerminalEntry>,
+    /// The serverSeq of the last change to each owner's list of terminals.
+    terminals_changed: HashMap<OwnerId, u64>,
+    /// Every shell's follower holds a clone of the sender until its shell has
+    /// stopped. `None` once the host opens no more terminals.
+    shells: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     ring: ReplayRing,
     clients: HashMap<ClientKey, ClientRecord>,
     conns: HashMap<ConnId, ConnEntry>,
@@ -253,6 +265,9 @@ impl Core {
             root_subs: HashSet::new(),
             sessions: HashMap::new(),
             chats: HashMap::new(),
+            terminals: HashMap::new(),
+            terminals_changed: HashMap::new(),
+            shells: Some(mpsc::channel(1)),
             ring,
             clients: HashMap::new(),
             conns: HashMap::new(),
@@ -361,6 +376,7 @@ impl Core {
             Kind::Root => Some(&mut self.root_subs),
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
+            Kind::Terminal => self.terminals.get_mut(uri).map(TerminalEntry::subs_mut),
         }
     }
 
@@ -377,6 +393,11 @@ impl Core {
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
                 .unwrap_or_default(),
+            Some(Kind::Terminal) => self
+                .terminals
+                .get(uri)
+                .map(|t| t.subs.iter().copied().collect())
+                .unwrap_or_default(),
             None => Vec::new(),
         }
     }
@@ -390,6 +411,7 @@ impl Core {
                 let chat = self.chats.get(uri)?;
                 self.sessions.get(&chat.session).map(|s| &s.owner)
             }
+            Kind::Terminal => self.terminals.get(uri).map(|t| &t.owner),
         }
     }
 
@@ -408,6 +430,11 @@ impl Core {
                 let chat = self.chats.get(uri)?;
                 (self.channel_owner(uri) == Some(owner)).then_some(chat.inc)
             }
+            Kind::Terminal => self
+                .terminals
+                .get(uri)
+                .filter(|t| &t.owner == owner)
+                .map(|t| t.inc),
         }
     }
 
@@ -544,7 +571,7 @@ impl Core {
             match old.get(uri) {
                 Some(info) if info.inc == inc => {
                     let floor = last.max(info.floor);
-                    replay &= self.ring.covers(floor);
+                    replay &= self.ring.covers(floor) && !self.missed_terminals(&key.0, uri, floor);
                     floors.insert(uri.clone(), floor);
                 }
                 _ => replay = false,
@@ -610,9 +637,10 @@ impl Core {
         let inc = self.visible_inc(conn, uri)?;
         self.add_subscriber(conn, uri);
         let state = match kind_of(uri)? {
-            Kind::Root => to_value(&self.root),
+            Kind::Root => to_value(&self.root_for(&self.owner_of(conn)?)),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
             Kind::Chat => to_value(&self.chats.get(uri)?.state),
+            Kind::Terminal => to_value(&self.terminals.get(uri)?.state),
         };
         let floor = self.seq;
         if let Some(key) = self.client_key(conn)
@@ -1188,6 +1216,7 @@ impl Core {
     }
 
     fn drop_chat(&mut self, uri: &str) {
+        self.close_terminals_of(uri);
         if let Some(chat) = self.chats.remove(uri) {
             for conn in chat.subs {
                 if let Some(c) = self.conns.get_mut(&conn) {
@@ -1411,7 +1440,7 @@ impl Core {
         }
         let reason = {
             let (session, chat) = match kind {
-                Kind::Root => (None, None),
+                Kind::Root | Kind::Terminal => (None, None),
                 Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1433,6 +1462,7 @@ impl Core {
                     .is_some_and(|entry| entry.rewinding),
             };
             dispatchable::validate(kind, &env, &parsed)
+                .or_else(|| self.terminal_refusal(&client_id, channel, &parsed))
         };
         if let Some(reason) = reason {
             self.reject(conn, channel, canon, &origin, &reason);
@@ -1456,7 +1486,7 @@ impl Core {
                 if let Some(key) = self.client_key(conn)
                     && let Some(record) = self.clients.get_mut(&key)
                 {
-                    record.dedupe.add(client_seq, dedupe_key, seq);
+                    record.dedupe.add(client_seq, &dedupe_key, seq);
                 }
                 if let Some(rewind) = rewind
                     && let Some(uri) = self.session_of(channel)
@@ -1590,6 +1620,14 @@ impl Core {
                 &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
                 &action,
             ),
+            Kind::Terminal => apply_action_to_terminal(
+                &mut self
+                    .terminals
+                    .get_mut(channel)
+                    .ok_or("unknown channel")?
+                    .state,
+                &action,
+            ),
         };
         match outcome {
             ReduceOutcome::Applied => {}
@@ -1606,15 +1644,25 @@ impl Core {
             envelope["origin"] = origin;
         }
         let message = notification("action", envelope.clone());
-        self.ring.push(seq, channel, envelope.to_string());
-        let subscribers = self.subscribers(channel);
+        if kind != Kind::Terminal {
+            self.ring.push(seq, channel, envelope.to_string());
+        }
+        // What is typed can be a password, so only its sender hears of it.
+        let subscribers = match &action {
+            StateAction::TerminalInput(_) => Vec::new(),
+            _ => self.subscribers(channel),
+        };
         for conn in &subscribers {
             self.send(*conn, message.clone());
         }
         if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
             self.send(from, message);
         }
-        self.after_commit(channel, kind, &action, source);
+        if kind == Kind::Terminal {
+            self.terminal_committed(channel, seq, &action);
+        } else {
+            self.after_commit(channel, kind, &action, source);
+        }
         Ok(seq)
     }
 
@@ -1637,7 +1685,7 @@ impl Core {
             );
         }
         match kind {
-            Kind::Root => {}
+            Kind::Root | Kind::Terminal => {}
             Kind::Session => {
                 if matches!(action, StateAction::SessionReady(_)) {
                     let chats: Vec<String> = self.sessions[channel]
@@ -1726,7 +1774,7 @@ impl Core {
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
         match kind_of(channel)? {
-            Kind::Root => None,
+            Kind::Root | Kind::Terminal => None,
             Kind::Session => self
                 .sessions
                 .contains_key(channel)
@@ -2660,6 +2708,7 @@ impl Core {
                 ));
                 self.chats.get_mut(channel).ok_or("no default chat")?.state = from_fixture(state)?;
             }
+            Kind::Terminal => self.seed_terminal_for_test(channel, from_fixture(state)?),
         }
         Ok(())
     }
@@ -2702,6 +2751,9 @@ fn not_found(uri: &str) -> RpcError {
             format!("session not found: {uri}"),
         ),
         Some(Kind::Chat) => rpc_error(ahp_codes::NOT_FOUND, format!("chat not found: {uri}")),
+        Some(Kind::Terminal) => {
+            rpc_error(ahp_codes::NOT_FOUND, format!("terminal not found: {uri}"))
+        }
         _ => rpc_error(ahp_codes::NOT_FOUND, format!("channel not found: {uri}")),
     }
 }
