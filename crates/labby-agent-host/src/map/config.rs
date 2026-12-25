@@ -2,7 +2,7 @@
 //!
 //! The `session/new`, `session/load` or `session/resume` result carries the
 //! agent's modes and config options. Each becomes a `sessionMutable` property
-//! of the session config: every option under its own id, and the modes under
+//! of the session config, `chatMutable` too since each chat has its own agent: every option under its own id, and the modes under
 //! `mode`, unless an option has the id or the category `mode`. That option then
 //! sets the mode and the modes are ignored. A client's `session/configChanged` goes to the agent as
 //! `session/set_mode` or `session/set_config_option`, and the agent's
@@ -129,6 +129,7 @@ fn property(
         "enum": offered.iter().map(|(value, ..)| value).collect::<Vec<_>>(),
         "enumLabels": offered.iter().map(|(_, label, _)| label).collect::<Vec<_>>(),
         "sessionMutable": true,
+        "chatMutable": true,
     });
     // Parallel to `enum`, so a choice the agent says nothing about is empty.
     if offered.iter().any(|(.., about)| !about.is_empty()) {
@@ -184,7 +185,7 @@ fn config_of(result: &Value, most: usize) -> Option<SessionConfigState> {
         let description = option.get("description").and_then(Value::as_str);
         let boolean = option.get("type").and_then(Value::as_str) == Some("boolean");
         let schema = if boolean {
-            json!({"type": "boolean", "title": title, "description": description, "sessionMutable": true})
+            json!({"type": "boolean", "title": title, "description": description, "sessionMutable": true, "chatMutable": true})
         } else {
             property(
                 title,

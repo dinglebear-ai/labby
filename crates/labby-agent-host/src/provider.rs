@@ -1502,7 +1502,7 @@ fn check_prompt_content(process: &AdapterProcess, params: &Value) -> Result<()> 
 
 /// `session/new`, `session/load` and `session/resume` params without the id,
 /// and the instructions to put at the start of the first prompt when the
-/// agent takes no `systemPrompt`. `advertises` reads the agent's capabilities.
+/// agent takes no `systemPrompt`, behind what a side chat is told. `advertises` reads the agent's capabilities.
 ///
 /// Labby's MCP endpoints are Streamable HTTP, so they go only to an adapter
 /// that advertised `mcpCapabilities.http`, as ACP requires. A client's own
@@ -1560,6 +1560,13 @@ fn session_params(
         } else {
             instructions = Some(prompt_text(prompt)?);
         }
+    }
+    // First, so that a replay can tell it from what the person wrote.
+    if let Some(context) = &request.extras.context {
+        instructions = Some(match instructions {
+            Some(text) => format!("{context}\n\n{text}"),
+            None => context.clone(),
+        });
     }
     Ok((params, instructions))
 }

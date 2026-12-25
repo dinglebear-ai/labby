@@ -180,6 +180,9 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
 /// State a client action is checked against.
 pub(super) struct Env<'a> {
     pub(super) client_id: &'a str,
+    /// What runs the channel. For a chat beside its session's first this is not
+    /// the `session` clients see.
+    pub(super) agent: Option<&'a SessionState>,
     pub(super) root: &'a RootState,
     /// The target session, or for a chat action its session.
     pub(super) session: Option<&'a SessionState>,
@@ -415,28 +418,29 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                 .then(|| format!("no pending message {}", removed.id))
         }
         StateAction::ChatConfigChanged(change) => {
-            let schema = chat
-                .config
-                .as_ref()
-                .and_then(|config| config.schema.as_ref())
-                .or_else(|| {
-                    env.session
-                        .and_then(|s| s.config.as_ref())
-                        .map(|c| &c.schema)
-                });
-            let Some(schema) = schema else {
-                return Some("the chat has no configuration schema".to_owned());
+            let Some(config) = env.agent.and_then(|agent| agent.config.as_ref()) else {
+                return Some("the chat has no configuration".to_owned());
             };
-            change
-                .config
-                .keys()
-                .find_map(|key| match schema.properties.get(key) {
+            if change.replace == Some(true)
+                && let Some(dropped) = chat
+                    .config
+                    .iter()
+                    .flat_map(|own| own.values.keys())
+                    .find(|key| !change.config.contains_key(*key))
+            {
+                return Some(format!(
+                    "replace leaves out chat config property {dropped:?}, which cannot be unset"
+                ));
+            }
+            change.config.iter().find_map(|(key, value)| {
+                match config.schema.properties.get(key) {
                     None => Some(format!("unknown chat config property {key:?}")),
                     Some(property) if property.chat_mutable != Some(true) => {
                         Some(format!("config property {key:?} is not chatMutable"))
                     }
-                    Some(_) => None,
-                })
+                    Some(_) => crate::map::config::refusal(config, key, value),
+                }
+            })
         }
         StateAction::ChatInputAnswerChanged(change) => (!open_input(chat, &change.request_id))
             .then(|| format!("no open input request {}", change.request_id)),
@@ -451,7 +455,7 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             Some("the agent is still going back to an earlier point".to_owned())
         }
         StateAction::ChatTruncated(cut) => env
-            .session
+            .agent
             .and_then(|session| rewind_point(session, &chat.resource, cut.turn_id.as_deref()))
             .is_none()
             .then(|| {
@@ -585,6 +589,7 @@ mod tests {
             client_id: "c",
             root: &root,
             session: None,
+            agent: None,
             chat: None,
             cancellable: false,
             rewinding: false,
@@ -628,6 +633,7 @@ mod tests {
             client_id: "c",
             root: &root,
             session: None,
+            agent: None,
             chat: Some(&chat),
             cancellable: false,
             rewinding: false,

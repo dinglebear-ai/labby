@@ -307,6 +307,19 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// For a chat beside a session's first: the URI of the session that lists it.
+    pub parent: Option<String>,
+    /// The first chat's URI, kept once others can name it.
+    pub chat: Option<String>,
+    /// A session's chats in the order clients see them, once it had several.
+    pub chats: Vec<String>,
+    /// The AHP origin of a chat that `createChat` made.
+    pub origin: Option<Value>,
+    /// That chat names its own working directories, not its session's.
+    pub own_directories: bool,
+    /// What a side chat's agent is told of the chat it was opened from. It goes
+    /// with the instructions, and counts as delivered with them.
+    pub context: Option<String>,
 }
 
 impl SessionExtras {
@@ -320,6 +333,11 @@ impl SessionExtras {
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && self.parent.is_none()
+            && self.chat.is_none()
+            && self.chats.is_empty()
+            && self.origin.is_none()
+            && self.context.is_none()
     }
 }
 
@@ -335,6 +353,12 @@ impl fmt::Debug for SessionExtras {
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("parent", &self.parent)
+            .field("chat", &self.chat)
+            .field("chats", &self.chats.len())
+            .field("origin", &self.origin.is_some())
+            .field("own_directories", &self.own_directories)
+            .field("context", &self.context.is_some())
             .finish()
     }
 }

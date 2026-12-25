@@ -51,13 +51,15 @@ enum Job {
         resume: Option<String>,
         fork: Option<ForkPoint>,
         config: serde_json::Map<String, serde_json::Value>,
+        /// Set when it is for a `createChat`.
+        chat: Option<OpenChat>,
     },
     /// Stop the adapter and forget the session. `attached` says whether it
     /// held a running slot, which stays taken until the adapter has stopped.
     /// `closed` hears how that went.
     Dispose {
         attached: bool,
-        closed: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+        closed: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     /// An accepted action the mapper should see.
     Action {
@@ -79,6 +81,13 @@ enum Job {
     Archive,
     /// Tell the agent the title a client gave the session.
     Rename,
+}
+
+/// What is left of a `createChat` once the chat's agent runs, or does not.
+#[derive(Debug)]
+struct OpenChat {
+    opened: tokio::sync::oneshot::Sender<Result<(), String>>,
+    message: Option<serde_json::Value>,
 }
 
 /// A client's `chat/truncated`, already applied to the chat.

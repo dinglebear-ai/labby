@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
     CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, InitializeParams,
-    ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
+    MoveChatParams, ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
     SessionConfigCompletionsParams,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use super::dispatchable::{self, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
-use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted};
+use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -262,6 +262,7 @@ pub fn agent_info(
         "displayName": display_name,
         "description": description,
         "models": [],
+        "capabilities": {"multipleChats": {"fork": true, "sideChat": true}},
     }))
     .ok()
 }
@@ -495,7 +496,9 @@ where
     let Some(id) = message.get("id").cloned() else {
         return;
     };
-    if method == "disposeSession" && (wants(&raw, "delete") || wants(&raw, "wait")) {
+    if method == "createChat"
+        || (method == "disposeSession" && (wants(&raw, "delete") || wants(&raw, "wait")))
+    {
         // The agent may take a while, or have to start for it. The client's
         // other messages do not wait behind that.
         let inner = Arc::clone(inner);
@@ -582,6 +585,9 @@ where
                     .await
                     .map(|()| Value::Null);
             }
+            if method == "createChat" {
+                return create_chat(inner, conn, raw).await.map(|()| Value::Null);
+            }
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
@@ -626,26 +632,12 @@ where
         "disposeSession" => inner
             .dispatcher
             .lock()
-            .dispose_session(conn, channel, None)
-            .map(|()| Value::Null),
-        "createChat" => {
-            let p: CreateChatParams = params(raw)?;
-            let message = p
-                .initial_message
-                .as_ref()
-                .map(|m| serde_json::to_value(m).unwrap_or_default());
-            inner
-                .dispatcher
-                .lock()
-                .create_chat(
-                    conn,
-                    &p.channel,
-                    &p.chat,
-                    p.title,
-                    message,
-                    p.source.is_some(),
-                )
-                .map(|()| Value::Null)
+            .dispose_session(conn, channel)
+            .map(|_| Value::Null),
+        "moveChat" => {
+            let p: MoveChatParams = params(raw)?;
+            let session = inner.dispatcher.lock().move_chat(conn, &p)?;
+            Ok(json!({"session": session}))
         }
         "disposeChat" => inner
             .dispatcher
@@ -812,6 +804,7 @@ where
             extras.system_prompt = source.extras.system_prompt;
             extras.instructions_delivered = source.extras.instructions_delivered;
         }
+        extras.context = source.extras.context;
         for (key, value) in source.extras.settings {
             config.entry(key).or_insert(value);
         }
@@ -835,10 +828,55 @@ where
             resume,
             fork,
             config,
+            chat: None,
         },
     )?;
     tokio::spawn(run_session(Arc::downgrade(inner), p.channel, jobs));
     Ok(())
+}
+
+/// AHP `createChat`: answers once the chat's own agent runs, since a chat that
+/// is listed can be written to.
+async fn create_chat<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let p: CreateChatParams = params(raw)?;
+    let source = inner.dispatcher.lock().source_agent(&p);
+    let instructed = source.and_then(|agent| inner.provider.instructed_in(&agent));
+    let folder = inner.workspaces.get().and_then(|root| {
+        let session = SessionId::new(session_id_of(&p.channel)?);
+        workspace_of(root, &session)
+    });
+    let (opened, answer) = oneshot::channel();
+    let (uri, jobs) = {
+        let mut core = inner.dispatcher.lock();
+        let chat = core.plan_chat(conn, &p, instructed.as_deref(), folder.as_deref())?;
+        inner
+            .storm
+            .admit(&inner.limits)
+            .map_err(|message| rpc_error(ahp_codes::CONFLICT, message))?;
+        core.start_chat(p, chat, opened)
+    };
+    tokio::spawn(run_session(Arc::downgrade(inner), uri, jobs));
+    match answer.await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(why)) => Err(rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            format!("the chat did not start: {why}"),
+        )),
+        Err(_) => Err(rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            "the host stopped first",
+        )),
+    }
 }
 
 /// AHP `resolveSessionConfig`: what a new session can be configured with
@@ -1370,13 +1408,30 @@ async fn run_session<S, P, A, M>(
                 resume,
                 fork,
                 config,
+                chat,
             } => {
+                let copied = fork.is_some();
                 let outcome = attach(&inner, &uri, account, resume, fork).await;
                 let outcome = outcome.map(|(record, _)| record);
                 if outcome.is_ok() {
                     apply_start_config(&inner, &uri, &session, &config).await;
                 }
-                inner.dispatcher.lock().finish_create(&uri, outcome);
+                if chat.is_some() && copied {
+                    // The history it copied comes before the first message.
+                    inner.mapper.caught_up(&session).await;
+                }
+                let failed = outcome.as_ref().err().map(|why| why.message.clone());
+                let mut core = inner.dispatcher.lock();
+                core.finish_create(&uri, outcome);
+                if let Some(OpenChat { opened, message }) = chat {
+                    let answer = match failed {
+                        Some(why) => Err(why),
+                        None if core.open_chat(&uri, message) => Ok(()),
+                        None => Err("its session was removed".to_owned()),
+                    };
+                    // The client may have gone.
+                    drop(opened.send(answer));
+                }
             }
             Job::Dispose { attached, closed } => {
                 inner.mapper.session_disposed(&session);
@@ -1394,10 +1449,8 @@ async fn run_session<S, P, A, M>(
                         Err(error.to_string())
                     }
                 };
-                if let Some(closed) = closed {
-                    // The client may have gone.
-                    drop(closed.send(outcome));
-                }
+                // No client may wait for it.
+                drop(closed.send(outcome));
                 if attached {
                     inner.dispatcher.lock().stopped();
                 }
@@ -1614,15 +1667,18 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (closed, answer) = oneshot::channel();
-    inner
-        .dispatcher
-        .lock()
-        .dispose_session(conn, uri, Some(closed))?;
-    let why = match tokio::time::timeout(CLOSE_WAIT, answer).await {
-        Ok(Ok(Ok(()))) => return Ok(()),
-        Ok(Ok(Err(why))) => why,
-        Ok(Err(_)) => "the host stopped first".to_owned(),
+    let closing = inner.dispatcher.lock().dispose_session(conn, uri)?;
+    let all = async {
+        for answer in closing {
+            answer
+                .await
+                .unwrap_or_else(|_| Err("the host stopped first".to_owned()))?;
+        }
+        Ok(())
+    };
+    let why = match tokio::time::timeout(CLOSE_WAIT, all).await {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(why)) => why,
         Err(_) => format!("it took over {} seconds", CLOSE_WAIT.as_secs()),
     };
     Err(rpc_error(
@@ -1644,7 +1700,25 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (inc, record) = inner.dispatcher.lock().deletable(conn, uri)?;
+    let entries = inner.dispatcher.lock().deletable(conn, uri)?;
+    for (uri, inc, record) in entries {
+        delete_entry(inner, record).await?;
+        inner.dispatcher.lock().dispose_deleted(&uri, inc);
+    }
+    Ok(())
+}
+
+/// Have an agent delete the session of this index row, if there is one.
+async fn delete_entry<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    record: Option<SessionRecord>,
+) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
     if let Some((record, agent_session)) =
         record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
     {
@@ -1675,7 +1749,6 @@ where
             ));
         }
     }
-    inner.dispatcher.lock().dispose_deleted(uri, inc);
     Ok(())
 }
 

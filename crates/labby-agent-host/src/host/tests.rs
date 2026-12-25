@@ -101,6 +101,13 @@ impl Provider {
     fn fail_next_resume(&self, id: &str) {
         self.1.fail_once.lock().unwrap().insert(id.to_owned());
     }
+
+    /// Fail the next start.
+    fn fail_next_start(&self) {
+        self.1
+            .fail_start
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Lets a test hold starts open, or fail one resume once.
@@ -112,6 +119,8 @@ struct StartControl {
     fail_once: Mutex<std::collections::HashSet<String>>,
     /// Agent sessions that a process outside the host has open.
     held: Mutex<std::collections::HashSet<String>>,
+    /// The next start fails.
+    fail_start: std::sync::atomic::AtomicBool,
     /// No agent has run yet, so nobody knows what it offers.
     offers_unknown: std::sync::atomic::AtomicBool,
 }
@@ -146,8 +155,21 @@ impl ProviderRuntime for Provider {
                 .lock()
                 .unwrap()
                 .push(format!("fork {session} of {from}, instructed {instructed}"));
+            if let Some(cursor) = &fork.cursor_id {
+                self.0.lock().unwrap().push(format!("cursor {cursor}"));
+            }
+        }
+        if let Some(context) = &request.extras.context {
+            self.0.lock().unwrap().push(format!("context {context}"));
         }
         self.pass_gate().await;
+        if self
+            .1
+            .fail_start
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(crate::AgentHostError::Provider("adapter refused".into()));
+        }
         if let Some(resume) = &request.resume
             && self.1.fail_once.lock().unwrap().remove(resume)
         {
@@ -164,7 +186,7 @@ impl ProviderRuntime for Provider {
                 .resume
                 .clone()
                 .unwrap_or_else(|| format!("acp-{}", request.session_id)),
-            result: modes_result(&request.session_id),
+            result: modes_result(&request.session_id, &request.cwd),
             reopens: !request.session_id.as_str().starts_with("once"),
         })
     }
@@ -299,7 +321,8 @@ impl AccountResolver for Accounts {
     }
 }
 
-/// Records the actions it sees and completes every turn at once.
+/// Records the actions it sees and completes every turn at once, but not one
+/// told to "keep going".
 #[derive(Clone, Default)]
 struct Recorder(Arc<Mutex<Vec<String>>>);
 
@@ -307,7 +330,9 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     async fn client_action(&self, context: MapContext<'_, P>, channel: &str, action: &StateAction) {
         let kind = super::dispatchable::type_of(action);
         self.0.lock().unwrap().push(kind);
-        if let StateAction::ChatTurnStarted(start) = action {
+        if let StateAction::ChatTurnStarted(start) = action
+            && start.message.text != "keep going"
+        {
             let done = serde_json::from_value(json!({
                 "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,
             }))
@@ -786,8 +811,8 @@ async fn an_agent_that_cannot_reopen_a_session_is_not_stopped_for_being_idle() {
 }
 
 /// An agent whose session has modes, for the config tests.
-fn modes_result(session_id: &SessionId) -> Value {
-    if session_id.as_str().starts_with("modes") {
+fn modes_result(session_id: &SessionId, cwd: &std::path::Path) -> Value {
+    if session_id.as_str().starts_with("modes") || cwd.ends_with("modes") {
         json!({"modes": {"currentModeId": "ask", "availableModes": [
             {"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"},
         ]}})
@@ -2441,5 +2466,7 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 
 mod archive;
 mod authenticate;
+mod chats;
 mod manage;
+mod move_chat;
 mod settings_search;
