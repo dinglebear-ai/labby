@@ -98,6 +98,17 @@ def is_skills_conformance_input(path: str) -> bool:
     }
 
 
+def is_npm_input(path: str) -> bool:
+    """The npm launcher package and the root files its check compares with it:
+    `server.json`, and the README and license files that `sync-readme.js` copies
+    into the package (the license pattern matches the one that script uses)."""
+    return (
+        starts(path, "packages/labby-mcp/")
+        or path in {"server.json", "README.md"}
+        or ("/" not in path and path.lower().startswith(("license", "licence")))
+    )
+
+
 def is_js_dependency_input(path: str) -> bool:
     return path.endswith(("/package.json", "/package-lock.json", "/pnpm-lock.yaml")) or path in {
         "pnpm-lock.yaml",
@@ -353,7 +364,7 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "crates/labby/src/dispatch/browser/",
         ),
     )
-    npm = any_match(paths, lambda p: starts(p, "packages/labby-mcp/") or p == "server.json")
+    npm = any_match(paths, is_npm_input)
     # The M3 model consumes only core/scenario from the isolated toolkit.
     # Their sources and inherited manifest/lints affect product compilation;
     # runner/backend/host code remains on the separate verification lane.

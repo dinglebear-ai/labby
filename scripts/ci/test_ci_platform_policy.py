@@ -229,6 +229,28 @@ class ProductRoutingTests(unittest.TestCase):
         result = self.run_aggregate(context, test="skipped")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
+    def test_files_copied_into_the_npm_package_collect_its_check(self) -> None:
+        from scripts.ci.changed_paths import classify
+
+        # check-package.js compares these repository files with the package's copies.
+        shipped = ["README.md", "LICENSE", "LICENSE-MIT", "LICENSE.txt", "licence.md", "server.json"]
+        for event in ("pull_request", "push"):
+            for path in shipped:
+                with self.subTest(event=event, path=path):
+                    self.assertTrue(classify(event, [path])["npm"])
+        # Same names elsewhere are not copied, and prose keeps its light routing.
+        for path in ("docs/README.md", "plugins/labby/LICENSE", "LICENSES/MIT.txt", "README.md.bak", "CHANGELOG.md"):
+            with self.subTest(path=path):
+                self.assertFalse(classify("pull_request", [path])["npm"])
+        for path in ("README.md", "LICENSE"):
+            for key in ("rust_compile", "rust_test", "web", "release", "workflow"):
+                self.assertFalse(classify("pull_request", [path])[key], f"{path} {key}")
+        steps = self.jobs["npm-launcher"]["steps"]
+        self.assertTrue(any("npm run check --prefix packages/labby-mcp" in step.get("run", "") for step in steps))
+        for path in ("README.md", "LICENSE"):
+            context = self.context("pull_request", False, [path])
+            self.assertTrue(evaluate_condition(self.jobs["npm-launcher"]["if"], context), path)
+
     def test_identity_reader_changes_collect_the_real_python_suite(self) -> None:
         command = "python3 crates/labby/tests/fixtures/snippets/worktree-identity.test.py"
         steps = self.jobs["docs-check"]["steps"]

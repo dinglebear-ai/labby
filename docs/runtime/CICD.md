@@ -118,6 +118,11 @@ Git stores it. A moved file counts under both its old and its new path, so movin
 a file out of a routed tree runs that tree's jobs just as deleting it does. Names
 with non-ASCII or special characters route like any other name.
 
+The npm launcher package ships copies of the root `README.md` and `LICENSE*`
+files. Edits to either enable `npm`, as `packages/labby-mcp/` and `server.json`
+do, so a stale copy fails the change that caused it. Refresh the copies with
+`node packages/labby-mcp/scripts/sync-readme.js`.
+
 The independent `tools/verification/` Cargo workspace has its own build, lint, test,
 and dependency-audit job. Changes under that tree enable `verification` without
 enabling the product Rust matrix. Its inherited `rust-toolchain.toml`,
@@ -306,6 +311,7 @@ jobs when their changed-path category is enabled:
 | Frontend build | `rust_compile`, `rust_test`, `docs_check`, `web`, or `release` | `./.github/actions/build-gateway-admin` (`pnpm install --frozen-lockfile && pnpm build` in `apps/web`); the aggregate requires this prerequisite on every routed path |
 | Gateway Admin browser tests | `web` | frozen install, pinned Playwright Chromium provisioning, and `pnpm test:browser`; explicitly aggregated by `ci-gate` |
 | Browser extension | `browser_extension` | frozen npm install, Node tests, and TypeScript type-check for extension and shared Browser Bridge protocol changes; explicitly aggregated by `ci-gate` |
+| npm launcher | `npm` | `npm test`, `npm run check`, and `npm pack --dry-run` for `packages/labby-mcp`; the check compares the packaged README and license files with the root copies; aggregated by `ci-gate` |
 | Compile | `rust_compile` | `cargo check --workspace --all-features` |
 | MSRV | `rust_features`, or `extended` with `rust_compile` | `cargo +1.99.1 check --workspace --all-features --all-targets --locked`; the pin is the MSRV, so on ordinary pull requests Clippy's all-target passes compile the same code with the same compiler |
 | Feature slices | `rust_features`, or `extended` with `rust_compile` | required by `ci-gate` when routed; warm `labby` lib/bins at normal concurrency, then run `cargo check -p labby --no-default-features --features <slice> --all-targets --locked` for `gateway`, `gateway-host`, `integrated-gateway`, `skills`, and `openapi-mcp` at the same concurrency so the heavy normal library is reused; skills retains focused runtime tests |
