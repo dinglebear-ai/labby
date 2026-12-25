@@ -854,6 +854,26 @@ impl SqliteStore {
         .await
     }
 
+    /// The grant a refresh token belongs to.
+    #[cfg(feature = "http-axum")]
+    pub(crate) async fn refresh_grant_family(
+        &self,
+        refresh_token: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let hash = hash_token(refresh_token);
+        self.with_conn(move |conn| {
+            conn.query_row(
+                "SELECT grant_family FROM refresh_tokens WHERE refresh_token_hash = ?1",
+                params![hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(sqlite_error)
+        })
+        .await
+    }
+
     #[cfg(feature = "http-axum")]
     pub(crate) async fn current_oauth_grant_family(
         &self,

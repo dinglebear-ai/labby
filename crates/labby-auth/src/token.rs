@@ -252,6 +252,7 @@ async fn enterprise_managed_grant(
             resource,
             requested,
             None,
+            None,
             TokenIdentity::ExternalIssuer(claims.iss),
         );
     }
@@ -261,6 +262,7 @@ async fn enterprise_managed_grant(
         claims.sub,
         resource,
         scope,
+        None,
         None,
         TokenIdentity::ExternalIssuer(claims.iss),
     )
@@ -538,6 +540,7 @@ async fn client_credentials_grant(
         client_id.clone(),
         resource,
         scope,
+        None,
         None,
         TokenIdentity::LocalCredential(format!("machine-client:{client_id}")),
     )
@@ -1096,6 +1099,7 @@ async fn authorization_code_grant(
         scope_id = %fingerprint(&row.scope),
         "oauth authorization_code grant issued lab access token and refresh token"
     );
+    let grant_family = state.store.refresh_grant_family(&refresh_token).await?;
     let refresh_token = Some(refresh_token);
 
     let resource = if row.resource.trim().is_empty() {
@@ -1110,6 +1114,7 @@ async fn authorization_code_grant(
         resource,
         row.scope,
         refresh_token,
+        grant_family,
         TokenIdentity::ExternalIssuer(binding.identity_issuer),
     )
 }
@@ -1126,6 +1131,7 @@ fn build_token_response(
     resource: String,
     scope: String,
     refresh_token: Option<String>,
+    grant_family: Option<String>,
     identity: TokenIdentity,
 ) -> Result<TokenResponse, AuthError> {
     let issuer = crate::metadata::public_base_url(state);
@@ -1156,6 +1162,7 @@ fn build_token_response(
         azp: client_id.clone(),
         identity_issuer,
         identity_credential_id,
+        grant_family,
     })?;
     info!(
         client_id = %fingerprint(&client_id),
@@ -2448,6 +2455,105 @@ mod tests {
             .unwrap()
             .claims;
         assert_eq!(claims.identity_issuer.as_deref(), Some(issuer));
+    }
+
+    /// One person, one client, two machines: each token stands for its own
+    /// machine's grant, however often either is renewed.
+    #[tokio::test]
+    async fn an_access_token_stands_for_its_own_grant() {
+        let base = test_auth_state_with_registered_client().await;
+        let issuer = "https://auth.example.test/application/o/labby";
+        let now = crate::util::now_unix();
+        base.store
+            .activate_inbound_provider("authelia", issuer, "two-machines-test", now)
+            .await
+            .unwrap();
+        let provider = crate::authelia::AutheliaProvider::new(
+            Url::parse(issuer).unwrap(),
+            "authelia-client".into(),
+            "authelia-secret".into(),
+            Url::parse("https://lab.example.com/auth/oidc/callback").unwrap(),
+        )
+        .unwrap();
+        let generation = base.store.inbound_provider_state().await.unwrap();
+        let mut config = (*base.config).clone();
+        config.admin_emails = vec!["admin@example.com".into()];
+        let state = std::sync::Arc::new(AuthState::for_tests_with_provider(
+            config,
+            base.store.clone(),
+            (*base.signing_keys).clone(),
+            crate::oauth_provider::InboundProviderRuntime::Authelia(Box::new(provider)),
+            generation.generation,
+        ));
+        let email = "user@example.com";
+        state
+            .store
+            .add_allowed_user(email, "admin", "member", now)
+            .await
+            .unwrap();
+        state
+            .store
+            .upsert_verified_inbound_identity(issuer, "person", email, now)
+            .await
+            .unwrap();
+        for machine in ["laptop", "desktop"] {
+            state
+                .store
+                .upsert_refresh_token(crate::types::RefreshTokenRow {
+                    refresh_token: machine.into(),
+                    client_id: "client".into(),
+                    subject: "person".into(),
+                    resource: "https://lab.example.com/mcp".into(),
+                    scope: "lab".into(),
+                    provider_refresh_token: None,
+                    created_at: now,
+                    expires_at: now + 3600,
+                })
+                .await
+                .unwrap();
+        }
+        let app = router((*state).clone());
+        let renew = async |refresh: &str| {
+            let fields = [
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh),
+                ("client_id", "client"),
+            ];
+            let request = form_request("/token", form(&fields));
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX);
+            let token: TokenResponse = serde_json::from_slice(&body.await.unwrap()).unwrap();
+            let claims = insecure_decode::<crate::jwt::AccessClaims>(&token.access_token)
+                .unwrap()
+                .claims;
+            assert!(claims.grant_family.is_some());
+            let grant = crate::auth_context::VerifiedOAuthGrant::from_claims(&state, &claims);
+            (grant.unwrap(), token.refresh_token.unwrap())
+        };
+        let (laptop, laptop_refresh) = renew("laptop").await;
+        let (desktop, _) = renew("desktop").await;
+        let (_, laptop_refresh) = renew(&laptop_refresh).await;
+        assert!(laptop.is_current().await.unwrap());
+        assert!(desktop.is_current().await.unwrap());
+
+        state
+            .store
+            .revoke_refresh_token(&laptop_refresh)
+            .await
+            .unwrap();
+        assert!(!laptop.is_current().await.unwrap());
+        assert!(desktop.is_current().await.unwrap());
+
+        // Still stored, but it would not be renewed any more.
+        assert!(desktop.is_allowed().await.unwrap());
+        state
+            .store
+            .upsert_verified_inbound_identity(issuer, "person", "gone@example.net", now)
+            .await
+            .unwrap();
+        assert!(desktop.is_current().await.unwrap());
+        assert!(!desktop.is_allowed().await.unwrap());
     }
 
     #[tokio::test]

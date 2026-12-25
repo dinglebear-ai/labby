@@ -302,6 +302,71 @@ async fn labby_is_a_conforming_agent_host() {
     assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
 }
 
+/// Signing out in the browser also ends the connection it has open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_signs_out_loses_its_connection() {
+    use futures::StreamExt as _;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
+
+    let token = format!("sign-out-{}", uuid::Uuid::new_v4());
+    let labby = LiveLabbyBuilder::new()
+        .env("LABBY_MCP_HTTP_TOKEN", &token)
+        .start()
+        .await
+        .expect("start Labby");
+    let base = labby.connection().base_url.clone();
+    let http = reqwest::Client::new();
+    let signed_in = http
+        .post(format!("{base}/auth/bearer-session"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("sign in");
+    let cookie = signed_in.headers()["set-cookie"]
+        .to_str()
+        .expect("a cookie");
+    let cookie = cookie.split(';').next().expect("its value").to_owned();
+    let session: serde_json::Value = http
+        .get(format!("{base}/auth/session"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .expect("read the session")
+        .json()
+        .await
+        .expect("a session");
+
+    let address = format!("{}/v1/agent-host", base.replacen("http", "ws", 1));
+    let mut request = address.into_client_request().expect("an address");
+    let headers = request.headers_mut();
+    headers.insert("cookie", cookie.parse().expect("a header"));
+    let (mut socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("open the socket");
+    // Longer than it takes to notice a sign-out.
+    let quiet = tokio::time::timeout(std::time::Duration::from_secs(25), socket.next()).await;
+    assert!(quiet.is_err(), "a signed-in browser was cut off: {quiet:?}");
+
+    let signed_out = http
+        .post(format!("{base}/auth/logout"))
+        .header("cookie", &cookie)
+        .header(
+            "x-csrf-token",
+            session["csrf_token"].as_str().expect("a token"),
+        )
+        .send()
+        .await
+        .expect("sign out");
+    assert!(signed_out.status().is_success(), "{}", signed_out.status());
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(40), socket.next()).await;
+    let Ok(Some(Ok(Message::Close(Some(said))))) = ended else {
+        panic!("still connected, or closed without a reason: {ended:?}");
+    };
+    assert_eq!(u16::from(said.code), 1008);
+    let cleanup = labby.finish().await;
+    assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
+}
+
 /// The names above are those of this version. A new one adds some.
 #[test]
 fn the_roster_is_of_the_version_in_use() {

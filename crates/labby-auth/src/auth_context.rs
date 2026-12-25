@@ -108,7 +108,7 @@ mod tests {
 /// already verified by the HTTP authentication layer.
 #[derive(Clone)]
 pub struct VerifiedOAuthGrant {
-    store: crate::sqlite::SqliteStore,
+    state: Arc<crate::state::AuthState>,
     client: String,
     subject: String,
     resource: String,
@@ -119,7 +119,7 @@ pub struct VerifiedOAuthGrant {
 
 impl VerifiedOAuthGrant {
     pub(crate) fn from_claims(
-        state: &crate::state::AuthState,
+        state: &Arc<crate::state::AuthState>,
         claims: &crate::jwt::AccessClaims,
     ) -> Option<Self> {
         let provider = state.inbound_provider_binding();
@@ -127,13 +127,17 @@ impl VerifiedOAuthGrant {
             return None;
         }
         Some(Self {
-            store: state.store.clone(),
+            state: Arc::clone(state),
             client: claims.azp.clone(),
             subject: claims.sub.clone(),
             resource: claims.aud.clone(),
             scope: claims.scope.clone(),
             provider,
-            family: Arc::default(),
+            // A client can have several grants for the same person, one for
+            // each machine. An older token does not say which is its own.
+            family: Arc::new(tokio::sync::OnceCell::new_with(
+                claims.grant_family.clone().map(Some),
+            )),
         })
     }
 
@@ -141,7 +145,7 @@ impl VerifiedOAuthGrant {
     /// revocation, on the same authority tuple that enrolled the subscription.
     pub async fn is_current(&self) -> Result<bool, crate::error::AuthError> {
         let lookup = |family| {
-            self.store.current_oauth_grant_family(
+            self.state.store.current_oauth_grant_family(
                 self.client.clone(),
                 self.subject.clone(),
                 self.resource.clone(),
@@ -163,5 +167,21 @@ impl VerifiedOAuthGrant {
             .get_or_try_init(|| lookup(None))
             .await?
             .is_some())
+    }
+
+    /// Whether today's policy would still renew the grant: the person is
+    /// admitted, not suspended, and may have its scopes.
+    pub async fn is_allowed(&self) -> Result<bool, crate::error::AuthError> {
+        let email = self
+            .state
+            .store
+            .current_verified_inbound_email(&self.provider.identity_issuer, &self.subject)
+            .await?;
+        let Some(email) = email else {
+            // Google renews from its own credential, without this record.
+            let kind = self.state.inbound_provider.kind();
+            return Ok(!kind.keeps_verified_identity());
+        };
+        crate::authorize::may_renew(&self.state, &self.subject, &email, &self.scope).await
     }
 }

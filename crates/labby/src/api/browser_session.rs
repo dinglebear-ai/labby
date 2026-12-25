@@ -2594,6 +2594,7 @@ mod tests {
                 azp: "client".into(),
                 identity_issuer: Some("https://accounts.google.com".into()),
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap();
         let call = async || {
