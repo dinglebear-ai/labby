@@ -118,7 +118,7 @@ Everything lives under `<root>/agent-host/`:
 | `sessions.sqlite3` | the session index |
 | `accounts.sqlite3` | accounts and the sealed Claude tokens |
 | `account-encryption.key` | the key that seals those tokens |
-| `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
+| `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself; its `tmp/` is not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 
 The limits are fixed in code:

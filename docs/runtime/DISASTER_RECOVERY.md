@@ -48,7 +48,9 @@ dotenv secrets, access/auth databases, snippets, gateway state,
 `code-mode-artifacts/`, `code-mode-workspaces/`, and other
 future state without relying on a maintained filename allowlist. It excludes
 `lifecycle.lock`, `browser/browser.db.lock`, the restore transaction's
-`restore.journal.json`, and `agent-host/workspaces/`. Recovery also acquires the existing browser storage
+`restore.journal.json`, `agent-host/workspaces/`, and two caches that Labby and
+Codex fill again themselves: `skill-sources/` and each Codex account's
+`agent-host/codex/<account id>/tmp/`. Recovery also acquires the existing browser storage
 lock so a separate browser writer cannot overlap the offline operation.
 Absolute `LABBY_AUTH_SQLITE_PATH` and
 `LABBY_AUTH_KEY_PATH` files selected by config, dotenv, or process environment
@@ -60,6 +62,10 @@ including the symbolic and hard links that durable state refuses, so back up
 anything there that you need separately. Restore neither changes nor deletes
 what is in it. Because the session index does return to the backup time, a
 folder can remain for a session the index no longer lists.
+
+Restore leaves the two caches alone as well. On a new host, skills from git
+sources return with the first successful fetch, so that host must reach the git
+server.
 
 Everywhere else, export and restore reject symbolic-link path components,
 hard-linked or non-regular files, unsafe manifest paths, destination topology collisions,
