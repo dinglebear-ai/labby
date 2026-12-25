@@ -323,15 +323,10 @@ impl Windows {
 
     fn opened(&self, opened: Opened) {
         if let Some(sub) = self.lock().subs.get_mut(&opened.channel) {
-            // A subscription that ended and started again has a later id.
-            let own = sub
-                .queue
-                .iter()
-                .any(|item| matches!(item, Item::Gate(id) if *id == opened.id));
-            if own {
-                sub.opened = opened.id;
-                sub.window = opened.window;
-            }
+            // One for a subscription that ended is followed by a later one,
+            // and until then the gate stays shut.
+            sub.opened = opened.id;
+            sub.window = opened.window;
         }
     }
 
