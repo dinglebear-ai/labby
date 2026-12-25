@@ -67,8 +67,9 @@ problem.
 A value of the wrong type, a missing required field or an unknown enum value
 fails with the dotted key, its line and column, and the expected type, for
 example ``key `mcp.port` (line 2, column 8): wrong type, expected u16``.
-`labby config check` never repeats the rejected value, because `config.toml`
-can hold secrets. Range checks, such as `upstream_request_timeout_ms` in
+No command, log line or API answer repeats the rejected value or the text around
+it, because `config.toml` can hold secrets. A `.env` line that does not parse is
+reported the same way, by file, line and key. Range checks, such as `upstream_request_timeout_ms` in
 `1..=300000` and `upstream_relay_timeout_ms` in `1..=1800000`, run at startup
 and on every gateway reload. A bad value stops most commands. A reload that
 finds one, from `gateway.reload` or `SIGUSR1`, fails with the key and the file,

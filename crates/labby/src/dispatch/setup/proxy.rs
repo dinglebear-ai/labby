@@ -416,12 +416,18 @@ fn env_value(path: &Path, key: &str) -> Result<Option<String>, ToolError> {
     }
     let iter = dotenvy::from_path_iter(path).map_err(|error| ToolError::Sdk {
         sdk_kind: "invalid_config".to_string(),
-        message: format!("failed to parse proxy secret file: {error}"),
+        message: format!(
+            "failed to parse proxy secret file: {}",
+            labby_runtime::dotenv::describe_file_error(path, &error)
+        ),
     })?;
     for item in iter {
         let (candidate, value) = item.map_err(|error| ToolError::Sdk {
             sdk_kind: "invalid_config".to_string(),
-            message: format!("failed to parse proxy secret file: {error}"),
+            message: format!(
+                "failed to parse proxy secret file: {}",
+                labby_runtime::dotenv::describe_file_error(path, &error)
+            ),
         })?;
         if candidate == key && !value.is_empty() {
             return Ok(Some(value));

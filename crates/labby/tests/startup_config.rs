@@ -187,3 +187,43 @@ fn serve_starts_with_its_home_below_a_shared_root() {
     Served::start(&home).expect("serve must start");
     assert!(home.join("artifacts/library").is_dir());
 }
+
+#[test]
+fn a_malformed_file_is_reported_by_line_and_key_without_its_contents() {
+    let home = tempfile::tempdir().expect("labby home");
+    let env = "LABBY_FIRST=ok\nGITHUB_MCP_TOKEN=\"unique-one\nLABBY_GOOGLE_CLIENT_SECRET=unique-two\nMY_API=unique-three\n";
+    std::fs::write(home.path().join(".env"), env).expect("env");
+    for args in [
+        &["server", "list"][..],
+        &["setup", "check"],
+        &["doctor"],
+        &["serve", "--host", "127.0.0.1", "--port", "0"],
+    ] {
+        let output = labby(home.path(), args).output().expect("run labby");
+        let text = output_text(&output);
+        assert!(!output.status.success(), "{args:?}: {text}");
+        assert!(!text.contains("unique-"), "{args:?}: {text}");
+        assert!(
+            text.contains("line 2, key `GITHUB_MCP_TOKEN`"),
+            "{args:?}: {text}"
+        );
+    }
+
+    std::fs::write(home.path().join(".env"), "").expect("env");
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[[upstream]]\nname = \"a\"\nheaders = { X-Api-Key = \"unique-one }\n",
+    )
+    .expect("config");
+    for args in [
+        &["server", "list"][..],
+        &["config", "check"],
+        &["serve", "--host", "127.0.0.1", "--port", "0"],
+    ] {
+        let output = labby(home.path(), args).output().expect("run labby");
+        let text = output_text(&output);
+        assert!(!output.status.success(), "{args:?}: {text}");
+        assert!(!text.contains("unique-"), "{args:?}: {text}");
+        assert!(text.contains("line 3"), "{args:?}: {text}");
+    }
+}
