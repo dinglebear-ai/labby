@@ -2,6 +2,7 @@
 //!
 //! `handle_action` is the single enforcement point for:
 //! - Unknown-action rejection gate (fail-closed — dispatch is never reached for unknown actions)
+//! - `params` shape: an object or absent, anything else is `invalid_param`
 //! - Dispatch timing + structured logging
 //! - JSON response wrapping
 //!
@@ -19,7 +20,7 @@ use labby_primitives::action::ActionSpec;
 use crate::api::error::ApiError;
 use crate::api::{ActionRequest, oauth::AuthContext};
 use crate::dispatch::error::ToolError;
-use crate::dispatch::helpers::estimate_tokens_value;
+use crate::dispatch::helpers::{estimate_tokens_value, require_params_object};
 
 #[derive(Clone, Default)]
 pub struct ApiDispatchMeta<'a> {
@@ -207,6 +208,17 @@ where
             message,
         })
         .with_service_action(service, &action));
+    }
+    if let Err(error) = require_params_object(&params) {
+        tracing::warn!(
+            surface = surface,
+            service,
+            action,
+            request_id,
+            kind = error.kind(),
+            "action rejected: params is not an object"
+        );
+        return Err(ApiError::new(error).with_service_action(service, &action));
     }
     let instance = params
         .get("instance")
@@ -602,6 +614,34 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err().error;
         assert_eq!(err.kind(), "missing_param");
+    }
+
+    // ── `params` is an object or absent ─────────────────────────────────────
+
+    #[tokio::test]
+    async fn params_must_be_an_object_or_absent() {
+        let action = ACTIONS[0].name;
+        for params in [
+            json!("{\"limit\":1}"),
+            json!(""),
+            json!([]),
+            json!(1),
+            json!(false),
+        ] {
+            let req = make_req(action, params.clone());
+            let error = handle_action("testsvc", test_surface(), None, req, ACTIONS, ok_dispatch)
+                .await
+                .expect_err(&format!("accepted params {params}"))
+                .error;
+            assert_eq!(error.kind(), "invalid_param");
+            assert_eq!(error.user_message(), "params must be an object");
+        }
+        for params in [Value::Null, json!({}), json!({ "params": "text" })] {
+            let req = make_req(action, params.clone());
+            let result =
+                handle_action("testsvc", test_surface(), None, req, ACTIONS, ok_dispatch).await;
+            assert!(result.is_ok(), "refused params {params}");
+        }
     }
 
     // ── Empty ACTIONS slice: any action is unknown ──────────────────────────

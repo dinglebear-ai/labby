@@ -649,6 +649,178 @@ async fn call_tool_server_logs_requires_admin_scope() {
     assert!(text.contains("lab:admin"));
 }
 
+const ECHO_ACTIONS: &[ActionSpec] = &[ActionSpec {
+    name: "echo.run",
+    description: "Return the received params",
+    destructive: false,
+    requires_admin: false,
+    params: &[],
+    returns: "object",
+    output_schema: Some(labby_primitives::action::schema_for::<Value>),
+}];
+
+fn echo_dispatch(
+    action: String,
+    params: Value,
+) -> Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send>> {
+    Box::pin(async move { Ok(serde_json::json!({ "action": action, "received": params })) })
+}
+
+fn envelope_arguments(action: Value, params: Option<Value>) -> serde_json::Map<String, Value> {
+    let mut arguments = serde_json::Map::from_iter([("action".to_string(), action)]);
+    if let Some(params) = params {
+        arguments.insert("params".to_string(), params);
+    }
+    arguments
+}
+
+fn result_envelope(result: &rmcp::model::CallToolResult) -> Value {
+    serde_json::from_str(&result.content[0].as_text().expect("text").text).expect("envelope")
+}
+
+#[tokio::test]
+async fn service_tool_params_must_be_an_object_or_absent() {
+    let mut registry = ToolRegistry::new();
+    registry.register(RegisteredService {
+        name: "echo",
+        description: "Echo",
+        category: "test",
+        kind: crate::registry::RegisteredServiceKind::BootstrapOperator,
+        status: "available",
+        actions: ECHO_ACTIONS,
+        dispatch: echo_dispatch,
+    });
+    registry.set_tool_projection_mode(crate::mcp::permanent_tools::ToolProjectionMode::Both);
+    let server = test_server(registry, None, crate::mcp::route_scope::McpRouteScope::Root);
+    let (transport, _client) = tokio::io::duplex(64 * 1024);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let call = |tool: &'static str, arguments| {
+        Box::pin(running.service().call_tool_impl(
+            CallToolRequestParams::new(tool).with_arguments(arguments),
+            scoped_context(running.peer().clone(), &["lab"]),
+        ))
+    };
+
+    for params in [
+        serde_json::json!("{\"limit\":1}"),
+        serde_json::json!(""),
+        serde_json::json!([]),
+        serde_json::json!([{ "limit": 1 }]),
+        serde_json::json!(1),
+        serde_json::json!(false),
+    ] {
+        let result = call(
+            "echo",
+            envelope_arguments(serde_json::json!("echo.run"), Some(params.clone())),
+        )
+        .await
+        .expect("call tool result");
+        assert!(result.is_error.unwrap_or(false), "accepted params {params}");
+        let envelope = result_envelope(&result);
+        assert_eq!(envelope["service"], "echo");
+        assert_eq!(envelope["action"], "echo.run");
+        assert_eq!(envelope["error"]["kind"], "invalid_param", "{envelope}");
+        assert_eq!(envelope["error"]["param"], "params");
+        assert_eq!(envelope["error"]["message"], "params must be an object");
+    }
+
+    for params in [
+        None,
+        Some(Value::Null),
+        Some(serde_json::json!({})),
+        Some(serde_json::json!({ "params": "text" })),
+    ] {
+        let result = call(
+            "echo",
+            envelope_arguments(serde_json::json!("echo.run"), params.clone()),
+        )
+        .await
+        .expect("call tool result");
+        assert!(!result.is_error.unwrap_or(false), "refused {params:?}");
+        assert_eq!(
+            result_envelope(&result)["data"]["received"],
+            params.unwrap_or(Value::Null)
+        );
+    }
+
+    let result = call("echo", envelope_arguments(serde_json::json!(5), None))
+        .await
+        .expect("call tool result");
+    let envelope = result_envelope(&result);
+    assert_eq!(envelope["error"]["kind"], "forbidden", "{envelope}");
+
+    let result = Box::pin(
+        running.service().call_tool_impl(
+            CallToolRequestParams::new("echo")
+                .with_arguments(envelope_arguments(serde_json::json!(5), None)),
+            scoped_context(running.peer().clone(), &["lab:admin"]),
+        ),
+    )
+    .await
+    .expect("call tool result");
+    let envelope = result_envelope(&result);
+    assert_eq!(envelope["error"]["kind"], "invalid_param", "{envelope}");
+    assert_eq!(envelope["error"]["param"], "action");
+
+    // An atomic tool has no envelope: `action` and `params` are its own arguments.
+    let own = envelope_arguments(serde_json::json!(5), Some(serde_json::json!("text")));
+    let result = call("echo.echo.run", own.clone())
+        .await
+        .expect("atomic result");
+    assert!(!result.is_error.unwrap_or(false));
+    assert_eq!(
+        result_envelope(&result)["data"]["received"],
+        Value::Object(own)
+    );
+}
+
+#[tokio::test]
+async fn app_tools_refuse_mistyped_action_and_params() {
+    let server = test_server(
+        crate::registry::build_default_registry(),
+        Some(code_mode_manager(true).await),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client) = tokio::io::duplex(64 * 1024);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    for tool in [
+        ADD_SERVER_TOOL_NAME,
+        GATEWAY_STATUS_TOOL_NAME,
+        SETTINGS_TOOL_NAME,
+    ] {
+        for (action, params, param) in [
+            (serde_json::json!("open"), serde_json::json!("{}"), "params"),
+            (serde_json::json!(5), serde_json::json!({}), "action"),
+        ] {
+            let request = CallToolRequestParams::new(tool)
+                .with_arguments(envelope_arguments(action, Some(params)));
+            let result = Box::pin(running.service().call_tool_impl(
+                request.clone(),
+                scoped_context(running.peer().clone(), &["lab:admin"]),
+            ))
+            .await
+            .expect("call tool result");
+            assert!(result.is_error.unwrap_or(false), "{tool} accepted {param}");
+            let envelope = result_envelope(&result);
+            assert_eq!(envelope["error"]["kind"], "invalid_param", "{envelope}");
+            assert_eq!(envelope["error"]["param"], param, "{envelope}");
+
+            // A caller Labby does not serve this app to gets no answer about it.
+            let hidden = Box::pin(running.service().call_tool_impl(
+                request,
+                scoped_context(running.peer().clone(), &["lab:read"]),
+            ))
+            .await
+            .expect("call tool result");
+            assert_ne!(result_envelope(&hidden)["error"]["kind"], "invalid_param");
+        }
+    }
+}
+
 #[tokio::test]
 async fn call_tool_add_server_opens_for_admin_without_reserving_hidden_name() {
     let server = test_server(

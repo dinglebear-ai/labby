@@ -1,12 +1,19 @@
 ---
 title: "HTTP API Surface"
 created: "2026-08-27"
-updated: "2026-10-03"
+updated: "2026-12-25"
 ---
 
 # HTTP API
 
 The generated route inventory is in [`../generated/api-routes.md`](../generated/api-routes.md). This document records hand-authored transport contracts that are not evident from the route list.
+
+## Action requests
+
+Service action routes accept `{"action": "service.action", "params": {}}`.
+`params` is a JSON object and can be left out or `null`. Any other type returns
+HTTP 422 with `kind: "invalid_param"` and `param: "params"` before the action
+runs.
 
 ## Palette capability routes
 
