@@ -36,6 +36,55 @@ pub(crate) struct BlobStore {
 /// before the janitor takes over. See [`BlobStore::release_reserved_metadata`].
 const RELEASE_ATTEMPTS: u32 = 5;
 
+/// What became of an abandoned reservation's metadata row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Release {
+    /// The row was deleted, so nothing refers to the upload any more.
+    Released,
+    /// There was no row: the upload was committed or already released.
+    Absent,
+    /// The row could not be deleted and is left to the janitor.
+    Deferred,
+}
+
+/// Entries one hygiene pass had to skip. The pass goes on past them and reports
+/// them once: a count plus the first few names. Names here are opaque IDs or
+/// entries Labby did not create, never client filenames.
+#[derive(Debug, Default)]
+struct Skipped {
+    count: usize,
+    sample: Vec<String>,
+}
+
+impl Skipped {
+    const SAMPLE: usize = 20;
+
+    fn push(&mut self, name: &str) {
+        self.count += 1;
+        if self.sample.len() < Self::SAMPLE {
+            self.sample.push(name.to_owned());
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.count += other.count;
+        let room = Self::SAMPLE - self.sample.len();
+        self.sample.extend(other.sample.into_iter().take(room));
+    }
+
+    fn report(&self, stage: &'static str, message: &'static str) {
+        if self.count > 0 {
+            tracing::warn!(
+                surface = "file_stash",
+                cleanup_stage = stage,
+                count = self.count,
+                ids = ?self.sample,
+                "{message}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 type OrphanSnapshotPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 
@@ -118,7 +167,7 @@ impl BlobStore {
     pub(crate) async fn write_reserved<R: AsyncRead + Unpin>(
         &self,
         reservation: UploadReservation,
-        _admission: UploadAdmission,
+        admission: UploadAdmission,
         mut reader: R,
         cancel: CancellationToken,
     ) -> Result<String> {
@@ -179,7 +228,7 @@ impl BlobStore {
             biased;
             () = cancel.cancelled() => Err(FileStashStoreError::Unavailable),
             result = tokio::time::timeout(Duration::from_secs(self.limits.upload_total_seconds), transfer) => {
-                result.map_err(|_| FileStashStoreError::Busy)?
+                result.unwrap_or(Err(FileStashStoreError::Busy))
             },
         };
         if let Err(error) = transfer_outcome {
@@ -187,9 +236,52 @@ impl BlobStore {
             return Err(error);
         }
         // SQLite work runs on spawn_blocking and cannot be cancelled safely.
-        // Once publication is durable, finish both short metadata transitions.
-        self.store.mark_blob_published(upload_id.clone()).await?;
-        self.store.commit_upload(upload_id).await
+        // Once publication is durable, an owned task finishes or rolls back the
+        // metadata even if the caller goes away. It keeps the upload's lease.
+        let blobs = self.clone();
+        tokio::spawn(async move {
+            let _admission = admission;
+            blobs.settle_published(upload_id).await
+        })
+        .await
+        .map_err(|_| FileStashStoreError::Unavailable)?
+    }
+
+    /// Commit an upload whose blob is durable, or undo it so that its name and
+    /// quota are free again when the caller sees the error.
+    async fn settle_published(&self, upload_id: String) -> Result<String> {
+        let committed = async {
+            self.store.mark_blob_published(upload_id.clone()).await?;
+            self.store.commit_upload(upload_id.clone()).await
+        }
+        .await;
+        let error = match committed {
+            Ok(file_id) => return Ok(file_id),
+            Err(error) => error,
+        };
+        // The row goes first: restart recovery refuses a published row whose
+        // blob is gone, while a blob without a row is ordinary orphan hygiene.
+        match self.release_reserved_metadata(&upload_id).await {
+            Release::Released => {
+                if let Err(error) = self.remove_blob(&upload_id) {
+                    tracing::warn!(error_kind = %error, cleanup_stage = "filesystem", "file stash upload cleanup deferred");
+                }
+                Err(error)
+            }
+            // The commit can land and still report a failure.
+            Release::Absent => {
+                let referenced = self
+                    .store
+                    .referenced_blob_keys(vec![upload_id.clone()])
+                    .await?;
+                if referenced.contains(&upload_id) {
+                    Ok(upload_id)
+                } else {
+                    Err(error)
+                }
+            }
+            Release::Deferred => Err(error),
+        }
     }
 
     pub(crate) async fn open_blob(
@@ -332,47 +424,63 @@ impl BlobStore {
         self.store.complete_recovery().await
     }
 
+    /// Verify every committed blob, then reclaim unreferenced files. One bad
+    /// entry is reported and skipped, never a reason to stop the pass.
     pub(crate) async fn scrub_integrity(&self, cancel: CancellationToken) -> Result<()> {
         let page_size = self.limits.janitor_batch_size;
+        self.damaged_blobs(page_size, &cancel).await?.report(
+            "verify",
+            "file stash committed blobs are missing, resized, or unreadable; their files cannot be read until the blobs are restored",
+        );
+        let tmp = remove_unreferenced_tmp(
+            &self.tmp,
+            page_size,
+            cancel.clone(),
+            Arc::clone(&self.active_uploads),
+        )
+        .await;
+        let blobs = self.remove_orphan_blobs(page_size, cancel).await;
+        tmp.and(blobs)
+    }
+
+    /// Committed blobs whose stored file is missing or does not match.
+    async fn damaged_blobs(&self, page_size: usize, cancel: &CancellationToken) -> Result<Skipped> {
+        let mut damaged = Skipped::default();
         let mut after = String::new();
-        loop {
-            if cancel.is_cancelled() {
-                return Ok(());
-            }
+        while !cancel.is_cancelled() {
             let page = self.store.committed_blob_keys(after, page_size).await?;
             if page.is_empty() {
                 break;
             }
             after = page.last().map(|item| item.0.clone()).unwrap_or_default();
             let blobs = Arc::clone(&self.blobs);
-            tokio::task::spawn_blocking(move || {
+            let found = tokio::task::spawn_blocking(move || {
+                let mut found = Skipped::default();
                 for (name, expected) in page {
-                    validate_blob_key(&name)?;
-                    if regular_size(&blobs, &name)? != Some(expected) {
-                        return Err(FileStashStoreError::Integrity);
+                    let intact = validate_blob_key(&name)
+                        .and_then(|()| regular_size(&blobs, &name))
+                        .is_ok_and(|size| size == Some(expected));
+                    if !intact {
+                        found.push(&name);
                     }
                 }
-                Ok(())
+                found
             })
             .await
-            .map_err(|_| FileStashStoreError::Unavailable)??;
+            .map_err(|_| FileStashStoreError::Unavailable)?;
+            damaged.extend(found);
         }
-        remove_unreferenced_tmp(
-            &self.tmp,
-            page_size,
-            cancel.clone(),
-            Arc::clone(&self.active_uploads),
-        )
-        .await?;
-        self.remove_orphan_blobs(page_size, cancel).await?;
-        Ok(())
+        Ok(damaged)
     }
 
+    /// Roll back expired uploads. One that fails does not stop the others; the
+    /// first error is returned after the batch.
     pub(crate) async fn cleanup_expired(&self) -> Result<usize> {
         let expired = self
             .store
             .expired_pending(unix_now(), self.limits.janitor_batch_size)
             .await?;
+        let mut outcome = Ok(expired.len());
         for pending in &expired {
             if self
                 .active_uploads
@@ -382,9 +490,16 @@ impl BlobStore {
             {
                 continue;
             }
-            self.rollback_pending(pending).await?;
+            if let Err(error) = self.rollback_pending(pending).await {
+                tracing::warn!(
+                    error_kind = %error,
+                    upload_id = %pending.upload_id,
+                    "file stash expired upload could not be rolled back"
+                );
+                outcome = outcome.and(Err(error));
+            }
         }
-        Ok(expired.len())
+        outcome
     }
 
     pub(super) fn close_store(&self) {
@@ -416,7 +531,11 @@ impl BlobStore {
         .await
         .map_err(|_| FileStashStoreError::Unavailable)??;
         match pending.state.as_str() {
-            "pending" => self.store.cancel_upload(pending.upload_id).await,
+            "pending" => self
+                .store
+                .cancel_upload(pending.upload_id)
+                .await
+                .map(|_| ()),
             "blob_published" => self
                 .store
                 .commit_upload(pending.upload_id)
@@ -427,6 +546,11 @@ impl BlobStore {
     }
 
     async fn rollback_pending(&self, pending: &PendingRecovery) -> Result<()> {
+        // The row goes first, as in `settle_published`: files left behind by an
+        // interruption are unreferenced and the hygiene pass reclaims them.
+        if !self.store.cancel_upload(pending.upload_id.clone()).await? {
+            return Ok(());
+        }
         let tmp = Arc::clone(&self.tmp);
         let blobs = Arc::clone(&self.blobs);
         let upload_id = pending.upload_id.clone();
@@ -436,8 +560,7 @@ impl BlobStore {
             remove_regular_if_exists(&blobs, &upload_id)
         })
         .await
-        .map_err(|_| FileStashStoreError::Unavailable)??;
-        self.store.cancel_upload(pending.upload_id.clone()).await
+        .map_err(|_| FileStashStoreError::Unavailable)?
     }
 
     async fn acquire_upload(&self, owner: &str) -> Result<UploadAdmission> {
@@ -480,12 +603,13 @@ impl BlobStore {
     /// transiently reject work, so a single rejection must not strand the row
     /// until the pending TTL; retry the release a bounded number of times
     /// before falling back to scheduling the janitor.
-    async fn release_reserved_metadata(&self, upload_id: &str) {
+    async fn release_reserved_metadata(&self, upload_id: &str) -> Release {
         const RELEASE_BACKOFF: Duration = Duration::from_millis(50);
         let mut last = None;
         for attempt in 0..RELEASE_ATTEMPTS {
             match self.store.cancel_upload(upload_id.to_owned()).await {
-                Ok(()) => return,
+                Ok(true) => return Release::Released,
+                Ok(false) => return Release::Absent,
                 // Only admission pressure is worth retrying; a durable failure
                 // repeats and belongs to the janitor.
                 Err(FileStashStoreError::Busy) => {
@@ -506,6 +630,7 @@ impl BlobStore {
         if let Err(schedule_error) = self.store.expire_upload_now(upload_id.to_owned()).await {
             tracing::warn!(error_kind = %schedule_error, cleanup_stage = "schedule_retry", "file stash upload cleanup retry scheduling failed");
         }
+        Release::Deferred
     }
 
     async fn cleanup_failed_upload(&self, temp_name: &str, upload_id: &str) {
@@ -533,18 +658,23 @@ impl BlobStore {
     ) -> Result<()> {
         let mut batches =
             stream_directory_names(Arc::clone(&self.blobs), true, batch_size, cancel.clone());
+        let mut skipped = Skipped::default();
         loop {
             let batch = tokio::select! {
                 () = cancel.cancelled() => return Ok(()),
                 batch = batches.recv() => batch,
             };
             let Some(batch) = batch else { break };
-            self.remove_orphan_batch(batch?).await?;
+            skipped.extend(self.remove_orphan_batch(batch?).await?);
         }
+        skipped.report(
+            "orphan_blobs",
+            "file stash unreferenced blobs could not be removed",
+        );
         Ok(())
     }
 
-    async fn remove_orphan_batch(&self, batch: Vec<String>) -> Result<()> {
+    async fn remove_orphan_batch(&self, batch: Vec<String>) -> Result<Skipped> {
         // Uploads commit metadata before releasing their active lease. Snapshot
         // leases first so a commit between these reads cannot disappear from both
         // reference sets and have its newly committed blob deleted by the scrub.
@@ -565,20 +695,23 @@ impl BlobStore {
                 resume.notified().await;
             }
         }
-        let committed = self.store.committed_blob_membership(batch.clone()).await?;
+        let referenced = self.store.referenced_blob_keys(batch.clone()).await?;
         let orphans = batch
             .into_iter()
-            .filter(|name| !committed.contains(name) && !active.contains(name))
+            .filter(|name| !referenced.contains(name) && !active.contains(name))
             .collect::<Vec<_>>();
         let directory = Arc::clone(&self.blobs);
         tokio::task::spawn_blocking(move || {
+            let mut skipped = Skipped::default();
             for name in orphans {
-                remove_regular_if_exists(&directory, &name)?;
+                if remove_regular_if_exists(&directory, &name).is_err() {
+                    skipped.push(&name);
+                }
             }
-            Ok(())
+            skipped
         })
         .await
-        .map_err(|_| FileStashStoreError::Unavailable)?
+        .map_err(|_| FileStashStoreError::Unavailable)
     }
 }
 
@@ -605,6 +738,7 @@ fn stream_directory_names(
             };
             let entries = rustix::fs::Dir::read_from(&directory).map_err(io_unavailable)?;
             let mut batch = Vec::with_capacity(batch_size);
+            let mut foreign = Skipped::default();
             for entry in entries {
                 if cancel.is_cancelled() {
                     return Ok(());
@@ -614,10 +748,14 @@ fn stream_directory_names(
                 if name == "." || name == ".." {
                     continue;
                 }
-                if blob_names {
-                    validate_blob_key(&name)?;
+                let named_by_labby = if blob_names {
+                    validate_blob_key(&name)
                 } else {
-                    validate_child_name(&name)?;
+                    validate_child_name(&name)
+                };
+                if named_by_labby.is_err() {
+                    foreign.push(&name);
+                    continue;
                 }
                 batch.push(name.into_owned());
                 if batch.len() == batch_size
@@ -631,6 +769,10 @@ fn stream_directory_names(
             if !batch.is_empty() {
                 let _unused = sender.blocking_send(Ok(batch));
             }
+            foreign.report(
+                if blob_names { "orphan_blobs" } else { "tmp" },
+                "file stash directory holds entries Labby did not create; they were left alone",
+            );
             Ok(())
         };
         if let Err(error) = produce() {
@@ -923,6 +1065,7 @@ async fn remove_unreferenced_tmp(
     );
     let mut batches =
         stream_directory_names(Arc::clone(&directory), false, batch_size, cancel.clone());
+    let mut skipped = Skipped::default();
     loop {
         let batch = tokio::select! {
             () = cancel.cancelled() => return Ok(()),
@@ -936,10 +1079,11 @@ async fn remove_unreferenced_tmp(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        tokio::task::spawn_blocking(move || {
+        let left = tokio::task::spawn_blocking(move || {
+            let mut left = Skipped::default();
             for name in names {
                 if batch_cancel.is_cancelled() {
-                    return Ok(());
+                    break;
                 }
                 if name
                     .strip_suffix(".part")
@@ -947,13 +1091,20 @@ async fn remove_unreferenced_tmp(
                 {
                     continue;
                 }
-                remove_regular_if_exists(&directory, &name)?;
+                if remove_regular_if_exists(&directory, &name).is_err() {
+                    left.push(&name);
+                }
             }
-            Ok(())
+            left
         })
         .await
-        .map_err(|_| FileStashStoreError::Unavailable)??;
+        .map_err(|_| FileStashStoreError::Unavailable)?;
+        skipped.extend(left);
     }
+    skipped.report(
+        "tmp",
+        "file stash unreferenced temporary files could not be removed",
+    );
     Ok(())
 }
 
@@ -1189,6 +1340,294 @@ mod tests {
             Err(FileStashStoreError::LengthMismatch)
         ));
         assert_eq!(store.usage("owner".into()).await.unwrap().reserved_bytes, 0);
+    }
+
+    /// Occupy the single metadata writer for longer than one admission wait.
+    async fn hold_writer(
+        store: &FileStashStore,
+        duration: Duration,
+    ) -> tokio::task::JoinHandle<Result<()>> {
+        let (entered, wait) = tokio::sync::oneshot::channel();
+        let store = store.clone();
+        let held = tokio::spawn(async move {
+            store
+                .with_connection(move |_| {
+                    let _unused = entered.send(());
+                    std::thread::sleep(duration);
+                    Ok(())
+                })
+                .await
+        });
+        wait.await.unwrap();
+        held
+    }
+
+    #[tokio::test]
+    async fn a_durable_upload_waits_for_a_busy_metadata_writer() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let runtime =
+            super::super::FileStashRuntime::initialize_with_preferences(root(&temp), preferences())
+                .await;
+        let blobs = runtime.blob_store().await.unwrap();
+        let store = runtime.store().await.unwrap();
+        let (reservation, admission) = blobs
+            .reserve_for_owner("owner", "a".into(), "a".into(), 1)
+            .await
+            .unwrap();
+        let held = hold_writer(&store, Duration::from_millis(600)).await;
+        blobs
+            .write_reserved(reservation, admission, &b"x"[..], CancellationToken::new())
+            .await
+            .expect("a durable upload must be committed, not refused");
+        held.await.unwrap().unwrap();
+        let usage = store.usage("owner".into()).await.unwrap();
+        assert_eq!((usage.committed_bytes, usage.reserved_bytes), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn releasing_a_reservation_waits_for_a_busy_metadata_writer() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let runtime =
+            super::super::FileStashRuntime::initialize_with_preferences(root(&temp), preferences())
+                .await;
+        let blobs = runtime.blob_store().await.unwrap();
+        let store = runtime.store().await.unwrap();
+        let (reservation, admission) = blobs
+            .reserve_for_owner("owner", "a".into(), "a".into(), 1)
+            .await
+            .unwrap();
+        let held = hold_writer(&store, Duration::from_millis(600)).await;
+        store
+            .set_upload_metadata(
+                reservation.upload_id.clone(),
+                String::new(),
+                "text/plain".into(),
+            )
+            .await
+            .expect("describing an admitted upload waits its turn");
+        held.await.unwrap().unwrap();
+        let held = hold_writer(&store, Duration::from_millis(600)).await;
+        store
+            .cancel_upload(reservation.upload_id)
+            .await
+            .expect("releasing a reservation waits its turn");
+        held.await.unwrap().unwrap();
+        drop(admission);
+        assert_eq!(store.usage("owner".into()).await.unwrap().reserved_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_cannot_commit_releases_its_name_quota_and_blob() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let runtime =
+            super::super::FileStashRuntime::initialize_with_preferences(root(&temp), preferences())
+                .await;
+        let blobs = runtime.blob_store().await.unwrap();
+        let store = runtime.store().await.unwrap();
+        for blocked_step in [
+            "CREATE TRIGGER refuse BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT,'refused'); END",
+            "CREATE TRIGGER refuse BEFORE UPDATE OF state ON pending_uploads BEGIN SELECT RAISE(ABORT,'refused'); END",
+        ] {
+            store
+                .with_connection(move |connection| {
+                    connection
+                        .execute_batch(blocked_step)
+                        .map_err(FileStashStoreError::sqlite)
+                })
+                .await
+                .unwrap();
+            let (reservation, admission) = blobs
+                .reserve_for_owner("owner", "a".into(), "a".into(), 1)
+                .await
+                .unwrap();
+            let id = reservation.upload_id.clone();
+            assert!(
+                blobs
+                    .write_reserved(reservation, admission, &b"x"[..], CancellationToken::new())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(regular_size(&blobs.blobs, &id).unwrap(), None);
+            assert_eq!(
+                store.usage("owner".into()).await.unwrap(),
+                StashUsage::default()
+            );
+            store
+                .with_connection(|connection| {
+                    connection
+                        .execute_batch("DROP TRIGGER refuse")
+                        .map_err(FileStashStoreError::sqlite)
+                })
+                .await
+                .unwrap();
+        }
+        let (reservation, admission) = blobs
+            .reserve_for_owner("owner", "a".into(), "a".into(), 1)
+            .await
+            .expect("the name is free for the retry");
+        blobs
+            .write_reserved(reservation, admission, &b"x"[..], CancellationToken::new())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_upload_past_its_total_deadline_releases_its_reservation() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut limits = preferences();
+        limits.upload_total_seconds = 1;
+        limits.upload_idle_seconds = 30;
+        let runtime =
+            super::super::FileStashRuntime::initialize_with_preferences(root(&temp), limits).await;
+        let blobs = runtime.blob_store().await.unwrap();
+        let store = runtime.store().await.unwrap();
+        let (reservation, admission) = blobs
+            .reserve_for_owner("owner", "a".into(), "a".into(), 2)
+            .await
+            .unwrap();
+        let temp_name = format!("{}.part", reservation.upload_id);
+        let (_stalled, reader) = tokio::io::duplex(8);
+        assert!(matches!(
+            blobs
+                .write_reserved(reservation, admission, reader, CancellationToken::new())
+                .await,
+            Err(FileStashStoreError::Busy)
+        ));
+        assert_eq!(store.usage("owner".into()).await.unwrap().reserved_bytes, 0);
+        assert_eq!(regular_size(&blobs.tmp, &temp_name).unwrap(), None);
+    }
+
+    /// Leave a published upload whose commit never happened, already expired.
+    async fn expired_published(
+        blobs: &BlobStore,
+        store: &FileStashStore,
+        name: &str,
+        expires_at: i64,
+    ) -> String {
+        let pending = store
+            .reserve_upload(
+                "owner".into(),
+                name.into(),
+                name.into(),
+                1,
+                expires_at,
+                16,
+                32,
+                10,
+            )
+            .await
+            .unwrap();
+        let mut file = create_regular_exclusive(&blobs.blobs, &pending.upload_id).unwrap();
+        file.write_all(b"x").unwrap();
+        file.sync_all().unwrap();
+        store
+            .mark_blob_published(pending.upload_id.clone())
+            .await
+            .unwrap();
+        pending.upload_id
+    }
+
+    #[tokio::test]
+    async fn one_failing_expired_upload_neither_blocks_the_rest_nor_the_next_start() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let stash_root = root(&temp);
+        let runtime = super::super::FileStashRuntime::initialize_with_preferences(
+            stash_root.clone(),
+            preferences(),
+        )
+        .await;
+        let blobs = runtime.blob_store().await.unwrap();
+        let store = runtime.store().await.unwrap();
+        runtime.stop_janitor_for_test().await;
+        let stuck = expired_published(&blobs, &store, "a", 0).await;
+        let other = expired_published(&blobs, &store, "b", 1).await;
+        super::super::store::inject_cancel_failure(stuck.clone(), 1);
+        assert!(blobs.cleanup_expired().await.is_err());
+        assert_eq!(store.usage("owner".into()).await.unwrap().reserved_bytes, 1);
+        assert_eq!(regular_size(&blobs.blobs, &other).unwrap(), None);
+        // The row still says the blob is published, so the blob must still be
+        // there: restart recovery refuses a published row without its blob.
+        blobs
+            .scrub_integrity(CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(regular_size(&blobs.blobs, &stuck).unwrap(), Some(1));
+        runtime.shutdown().await;
+        assert_eq!(
+            super::super::FileStashRuntime::initialize_with_preferences(stash_root, preferences())
+                .await
+                .wait_for_recovery()
+                .await,
+            super::super::FileStashStatus::Ready
+        );
+    }
+
+    #[tokio::test]
+    async fn damaged_blobs_and_stray_entries_do_not_stop_cleanup() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut limits = preferences();
+        // Small pages: the pass must also continue on later pages.
+        limits.janitor_batch_size = 2;
+        let stash_root = root(&temp);
+        let runtime =
+            super::super::FileStashRuntime::initialize_with_preferences(stash_root.clone(), limits)
+                .await;
+        let blobs = runtime.blob_store().await.unwrap();
+        runtime.stop_janitor_for_test().await;
+        let mut ids = Vec::new();
+        for name in ["a", "b", "c", "d", "e"] {
+            let (reservation, admission) = blobs
+                .reserve_for_owner("owner", name.into(), name.into(), 2)
+                .await
+                .unwrap();
+            ids.push(
+                blobs
+                    .write_reserved(reservation, admission, &b"xx"[..], CancellationToken::new())
+                    .await
+                    .unwrap(),
+            );
+        }
+        let blob_dir = stash_root.join("blobs");
+        let tmp_dir = stash_root.join("tmp");
+        std::fs::remove_file(blob_dir.join(&ids[0])).unwrap();
+        std::fs::write(blob_dir.join(&ids[2]), b"").unwrap();
+        let mut orphans = Vec::new();
+        for index in 0..5 {
+            let path = blob_dir.join(format!("01J0000000000000000000000{index}"));
+            drop(
+                create_regular_exclusive(&blobs.blobs, path.file_name().unwrap().to_str().unwrap())
+                    .unwrap(),
+            );
+            orphans.push(path);
+        }
+        drop(create_regular_exclusive(&blobs.tmp, "left.part").unwrap());
+        orphans.push(tmp_dir.join("left.part"));
+        // Entries Labby never creates are left alone and stop nothing.
+        for directory in [&blob_dir, &tmp_dir] {
+            std::fs::write(directory.join("not_ours"), b"keep").unwrap();
+            std::fs::create_dir(directory.join("01J00000000000000000000009")).unwrap();
+        }
+
+        let damaged = blobs
+            .damaged_blobs(2, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(damaged.count, 2);
+        assert!(damaged.sample.contains(&ids[0]) && damaged.sample.contains(&ids[2]));
+        blobs
+            .scrub_integrity(CancellationToken::new())
+            .await
+            .expect("damage in one blob must not fail the whole pass");
+        for orphan in &orphans {
+            assert!(!orphan.exists(), "{} was not reclaimed", orphan.display());
+        }
+        for kept in [&ids[1], &ids[2], &ids[3], &ids[4]] {
+            assert!(blob_dir.join(kept).exists());
+        }
+        for directory in [&blob_dir, &tmp_dir] {
+            assert!(directory.join("not_ours").exists());
+            assert!(directory.join("01J00000000000000000000009").exists());
+        }
     }
 
     #[tokio::test]

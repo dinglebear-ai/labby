@@ -294,16 +294,14 @@ fn spawn_recovery_and_janitor(
                 () = tokio::time::sleep(delay) => {
                     let Ok(_permit) = Arc::clone(&admission).try_acquire_owned() else { continue };
                     match blobs.cleanup_expired().await {
-                        Ok(_) => {
-                            if let Err(error) = blobs.scrub_integrity(cancel.clone()).await {
-                                tracing::warn!(?error, "file stash background hygiene pass failed");
-                            }
-                            delay = interval;
-                        }
+                        Ok(_) => delay = interval,
                         Err(error) => {
                             tracing::warn!(?error, "file stash janitor pass failed");
                             delay = next_janitor_delay(delay, interval, max_backoff);
                         }
+                    }
+                    if let Err(error) = blobs.scrub_integrity(cancel.clone()).await {
+                        tracing::warn!(?error, "file stash background hygiene pass failed");
                     }
                 }
             }
@@ -904,6 +902,39 @@ mod tests {
         let restarted = FileStashRuntime::initialize(root.clone()).await;
         assert!(root.join("blobs").join(&id).exists());
         drop(restarted);
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn hygiene_still_runs_when_expired_upload_cleanup_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = root(&temp, "stash");
+        let runtime = FileStashRuntime::initialize_with_interval(
+            root.clone(),
+            std::time::Duration::from_secs(1),
+        )
+        .await;
+        let store = runtime.store().await.unwrap();
+        let stuck = store
+            .reserve_upload("owner".into(), "a".into(), "a".into(), 1, 0, 16, 32, 10)
+            .await
+            .unwrap();
+        super::super::store::inject_cancel_failure(stuck.upload_id, u32::MAX);
+        // Let the pass that follows readiness finish, so that only a janitor
+        // tick can reclaim the orphan.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let orphan = root.join("blobs/01J00000000000000000000000");
+        std::fs::write(&orphan, b"orphan").unwrap();
+        std::fs::set_permissions(&orphan, std::fs::Permissions::from_mode(0o600)).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while orphan.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a failing cleanup pass must not stop hygiene");
+        runtime.shutdown().await;
     }
 
     #[tokio::test]
