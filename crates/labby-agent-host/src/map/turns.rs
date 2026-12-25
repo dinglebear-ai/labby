@@ -1014,6 +1014,17 @@ impl ChatMapper {
             .is_some_and(|call| call.client.is_some() && !call.called)
     }
 
+    /// Whether a new question about the call is for the input it has. One that
+    /// tells none is.
+    pub(super) fn asks_the_same(&self, tool_call_id: &str, asked: &Value) -> bool {
+        let turn = self.turn.as_ref();
+        turn.and_then(|turn| turn.calls.get(tool_call_id))
+            .is_some_and(|call| {
+                let input = told_input(call, asked);
+                input.is_none() || has_input(call, input.as_deref())
+            })
+    }
+
     /// What a question about a known call says, with what the agent told of the
     /// call before: it need not say that again.
     pub(super) fn described(&self, tool_call_id: &str, asked: &Value) -> Value {

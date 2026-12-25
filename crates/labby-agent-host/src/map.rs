@@ -44,7 +44,9 @@ use std::time::Duration;
 use ahp::reducers::apply_action_to_chat;
 use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
-use ahp_types::state::{ChatState, PendingMessageKind, ResponsePart, ToolCallState};
+use ahp_types::state::{
+    ChatState, PendingMessageKind, ResponsePart, ToolCallConfirmationReason, ToolCallState,
+};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -2512,8 +2514,29 @@ impl AcpMapper {
         if !is_lent || !self.is_over(dispatcher, session, child, call_id) {
             return None;
         }
+        // One that the person approved and its client is done with gives the
+        // agent its result, for the input the person saw.
+        let approved = self.chat_at(dispatcher, session, child).and_then(|chat| {
+            dispatcher.look_at(&chat, |chat| {
+                let call = client_tools::call_in(chat, call_id)?;
+                let ToolCallState::Completed(done) = call else {
+                    return None;
+                };
+                (done.confirmed != ToolCallConfirmationReason::NotNeeded).then_some(())
+            })
+        });
+        let same_input = self.with(session, |live| {
+            let lane = live.lane(child)?;
+            Some(
+                lane.mapper()
+                    .asks_the_same(call_id, field(params, "toolCall")),
+            )
+        })?;
+        let approved = approved.is_some() && same_input;
+        tracing::info!(surface = "agent_host", %session, call = call_id, approved, same_input,
+            "an agent asked again about a client's tool that is over, so it got the answer from before");
         let options = field(params, "options").as_array();
-        let option = options.and_then(|options| prompt::choose_option(options, false, None));
+        let option = options.and_then(|options| prompt::choose_option(options, approved, None));
         Some(option.map_or_else(
             || json!({"outcome": {"outcome": "cancelled"}}),
             |option| json!({"outcome": {"outcome": "selected", "optionId": option}}),

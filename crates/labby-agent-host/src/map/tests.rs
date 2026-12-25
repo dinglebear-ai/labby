@@ -5520,3 +5520,107 @@ async fn a_refused_tool_of_a_client_is_not_asked_about_again() {
     assert_eq!(said["outcome"]["outcome"]["optionId"], "no", "{said}");
     assert_eq!(calls_of(&f).len(), 1);
 }
+
+fn asked_again(input: Value) -> Value {
+    let mut again = command_question("one");
+    again["toolCall"] = json!({"toolCallId": "one"});
+    if !input.is_null() {
+        again["toolCall"]["rawInput"] = input;
+    }
+    again
+}
+
+/// The person approved a client's tool and its client is done with it when the
+/// agent asks once more: nobody refused it, so the agent gets its result. With
+/// another input it stays refused, since nobody saw that one.
+#[tokio::test]
+async fn a_done_tool_of_a_client_is_not_told_as_refused() {
+    for (input, expected) in [
+        (Value::Null, "yes"),
+        (json!({"n": 1}), "yes"),
+        (json!({"n": 2}), "no"),
+    ] {
+        let mut f = Fixture::new().await;
+        let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+        f.dispatch(
+            json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+            "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+        )
+        .await;
+        f.dispatch(
+            json!({"type": "chat/toolCallComplete", "turnId": "t1", "toolCallId": "one",
+            "result": {"success": true, "pastTenseMessage": "looked",
+                "content": [{"type": "text", "text": "a cat"}]}}),
+        )
+        .await;
+        f.eventually(|f| calls_of(f)[0]["status"] == "completed")
+            .await;
+        f.ask(8, "session/request_permission", asked_again(input.clone()))
+            .await;
+        f.eventually(|f| f.adapter.calls("respond").iter().any(|it| it["id"] == 8))
+            .await;
+        let said = f.adapter.calls("respond");
+        let second = said.iter().find(|it| it["id"] == 8).unwrap();
+        assert_eq!(
+            second["outcome"]["outcome"]["optionId"], expected,
+            "{input}: {said:?}"
+        );
+        assert_eq!(calls_of(&f).len(), 1);
+        if expected == "yes" {
+            f.ask(
+                9,
+                "mcp/message",
+                json!({"sessionId": "acp-s1", "method": "tools/call",
+                "toolCallId": "one", "params": {"name": name, "arguments": {"n": 1}}}),
+            )
+            .await;
+            f.eventually(|f| f.adapter.calls("respond").iter().any(|it| it["id"] == 9))
+                .await;
+            let said = json!(f.adapter.calls("respond")).to_string();
+            assert!(said.contains("a cat"), "{said}");
+        }
+    }
+}
+
+/// A stand-in that is denied, one withdrawn, and one asked while another is open.
+#[tokio::test]
+async fn stand_ins_end() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "one", "title": "Edit a.txt",
+        "kind": "edit", "status": "pending", "rawInput": {"path": "a.txt"},
+        "content": [{"type": "diff", "path": "a.txt", "oldText": "old", "newText": "NEWTEXT"}]}),
+    )
+    .await;
+    let mut first = command_question("one");
+    first["toolCall"] = json!({"toolCallId": "one"});
+    f.ask(7, "session/request_permission", first.clone()).await;
+    f.dispatch(command_answer(false)).await;
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    f.ask(8, "session/request_permission", first.clone()).await;
+    f.ask(9, "session/request_permission", first.clone()).await;
+    f.ask(10, "session/request_permission", first).await;
+    let shown = calls_of(&f);
+    assert_eq!(shown.len(), 4);
+    let mut deny = command_answer(false);
+    deny["toolCallId"] = shown[1]["toolCallId"].clone();
+    f.dispatch(deny).await;
+    let mut yes = command_answer(true);
+    yes["toolCallId"] = shown[3]["toolCallId"].clone();
+    f.dispatch(yes).await;
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    f.notify(
+        crate::provider::REQUEST_SETTLED_METHOD,
+        json!({"requestId": 9, "method": "session/request_permission", "withdrawn": true}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        calls_of(&f)
+            .iter()
+            .all(|c| c["status"] != "pending-confirmation" && c["status"] != "running")
+    );
+}
