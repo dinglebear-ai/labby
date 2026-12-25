@@ -497,11 +497,13 @@ async fn run_connection<S, P, A, M>(
 pub(super) fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
     match outcome {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(error) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {"code": error.code, "message": error.message},
-        }),
+        Err(error) => {
+            let mut body = json!({"code": error.code, "message": error.message});
+            if let Some(data) = error.data {
+                body["data"] = data;
+            }
+            json!({"jsonrpc": "2.0", "id": id, "error": body})
+        }
     }
     .to_string()
 }
@@ -603,8 +605,11 @@ where
             let p: InitializeParams = params(raw)?;
             let version = ahp_types::negotiate_protocol_version(&p.protocol_versions)
                 .map_err(|error| rpc_error(rpc_codes::INVALID_PARAMS, error))?
-                .ok_or_else(|| {
-                    rpc_error(
+                .ok_or_else(|| RpcError {
+                    data: Some(json!({
+                        "supportedVersions": ahp_types::version::SUPPORTED_PROTOCOL_VERSIONS,
+                    })),
+                    ..rpc_error(
                         ahp_codes::UNSUPPORTED_PROTOCOL_VERSION,
                         "none of the offered protocol versions is supported",
                     )

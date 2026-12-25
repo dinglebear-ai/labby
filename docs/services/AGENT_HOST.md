@@ -635,6 +635,21 @@ agents' own history.
   automation channels are not served. ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.
+- **Refused versions.** A client that offers no version the host speaks gets
+  `UnsupportedProtocolVersion` with `data.supportedVersions`, and the connection
+  closes. The host takes any later version within the same major version as
+  `1.0.0`, and within the same minor version as `0.9.0`.
+- **Number of sessions.** `activeSessions` in the root state counts the
+  connected owner's own sessions, archived ones included, as `listSessions`
+  lists them. `root/activeSessionsChanged` follows each one added or disposed,
+  and a reconnect that replays brings the latest count.
+- **No root settings.** The root state has no `config`, which AHP makes
+  optional, and `root/configChanged` from a client is answered with a
+  `rejectionReason`. The root channel is the whole host's, and nothing about
+  the host is a client's to change: its [limits](#files-and-limits) protect
+  every owner, its agents and ACP version come from Labby's configuration,
+  accounts have [actions of their own](#accounts), and models and modes belong
+  to a session, where `session/configChanged` sets them.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
   `session/close`, `session/list`, `session/fork`, `session/delete`,
   `session/set_title`, `session/archive`, `session/status`, `auth/status` and
@@ -688,6 +703,10 @@ on the SDK:
 - `initialize_follows_the_shared_version_negotiation_cases` sends each
   version-negotiation case as `initialize` and checks the chosen version, the
   unsupported-version error or the invalid-params error.
+
+`host::tests::official` connects the `ahp` crate's own client to the host, and
+checks refused versions, the number of sessions and refused root settings with
+its types and reducers.
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures for the channel
