@@ -79,8 +79,8 @@ const ROSTER: &[(&str, &[&str])] = &[
     // The 48 actions a client can dispatch.
     ("action/root/configChanged", &["ok", "refused"]),
     ("action/session/titleChanged", &["ok"]),
-    ("action/session/activeClientSet", &["ok", "refused"]),
-    ("action/session/activeClientRemoved", &["ok", "refused"]),
+    ("action/session/activeClientSet", &["ok", "refused", "ok-without-tools"]),
+    ("action/session/activeClientRemoved", &["ok", "refused", "ok-without-tools"]),
     ("action/session/workingDirectorySet", &["ok", "reaches-agent", "refused"]),
     ("action/session/workingDirectoryRemoved", &["ok", "refused"]),
     ("action/session/workingDirectoryReplaced", &["ok", "reaches-agent", "refused"]),

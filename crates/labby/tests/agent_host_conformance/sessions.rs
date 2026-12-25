@@ -1484,6 +1484,30 @@ pub(crate) async fn contributing(host: &Host, report: &Report) -> Check {
             ensure(!present().await?, "the client is still listed")
         })
         .await;
+    let listed = async || -> Check<bool> {
+        let state = peer.state(uri).await?;
+        Ok(has(&state["activeClients"], |client| {
+            client["clientId"] == peer.id.as_str()
+        }))
+    };
+    report
+        .check("action/session/activeClientSet/ok-without-tools", async {
+            let client = json!({"clientId": peer.id, "tools": []});
+            peer.act(
+                uri,
+                json!({"type": "session/activeClientSet", "activeClient": client}),
+            )
+            .await?;
+            ensure(listed().await?, "the client is not listed")
+        })
+        .await;
+    report
+        .check("action/session/activeClientRemoved/ok-without-tools", async {
+            ensure(listed().await?, "the client was not listed before")?;
+            peer.act(uri, leave(&peer.id)).await?;
+            ensure(!listed().await?, "the client is still listed")
+        })
+        .await;
     signing_in(host, report, &peer).await;
     watcher.conforms().await?;
     peer.conforms().await
