@@ -42,7 +42,9 @@ pub fn run(operation: Operation, format: OutputFormat) -> anyhow::Result<ExitCod
     config.cli.validate()?;
     let result = match operation {
         Operation::Check => {
-            json!({"valid":true,"path":path,"configured":!raw.is_empty(),"source":"host configuration snapshot; environment overrides not applied","warnings":ignored_key_warnings(&raw)})
+            let mut warnings = ignored_key_warnings(&raw);
+            warnings.extend(startup_warnings(&config, &path)?);
+            json!({"valid":true,"path":path,"configured":!raw.is_empty(),"source":"host configuration snapshot; environment overrides not applied","warnings":warnings})
         }
         Operation::Show => {
             json!({"path":path,"configured":!raw.is_empty(),"source":"host configuration snapshot; environment overrides not applied","config":diagnostic_config(config)?})
@@ -50,6 +52,29 @@ pub fn run(operation: Operation, format: OutputFormat) -> anyhow::Result<ExitCod
     };
     print(&result, format)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Fail when `labby serve` would refuse this config or the directory that holds
+/// it, and return what serve would only warn about.
+fn startup_warnings(
+    config: &crate::config::LabConfig,
+    path: &std::path::Path,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let refused = |reason: String| {
+        crate::config::cli::invalid(format!(
+            "labby serve would refuse to start: {reason}. No files were changed."
+        ))
+    };
+    crate::config::validate_for_serve(config).map_err(|error| refused(format!("{error:#}")))?;
+    let mut warnings = Vec::new();
+    let root = path.parent().unwrap_or(path);
+    if let Some(problem) = crate::composition::config_check::installation_root_problem(root) {
+        if problem.fatal {
+            return Err(refused(problem.message).into());
+        }
+        warnings.push(json!({"key": "LABBY_HOME", "message": problem.message}));
+    }
+    Ok(warnings)
 }
 
 /// Keys the snapshot sets that Labby reads past. They do not make the config

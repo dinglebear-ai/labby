@@ -734,6 +734,13 @@ fn name_config_file(error: ToolError, path: &Path) -> ToolError {
     }
 }
 
+/// The validation a gateway runs before it accepts a startup config, for hosts
+/// that must know the answer without starting one.
+pub fn validate_startup_config(mut cfg: GatewayConfig) -> Result<(), ToolError> {
+    normalize_config(&mut cfg)?;
+    validate_config(&cfg)
+}
+
 pub(crate) fn validate_config(cfg: &GatewayConfig) -> Result<(), ToolError> {
     // Startup checks these in `LabConfig::validate`; a reload must too, or
     // SIGUSR1 could apply a timeout startup would have refused.

@@ -6,9 +6,9 @@
 //! `doctor system.checks` so both report the failure class that stops startup,
 //! and every Artifact source that startup would disable on all paths.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::Context as _;
 
 use crate::config::LabConfig;
 use crate::runtime_health::error_chain;
@@ -72,6 +72,12 @@ pub(crate) fn check_installed_config() -> (Option<PathBuf>, Vec<ConfigProblem>) 
         Ok(candidates) => {
             let mut problems = check_config_candidates(&candidates);
             problems.extend(check_runtime_guard_candidates(&candidates, None));
+            problems.extend(
+                candidates
+                    .first()
+                    .and_then(|path| path.parent())
+                    .and_then(installation_root_problem),
+            );
             (candidates.first().cloned(), problems)
         }
         Err(error) => (
@@ -85,6 +91,68 @@ pub(crate) fn check_installed_config() -> (Option<PathBuf>, Vec<ConfigProblem>) 
     }
 }
 
+/// Why `labby serve` could not use `root` as its installation root, if it could
+/// not. A missing root is fine: serve creates it.
+///
+/// Root inspecting another account's installation is not a failure, since that
+/// account's own service can start; it is still reported, because a serve run by
+/// this process's account would refuse.
+pub(crate) fn installation_root_problem(root: &Path) -> Option<ConfigProblem> {
+    let problem = |fatal, message| {
+        Some(ConfigProblem {
+            code: "installation_root_unusable",
+            fatal,
+            message,
+        })
+    };
+    let paths = match crate::installation::InstallationPaths::from_root(root) {
+        Ok(paths) => paths,
+        Err(error) => return problem(true, error_chain(&error)),
+    };
+    if let Err(error) = paths.check_root() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if nix::unistd::Uid::effective().is_root()
+                && std::fs::symlink_metadata(paths.root()).is_ok_and(|metadata| {
+                    metadata.is_dir() && metadata.uid() != 0 && metadata.mode() & 0o022 == 0
+                })
+            {
+                return problem(
+                    false,
+                    format!(
+                        "{} belongs to another account; run `labby serve` as that account, because it refuses to start as root there",
+                        paths.root().display()
+                    ),
+                );
+            }
+        }
+        return problem(true, error_chain(&error));
+    }
+    labby_runtime::path_safety::resolve_store_root(&paths.root().join("artifacts"))
+        .err()
+        .and_then(|error| problem(true, error.user_message().to_owned()))
+}
+
+/// The authentication settings `labby serve` would refuse, resolved from
+/// `config.toml` and the environment exactly as serve does.
+pub(crate) fn auth_problem(candidates: &[PathBuf]) -> Option<ConfigProblem> {
+    // The ordinary config check owns load failures.
+    let config = crate::config::load_toml(candidates).ok()?;
+    let error = crate::config::resolve_auth_for_config(&config).err()?;
+    Some(ConfigProblem {
+        code: "auth_config_invalid",
+        fatal: true,
+        message: labby_runtime::agent_error::sanitize_error_text(
+            &format!(
+                "invalid HTTP auth configuration: {}",
+                error_chain(error.as_ref())
+            ),
+            1024,
+        ),
+    })
+}
+
 /// Run the startup validations `labby serve` performs on an already-loaded config.
 pub(crate) fn validate_startup_config(config: &LabConfig) -> Vec<ConfigProblem> {
     let mut problems = Vec::new();
@@ -92,7 +160,7 @@ pub(crate) fn validate_startup_config(config: &LabConfig) -> Vec<ConfigProblem> 
     // validation fails the process exits before any degraded subsystem is
     // constructed, so later non-fatal checks would only duplicate or invent
     // diagnostics for startup work that never runs.
-    let fatal = if let Err(error) = private_host_policy_check(config) {
+    let fatal = if let Err(error) = crate::config::validate_for_serve(config) {
         problems.push(ConfigProblem {
             code: "config_invalid",
             fatal: true,
@@ -253,14 +321,6 @@ fn host_is_non_loopback(value: &str) -> bool {
     )
 }
 
-fn private_host_policy_check(config: &LabConfig) -> Result<()> {
-    config
-        .artifact_private_hosts()
-        .map(drop)
-        .map_err(anyhow::Error::msg)
-        .context("validate Artifact private hosts")
-}
-
 /// Admit `[[artifacts.sources]]` exactly as `labby serve` does and report every
 /// source it would disable, then prove the import adapters construct.
 #[cfg(feature = "skills")]
@@ -294,7 +354,7 @@ fn skill_library_checks(config: &LabConfig) -> Vec<ConfigProblem> {
 #[cfg(feature = "skills")]
 fn skill_library_adapters(
     sources: &crate::dispatch::artifact_sources::HostArtifactSources<'_>,
-) -> Result<()> {
+) -> anyhow::Result<()> {
     // Adapter construction creates per-source staging directories. Point it at
     // a throwaway directory so the check never writes into LABBY_HOME.
     let staging = tempfile::tempdir().context("create temporary staging directory")?;
@@ -310,6 +370,56 @@ fn skill_library_adapters(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn installation_root_problems_name_the_directory_and_the_fix() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("home");
+        assert_eq!(installation_root_problem(&root), None, "serve creates it");
+        std::fs::create_dir(&root).unwrap();
+        for (mode, refused) in [(0o700, false), (0o755, false), (0o775, true), (0o777, true)] {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+            let problem = installation_root_problem(&root);
+            assert_eq!(problem.is_some(), refused, "{mode:o}: {problem:?}");
+            if let Some(problem) = problem {
+                assert!(problem.fatal);
+                assert!(
+                    problem.message.contains("chmod go-w"),
+                    "{}",
+                    problem.message
+                );
+            }
+        }
+        let system = installation_root_problem(Path::new("/etc/labby-missing")).unwrap();
+        assert!(system.fatal);
+        assert!(system.message.contains("`/etc`"), "{}", system.message);
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_config_the_gateway_would_refuse_is_fatal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        for (raw, expected) in [
+            (
+                "[[upstream]]\nname = \"fix\"\ncommand = \"/opt/x/my-mcp\"\n",
+                "/opt/x/my-mcp",
+            ),
+            ("[[openapi.specs]]\nlabel = \"no-url\"\n", "base_url"),
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            let problems = check_config_candidates(std::slice::from_ref(&path));
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].fatal);
+            assert!(
+                problems[0].message.contains(expected),
+                "{}",
+                problems[0].message
+            );
+        }
+    }
 
     #[test]
     fn default_config_passes() {

@@ -204,6 +204,26 @@ fn serve_starts_with_its_home_below_a_shared_root() {
 }
 
 #[test]
+fn serve_falls_back_when_the_gateway_would_refuse_the_config_and_keeps_the_copy() {
+    let home = served_home();
+    let refused = format!(
+        "{GOOD_CONFIG}[[upstream]]\nname = \"b\"\ntransport = \"stdio\"\ncommand = \"bash\"\nenabled = false\n"
+    );
+    std::fs::write(home.path().join("config.toml"), &refused).expect("bad edit");
+
+    let served = Served::start(home.path()).expect("serve must start on the last good copy");
+    assert!(served.log().contains("last good copy"), "{}", served.log());
+    // Longer than the watcher's quiet period, so its first pass has run too.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    drop(served);
+    assert_eq!(last_good(home.path()), GOOD_CONFIG);
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+        refused
+    );
+}
+
+#[test]
 fn an_emptied_config_keeps_the_running_gateway_and_the_last_good_copy() {
     let home = served_home();
     let config = home.path().join("config.toml");
@@ -266,4 +286,61 @@ fn a_malformed_file_is_reported_by_line_and_key_without_its_contents() {
         assert!(!text.contains("unique-"), "{args:?}: {text}");
         assert!(text.contains("line 3"), "{args:?}: {text}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn preflight_checks_fail_on_what_serve_refuses() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = tempfile::tempdir().expect("labby home");
+    let check = |args: &[&str], expected: &str| {
+        let output = labby(home.path(), args).output().expect("run labby");
+        let text = output_text(&output);
+        // `setup check` states its verdict in the report itself.
+        if args == ["setup", "check"] {
+            assert!(text.contains("blocking_failure"), "{args:?}: {text}");
+        } else {
+            assert!(!output.status.success(), "{args:?} must fail: {text}");
+        }
+        assert!(text.contains(expected), "{args:?}: {text}");
+    };
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[[upstream]]\nname = \"fix\"\ncommand = \"/opt/x/my-mcp\"\n",
+    )
+    .expect("config");
+    for args in [&["config", "check"][..], &["setup", "check"], &["doctor"]] {
+        check(args, "/opt/x/my-mcp");
+    }
+
+    std::fs::write(home.path().join("config.toml"), GOOD_CONFIG).expect("config");
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o775)).expect("mode");
+    for args in [
+        &["config", "check"][..],
+        &["setup", "check"],
+        &["doctor"],
+        &["serve", "--host", "127.0.0.1", "--port", "0"],
+    ] {
+        check(args, "chmod go-w");
+    }
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).expect("mode");
+    let output = labby(home.path(), &["config", "check"])
+        .output()
+        .expect("run labby");
+    assert!(output.status.success(), "{}", output_text(&output));
+
+    // What guided setup saved in `.env`, read as serve reads it.
+    std::fs::write(
+        home.path().join(".env"),
+        "LABBY_AUTH_ADMIN_EMAIL=not-an-address\nLABBY_PUBLIC_URL=http://127.0.0.1:8765\nLABBY_GOOGLE_CLIENT_ID=id\nLABBY_GOOGLE_CLIENT_SECRET=secret\n",
+    )
+    .expect("env");
+    let output = labby(home.path(), &["setup", "check"])
+        .env("LABBY_AUTH_MODE", "oauth")
+        .output()
+        .expect("run labby");
+    let text = output_text(&output);
+    assert!(text.contains("blocking_failure"), "{text}");
+    assert!(text.contains("LABBY_AUTH_ADMIN_EMAIL"), "{text}");
 }
