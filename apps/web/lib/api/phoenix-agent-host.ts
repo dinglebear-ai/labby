@@ -607,7 +607,7 @@ export class PhoenixAgentHost {
   /**
    * Starts a turn and resolves when it ends. The host goes on with a turn whose
    * connection drops, so the wait goes on too, over the next connection, and
-   * ends without the turn only when the host does not have it.
+   * ends without the turn only when the chat does not have it.
    */
   async send(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixSession> {
     const chat = await this.chatOf(sessionId)
@@ -616,6 +616,7 @@ export class PhoenixAgentHost {
     const { generation, shutdowns } = this
     client.dispatch(chat, { type: 'chat/turnStarted', turnId, startedAt: new Date().toISOString(), message: userMessage(input, attachments) } as unknown as StateAction)
     const ended = () => {
+      if (shutdowns !== this.shutdowns) throw new Error('Phoenix closed its agent host connection')
       const reason = this.rejected.get(turnId)
       if (reason) { this.rejected.delete(turnId); throw new Error(`The agent host refused the turn: ${reason}`) }
       this.checkOpen(sessionId)
@@ -623,7 +624,8 @@ export class PhoenixAgentHost {
       // so the send ends only once no turn is running.
       const state = this.chats.get(chat)
       const known = state?.turns.some((turn) => turn.id === turnId)
-      if (state && !known && state.activeTurn?.id !== turnId && generation !== this.generation) throw new Error('The connection dropped before the agent host had this message. Send it again.')
+      // A restarted host gives a turn it had another id, so this does not say that it never came.
+      if (state && !known && state.activeTurn?.id !== turnId && generation !== this.generation) throw new Error('The connection dropped, and Phoenix does not find this message in the chat. Check the chat for it before you send it again.')
       return known && !state?.activeTurn ? true : undefined
     }
     for (let done = false; !done;) {

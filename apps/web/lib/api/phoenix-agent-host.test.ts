@@ -304,6 +304,9 @@ async function scriptedHost(config?: () => Record<string, unknown>, turns: unkno
     : { resource: uri, fromSeq: seq, state: { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: [...turns] } }
   /** Channels that a subscribe does not find. */
   const refuse = new Set<string>()
+  /** Channels that a subscribe does not find at first, and that then get no answer. */
+  const stall = new Set<string>()
+  const stalled = new Set<string>()
   void (async () => {
     for (let frame = await far.recv(); frame; frame = await far.recv()) {
       if (frame.kind !== 'text') continue
@@ -314,7 +317,9 @@ async function scriptedHost(config?: () => Record<string, unknown>, turns: unkno
       if (message.method === 'initialize') result = { protocolVersion: '1.1.0', serverSeq: seq, snapshots: [] }
       if (message.method === 'resolveSessionConfig') result = { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } }
       if (message.method === 'createSession') created.push(message.params)
-      if (refuse.has(message.params.channel)) {
+      if (stalled.has(message.params.channel)) continue
+      if (stall.has(message.params.channel)) stalled.add(message.params.channel)
+      if (refuse.has(message.params.channel) || stall.has(message.params.channel)) {
         far.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32001, message: 'no such session' } }))
         continue
       }
@@ -337,7 +342,7 @@ async function scriptedHost(config?: () => Record<string, unknown>, turns: unkno
     return client as unknown as AgentHostClient
   }
   const notify = (method: string, params: Record<string, unknown>) => far.send(JSON.stringify({ jsonrpc: '2.0', method, params }))
-  return { open, session, chat, refuse, subscribes, dispatched, created, action, notify, close: () => far.close() }
+  return { open, session, chat, refuse, stall, subscribes, dispatched, created, action, notify, close: () => far.close() }
 }
 
 const modeSchema = (choices: string[]) => ({ type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: choices, sessionMutable: true } } })
@@ -382,7 +387,7 @@ test('a send whose connection drops ends on the next one, by what the host then 
     return result
   }
   assert.deepEqual(await outcome(true), ['hi', 'Hello'])
-  assert.match(String(await outcome(false)), /before the agent host had this message/)
+  assert.match(String(await outcome(false)), /does not find this message in the chat/)
 })
 
 test('a dropped connection is tried again a set number of times, and not at all for a chat that was let go', async () => {
@@ -418,6 +423,19 @@ test('a send that waits for its connection ends when Phoenix lets the host go', 
   await sending
   await new Promise((resolve) => setTimeout(resolve, 100))
   assert.equal(opener.opened, 1)
+})
+
+test('a send ends when Phoenix lets the host go while the chat is read again', async () => {
+  const first = await scriptedHost()
+  const second = await scriptedHost()
+  second.stall.add(second.chat)
+  const phoenix = new PhoenixAgentHost(oneByOne([first, second]).open, async () => ['claude'], [5])
+  const sending = phoenix.send(first.session, 'hi').then(() => 'sent', (reason: Error) => reason.message)
+  await settle()
+  first.close()
+  await settle()
+  await phoenix.shutdown()
+  assert.equal(await Promise.race([sending, settle().then(() => 'still waiting')]), 'Phoenix closed its agent host connection')
 })
 
 test('a chat that is gone after a drop ends the send with the reason of the host', async () => {

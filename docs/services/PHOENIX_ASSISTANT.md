@@ -85,9 +85,11 @@ answer, and whether a turn runs. Until then the panel shows what it last had.
 - Nothing is tried once the panel is closed, unless it waits for a turn it sent itself,
   or once another identity signs in.
 - A message that was on its way stays in the transcript. When the host has its turn, the
-  panel goes on with it, and nothing is sent twice. When the host does not have it, the
-  message goes back to the composer, and Phoenix says so. While the host cannot be
-  reached nobody knows which, so the message keeps waiting for the next connection.
+  panel goes on with it, and nothing is sent twice. When the chat does not have it, the
+  message goes back to the composer, and Phoenix asks to check the chat before it is sent
+  again: a Labby that was restarted meanwhile reads the chat back from its agent and names
+  the turns anew, so a message it has can look like one that never came. While the host
+  cannot be reached nobody knows which, so the message keeps waiting for the next connection.
 - An answer to an approval or a question is not sent again: the approval comes back with
   the reason, and goes again if the host turns out to have the answer.
 
