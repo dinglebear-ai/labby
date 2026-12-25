@@ -654,7 +654,11 @@ async fn what_the_host_approves_holds_for_all_chats_of_that_agent() {
         created(alice, "ahp-session:/s2", &format!("ahp-chat:/{chat}"), more).await;
         let agent = format!("ahp-session:/{}", last_agent(&rig.provider));
         let dispatcher = rig.host.dispatcher();
-        assert_eq!(dispatcher.approves_mcp_server(&agent, "browser"), approved, "{chat}");
+        assert_eq!(
+            dispatcher.approves_mcp_server(&agent, "browser"),
+            approved,
+            "{chat}"
+        );
     }
 }
 
