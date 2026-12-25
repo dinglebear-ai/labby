@@ -88,6 +88,8 @@ pub(super) struct SessionEntry {
     pub(super) exits: u64,
     /// The reaper queued a detach that has not run yet.
     detaching: bool,
+    /// Restored from the index, with its history still only at the agent.
+    pub(super) unread: bool,
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
@@ -618,6 +620,16 @@ impl Core {
         {
             record.subs.insert(uri.to_owned(), SubInfo { inc, floor });
         }
+        // Only a chat's channel shows messages, so listing or following
+        // sessions starts nothing.
+        if let Some(chat) = self.chats.get(uri)
+            && self
+                .sessions
+                .get(&chat.session)
+                .is_some_and(|session| session.unread)
+        {
+            self.enqueue(&chat.session, Job::ReadHistory);
+        }
         Some(json!({"resource": uri, "state": state, "fromSeq": floor}))
     }
 
@@ -742,6 +754,7 @@ impl Core {
                 reopens: true,
                 exits: 0,
                 detaching: false,
+                unread: false,
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
@@ -879,6 +892,10 @@ impl Core {
                 Some(record),
             );
             if let Some(entry) = self.sessions.get_mut(&uri) {
+                entry.unread = entry
+                    .record
+                    .as_ref()
+                    .is_some_and(|record| record.provider_session_id.is_some());
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
                 entry.state.config = extras.config.clone().map(|mut config| {
@@ -2032,6 +2049,27 @@ impl Core {
         true
     }
 
+    /// The history of a session nobody has gone on with is read, which is no
+    /// change to it: it keeps the time of its last one. Returns whether to stop
+    /// its adapter, which a message sent meanwhile needs.
+    pub(super) fn history_read(&mut self, uri: &str, updated_at: jiff::Timestamp) -> bool {
+        let busy = self
+            .chats
+            .values()
+            .any(|chat| chat.session == uri && chat.state.active_turn.is_some());
+        if busy {
+            return false;
+        }
+        if let Some(record) = self
+            .sessions
+            .get_mut(uri)
+            .and_then(|entry| entry.record.as_mut())
+        {
+            record.updated_at = updated_at;
+        }
+        self.let_go(uri)
+    }
+
     /// Another process went on with the session: the adapter lets go of it, and
     /// its slot is held until it has. Returns whether there was one.
     pub(super) fn let_go(&mut self, uri: &str) -> bool {
@@ -2101,6 +2139,7 @@ impl Core {
     pub(super) fn set_attached(&mut self, uri: &str, record: Option<SessionRecord>, reopens: bool) {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.attached = true;
+            entry.unread = false;
             entry.reopens = reopens;
             entry.last_activity = Instant::now();
             if record.is_some() {

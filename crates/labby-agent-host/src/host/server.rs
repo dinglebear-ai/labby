@@ -1410,33 +1410,9 @@ async fn run_session<S, P, A, M>(
                 if !inner.dispatcher.lock().begin_detach(&uri) {
                     continue;
                 }
-                let archived = inner
-                    .dispatcher
-                    .lock()
-                    .sessions
-                    .get(&uri)
-                    .is_some_and(|entry| entry.extras.archived);
-                let closed = if archived {
-                    inner.provider.close_archived(&session).await
-                } else {
-                    inner.provider.close(&session).await.map(|()| false)
-                };
-                if let Err(error) = &closed {
-                    tracing::debug!(
-                        surface = "agent_host",
-                        kind = error.kind(),
-                        "adapter close on idle"
-                    );
-                }
-                inner.mapper.session_detached(&inner.dispatcher, &session);
-                inner.revoke_mcp(&session);
-                let mut core = inner.dispatcher.lock();
-                core.stopped();
-                if closed.unwrap_or(false) {
-                    core.agent_archived(&uri, true);
-                }
-                core.settle_archive(&uri);
+                stop_adapter(&inner, &uri, &session).await;
             }
+            Job::ReadHistory => read_history(&inner, &uri, &session).await,
             Job::Archive => sync_archive(&inner, &uri).await,
             Job::Rename => {
                 let waits = {
@@ -1486,6 +1462,102 @@ async fn run_session<S, P, A, M>(
                 inner.mapper.client_action(context, &channel, &action).await;
             }
         }
+    }
+}
+
+/// Stop the adapter of a session that no longer counts as attached, and free
+/// its slot.
+async fn stop_adapter<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let archived = inner
+        .dispatcher
+        .lock()
+        .sessions
+        .get(uri)
+        .is_some_and(|entry| entry.extras.archived);
+    let closed = if archived {
+        inner.provider.close_archived(session).await
+    } else {
+        inner.provider.close(session).await.map(|()| false)
+    };
+    if let Err(error) = &closed {
+        tracing::debug!(
+            surface = "agent_host",
+            kind = error.kind(),
+            "adapter close on idle"
+        );
+    }
+    inner.mapper.session_detached(&inner.dispatcher, session);
+    inner.revoke_mcp(session);
+    let mut core = inner.dispatcher.lock();
+    core.stopped();
+    if closed.unwrap_or(false) {
+        core.agent_archived(uri, true);
+    }
+    core.settle_archive(uri);
+}
+
+/// Show the history of a restored session whose chat a client opened. Only its
+/// agent has it, so the agent runs for as long as reading takes: one left
+/// running would hold a slot, and keep a terminal from going on with the
+/// session, for a chat someone only looks at.
+async fn read_history<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let record = {
+        let core = inner.dispatcher.lock();
+        let entry = core.sessions.get(uri);
+        // Read since, or a message has started the agent.
+        entry
+            .filter(|entry| entry.unread)
+            .and_then(|entry| entry.record.clone())
+    };
+    let Some(before) = record else {
+        return;
+    };
+    let resume = before.provider_session_id;
+    let asked = match attach(inner, uri, before.account, resume, None).await {
+        Ok((_, asked)) => asked,
+        Err(NotStarted { message, .. }) => {
+            inner.dispatcher.lock().settle_archive(uri);
+            // The next client to open the chat asks again.
+            crate::map::pass_through(
+                &inner.dispatcher,
+                session,
+                json!({"method": "session/load", "error": message}),
+            );
+            return;
+        }
+    };
+    restore_settings(inner, uri, asked).await;
+    inner.mapper.caught_up(session).await;
+    if !inner.dispatcher.lock().history_read(uri, before.updated_at) {
+        return;
+    }
+    stop_adapter(inner, uri, session).await;
+    let record = {
+        let core = inner.dispatcher.lock();
+        core.sessions
+            .get(uri)
+            .and_then(|entry| entry.record.clone())
+    };
+    if let Some(record) = record
+        && let Err(error) = inner.store.put_session(&record).await
+    {
+        tracing::warn!(
+            surface = "agent_host",
+            kind = error.kind(),
+            "could not update the session index"
+        );
     }
 }
 

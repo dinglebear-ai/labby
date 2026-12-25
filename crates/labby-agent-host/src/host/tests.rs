@@ -651,13 +651,91 @@ async fn stored_sessions_are_restored_and_resumed() {
         .as_str()
         .unwrap()
         .to_owned();
+    // Following the session alone starts nothing. Opening its chat runs the
+    // agent for as long as reading the history takes.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(provider.calls(), Vec::<String>::new());
     alice.call("subscribe", json!({"channel": chat})).await;
+    let start = r#"start old /srv/repo Some("acp-old") work"#;
+    provider_saw(&provider, "close old").await;
+    assert_eq!(provider.calls(), [start, "close old"]);
+    // It is read once, and it is no change to the session.
+    alice.call("subscribe", json!({"channel": chat})).await;
+    eventually_stored(&store, "old", now).await;
+    assert_eq!(provider.calls(), [start, "close old"]);
     alice.dispatch(&chat, 1, turn("t1")).await;
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
-    assert_eq!(
-        provider.calls(),
-        vec![r#"start old /srv/repo Some("acp-old") work"#]
+    assert_eq!(provider.calls(), [start, "close old", start]);
+    assert!(store.0.lock().unwrap()[&SessionId::new("old")].updated_at > now);
+}
+
+/// Wait until the index says session ID last changed at `at`, and check that it
+/// stays so.
+async fn eventually_stored(store: &Store, id: &str, at: jiff::Timestamp) {
+    let stored = || store.0.lock().unwrap()[&SessionId::new(id)].updated_at;
+    for _ in 0..200 {
+        if stored() == at {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(stored(), at);
+}
+
+/// A host that restarted, and the chat of its one session, which ran before.
+async fn restarted_with_a_chat() -> (TestHost, Provider, Client, String) {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    let host = Host::new(
+        Limits::default(),
+        store,
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
     );
+    provider.0.lock().unwrap().clear();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c2").await;
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
+    let chat = chat.as_str().unwrap().to_owned();
+    (host, provider, alice, chat)
+}
+
+#[tokio::test]
+async fn a_message_sent_while_history_loads_keeps_the_agent() {
+    let (_host, provider, mut alice, chat) = restarted_with_a_chat().await;
+    let gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, r#"start s1 /tmp/work Some("acp-s1") default"#).await;
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    alice.wait(|m| action_of(m, "chat/turnStarted")).await;
+    gate.add_permits(5);
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    let mut calls = provider.calls();
+    calls.retain(|call| !call.starts_with("extras"));
+    assert_eq!(calls, [r#"start s1 /tmp/work Some("acp-s1") default"#]);
+}
+
+#[tokio::test]
+async fn history_that_does_not_load_says_why_and_is_asked_for_again() {
+    let (_host, provider, mut alice, chat) = restarted_with_a_chat().await;
+    provider.fail_next_resume("acp-s1");
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice
+        .wait(|m| {
+            let text = m.to_string();
+            text.contains("session/load") && text.contains("adapter refused")
+        })
+        .await;
+    assert!(!provider.calls().contains(&"close s1".to_owned()));
+    alice.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, "close s1").await;
 }
 
 #[tokio::test]
@@ -1320,6 +1398,7 @@ async fn a_session_keeps_its_own_folder_across_a_restart() {
         .unwrap()
         .to_owned();
     again.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, "close s1").await;
     provider.fail_next_resume("acp-s1");
     again.dispatch(&chat, 1, turn("t1")).await;
     again.wait(|m| action_of(m, "chat/error")).await;
@@ -2185,7 +2264,8 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
     }
     assert!(kept(&store).unwrap().instructions_delivered);
 
-    // A new host over the same store starts the agent with them again.
+    // A new host over the same store starts the agent with them again, to
+    // read the history and for the message.
     let restarted = Host::new(
         Limits::default(),
         store.clone(),
@@ -2203,6 +2283,7 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
         .unwrap()
         .to_owned();
     again.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, "close s1").await;
     again.dispatch(&chat, 1, turn("t1")).await;
     again.wait(|m| action_of(m, "chat/turnComplete")).await;
     let calls = provider.calls();
@@ -2211,11 +2292,11 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
             .iter()
             .filter(|c| *c == "extras s1 1 servers, prompt true")
             .count(),
-        2,
+        3,
         "{calls:?}"
     );
     let options = r#"options s1 {"allowedTools":["Read"]}"#;
-    assert_eq!(calls.iter().filter(|c| *c == options).count(), 2);
+    assert_eq!(calls.iter().filter(|c| *c == options).count(), 3);
 
     // Disposal removes them.
     again

@@ -1182,6 +1182,59 @@ async fn create_folderless(agent: &mut CustomAgent, meta: Value) {
     .await;
 }
 
+/// After a restart, only the agent has a session's messages. A client that
+/// opens the chat sees them without sending one, and the agent does not stay.
+#[tokio::test]
+async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    let profile = json!({
+        "initialize": {"protocolVersion": 1, "agentCapabilities":
+            {"loadSession": true, "sessionCapabilities": {"close": {}}}},
+        "on": {"session/load": {"result": {}, "updates": [
+            said("user_message_chunk", "what is up"),
+            said("agent_message_chunk", "the sky"),
+        ]}},
+    });
+    let (spec, transcript) = mock_agent(dir.path(), &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let store = SqliteSessionStore::memory().unwrap();
+    let mut agent = connect_over(dir.path(), store.clone(), custom.clone(), "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    agent.runtime.shutdown().await;
+
+    let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    open_chat(&mut agent).await;
+    let (dispatcher, chat) = (agent.dispatcher.clone(), agent.chat.clone());
+    let turns = || dispatcher.chat_state(&chat).unwrap().turns;
+    eventually(|| !turns().is_empty()).await;
+    let shown = serde_json::to_string(&turns()).unwrap();
+    assert!(
+        shown.contains("what is up") && shown.contains("the sky"),
+        "{shown}"
+    );
+    let asked = |method: &str| {
+        let method = format!("\"{method}\"");
+        recorded(&transcript)
+            .iter()
+            .filter(|line| line.contains(&method))
+            .count()
+    };
+    eventually(|| asked("session/close") == 1).await;
+    assert_eq!((asked("session/load"), asked("session/prompt")), (1, 0));
+
+    // A message goes on from there, and shows the earlier ones once.
+    let started = json!({
+        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-22T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    });
+    assert_eq!(agent.dispatch(&chat, started).await, None);
+    eventually(|| turns().last().is_some_and(|turn| turn.id == "t1")).await;
+    assert_eq!(turns().len(), 2);
+    assert_eq!((asked("session/load"), asked("session/prompt")), (2, 1));
+    agent.runtime.shutdown().await;
+}
+
 /// Send one message and return its ended turn, as JSON text.
 async fn one_turn(agent: &mut CustomAgent) -> String {
     let chat = agent.chat.clone();

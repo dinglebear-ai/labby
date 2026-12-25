@@ -441,8 +441,13 @@ signs for the session's owner:
 - **No verified identity.** The token names no identity provider, so routes
   that need a verified identity refuse it.
 
-A restored session's history loads when its next turn reattaches the agent,
-not when a client opens it. AHP has no action that sets a config schema, so
+A restored session's messages are with its agent. When a client first subscribes
+to the session's chat, Labby starts the agent, shows them, and closes the
+session again, so looking at an old chat holds no slot and leaves its place in
+the list alone. A message sent meanwhile keeps the agent running. If they cannot
+be read, the reason reaches `_meta.acp`
+(`{"method": "session/load", "error"}`) and the next subscribe tries again.
+Subscribing to the session alone starts nothing. AHP has no action that sets a config schema, so
 the session config lands in the session's state before it is ready and reaches
 clients in their snapshot. It is kept with the session's extras, so a restored
 session shows what its agent last listed and takes changes before its first

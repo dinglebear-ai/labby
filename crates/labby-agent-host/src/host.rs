@@ -69,6 +69,9 @@ enum Job {
     EndHold,
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
+    /// A client opened the chat of a session that has not run since the host
+    /// started: read its history from the agent.
+    ReadHistory,
     /// Write the session's title and working directories to the index.
     Persist,
     /// Write the session's extras beside the index.
