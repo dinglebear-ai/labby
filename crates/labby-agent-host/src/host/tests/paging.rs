@@ -32,6 +32,8 @@ struct Copy {
     client: Client,
     chat: String,
     state: ChatState,
+    /// The last `serverSeq` it knows.
+    seq: u64,
 }
 
 impl Copy {
@@ -43,12 +45,14 @@ impl Copy {
             wants["view"] = json!({"turns": view});
         }
         let answer = client.call("subscribe", wants).await;
-        let state = answer["result"]["snapshot"]["state"].clone();
+        let snapshot = &answer["result"]["snapshot"];
+        let (state, seq) = (snapshot["state"].clone(), &snapshot["fromSeq"]);
         client.seen.clear();
         Self {
             client,
             chat: chat.to_owned(),
             state: serde_json::from_value(state).unwrap(),
+            seq: seq.as_u64().unwrap(),
         }
     }
 
@@ -56,13 +60,12 @@ impl Copy {
     async fn call(&mut self, method: &str, mut params: Value) -> Value {
         params["channel"] = json!(self.chat);
         let answer = self.client.call(method, params).await;
-        let mut last = 0;
         for message in self.client.seen.drain(..) {
             let params = &message["params"];
             if message["method"] == "action" && params["channel"] == self.chat {
                 let seq = params["serverSeq"].as_u64().unwrap();
-                assert!(seq > last, "{message}");
-                last = seq;
+                assert!(seq > self.seq, "{message}");
+                self.seq = seq;
                 let action = serde_json::from_value(params["action"].clone()).unwrap();
                 apply_action_to_chat(&mut self.state, &action);
             }
@@ -150,6 +153,59 @@ async fn a_history_read_later_comes_in_pages_too() {
     assert_eq!(whole.shown().await, ids(1, 7));
     assert_eq!(paged.fetch().await, ids(2, 7));
     assert_eq!(paged.fetch().await, ids(1, 7));
+}
+
+/// Turns can start and leave the window before the history above them is read.
+#[tokio::test]
+async fn a_history_read_above_hidden_turns_leaves_no_hole() {
+    let (host, chat, _alice) = chat_of(0).await;
+    let since = json!({"type": "chat/turnsLoaded", "turns": past(6, 7)});
+    apply(&host, &chat, &[since]);
+    let mut paged = Copy::open(&host, "c2", &chat, json!(1)).await;
+    let loaded = json!({"type": "chat/turnsLoaded", "turns": past(1, 5)});
+    apply(&host, &chat, &[loaded]);
+    assert_eq!(paged.shown().await, ids(7, 7));
+    for from in (1..=6).rev() {
+        assert_eq!(paged.fetch().await, ids(from, 7));
+    }
+    assert_eq!(paged.state.turns_next_cursor, None);
+}
+
+#[tokio::test]
+async fn a_client_that_subscribes_again_without_a_view_gets_everything() {
+    let (host, chat, _alice) = chat_of(7).await;
+    let mut copy = Copy::open(&host, "c2", &chat, json!(2)).await;
+    let answer = copy.call("subscribe", json!({})).await;
+    let snapshot = &answer["result"]["snapshot"];
+    copy.state = serde_json::from_value(snapshot["state"].clone()).unwrap();
+    assert_eq!(copy.shown().await, ids(1, 7));
+    let cut = json!({"type": "chat/truncated", "turnId": "t3"});
+    let loaded = json!({"type": "chat/turnsLoaded", "turns": past(1, 7)});
+    apply(&host, &chat, &[cut]);
+    assert_eq!(copy.shown().await, ids(1, 3));
+    apply(&host, &chat, &[json!({"type": "chat/truncated"}), loaded]);
+    assert_eq!(copy.shown().await, ids(1, 7));
+    assert_eq!(copy.state.turns_next_cursor, None);
+}
+
+/// Only a chat has turns, so a view of anything else changes nothing.
+#[tokio::test]
+async fn a_view_of_a_session_does_not_stop_the_replay() {
+    let (host, _chat, _alice) = chat_of(0).await;
+    let mut client = Client::new(&host, "alice");
+    client.initialize("c2").await;
+    let wants = json!({"channel": SESSION, "view": {"turns": 3}});
+    let seen = client.call("subscribe", wants).await["result"]["snapshot"]["fromSeq"].clone();
+    drop(client);
+    let mut again = Client::new(&host, "alice");
+    let answer = again
+        .call(
+            "reconnect",
+            json!({"channel": "ahp-root://", "clientId": "c2", "lastSeenServerSeq": seen,
+                "subscriptions": [SESSION]}),
+        )
+        .await;
+    assert_eq!(answer["result"]["type"], "replay", "{answer}");
 }
 
 /// A client that does not have the turn could not follow, and would go on with

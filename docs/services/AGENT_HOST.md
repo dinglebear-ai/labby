@@ -278,8 +278,9 @@ params. Without `view.turns` a client gets every turn.
   newest turns first, as does one that is put back after a refused cut.
 - Before an action that names a turn the client does not have yet, such as a cut,
   the host sends it that turn and those after it.
-- A client with pages that reconnects gets a new snapshot of the newest turns
-  instead of the actions it missed.
+- A client with pages that reconnects gets new snapshots of all its channels
+  instead of the actions it missed, and of that chat only the newest turns. After
+  a Labby restart the host no longer knows of the pages and sends every turn.
 
 ### Going back
 

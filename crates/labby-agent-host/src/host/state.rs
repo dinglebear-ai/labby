@@ -691,9 +691,15 @@ impl Core {
         if let Some(key) = self.client_key(conn)
             && let Some(record) = self.clients.get_mut(&key)
         {
-            record
-                .subs
-                .insert(uri.to_owned(), SubInfo { inc, floor, turns });
+            record.subs.insert(
+                uri.to_owned(),
+                SubInfo {
+                    inc,
+                    floor,
+                    // Another channel has no turns to ask for.
+                    turns: turns.filter(|_| kind_of(uri) == Some(Kind::Chat)),
+                },
+            );
         }
         self.read_unread(uri);
         Some(json!({"resource": uri, "state": state, "fromSeq": floor}))
