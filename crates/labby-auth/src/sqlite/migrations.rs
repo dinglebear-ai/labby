@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use tracing::{info, warn};
 
-use super::{add_column_if_missing, hash_token, sqlite_error};
+use super::{add_column_if_missing, hash_token, sqlite_error, write_transaction};
 use crate::error::AuthError;
 
 pub(crate) const SCHEMA_VERSION: i64 = 20;
@@ -197,7 +197,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 10 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         add_column_if_missing(
             &transaction,
             "authorization_requests",
@@ -259,7 +259,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 12 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         add_column_if_missing(
             &transaction,
             "upstream_oauth_state",
@@ -417,7 +417,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         migrate_v18(conn)?;
     }
     if current < 19 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         add_column_if_missing(&transaction, "refresh_tokens", "grant_family", "TEXT")?;
         transaction
             .execute_batch(
@@ -434,7 +434,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
     if current < 20 {
         // v20: personal upstream OAuth may carry a validated browser return
         // URL from authorization start to its callback.
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         add_column_if_missing(&transaction, "upstream_oauth_state", "return_to", "TEXT")?;
         transaction
             .execute_batch("PRAGMA user_version = 20;")
@@ -453,7 +453,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
 /// never admitted; rather than widen it to `member` or drop it, the migration
 /// refuses and names the table so the operator corrects the row.
 fn migrate_v18(conn: &Connection) -> Result<(), AuthError> {
-    let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+    let transaction = write_transaction(conn)?;
     let definition: Option<String> = transaction
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'allowed_users'",
