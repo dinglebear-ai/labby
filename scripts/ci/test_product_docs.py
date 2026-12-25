@@ -42,6 +42,51 @@ class ProductDocsServiceIndexTests(unittest.TestCase):
         self.assertEqual(MODULE.service_names_from_table(text, "Missing"), set())
 
 
+class ProductDocsProvisioningPackageTests(unittest.TestCase):
+    PLAN = (
+        "packages:\n  # A comment.\n  sets:\n"
+        "    - action: install\n      packages:\n        - git\n        - libcap-ng0\n"
+        "    - action: remove\n      packages:\n        - retired\n"
+        "\nactions:\n  - action: |-\n        - not-a-package\n"
+    )
+
+    def failures(self, host: str, plan: str = PLAN) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path, text in (
+                (".config/provision/labby-host.yaml", plan),
+                ("docs/runtime/HOST_GATEWAY.md", host),
+            ):
+                (root / path).parent.mkdir(parents=True)
+                (root / path).write_text(text, encoding="utf-8")
+            failures: list[str] = []
+            with patch.object(MODULE, "ROOT", root):
+                MODULE.validate_provisioning_packages(failures)
+        return failures
+
+    def test_matching_floor_is_accepted_across_line_breaks(self) -> None:
+        self.assertEqual(
+            self.failures("the apt package\nfloor (`git` and\n`libcap-ng0`); not `adb`\n"), []
+        )
+
+    def test_missing_and_extra_packages_are_named(self) -> None:
+        # A mention elsewhere on the page does not count as listing the package.
+        self.assertEqual(
+            self.failures("the package floor (`git`, `retired`); `libcap-ng0`, `adb`\n"),
+            [
+                "docs/runtime/HOST_GATEWAY.md: package floor omits libcap-ng0",
+                "docs/runtime/HOST_GATEWAY.md: package floor lists retired, which is not in the plan",
+            ],
+        )
+
+    def test_unreadable_lists_fail_instead_of_passing(self) -> None:
+        self.assertEqual(
+            self.failures("`adb`\n", "packages: {}\n"),
+            [".config/provision/labby-host.yaml: no install packages found"],
+        )
+        self.assertEqual(len(self.failures("`git`, `libcap-ng0`, `adb`\n")), 2)
+
+
 class ProductDocsCrateReadmeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()

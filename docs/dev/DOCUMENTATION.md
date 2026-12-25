@@ -238,9 +238,9 @@ through Git. Crate-root `README.md` files under `crates/` participate automatica
 when they have a sibling `Cargo.toml`; no per-crate allowlist needs updating.
 Nested component READMEs and separate workspaces retain their existing document
 classification. It checks current product links, stale naming, duplicate prose,
-service-index coverage, install/auth guidance, CLI examples, and instruction
-topology. It rejects private instruction filenames that are tracked or not
-ignored, including force-added local overrides. Canonical AGENTS.md files participate in product-doc validation;
+service-index coverage, install/auth guidance, the host package floor against the
+provisioning plan, CLI examples, and instruction topology. It rejects private
+instruction filenames that are tracked or not ignored, including force-added local overrides. Canonical AGENTS.md files participate in product-doc validation;
 symlink aliases are not duplicate documents. Ignored worktrees, private
 configuration, build outputs, and protected historical trees are not audit
 inputs. Failure to obtain the Git inventory is an error, not a reason to fall

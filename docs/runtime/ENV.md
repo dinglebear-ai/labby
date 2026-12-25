@@ -391,7 +391,8 @@ installation lifecycle lock; it does not bootstrap an owner or issue credentials
 TS_AUTHKEY=tskey-auth-...
 ```
 
-When set, provisioning installs Tailscale and joins the host to the
+When set, provisioning joins the host to the
 tailnet using `tailscale up --auth-key=file:/run/labby-ts-authkey`. The key is
 written only to a root-owned runtime file for the join, then removed. Leave it
-unset to skip Tailscale join.
+unset to skip the join. The Tailscale client is installed either way, unless
+`--skip-deps` is given, which skips both.

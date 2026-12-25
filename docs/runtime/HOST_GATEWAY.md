@@ -34,32 +34,66 @@ TS_AUTHKEY=tskey-auth-... labby setup --provision --yes
 ```
 
 The key is passed to `tailscale up` through a root-only runtime file and removed
-after the join. Leave `TS_AUTHKEY` unset to skip Tailscale.
+after the join. Leave `TS_AUTHKEY` unset to skip the join; provisioning installs
+the Tailscale client either way. `--skip-deps` skips both.
 
-The plan is explicit about privilege. Root actions are limited to the apt
-package floor (`git`, `openssh-client`, `gh`, `ca-certificates`, `curl`,
-`xz-utils`, `zsh`, `jq`, `ripgrep`, `lsof`, `rsync`, `python3`, and `ffmpeg`), `labby`
-user creation, writing
-`/etc/systemd/system/labby.service`, enabling/restarting the service,
-Tailscale installation/join, cache cleanup, and the optional Android package
-step. User-space actions run as `labby` and install Node v24.x, `uv` plus
-Python, Rust/Go, `claude`, `codex`, `gemini`, mise, chezmoi, and crgx.
-The plan and pinned action bodies come from
-`crates/labby/src/dispatch/setup/provision.rs` and `.config/provision/labby-host.yaml`.
+Provisioning runs as root. Root actions are limited to:
+
+- the apt package floor (`git`, `openssh-client`, `gh`, `ca-certificates`, `curl`,
+  `jq`, `ripgrep`, `lsof`, `rsync`, `xz-utils`, `python3`, `zsh`, `ffmpeg`, and
+  `libcap-ng0`);
+- creating the `labby` user, its home directories, and the managed `PATH` block in
+  its `.zprofile`, and giving that user ownership of everything in `/home/labby`;
+- installing Go: `/usr/local/go` is deleted and replaced, and `go` and `gofmt` are
+  linked into `/usr/local/bin`. The plan prints this step as `[labby]` together
+  with Rust;
+- installing the Tailscale client, removing leftover Tailscale state files with
+  it, and the optional join;
+- cache cleanup: all downloaded apt packages and package lists of the host, and
+  the `labby` user's npm download cache;
+- the optional Android package step;
+- writing `/etc/systemd/system/labby.service`, and enabling and restarting the
+  service.
+
+User-space actions run as `labby` and install Node v24.x, `uv` (Python itself is
+the Ubuntu `python3` package), Rust, `claude`, `codex`, `gemini`, mise, chezmoi,
+and crgx.
 
 Provisioning does not install the optional Android SDK or `adb` by default, or
 expose root package/user/systemd mutation through
 MCP, HTTP, Code Mode, or remote admin actions.
 
-Supply-chain trust is intentionally explicit: the Labby release install path
-requires GitHub CLI and verifies the archive attestation's repository, release
-workflow, exact tag, and hosted-runner identity as well as the GitHub release
-checksum. Node downloads are verified against
-the upstream SHA256 manifest. `uv`, Tailscale, and the agent CLIs still trust
-their upstream installer/package channels (`astral.sh`, `tailscale.com`, and
-npm) during provisioning. Use this path only when those upstreams are acceptable
-for the gateway host; otherwise install those runtimes from a controlled source
-and run `labby setup --provision --yes --skip-deps`.
+### What Provisioning Trusts
+
+The action bodies, with their pinned versions and hashes, are in
+[`.config/provision/labby-host.yaml`](../../.config/provision/labby-host.yaml).
+[`provision-supply.json`](../../.config/provision/provision-supply.json) beside it
+lists the pins alone, and CI rejects a difference between the two. Read those
+files for the current values; this page only says what each pin covers.
+`crates/labby/src/dispatch/setup/provision.rs` embeds the plan in the binary and
+orders the steps. A step stops when a hash does not match.
+
+| Installed | Checked against a hash in the plan | Still trusted at install time |
+| --- | --- | --- |
+| apt packages, Android packages | Nothing; versions are not pinned | The host's configured apt sources |
+| Node, `uv`, Go | The whole archive | Nothing further |
+| Rust | The `rustup-init` program | The pinned toolchain version, which `rustup-init` downloads from its upstream |
+| `claude`, `codex`, `gemini` | The main npm package of each | The npm registry, for the packages these depend on, including the platform packages of `claude` and `codex`, and for any install script they run as `labby` |
+| mise, chezmoi, crgx | The installer script | The tool itself, which the script downloads from its upstream |
+| Tailscale | The installer script, which runs as root | Tailscale's apt repository and its signing key, which the script adds to the host, for the pinned client version |
+
+A step is skipped when its commands are already there (for Node, when they are
+v24.x). Provisioning then neither replaces that copy nor checks it against the plan.
+
+Use this path only when those upstreams are acceptable for the gateway host;
+otherwise install those runtimes from a controlled source and run
+`labby setup --provision --yes --skip-deps`, which only creates the user and
+installs the service.
+
+The Labby binary has its own checks. The release installer verifies the archive
+attestation's repository, release workflow, exact tag, and hosted-runner identity
+as well as the GitHub release checksum. It does so with the installed GitHub CLI
+when that is recent enough, and otherwise with a pinned copy whose hash it checks.
 
 ## System Service
 
