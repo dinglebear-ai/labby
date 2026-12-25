@@ -53,7 +53,7 @@ pub struct AccountUsage {
 }
 
 /// One limit, such as the weekly one.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageWindow {
     /// Its name for people.
     pub name: String,
@@ -94,6 +94,26 @@ struct Reports {
     /// When the account was last signed in to again, or removed. An agent that
     /// began before that runs under the old login.
     since: Option<Instant>,
+}
+
+impl Reports {
+    /// Keep the newer of two reports of one window. Until a window resets, its
+    /// use only grows.
+    fn keep(&mut self, kind: &'static str, mut new: UsageWindow) {
+        if let Some(old) = self.windows.get(kind) {
+            if old.resets_at > new.resets_at {
+                return;
+            }
+            if old.resets_at == new.resets_at {
+                new.limit_reached |= old.limit_reached;
+                if old.used_percent > new.used_percent {
+                    new.used_percent = old.used_percent;
+                    new.read_at = old.read_at;
+                }
+            }
+        }
+        self.windows.insert(kind, new);
+    }
 }
 
 #[derive(Deserialize)]
@@ -145,7 +165,7 @@ impl ClaudeReports {
                 }
                 continue;
             };
-            let mut new = UsageWindow {
+            let new = UsageWindow {
                 name: (*name).to_owned(),
                 used_percent: window.utilization.and_then(|used| percent(used * 100.0)),
                 limit_reached,
@@ -154,21 +174,23 @@ impl ClaudeReports {
                 read_at,
             };
             // The adapter can hold a report back for a turn or more, so it can
-            // be older than one from another chat. Until a window resets, its
-            // use only grows.
-            if let Some(old) = kept.windows.get(kind) {
-                if old.resets_at > new.resets_at {
-                    continue;
-                }
-                if old.resets_at == new.resets_at {
-                    new.limit_reached |= old.limit_reached;
-                    if old.used_percent > new.used_percent {
-                        new.used_percent = old.used_percent;
-                        new.read_at = old.read_at;
-                    }
-                }
+            // be older than one from another chat.
+            kept.keep(kind, new);
+        }
+    }
+
+    /// Take in what another Labby last heard of the limits of `account`, which
+    /// it shares with this one or borrowed from it.
+    pub(super) fn merge(&self, account: &AccountId, windows: Vec<UsageWindow>) {
+        let mut all = self.lock();
+        let kept = all.entry(account.clone()).or_default();
+        for window in windows {
+            let known = CLAUDE_WINDOWS.iter().find(|(_, name)| *name == window.name);
+            if let Some((kind, _)) = known
+                && window.resets_at.is_some()
+            {
+                kept.keep(kind, window);
             }
-            kept.windows.insert(kind, new);
         }
     }
 

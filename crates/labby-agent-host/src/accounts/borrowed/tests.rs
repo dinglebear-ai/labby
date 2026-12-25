@@ -1,0 +1,370 @@
+use std::sync::Mutex;
+
+use super::super::tests::{fixture, owner};
+use super::super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV};
+use super::*;
+use crate::AccountResolver as _;
+
+const HUB: &str = "installation-of-tootie";
+
+/// Answers with what a test puts in.
+#[derive(Default)]
+struct Fake {
+    token: Mutex<Option<&'static str>>,
+    next: Mutex<Option<Option<Option<AccountId>>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+fn away() -> AgentHostError {
+    AgentHostError::Unavailable("tootie is away".into())
+}
+
+impl Lender for Fake {
+    fn borrow<'a>(&'a self, _: &'a OwnerId, account: &'a Account) -> Asking<'a, SecretValue> {
+        self.asked.lock().unwrap().push(account.label.clone());
+        let token = self.token.lock().unwrap().map(SecretValue::new);
+        Box::pin(async move { token.ok_or_else(away) })
+    }
+
+    fn using(&self, _: &OwnerId, account: &Account) {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(format!("using {}", account.label));
+    }
+
+    fn at_limit<'a>(
+        &'a self,
+        _: &'a OwnerId,
+        _: &'a AccountId,
+        _: Vec<AccountId>,
+    ) -> Asking<'a, Option<Option<AccountId>>> {
+        let next = self.next.lock().unwrap().clone();
+        Box::pin(async move { next.ok_or_else(away) })
+    }
+}
+
+fn id() -> AccountId {
+    AccountId::new(uuid::Uuid::new_v4().to_string())
+}
+
+fn account(id: &AccountId, provider: ProviderKind, label: &str) -> SharedAccount {
+    SharedAccount {
+        id: id.clone(),
+        provider,
+        label: label.into(),
+        version: "1".into(),
+        identity: None,
+        ready: true,
+        message: "fine".into(),
+        windows: Vec::new(),
+    }
+}
+
+fn pool(id: &AccountId, provider: ProviderKind, accounts: &[&AccountId]) -> SharedPool {
+    SharedPool {
+        id: id.clone(),
+        provider,
+        label: "all".into(),
+        accounts: accounts.iter().copied().cloned().collect(),
+        active: accounts.first().copied().cloned(),
+        switch_at_limit: true,
+    }
+}
+
+fn link(key: &str) -> Joined {
+    Joined {
+        owner: owner("jake"),
+        url: "https://labby.example".into(),
+        labby: HUB.into(),
+        labby_name: "tootie".into(),
+        machine: "laptop".into(),
+        key: SecretValue::new(key),
+        accounts_only: false,
+        ended: None,
+    }
+}
+
+async fn joined() -> (tempfile::TempDir, Accounts, Arc<Fake>) {
+    let (dir, accounts) = fixture();
+    let fake = Arc::new(Fake::default());
+    accounts.set_lender(fake.clone());
+    accounts.save_joined(&link("made-up-key")).await.unwrap();
+    (dir, accounts, fake)
+}
+
+async fn mirror(accounts: &Accounts, list: &[SharedAccount], pools: &[SharedPool]) -> Changes {
+    let catalog = Catalog {
+        accounts: list.to_vec(),
+        pools: pools.to_vec(),
+    };
+    accounts
+        .mirror(&link("made-up-key"), catalog)
+        .await
+        .unwrap()
+}
+
+/// What Codex keeps of a login, with made-up ids.
+fn sign_in(dir: &tempfile::TempDir, account: &AccountId, user: &str) -> String {
+    use base64::Engine as _;
+    let home = dir.path().join("codex").join(account.as_str());
+    std::fs::create_dir_all(&home).unwrap();
+    let claims = serde_json::json!({
+        "https://api.openai.com/auth": {"chatgpt_user_id": user, "chatgpt_account_id": "w"}
+    });
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+    let login = serde_json::json!({"tokens": {"id_token": format!("x.{claims}.x")}});
+    std::fs::write(home.join("auth.json"), login.to_string()).unwrap();
+    codex::identity(&home).unwrap()
+}
+
+const CLAUDE: ProviderKind = ProviderKind::Claude;
+const CODEX: ProviderKind = ProviderKind::Codex;
+
+#[tokio::test]
+async fn a_borrowed_claude_account_starts_with_the_login_the_lender_gives() {
+    let (_dir, accounts, fake) = joined().await;
+    let jake = owner("jake");
+    let work = id();
+    let changes = mirror(&accounts, &[account(&work, CLAUDE, "work")], &[]).await;
+    assert_eq!(changes.added, ["work"]);
+    *fake.token.lock().unwrap() = Some("made-up-token");
+    let launch = accounts.resolve(&jake, CLAUDE, None).await.unwrap();
+    assert_eq!(launch.account_id, work);
+    assert_eq!(launch.env[CLAUDE_TOKEN_ENV].expose(), "made-up-token");
+    assert_eq!(accounts.home_of(&work).await.unwrap().as_deref(), Some(HUB));
+    assert_eq!(accounts.home_of(&id()).await.unwrap(), None);
+    // The login is not written down here.
+    let sealed = accounts.owned(&jake, &work).await.unwrap().sealed;
+    assert!(sealed.is_none());
+}
+
+#[tokio::test]
+async fn while_the_lender_is_away_only_a_chat_that_named_nothing_uses_the_own_login() {
+    let (_dir, accounts, _fake) = joined().await;
+    let jake = owner("jake");
+    let work = id();
+    mirror(&accounts, &[account(&work, CLAUDE, "work")], &[]).await;
+    let alone = accounts.resolve(&jake, CLAUDE, None).await.unwrap_err();
+    assert_eq!(alone.to_string(), "tootie is away");
+    let token = SecretValue::new("own-made-up");
+    let own = accounts.add_claude(&jake, "mine", token).await.unwrap();
+    assert!(!own.is_default);
+    let launch = accounts.resolve(&jake, CLAUDE, None).await.unwrap();
+    assert_eq!(launch.account_id, own.id);
+    let picked = accounts.resolve(&jake, CLAUDE, Some(&work)).await;
+    assert_eq!(picked.unwrap_err().kind(), "service_unavailable");
+}
+
+#[tokio::test]
+async fn a_catalog_changes_only_what_came_from_there() {
+    let (_dir, accounts, _fake) = joined().await;
+    let jake = owner("jake");
+    let token = || SecretValue::new("own-made-up");
+    let own = accounts.add_claude(&jake, "work", token()).await.unwrap();
+    let hers = accounts
+        .add_claude(&owner("eve"), "hers", token())
+        .await
+        .unwrap();
+    let work = id();
+    let bad = AccountId::new("../../etc");
+    let list = [
+        account(&own.id, CLAUDE, "taken over"),
+        account(&hers.id, CLAUDE, "taken over"),
+        account(&bad, CODEX, "bad"),
+        account(&work, CLAUDE, "work"),
+    ];
+    let changes = mirror(&accounts, &list, &[pool(&own.id, CLAUDE, &[&own.id])]).await;
+    assert_eq!(changes.skipped.len(), 4, "{changes:?}");
+    let listed = accounts.list(&jake, None).await.unwrap();
+    let labels: Vec<_> = listed.iter().map(|one| one.label.as_str()).collect();
+    // The name was taken here, so the borrowed one says where it is from.
+    assert_eq!(labels, ["work", "work (tootie)"]);
+    assert!(listed[0].borrowed.is_none() && listed[0].is_default);
+    let hers = accounts.list(&owner("eve"), None).await.unwrap();
+    assert_eq!(hers[0].label, "hers");
+    // The same again changes nothing.
+    let again = mirror(&accounts, &list[3..], &[]).await;
+    assert_eq!(again, Changes::default());
+}
+
+#[tokio::test]
+async fn an_account_not_shared_any_more_stays_as_withdrawn_and_can_come_back() {
+    let (_dir, accounts, _fake) = joined().await;
+    let jake = owner("jake");
+    let work = id();
+    let list = [account(&work, CLAUDE, "work")];
+    let group = id();
+    mirror(&accounts, &list, &[pool(&group, CLAUDE, &[&work])]).await;
+    let refused = accounts.remove(&jake, &work).await.unwrap_err();
+    assert!(refused.to_string().contains("tootie"), "{refused}");
+
+    assert_eq!(mirror(&accounts, &[], &[]).await.withdrawn, ["work"]);
+    assert!(accounts.list(&jake, None).await.unwrap()[0].is_withdrawn());
+    assert!(accounts.pools(&jake).await.unwrap().is_empty());
+    assert!(
+        accounts
+            .session_config_property(&jake, CLAUDE)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let error = accounts
+        .resolve(&jake, CLAUDE, Some(&work))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("does not share"), "{error}");
+    let error = accounts.resolve(&jake, CLAUDE, None).await.unwrap_err();
+    assert_eq!(error.kind(), "not_found");
+    assert!(accounts.set_default(&jake, &work).await.is_err());
+
+    assert_eq!(mirror(&accounts, &list, &[]).await.added, ["work"]);
+    let back = accounts.list(&jake, None).await.unwrap();
+    assert!(back[0].is_default && !back[0].is_withdrawn());
+    mirror(&accounts, &[], &[]).await;
+    accounts.remove(&jake, &work).await.unwrap();
+    assert!(accounts.list(&jake, None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_borrowed_codex_account_needs_the_same_login_here_once() {
+    let (dir, accounts, fake) = joined().await;
+    let jake = owner("jake");
+    let work = id();
+    let mut shared = account(&work, CODEX, "work");
+    shared.identity = Some(sign_in(&dir, &work, "jake"));
+    mirror(&accounts, &[shared], &[]).await;
+    let launch = accounts.resolve(&jake, CODEX, Some(&work)).await.unwrap();
+    assert!(launch.env[CODEX_HOME_ENV].expose().ends_with(work.as_str()));
+    assert_eq!(*fake.asked.lock().unwrap(), ["using work"]);
+
+    sign_in(&dir, &work, "somebody-else");
+    let error = accounts
+        .resolve(&jake, CODEX, Some(&work))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("another ChatGPT account"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(dir.path().join("codex").join(work.as_str())).unwrap();
+    let error = accounts
+        .resolve(&jake, CODEX, Some(&work))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("sign in to `work` here once"),
+        "{error}"
+    );
+    let health = accounts.check(&jake, &work).await.unwrap();
+    assert!(!health.ready && health.message.contains("once"));
+}
+
+#[tokio::test]
+async fn a_borrowed_codex_pool_uses_an_account_this_machine_is_signed_in_to() {
+    let (dir, accounts, _fake) = joined().await;
+    let jake = owner("jake");
+    let (one, two, group) = (id(), id(), id());
+    let list = [account(&one, CODEX, "one"), account(&two, CODEX, "two")];
+    mirror(&accounts, &list, &[pool(&group, CODEX, &[&one, &two])]).await;
+    let error = accounts
+        .resolve(&jake, CODEX, Some(&group))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("`one`"), "{error}");
+    sign_in(&dir, &two, "jake");
+    let launch = accounts.resolve(&jake, CODEX, Some(&group)).await.unwrap();
+    assert_eq!(launch.account_id, two);
+}
+
+#[tokio::test]
+async fn a_borrowed_pool_moves_on_as_its_labby_says_or_by_itself() {
+    let (_dir, accounts, fake) = joined().await;
+    let jake = owner("jake");
+    let (one, two, three, group) = (id(), id(), id(), id());
+    let list = [
+        account(&one, CLAUDE, "one"),
+        account(&two, CLAUDE, "two"),
+        account(&three, CLAUDE, "three"),
+    ];
+    let pools = [pool(&group, CLAUDE, &[&one, &two, &three])];
+    mirror(&accounts, &list, &pools).await;
+    let limit = || async {
+        let now = std::time::Instant::now();
+        accounts.after_limit(&jake, &one, now).await.unwrap()
+    };
+    let active = || async { accounts.pools(&jake).await.unwrap()[0].active.clone() };
+    *fake.next.lock().unwrap() = Some(Some(Some(three.clone())));
+    assert_eq!(limit().await.unwrap().next.unwrap().0, three);
+    assert_eq!(active().await, Some(three.clone()));
+    // It has none left, or stopped switching.
+    *fake.next.lock().unwrap() = Some(Some(None));
+    assert!(limit().await.unwrap().next.is_none());
+    *fake.next.lock().unwrap() = Some(None);
+    assert!(limit().await.is_none());
+    // Away: this machine goes on by itself.
+    mirror(&accounts, &list, &pools).await;
+    *fake.next.lock().unwrap() = None;
+    assert_eq!(limit().await.unwrap().next.unwrap().0, two);
+    assert_eq!(active().await, Some(two));
+
+    // It is changed where it belongs.
+    let error = accounts.remove_pool(&jake, &group).await.unwrap_err();
+    assert!(error.to_string().contains("belongs to tootie"), "{error}");
+    let error = accounts.create_pool(&jake, "own", vec![one.clone()]).await;
+    assert_eq!(error.unwrap_err().kind(), "invalid_param");
+    let error = accounts.share(&jake, &one, true).await.unwrap_err();
+    assert!(error.to_string().contains("cannot lend on"), "{error}");
+}
+
+#[tokio::test]
+async fn a_new_login_there_forgets_what_the_old_one_used() {
+    let (_dir, accounts, _fake) = joined().await;
+    let jake = owner("jake");
+    let work = id();
+    let mut shared = account(&work, CLAUDE, "work");
+    shared.windows = vec![UsageWindow {
+        name: "Weekly".into(),
+        used_percent: Some(99.0),
+        limit_reached: true,
+        one_model: false,
+        resets_at: Some(jiff::Timestamp::MAX),
+        read_at: jiff::Timestamp::now(),
+    }];
+    mirror(&accounts, &[shared.clone()], &[]).await;
+    assert!(accounts.usage(&jake, &work).await.unwrap().limit_reached);
+    shared.version = "2".into();
+    shared.windows.clear();
+    let changes = mirror(&accounts, &[shared], &[]).await;
+    assert_eq!(changes.new_login, [work.clone()]);
+    assert!(!accounts.usage(&jake, &work).await.unwrap().limit_reached);
+}
+
+#[tokio::test]
+async fn an_ended_link_withdraws_all_unless_the_machine_joined_again() {
+    let (_dir, accounts, _fake) = joined().await;
+    let jake = owner("jake");
+    let work = id();
+    mirror(&accounts, &[account(&work, CLAUDE, "work")], &[]).await;
+    accounts.save_joined(&link("second-key")).await.unwrap();
+    let old = SecretValue::new("made-up-key");
+    assert!(!accounts.end_joined(&jake, &old, "removed").await.unwrap());
+    assert!(accounts.joined().await.unwrap()[0].ended.is_none());
+    let current = SecretValue::new("second-key");
+    assert!(
+        accounts
+            .end_joined(&jake, &current, "removed")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        accounts.joined().await.unwrap()[0].ended.as_deref(),
+        Some("removed")
+    );
+    assert!(accounts.list(&jake, None).await.unwrap()[0].is_withdrawn());
+    // A late answer does not bring them back.
+    let late = mirror(&accounts, &[account(&work, CLAUDE, "work")], &[]).await;
+    assert_eq!(late, Changes::default());
+    accounts.forget_joined(&jake).await.unwrap();
+    assert!(accounts.joined().await.unwrap().is_empty());
+}

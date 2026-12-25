@@ -367,6 +367,18 @@ impl Accounts {
             }
             SignInFor::Existing(id) => {
                 let account = self.owned(owner, &id).await?.account;
+                if let Some(from) = &account.borrowed {
+                    if from.withdrawn {
+                        let why = super::borrowed::withdrawn(&account.label, &from.name);
+                        return Err(AgentHostError::InvalidRequest(why));
+                    }
+                    if account.provider == ProviderKind::Claude {
+                        return Err(AgentHostError::InvalidRequest(format!(
+                            "`{}` belongs to {}, which sends its login here: sign in to it there",
+                            account.label, from.name
+                        )));
+                    }
+                }
                 (account.provider, Target::Existing(account))
             }
         };

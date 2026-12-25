@@ -25,6 +25,10 @@ pub enum AgentHostError {
         "this chat is open in another Claude Code, for example in a terminal; close it there and try again, or go on with the chat there"
     )]
     HeldElsewhere,
+    /// Another Labby that this one needs is away, slow or refuses. The message
+    /// says which, why and what to do.
+    #[error("{0}")]
+    Unavailable(String),
     /// The adapter answered with an error or broke the protocol.
     #[error("agent provider failed: {0}")]
     Provider(String),
@@ -51,6 +55,7 @@ impl AgentHostError {
             Self::NotFound(_) => "not_found",
             Self::Forbidden => "forbidden",
             Self::Conflict(_) | Self::HeldElsewhere => "conflict",
+            Self::Unavailable(_) => "service_unavailable",
             Self::Provider(_) => "upstream_error",
             Self::ProviderExited(_) => "not_connected",
             Self::Io(_) | Self::Store(_) => "internal_error",
