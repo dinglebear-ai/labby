@@ -276,21 +276,21 @@ impl BlobStore {
             return Err(FileStashStoreError::Integrity);
         }
         let admission = DownloadAdmission::new(
+            tokio::fs::File::from_std(file),
             download_permit,
             principal_download,
             mcp_permit,
             mcp_bytes,
             Duration::from_secs(self.limits.download_total_seconds),
         );
-        let cancellation_wait = Box::pin(admission.cancel.clone().cancelled_owned());
+        let cancellation_wait = Box::pin(admission.0.cancel.clone().cancelled_owned());
         let idle_timeout = Duration::from_secs(self.limits.download_idle_seconds);
         Ok(OpenedBlob {
-            file: tokio::fs::File::from_std(file),
             size,
             admission,
             cancellation_wait,
             idle_timeout,
-            idle: Box::pin(tokio::time::sleep(idle_timeout)),
+            read_deadline: None,
         })
     }
 
@@ -675,18 +675,21 @@ impl Drop for UploadAdmission {
     }
 }
 
+/// An admitted read of one blob. The file and its admission live and end
+/// together: at the last drop, or at a deadline while the reader still exists.
 pub(crate) struct OpenedBlob {
-    file: tokio::fs::File,
     pub(crate) size: u64,
     admission: DownloadAdmission,
     cancellation_wait: Pin<Box<dyn Future<Output = ()> + Send>>,
     pub(crate) idle_timeout: Duration,
-    idle: Pin<Box<tokio::time::Sleep>>,
+    /// Armed only while a disk read is pending. The pause between two reads is
+    /// the consumer's and is bounded by whoever feeds that consumer.
+    read_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl OpenedBlob {
-    pub(crate) fn cancellation(&self) -> CancellationToken {
-        self.admission.cancel.clone()
+    pub(crate) fn release_handle(&self) -> DownloadRelease {
+        self.admission.0.clone()
     }
 }
 
@@ -697,87 +700,106 @@ impl AsyncRead for OpenedBlob {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
-        if this.admission.cancel.is_cancelled()
-            || this.cancellation_wait.as_mut().poll(cx).is_ready()
-        {
+        let release = &this.admission.0;
+        let expired = release.cancel.is_cancelled()
+            || this.cancellation_wait.as_mut().poll(cx).is_ready();
+        let mut held = release.lock();
+        let Some(held) = held.as_mut().filter(|_| !expired) else {
             return Poll::Ready(Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                "File Stash download exceeded its total deadline",
+                "File Stash download exceeded its deadline",
             )));
+        };
+        let read = Pin::new(&mut held.file).poll_read(cx, buf);
+        if read.is_ready() {
+            this.read_deadline = None;
+            return read;
         }
-        let before = buf.filled().len();
-        match Pin::new(&mut this.file).poll_read(cx, buf) {
-            Poll::Ready(Ok(())) => {
-                if buf.filled().len() > before {
-                    this.idle
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + this.idle_timeout);
-                }
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-            Poll::Pending => match this.idle.as_mut().poll(cx) {
-                Poll::Ready(()) => Poll::Ready(Err(std::io::Error::new(
+        let idle_timeout = this.idle_timeout;
+        this.read_deadline
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(idle_timeout)))
+            .as_mut()
+            .poll(cx)
+            .map(|()| {
+                Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "File Stash download exceeded its idle deadline",
-                ))),
-                Poll::Pending => Poll::Pending,
-            },
-        }
+                ))
+            })
     }
 }
 
-struct DownloadAdmission {
-    permits: Arc<Mutex<Option<DownloadPermits>>>,
-    cancel: CancellationToken,
-}
-
-struct DownloadPermits {
+/// What a download occupies: its open file and its concurrency permits.
+struct HeldDownload {
+    file: tokio::fs::File,
     _instance: OwnedSemaphorePermit,
     _principal: OwnedSemaphorePermit,
     _mcp: Option<OwnedSemaphorePermit>,
     _mcp_bytes: Option<OwnedSemaphorePermit>,
 }
 
+/// Ends a download from outside its reader, which its consumer may never poll
+/// or drop again.
+#[derive(Clone)]
+pub(crate) struct DownloadRelease {
+    held: Arc<Mutex<Option<HeldDownload>>>,
+    cancel: CancellationToken,
+}
+
+impl DownloadRelease {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<HeldDownload>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Close the file and give the permits back. Later reads fail.
+    pub(crate) fn release(&self) {
+        self.cancel.cancel();
+        let held = self.lock().take();
+        drop(held);
+    }
+
+    pub(crate) async fn released(&self) {
+        self.cancel.cancelled().await;
+    }
+}
+
+struct DownloadAdmission(DownloadRelease);
+
 impl DownloadAdmission {
     fn new(
+        file: tokio::fs::File,
         instance: OwnedSemaphorePermit,
         principal: OwnedSemaphorePermit,
         mcp: Option<OwnedSemaphorePermit>,
         mcp_bytes: Option<OwnedSemaphorePermit>,
         total: Duration,
     ) -> Self {
-        let permits = Arc::new(Mutex::new(Some(DownloadPermits {
-            _instance: instance,
-            _principal: principal,
-            _mcp: mcp,
-            _mcp_bytes: mcp_bytes,
-        })));
-        let cancel = CancellationToken::new();
-        let watchdog_permits = Arc::downgrade(&permits);
-        let watchdog_cancel = cancel.clone();
+        let release = DownloadRelease {
+            held: Arc::new(Mutex::new(Some(HeldDownload {
+                file,
+                _instance: instance,
+                _principal: principal,
+                _mcp: mcp,
+                _mcp_bytes: mcp_bytes,
+            }))),
+            cancel: CancellationToken::new(),
+        };
+        let watchdog = release.clone();
         tokio::spawn(async move {
             tokio::select! {
-                () = tokio::time::sleep(total) => {
-                    watchdog_cancel.cancel();
-                    if let Some(permits) = watchdog_permits.upgrade() {
-                        permits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-                    }
-                }
-                () = watchdog_cancel.cancelled() => {}
+                () = tokio::time::sleep(total) => watchdog.release(),
+                () = watchdog.released() => {}
             }
         });
-        Self { permits, cancel }
+        Self(release)
     }
 }
 
 impl Drop for DownloadAdmission {
     fn drop(&mut self) {
-        self.cancel.cancel();
-        self.permits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        self.0.release();
     }
 }
 
@@ -1024,6 +1046,7 @@ mod admission_tests {
         let principal = Arc::new(Semaphore::new(1));
         let mcp = Arc::new(Semaphore::new(1));
         let admission = DownloadAdmission::new(
+            tokio::fs::File::from_std(tempfile::tempfile().unwrap()),
             Arc::clone(&instance).acquire_owned().await.unwrap(),
             Arc::clone(&principal).acquire_owned().await.unwrap(),
             Some(Arc::clone(&mcp).acquire_owned().await.unwrap()),
@@ -1034,9 +1057,14 @@ mod admission_tests {
         assert_eq!(principal.available_permits(), 0);
         assert_eq!(mcp.available_permits(), 0);
 
-        tokio::time::timeout(Duration::from_secs(1), admission.cancel.cancelled())
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            // The deadline signals first, then closes the file and its permits.
+            while !admission.0.cancel.is_cancelled() || admission.0.lock().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(instance.available_permits(), 1);
         assert_eq!(principal.available_permits(), 1);
         assert_eq!(mcp.available_permits(), 1);
