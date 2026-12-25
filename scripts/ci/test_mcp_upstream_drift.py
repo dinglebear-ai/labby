@@ -2,7 +2,10 @@ import importlib.util
 import json
 import re
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,48 +24,168 @@ SKILLS_REGRESSION_COMMAND = re.compile(
 )
 
 
+WATCHED = "docs/seps/2640-skills-extension.mdx"
+RELEASE_TAG = "rmcp-v3.9.0"
+BASELINE = {
+    "mcp_spec": {
+        "repository": "example/spec",
+        "ref": "2026-07-28",
+        "commit": "spec-old",
+        "protocol_version": "2026-07-28",
+    },
+    "rmcp": {"release_tag": RELEASE_TAG, "commit": "fixture"},
+    "rmcp_production_base": {
+        "repository": "example/rmcp",
+        "release_tag": RELEASE_TAG,
+        "commit": "rmcp-old",
+        "crate_version": "3.9.0",
+    },
+    "skills_extension": {
+        "repository": "example/seps",
+        "ref": "main",
+        "commit": "skills-old",
+        "contract": "docs/contracts/skills-extension.md",
+        "watched_paths": [WATCHED],
+    },
+}
+
+
+def changed(filename: str, status: str = "modified") -> dict[str, str]:
+    return {"status": status, "filename": filename}
+
+
+def moved(previous: str, current: str, status: str = "renamed") -> dict[str, str]:
+    return {"status": status, "previous_filename": previous, "filename": current}
+
+
+def report_for(
+    *,
+    baseline: dict = BASELINE,
+    spec: list | None = None,
+    rmcp: list | None = None,
+    skills: list | None = None,
+) -> tuple[str, bool]:
+    """Run the report on stubbed GitHub answers; an upstream given files has moved on."""
+    api = "https://api.github.com/repos"
+    release = baseline["rmcp_production_base"]
+    responses = {
+        f"{api}/{release['repository']}/releases?per_page=20": [
+            {"tag_name": release["release_tag"], "draft": False, "prerelease": False}
+        ],
+    }
+    for key, ref, files in (
+        ("mcp_spec", "ref", spec),
+        ("rmcp_production_base", "release_tag", rmcp),
+        ("skills_extension", "ref", skills),
+    ):
+        pin = baseline[key]
+        repo, old = f"{api}/{pin['repository']}", pin["commit"]
+        head = old if files is None else "moved-on"
+        responses[f"{repo}/commits/{pin[ref]}"] = {"sha": head}
+        responses[f"{repo}/compare/{old}...{head}"] = {"files": files or []}
+    with patch.object(MODULE, "api_json", side_effect=lambda url, _token: responses[url]):
+        return MODULE.generate_report(baseline, None)
+
+
+def section(report: str, heading: str) -> list[str]:
+    """The bullets directly below a `###` heading of the report."""
+    lines = report.split(f"### {heading}\n", 1)[1].splitlines()
+    return lines[: lines.index("")]
+
+
 class DriftReportTest(unittest.TestCase):
-    def test_renames_match_either_watched_path_and_report_both(self):
-        baseline_file = (
-            SCRIPT.resolve().parents[2]
-            / "tools/verification/conformance/upstream-baseline.json"
+    SKILLS = "Skills extension (accepted SEP-2640)"
+
+    def assert_skills(self, files: list, expected: list[str]) -> None:
+        report, drift = report_for(skills=files)
+        self.assertEqual(drift, bool(expected))
+        self.assertIn(f"**Drift detected:** {'yes' if expected else 'no'}", report)
+        self.assertEqual(
+            section(report, self.SKILLS),
+            [f"- `{path}`" for path in expected]
+            or ["- None (normative documents unchanged)"],
         )
-        baseline = json.loads(baseline_file.read_text())
-        watched = baseline["skills_extension"]["watched_paths"][0]
-        unwatched = "docs/renamed-sep.mdx"
-        rmcp = baseline["rmcp_production_base"]
-        release = {"tag_name": rmcp["release_tag"], "draft": False, "prerelease": False}
 
-        for previous, current, expected_drift in [
-            (watched, unwatched, True),
-            (unwatched, watched, True),
-            (unwatched, "docs/other-sep.mdx", False),
-        ]:
+    def test_unchanged_upstreams_report_no_drift(self):
+        shipped = SCRIPT.resolve().parents[2] / "tools/verification/conformance/upstream-baseline.json"
+        self.assertFalse(report_for(baseline=json.loads(shipped.read_text()))[1])
+        report, drift = report_for()
+        self.assertFalse(drift)
+        self.assertEqual(section(report, "MCP specification"), ["- None"])
+        self.assertEqual(section(report, "rmcp"), ["- None"])
+        self.assertEqual(
+            section(report, self.SKILLS), ["- None (normative documents unchanged)"]
+        )
+
+    def test_a_rename_from_or_to_a_watched_path_is_drift_and_names_both(self):
+        other = "docs/renamed-sep.mdx"
+        for previous, current in [(WATCHED, other), (other, WATCHED)]:
             with self.subTest(previous=previous, current=current):
-                rename = {
-                    "status": "renamed",
-                    "previous_filename": previous,
-                    "filename": current,
-                }
-                responses = [
-                    {"sha": baseline["mcp_spec"]["commit"]},
-                    [release],
-                    {"sha": rmcp["commit"]},
-                    {"files": []},
-                    {"files": []},
-                    {"sha": "updated-sep"},
-                    {"files": [rename]},
-                ]
-                with patch.object(MODULE, "api_json", side_effect=responses):
-                    report, drift = MODULE.generate_report(baseline, None)
+                self.assert_skills([moved(previous, current)], [previous, current])
 
-                self.assertEqual(drift, expected_drift)
-                for name in (previous, current):
-                    self.assertEqual(
-                        f"- `{name}`" in report,
-                        expected_drift,
-                        f"wrong report visibility for {name}",
-                    )
+    def test_changes_that_leave_the_watched_document_alone_are_not_drift(self):
+        for entry in [
+            moved("docs/one.mdx", "docs/two.mdx"),
+            moved(WATCHED, "docs/copy.mdx", "copied"),
+            changed("docs/other.mdx"),
+        ]:
+            with self.subTest(entry=entry):
+                self.assert_skills([entry], [])
+
+    def test_in_place_changes_to_the_watched_document_are_drift(self):
+        for entry in [
+            changed(WATCHED),
+            changed(WATCHED, "removed"),
+            moved("docs/source.mdx", WATCHED, "copied"),
+        ]:
+            with self.subTest(entry=entry):
+                self.assert_skills([entry], [WATCHED])
+
+    def test_a_path_named_by_several_changes_is_listed_once(self):
+        other = "docs/other.mdx"
+        self.assert_skills(
+            [moved(WATCHED, other), moved(other, WATCHED), changed("docs/third.mdx")],
+            [WATCHED, other],
+        )
+
+    def test_a_rename_without_its_old_path_stops_the_report(self):
+        with self.assertRaises(KeyError):
+            report_for(skills=[changed("docs/new.mdx", "renamed")])
+
+    def test_specification_and_rmcp_renames_keep_the_owner_of_the_old_path(self):
+        old, new = "src/authorization.txt", "src/moved.txt"
+        for upstream, heading in [("spec", "MCP specification"), ("rmcp", "rmcp")]:
+            with self.subTest(upstream=upstream):
+                report, drift = report_for(**{upstream: [moved(old, new)]})
+                self.assertTrue(drift)
+                self.assertEqual(section(report, heading), [f"- `{old}`", f"- `{new}`"])
+                self.assertIn("- `crates/labby-auth/src/`", report)
+
+    def test_a_watched_document_that_moved_away_still_names_its_owners(self):
+        report, _ = report_for(skills=[moved(WATCHED, "docs/two.mdx")])
+        self.assertIn("- `crates/labby-gateway/src/upstream/pool/skills.rs`", report)
+
+    def test_the_workflow_output_says_whether_there_is_drift(self):
+        for drift in (True, False):
+            with self.subTest(drift=drift), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "baseline.json").write_text("{}")
+                argv = [
+                    "mcp_upstream_drift.py",
+                    f"--baseline={root / 'baseline.json'}",
+                    f"--output={root / 'out/report.md'}",
+                    f"--github-output={root / 'github-output'}",
+                ]
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch.object(MODULE, "generate_report", return_value=("report\n", drift)),
+                    redirect_stdout(StringIO()),
+                ):
+                    self.assertEqual(MODULE.main(), 0)
+                self.assertEqual((root / "out/report.md").read_text(), "report\n")
+                self.assertIn(
+                    f"drift={str(drift).lower()}\n", (root / "github-output").read_text()
+                )
 
 
 class OwnershipMappingTest(unittest.TestCase):
