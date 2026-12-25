@@ -595,7 +595,9 @@ pub(super) async fn server_view_from_upstream(
     // actively exposing capabilities or healthy. The health term keeps lazily
     // discovered upstreams — whose catalog stays empty until their first use —
     // from rendering as "Disconnected" at rest, while upstreams with stale
-    // exposed counts plus a current error still surface as down.
+    // exposed counts plus a current error still surface as down. An upstream
+    // that is ready but was never tried carries the `catalog_warming` warning,
+    // which clients render as not contacted yet rather than as connected.
     let exposing_capabilities = summary.exposed_tool_count > 0
         || summary.exposed_resource_count > 0
         || summary.exposed_prompt_count > 0
@@ -637,7 +639,7 @@ pub(super) async fn server_view_from_upstream(
     if catalog_warming {
         warnings.push(super::view_models::ServerWarningView {
             code: "catalog_warming".to_string(),
-            message: "upstream is healthy but its capability catalog has not been materialized yet; counts are provisional until discovery or refresh completes".to_string(),
+            message: "upstream has not been contacted yet, so its capability catalog is empty and its counts are provisional until first use or a refresh".to_string(),
         });
     }
     let (command, args) = redacted_stdio_command(upstream);
