@@ -450,7 +450,8 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         // the `Runtime` catch-all it would otherwise land in.
         | "route_not_found" => AgentErrorOrigin::Discovery,
         "invalid_cursor" => AgentErrorOrigin::Discovery,
-        "tool_error" => AgentErrorOrigin::ToolExecution,
+        // `tool_failed`: a browser page tool ran and reported a failure.
+        "tool_error" | "tool_failed" => AgentErrorOrigin::ToolExecution,
         // `timeout` means no completed result arrived from the dependency or
         // sandbox; treat it as transport-family so side-effect guidance stays
         // conservative (`possible`) instead of the runtime catch-all.
@@ -538,6 +539,20 @@ pub fn recovery_for_kind(
             action: AgentRecoveryAction::ReviseAndRetry,
             same_arguments: revised_retry,
             guidance: "Inspect the preserved upstream error and current operation status. Check whether partial effects committed before revising the command or parameters; resume only unfinished work. Consult existing operation records and reuse an idempotency key only for the same operation and arguments when supported.".to_string(),
+            retry_after_ms: None,
+        },
+        "tool_failed" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::InspectAndEscalate,
+            same_arguments: AgentSameArgumentsRetry::Discouraged,
+            guidance: "The page tool may have already acted before it failed. Check the page or the site's own records for partial effects before calling it again, and repeat only unfinished work.".to_string(),
+            retry_after_ms: None,
+        },
+        // These report the browser side's view of a page that can change during
+        // a call, so they do not prove that the page tool never ran.
+        "stale_document" | "stale_catalog" | "tool_not_found" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::Rediscover,
+            same_arguments: AgentSameArgumentsRetry::Never,
+            guidance: "List the browser sessions, read the current one with `browser.session.get`, and have its catalog reviewed and enabled before calling a tool with the new document and catalog values. The earlier call may have already acted on the page; check that before repeating a change.".to_string(),
             retry_after_ms: None,
         },
         "invalid_cursor" => AgentRecoveryAdvice {
@@ -941,6 +956,49 @@ mod tests {
         assert_eq!(protected.origin, AgentErrorOrigin::Policy);
         assert_eq!(protected.recovery.action, AgentRecoveryAction::Confirm);
         assert_eq!(protected.side_effects, AgentSideEffectRisk::NoneExpected);
+    }
+
+    #[test]
+    fn page_tool_failures_never_promise_that_nothing_ran() {
+        let failed = metadata_for_kind("tool_failed", None);
+        assert_eq!(failed.origin, AgentErrorOrigin::ToolExecution);
+        assert_eq!(failed.side_effects, AgentSideEffectRisk::Possible);
+        for kind in [
+            "tool_failed",
+            "stale_document",
+            "stale_catalog",
+            "tool_not_found",
+            "webmcp_unavailable",
+            "browser_call_capacity_exhausted",
+            "renderer_crashed",
+            "worker_crashed",
+            "tool_timeout",
+            "cancelled",
+        ] {
+            let value = metadata_for_kind(kind, None);
+            assert_ne!(
+                value.side_effects,
+                AgentSideEffectRisk::NoneExpected,
+                "{kind}"
+            );
+            assert!(
+                matches!(
+                    value.recovery.same_arguments,
+                    AgentSameArgumentsRetry::Discouraged | AgentSameArgumentsRetry::Never
+                ),
+                "{kind}"
+            );
+            assert!(
+                value.recovery.guidance.contains("effects")
+                    || value.recovery.guidance.contains("already acted"),
+                "{kind}"
+            );
+        }
+        for kind in ["stale_document", "stale_catalog", "tool_not_found"] {
+            let recovery = recovery_for_kind(kind, None, false);
+            assert_eq!(recovery.action, AgentRecoveryAction::Rediscover, "{kind}");
+            assert!(recovery.guidance.contains("browser.session.get"), "{kind}");
+        }
     }
 
     #[test]
