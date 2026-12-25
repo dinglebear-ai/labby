@@ -833,13 +833,16 @@ such a reply as a finished one. Codex also leaves out the words of a reply that
 the person stopped. So Labby keeps, with the session's extras, what it needs to
 give those back: while a reply runs its turn id, its start and the last 64
 characters of the message it answers, and once Labby or the person stops it the
-text after its last tool call. That is at most 256 KiB for a session, the oldest
+text after its last tool call. That is at most 256 KiB for a chat, the oldest
 dropped first, and goes with `disposeSession`. Nothing is kept of a reply that
 finished, or of one that the person stopped in Claude, which has the words.
 After a restart the replayed reply shows that text and its start, and either
 `hostStopped`, with which it can be resumed, or that it was stopped. Words that
 the replay has are not shown twice. After a kill there is no text, and the error
-says that the last words are lost. A message
+says that the last words are lost. If the agent has text of that reply, it may
+have finished, so a notice says that and it cannot be resumed. Text is given back
+only to a reply that is surely the same: when the agent has dropped one of
+several equal messages, it is dropped too, and the log says so. A message
 sent meanwhile goes out after it, to an agent started again with those settings.
 If there is nothing to show, the reason reaches `_meta.acp`
 (`{"method": "session/load", "error"}`), and when the agent did not start, the
