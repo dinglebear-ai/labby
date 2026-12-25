@@ -75,7 +75,7 @@ pub(super) fn ring_key(owner: &OwnerId, uri: &str) -> String {
 }
 
 /// How long a session made for a run keeps its agent when nobody watches it.
-const RUN_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+const RUN_IDLE: Duration = Duration::from_secs(30);
 
 impl Core {
     pub(in crate::host) fn start_automations(
@@ -626,7 +626,7 @@ impl Core {
 
     /// How long a session's agent stays with nobody watching. One made for a
     /// run stops soon after it, or frequent runs would take every slot.
-    pub(in crate::host) fn idle_timeout_of(&self, uri: &str) -> std::time::Duration {
+    pub(in crate::host) fn idle_timeout_of(&self, uri: &str) -> Duration {
         let timeout = self.limits.idle_timeout;
         let reopens = self.sessions.get(uri).is_some_and(|entry| entry.reopens);
         let for_run = reopens && self.is_for_run(uri);
