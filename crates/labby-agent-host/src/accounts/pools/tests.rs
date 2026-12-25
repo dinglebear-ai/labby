@@ -625,6 +625,11 @@ async fn a_used_up_pool_says_which_account_is_free_first() {
     // It refuses again, so the wait is longer.
     let (_, at) = first(&ids[2]).await;
     assert!(at >= now + 1800, "{}", at - now);
+    // One from long ago does not count.
+    before.until = Timestamp::now() - LONGEST_WAIT;
+    set(before);
+    let (_, at) = first(&ids[2]).await;
+    assert!(at < now + 1100, "{}", at - now);
 }
 
 /// Its other models still work, so it is tried again, but not told as free.
@@ -666,8 +671,19 @@ async fn a_limit_shown_later_ends_when_the_provider_says() {
     on.unwrap();
     let limit = accounts.after_limit(&jake, &a, Instant::now()).await;
     assert_eq!(limit.unwrap().unwrap().next.unwrap().0, b);
+    // Nothing is known of either yet, so the first wait to end is told.
+    let mut first = accounts.refused.lock().unwrap()[&a];
+    first.until = Timestamp::now() + Duration::from_mins(14);
+    accounts
+        .refused
+        .lock()
+        .unwrap()
+        .insert(a.clone(), first);
+    let limit = accounts.after_limit(&jake, &b, Instant::now()).await;
+    let told = limit.unwrap().unwrap().first_free;
+    assert_eq!(told, Some(("a".into(), first.until)));
     let now = Timestamp::now().as_second();
-    for (id, at) in [(&a, now + 14_000), (&b, now + 7_000)] {
+    for (id, at) in [(&a, now + 300), (&b, now + 7_000)] {
         let report = serde_json::json!({"error": {"data": {"rateLimit": {
             "status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0, "resetsAt": at,
         }}}});
@@ -675,5 +691,5 @@ async fn a_limit_shown_later_ends_when_the_provider_says() {
     }
     let limit = accounts.after_limit(&jake, &b, Instant::now()).await;
     let (name, at) = limit.unwrap().unwrap().first_free.unwrap();
-    assert_eq!((name.as_str(), at.as_second()), ("b", now + 7_000));
+    assert_eq!((name.as_str(), at.as_second()), ("a", now + 300));
 }
