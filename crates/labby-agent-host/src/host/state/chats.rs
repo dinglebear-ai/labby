@@ -219,7 +219,11 @@ impl Core {
         if provider == agent.provider {
             // They are one agent's, and can be what it must not do.
             extras.agent_options = agent.extras.agent_options.clone();
-            extras.approve_mcp_servers = agent.extras.approve_mcp_servers.clone();
+        }
+        if provider.as_str() == session.state.provider {
+            // They name the session's servers. A source chat that was moved in
+            // can have others of the same name.
+            extras.approve_mcp_servers = session.extras.approve_mcp_servers.clone();
         }
         match (&p.source, from) {
             (Some(ChatSource::Fork(source)), Some(from)) => {
