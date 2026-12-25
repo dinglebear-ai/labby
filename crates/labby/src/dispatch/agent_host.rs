@@ -497,7 +497,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
-        name: activity::NOW,
+        name: "agent_host.activity.now",
         description: "Show the sessions that run now, those that wait for a person or have gone quiet first, and the agents Labby does not start for a while because they kept failing",
         destructive: false,
         requires_admin: false,
@@ -506,7 +506,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
-        name: activity::REPORT,
+        name: "agent_host.activity.report",
         description: "Show how agent chats went: turns, how long they took and why they failed, retries, tool calls, and what happened to agents, in total, over time and split by agent, account, model or person",
         destructive: false,
         requires_admin: false,
@@ -530,7 +530,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
-        name: activity::SESSIONS,
+        name: "agent_host.activity.sessions",
         description: "List every session, imported ones included, with its turns, failures, times and tool calls. `recorded` is false for one with no turn on record, whose numbers are not known",
         destructive: false,
         requires_admin: false,
@@ -583,7 +583,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
-        name: activity::SESSION,
+        name: "agent_host.activity.session",
         description: "Show the newest turns of one session, each with its tools, tokens and why it failed, and what happened to its agent",
         destructive: false,
         requires_admin: false,
