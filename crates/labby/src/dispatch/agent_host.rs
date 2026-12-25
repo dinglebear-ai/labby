@@ -36,6 +36,7 @@ use crate::dispatch::helpers::{
 };
 
 pub mod mcp_tokens;
+pub mod peers;
 pub mod usage;
 
 /// Service name.
@@ -62,7 +63,14 @@ const POOL_ID: ParamSpec = ParamSpec {
     description: "Pool id from agent_host.pools.list",
 };
 
-/// Action catalog for the agent host's accounts.
+const LINKED_LABBY: ParamSpec = ParamSpec {
+    name: "upstream",
+    ty: "string",
+    required: true,
+    description: "Name of the linked Labby in gateway.list",
+};
+
+/// Action catalog for the agent host's accounts and linked Labbys.
 pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         name: "help",
@@ -355,9 +363,28 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "UsageReport",
         output_schema: None,
     },
+    ActionSpec {
+        name: "agent_host.peers.sign_in",
+        description: "Start your own sign-in to a linked Labby and return the link to approve it on, in a browser signed in to this Labby as you. Its agent host then opens your sessions there",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "BeginAuthorization",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.peers.sign_out",
+        description: "Forget your own sign-in to a linked Labby. Your sessions there stay",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "{ signed_out }",
+        output_schema: None,
+    },
 ];
 
-/// What a bound surface supplies: the verified owner and the account store.
+/// What a bound surface supplies: the verified owner, the account store and
+/// the linked Labbys the owner can reach, or why they cannot reach any.
 #[derive(Clone, Debug)]
 pub struct AgentHostDispatchContext {
     /// The verified principal acting.
@@ -366,6 +393,8 @@ pub struct AgentHostDispatchContext {
     pub accounts: Arc<Accounts>,
     /// What the caller may see of token use.
     pub caller: usage::UsageCaller,
+    /// The caller's way to linked Labbys.
+    pub links: Result<peers::Links, ToolError>,
 }
 
 /// Dispatch an account action for a bound owner.
@@ -498,6 +527,14 @@ pub async fn dispatch(
                 .map_err(tool_error)?,
         ),
         usage::REPORT => usage::report(context, &params).await,
+        "agent_host.peers.sign_in" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_in(name).await
+        }
+        "agent_host.peers.sign_out" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_out(name).await
+        }
         unknown => Err(unknown_action(unknown)),
     }
 }
@@ -922,6 +959,7 @@ mod tests {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
             caller: usage::UsageCaller::default(),
+            links: peers::Links::new(None, "user-test", None),
         }
     }
 
@@ -1154,6 +1192,7 @@ mod tests {
             owner: OwnerId::new("user-other"),
             accounts: Arc::clone(&context.accounts),
             caller: usage::UsageCaller::default(),
+            links: context.links.clone(),
         };
         let error = dispatch(
             &other,

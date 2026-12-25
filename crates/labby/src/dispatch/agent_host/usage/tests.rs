@@ -75,6 +75,7 @@ async fn fixture(is_admin: bool) -> Fixture {
         context: AgentHostDispatchContext {
             owner: ann,
             accounts: Arc::new(accounts),
+            links: crate::dispatch::agent_host::peers::Links::new(None, "user-test", None),
             caller: UsageCaller {
                 is_admin,
                 people: people.into(),

@@ -1264,7 +1264,7 @@
     "master_only": true,
     "cache_posture": "private, no-store",
     "failure_disclosure": "standard",
-    "side_effects": "AHP WebSocket relayed to a linked Labby's agent host with the link's token",
+    "side_effects": "AHP WebSocket relayed to a linked Labby's agent host as the caller",
     "notes": "agent host peer socket"
   },
   {

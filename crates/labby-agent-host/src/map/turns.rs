@@ -101,6 +101,8 @@ struct Call {
     id: String,
     name: String,
     display_name: String,
+    /// The agent gave no name, so `name` is the title.
+    unnamed: bool,
     status: Option<String>,
     /// ACP's tool kind (execute, read, edit, ...).
     kind: Option<String>,
@@ -1427,7 +1429,16 @@ impl ChatMapper {
             }
         }
         if update.get("content").is_some_and(Value::is_array) {
+            // But a chat's origin names its call for good, so the link stays.
+            let adds = field(update, MARK)["adds"] == true;
+            let mut kept = std::mem::take(&mut call.content);
+            kept.retain(|block| adds || text(block, "type") == Some("subagent"));
+            kept.retain(|link| {
+                let chat = link.get("resource");
+                chat.is_none() || blocks.iter().all(|block| block.get("resource") != chat)
+            });
             call.content = blocks.clone();
+            call.content.append(&mut kept);
         }
         let meta = field(update, "_meta");
         let terminal_block = field(update, "content").as_array().and_then(|blocks| {
@@ -1615,6 +1626,21 @@ impl ChatMapper {
                 Some("tool_call_update") => !self.is_left(update),
                 _ => false,
             }
+    }
+
+    /// Whether a call with this id can still show a link: it is not over, and
+    /// nothing hides what the agent sends.
+    pub(super) fn takes_link(&self, id: &str) -> bool {
+        match &self.turn {
+            Some(turn) if turn.calls.contains_key(id) => !turn.calls[id].finished,
+            turn => (turn.is_some() || !self.silenced) && !self.left_calls.iter().any(|l| l == id),
+        }
+    }
+
+    /// Whether the open turn shows this tool call.
+    pub(super) fn has_call(&self, id: &str) -> bool {
+        let turn = self.turn.as_ref();
+        turn.is_some_and(|turn| turn.calls.contains_key(id))
     }
 
     /// Whether the agent reports the open turn's tokens call by call.
@@ -1853,8 +1879,7 @@ fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {
     let title = text(update, "title").unwrap_or(&id).to_owned();
     let name = text(field(field(update, "_meta"), "claudeCode"), "toolName")
         .or_else(|| text(update, "name"))
-        .unwrap_or(&title)
-        .to_owned();
+        .map(str::to_owned);
     turn.waiting = None;
     turn.parts.push(Part {
         id: id.clone(),
@@ -1863,7 +1888,8 @@ fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {
     });
     let call = turn_call(turn, &id);
     call.id.clone_from(&id);
-    call.name = name;
+    call.unnamed = name.is_none();
+    call.name = name.unwrap_or_else(|| title.clone());
     call.display_name = title;
     call.kind = text(update, "kind").map(str::to_owned);
     call
@@ -1901,6 +1927,9 @@ fn tool_start(turn_id: &str, call: &Call) -> Value {
         "displayName": call.display_name,
     });
     extend(&mut action, call_meta(call));
+    if call.unnamed {
+        action["_meta"]["labby"]["unnamed"] = json!(true);
+    }
     action
 }
 
@@ -1935,10 +1964,12 @@ fn tool_content(turn_id: &str, call: &Call) -> Value {
 fn tool_complete(turn_id: &str, call: &mut Call, raw_output: Option<&Value>) -> Value {
     let success = call.status.as_deref() == Some("completed");
     let mut content = call_content(call);
-    if content.is_empty()
+    if content
+        .iter()
+        .all(|block| text(block, "type") == Some("subagent"))
         && let Some(output) = raw_output.and_then(output_text)
     {
-        content = vec![json!({"type": "text", "text": output})];
+        content.insert(0, json!({"type": "text", "text": output}));
     }
     let message = content_text(&content);
     call.finished = true;

@@ -666,7 +666,7 @@ impl AcpMapper {
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
-        let blocks = prompt::to_acp_prompt(message);
+        let blocks = prompt::to_acp_prompt(message, &annotations(context, message));
         let (actions, send) = self.with(context.session, |live| {
             live.chat = Some(chat.to_owned());
             live.cursors.reopen(turn_id);
@@ -694,24 +694,20 @@ impl AcpMapper {
         });
         self.publish(context.dispatcher, context.session, actions);
         if let Some(blocks) = send {
-            self.send_prompt(context.provider, context.session, turn_id, blocks)
-                .await;
+            self.send_prompt(context, turn_id, blocks).await;
         }
     }
 
-    async fn send_prompt<P>(
-        &self,
-        provider: &P,
-        session: &SessionId,
-        turn_id: &str,
-        blocks: Vec<Value>,
-    ) where
+    async fn send_prompt<P>(&self, context: &MapContext<'_, P>, turn_id: &str, blocks: Vec<Value>)
+    where
         P: ProviderRuntime + Clone + 'static,
     {
-        self.with(session, |live| live.shown = true);
+        self.with(context.session, |live| live.shown = true);
+        let uri = context.dispatcher.session_uri(context.session);
+        context.dispatcher.prompted(&uri);
         self.spawn_request(
-            provider,
-            session,
+            context.provider,
+            context.session,
             "session/prompt",
             // The mark stays here: with it, the answer of an ACP v2 agent names
             // the message that opened this turn.
@@ -830,10 +826,7 @@ impl AcpMapper {
             })
             .unwrap_or_else(|| turn_id.to_owned());
         let counted = self.with(session, |live| live.mapper().is_counted());
-        let usage = result
-            .get("usage")
-            .filter(|usage| usage.is_object())
-            .map(|usage| prompt_usage(dispatcher, chat.as_deref(), &visible, usage, counted));
+        let usage = prompt_usage(dispatcher, chat.as_deref(), &visible, result, counted);
         let actions = self.with(session, |live| {
             if live.cancelled.as_deref() == Some(turn_id) {
                 live.cancelled = None;
@@ -933,20 +926,24 @@ impl AcpMapper {
                 };
                 // Read without the mapper's lock, which a starting session
                 // takes while it holds the host's.
-                let usage = field(params, "usage");
                 let mut actions = Vec::new();
                 let ended = turn.as_deref();
-                if let Some(turn) = ended.filter(|_| usage.is_object()) {
-                    if let Some(chat) = &chat {
-                        let stopped = text(params, "stopReason") != Some("end_turn");
-                        dispatcher.record_usage(chat, Some(turn), |record, at| {
-                            record.answered(at, params, stopped);
-                            if let Some(said) = &said {
-                                record.said(at, said);
-                            }
-                        });
-                    }
-                    let usage = prompt_usage(dispatcher, chat.as_deref(), turn, usage, counted);
+                if let Some(turn) = ended
+                    && let Some(chat) = &chat
+                    && field(params, "usage").is_object()
+                {
+                    let stopped = text(params, "stopReason") != Some("end_turn");
+                    dispatcher.record_usage(chat, Some(turn), |record, at| {
+                        record.answered(at, params, stopped);
+                        if let Some(said) = &said {
+                            record.said(at, said);
+                        }
+                    });
+                }
+                if let Some(turn) = ended
+                    && let Some(usage) =
+                        prompt_usage(dispatcher, chat.as_deref(), turn, params, counted)
+                {
                     actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
                 }
                 self.with(session, |live| {
@@ -1020,7 +1017,12 @@ impl AcpMapper {
         let Some((turn_id, blocks)) = deferred else {
             return;
         };
-        self.send_prompt(provider, session, &turn_id, blocks).await;
+        let context = MapContext {
+            provider,
+            dispatcher,
+            session,
+        };
+        self.send_prompt(&context, &turn_id, blocks).await;
         // A steer sent while the turn waited goes out behind its prompt.
         if let Some(chat) = self.chat_of(dispatcher, session) {
             let context = MapContext {
@@ -1090,8 +1092,10 @@ impl AcpMapper {
         if sent {
             return;
         }
-        match prompt::to_acp_prompt(message) {
+        match prompt::to_acp_prompt(message, &annotations(context, message)) {
             Ok(blocks) => {
+                let uri = context.dispatcher.session_uri(context.session);
+                context.dispatcher.prompted(&uri);
                 self.spawn_request(
                     context.provider,
                     context.session,
@@ -1379,12 +1383,13 @@ impl AcpMapper {
         child: Option<&str>,
         params: &Value,
     ) {
-        let update = field(params, "update");
+        let spawn = self.with(session, |live| live.spawn_call(child, params));
+        let update = field(spawn.as_ref().unwrap_or(params), "update");
         let now = now_ms();
         if child.is_none() && self.with(session, |live| live.mapper().opens_turn(update)) {
             self.open_waiting(dispatcher, session);
         }
-        let origins = self.with(session, |live| live.refer(child, params));
+        let origins = self.with(session, |live| live.refer(child, update));
         for id in origins {
             self.show_child(dispatcher, session, &id);
         }
@@ -1407,10 +1412,18 @@ impl AcpMapper {
                 }
             }
         });
+        if child.is_none() && text(update, "sessionUpdate") == Some("usage_update") {
+            let context = json!({"used": field(update, "used"), "size": field(update, "size")});
+            let context = mapped.is_none().then_some(context);
+            set_meta(dispatcher, session, CONTEXT_KEY, context);
+        }
         let shown = without_mark(params);
         // Extension metadata, or content with no typed home, still reaches
         // clients beside what the update mapped to.
-        let extended = unmapped || update.get("_meta").is_some() || params.get("_meta").is_some();
+        let extended = unmapped
+            || spawn.is_some()
+            || update.get("_meta").is_some()
+            || params.get("_meta").is_some();
         match mapped {
             Some(actions) => {
                 self.publish_in(dispatcher, session, child, actions);
@@ -2719,6 +2732,15 @@ fn set_instead(now: Option<&Value>) -> String {
     )
 }
 
+/// The session's comments on files, if the message names any.
+fn annotations<P>(context: &MapContext<'_, P>, message: &Value) -> prompt::Annotations {
+    if !prompt::names_annotations(message) {
+        return prompt::Annotations::default();
+    }
+    let session = context.dispatcher.session_uri(context.session);
+    context.dispatcher.annotations(&session)
+}
+
 /// A change's settings in the order they go to the agent: `mode` last, since
 /// changing another setting, such as the model, can reset it. A mode option
 /// under another id is not moved; one that is reset is set once more.
@@ -2795,15 +2817,25 @@ fn keep_newer_steer(dispatcher: &Dispatcher, chat: Option<&str>, started: &mut V
     }
 }
 
-/// `chat/usage` for a prompt's token counts, keeping the context-window
-/// report already on the turn.
+/// `chat/usage` for the token counts and the model in the `answer` that ended a
+/// turn, keeping the context-window report already on it.
 fn prompt_usage(
     dispatcher: &Dispatcher,
     chat: Option<&str>,
     turn_id: &str,
-    usage: &Value,
+    answer: &Value,
     counted: bool,
-) -> Value {
+) -> Option<Value> {
+    let usage = Some(field(answer, "usage")).filter(|usage| usage.is_object());
+    // Claude's and Codex's adapters list the models here. AHP has room for one,
+    // so with several, such as a subagent's own, none is named.
+    let model = match field(field(field(answer, "_meta"), "quota"), "model_usage").as_array() {
+        Some(models) if models.len() == 1 => text(&models[0], "model").filter(|m| !m.is_empty()),
+        _ => None,
+    };
+    if usage.is_none() && !(counted && model.is_some()) {
+        return None;
+    }
     let shown = chat
         .and_then(|chat| dispatcher.chat_state(chat))
         .and_then(|state| state.active_turn)
@@ -2813,25 +2845,32 @@ fn prompt_usage(
         .as_ref()
         .and_then(|usage| usage.meta.clone())
         .unwrap_or_default();
-    meta.insert("acp".to_owned(), usage.clone());
-    if counted {
-        // The model calls' own counts stand.
-        let mut info = serde_json::to_value(shown).unwrap_or_default();
-        info["_meta"] = json!(meta);
-        return info;
-    }
     // What a resumed turn used before is still part of it.
     let mut info = serde_json::to_value(shown)
         .ok()
         .and_then(|shown| shown.as_object().cloned())
         .unwrap_or_default();
+    if let Some(usage) = usage {
+        meta.insert("acp".to_owned(), usage.clone());
+    }
+    if let Some(model) = model {
+        info.entry("model").or_insert_with(|| json!(model));
+        // Codex counts each call without saying which model it was.
+        let counts = meta.get_mut("tokenUsage").and_then(Value::as_array_mut);
+        for count in counts.into_iter().flatten() {
+            if count["model"].is_null() {
+                count["model"] = json!(model);
+            }
+        }
+    }
     info.insert("_meta".to_owned(), json!(meta));
-    for (from, to) in turns::TOKEN_COUNTS {
-        if let Some(count) = usage.get(from).and_then(Value::as_u64) {
+    // The model calls' own counts stand.
+    for (from, to) in turns::TOKEN_COUNTS.iter().filter(|_| !counted) {
+        if let Some(count) = usage.and_then(|usage| usage.get(*from)?.as_u64()) {
             turns::add_count(&mut info, to, count);
         }
     }
-    Value::Object(info)
+    Some(Value::Object(info))
 }
 
 /// The answers a client drafted on an open input request.
@@ -2956,6 +2995,10 @@ pub(crate) fn suggest(dispatcher: &Dispatcher, session: &SessionId, suggestions:
 const AUTH_KEY: &str = "acpAuth";
 const QUOTA_KEY: &str = "acpQuota";
 const OFFERS_KEY: &str = "acpOffers";
+
+/// The session `_meta` key for the context window the agent reported with no
+/// turn open, such as after a replay. A turn that reports its own removes it.
+const CONTEXT_KEY: &str = "acpContext";
 
 /// Forget what only the last run of the agent said.
 pub(crate) fn forget_run(dispatcher: &Dispatcher, session: &SessionId) {
@@ -3123,6 +3166,20 @@ where
             {
                 let message = serde_json::to_value(&pending.message).unwrap_or_default();
                 self.steer(&context, channel, &pending.id, &message).await;
+            }
+            // ACP cannot take one back.
+            StateAction::ChatPendingMessageRemoved(removed)
+                if removed.kind == PendingMessageKind::Steering
+                    && self.with(context.session, |live| {
+                        live.steering.contains_key(&removed.id)
+                    }) =>
+            {
+                pass_through(
+                    context.dispatcher,
+                    context.session,
+                    json!({"method": "chat/pendingMessageRemoved", "pendingId": removed.id,
+                        "error": "the agent already has this message"}),
+                );
             }
             _ => {}
         }

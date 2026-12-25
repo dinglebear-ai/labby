@@ -145,6 +145,10 @@ async fn calls_count_for_the_turn_and_the_answer_does_not_count_them_again() {
         (used.input_tokens, used.cache_read_tokens),
         (Some(10), Some(20))
     );
+    // The calls did not say their model, and the answer does.
+    let models = r.report(Dimension::Model).await.groups;
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].key.as_deref(), Some("claude-big"));
 }
 
 #[tokio::test]
