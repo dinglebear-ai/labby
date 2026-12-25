@@ -87,6 +87,8 @@ const V5: &str = "
 const READ_ONLY: &str = "
     CREATE TABLE IF NOT EXISTS agent_read_only_sessions (
         provider_session_id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS agent_read_only_sessions_any_case
+        ON agent_read_only_sessions(provider_session_id COLLATE NOCASE);
     INSERT OR IGNORE INTO agent_read_only_sessions
         SELECT provider_session_id FROM agent_sessions
         WHERE read_only AND provider_session_id IS NOT NULL;
