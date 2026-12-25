@@ -14,8 +14,9 @@ tool approval for the operator to answer, since the host never
 approves by itself. Sessions start in the working folder on the host that
 the operator sets in Phoenix settings, and Phoenix stops watching a session when
 it leaves it, so the host can stop idle adapters. A dropped connection is reopened
-with a new client id and fresh snapshots, not AHP reconnect replay, and a turn
-being sent when it drops fails.
+with a new client id and fresh snapshots, not AHP reconnect replay. A turn goes on in
+the host while the connection is down, so Phoenix looks for it by its id on the next one
+(see [When the connection drops](#when-the-connection-drops)).
 
 The approval card shows all of the input that the host sends with the call: a
 command, a path, the old and new text of an edit, each field in full. Long input
@@ -47,9 +48,7 @@ The open chat is live: a turn that another client of the host starts there shows
 as it runs, with its approvals and questions, and can be steered, stopped and
 answered in Phoenix. What another client answers goes from the panel. A chat that
 another client closes stops waiting for its turn, keeps its transcript and takes no
-more messages, also when other chats of its session go on. While the connection is
-down the panel shows what it last had. A running turn opens the connection again; an
-idle chat catches up at the next thing Phoenix asks of the host.
+more messages, also when other chats of its session go on.
 A closed panel watches the chat only while a turn it sent itself runs.
 
 The operator answers an agent's question there: picks from its choices, or types an
@@ -72,6 +71,25 @@ own. The names and choices are the agent's; Phoenix lists none itself.
   there. When the agent refuses a change, the setting goes back to its old value and
   Phoenix shows the agent's reason. Picking another agent starts a new chat with
   the next message.
+
+## When the connection drops
+
+While a chat is open, idle or not, Phoenix opens a dropped connection again by itself
+and then shows the chat as the host has it: what was said, what still waits for an
+answer, and whether a turn runs. Until then the panel shows what it last had.
+
+- It tries seven times, after waits that grow from half a second to 30 seconds, about a
+  minute in all. A connection that drops again within 20 seconds goes on with the same
+  tries. After the last one the panel says that the chat may be out of date. The next
+  thing Phoenix asks of the host, such as opening the panel again, tries once more.
+- Nothing is tried once the panel is closed, unless it waits for a turn it sent itself,
+  or once another identity signs in.
+- A message that was on its way stays in the transcript. When the host has its turn, the
+  panel goes on with it, and nothing is sent twice. When the host does not have it, the
+  message goes back to the composer, and Phoenix says so. While the host cannot be
+  reached nobody knows which, so the message keeps waiting for the next connection.
+- An answer to an approval or a question is not sent again: the approval comes back with
+  the reason, and goes again if the host turns out to have the answer.
 
 ## Commands while typing
 
@@ -159,6 +177,7 @@ The focused suite covers:
 - a chat title that is saved only when it was changed;
 - each unavailable reason in the table above;
 - turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`);
+- a dropped connection during a turn, in an idle chat, over and over, and to a host that stays away (same file);
 - approvals and questions of a subagent, answered in its own chat, refused, during a dropped connection and in an idle chat (same file).
 
 Browser regression coverage should additionally exercise paste, steering while
