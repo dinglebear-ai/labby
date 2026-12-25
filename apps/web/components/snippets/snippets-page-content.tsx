@@ -211,8 +211,7 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 // ---------------------------------------------------------------------------
 
 type ActionState =
-  | { kind: 'idle' }
-  | { kind: 'loading'; label: string }
+  | { kind: 'loading'; label: string; name: string }
   | { kind: 'success'; label: string; detail: string }
   | { kind: 'error'; label: string; detail: string }
 
@@ -262,7 +261,11 @@ export function SnippetsPageContent() {
   const [detailError, setDetailError] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
-  const [actionState, setActionState] = React.useState<ActionState>({ kind: 'idle' })
+  // Each snippet keeps its own latest result, for the signed-in user who asked for it.
+  const [actionStates, setActionStates] = React.useState<Record<string, ActionState>>({})
+  const actionKey = (snippet: Pick<SnippetInfo, 'source' | 'name'>) => `${authorityEpoch}:${snippetKey(snippet)}`
+  const setActionState = (snippet: Pick<SnippetInfo, 'source' | 'name'>, state: ActionState) =>
+    setActionStates((current) => ({ ...current, [actionKey(snippet)]: state }))
   const [query, setQuery] = React.useState('')
   const [activeTag, setActiveTag] = React.useState<string | null>(null)
   const [sortDirection, setSortDirection] = React.useState<SnippetSortDirection>('asc')
@@ -294,7 +297,7 @@ export function SnippetsPageContent() {
   React.useEffect(() => { if (createOpen) openedCreateDraftRef.current = createDraftRef.current }, [createOpen])
 
   React.useEffect(() => {
-    setToolSchemas({});setInputValues({});setFixtureJson({});setExecutionPreview(undefined)
+    setToolSchemas({});setInputValues({});setFixtureJson({});setExecutionPreview(undefined);setActionStates({})
     setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEdit(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('');
     setCreateStep(0);setCreateIntent('inspect');setExpertCreate(false);setCreateName('');setCreateDescription('');setCreateError(null);setEditDescription('');setEditError(null);setDiscardDraft(null)
   }, [authorityEpoch])
@@ -398,17 +401,17 @@ export function SnippetsPageContent() {
   const sourceTokens = React.useMemo(() => tokenizeSnippetSource(parsed.source), [parsed.source])
 
 
-  const runAction = async (label: string, fn: () => Promise<unknown>) => {
-    setActionState({ kind: 'loading', label })
+  const runAction = async (snippet: Pick<SnippetInfo, 'source' | 'name'>, label: string, fn: () => Promise<unknown>) => {
+    setActionState(snippet, { kind: 'loading', label, name: snippet.name })
     try {
       const result = await fn()
       const detail =
         typeof result === 'object' && result !== null
           ? JSON.stringify(result, null, 2).slice(0, 2000)
           : String(result)
-      setActionState({ kind: actionResultFailed(result) ? 'error' : 'success', label, detail })
+      setActionState(snippet, { kind: actionResultFailed(result) ? 'error' : 'success', label, detail })
     } catch (err) {
-      setActionState({ kind: 'error', label, detail: errorMessage(err) })
+      setActionState(snippet, { kind: 'error', label, detail: errorMessage(err) })
     } finally {
       if (label === 'Execute' || label === 'Test') setHistoryRevision((value) => value + 1)
     }
@@ -422,18 +425,23 @@ export function SnippetsPageContent() {
   ) => {
     const built = buildSnippetParams(snippet.inputs, inputValues[snippetKey(snippet)])
     if (!built.ok) {
-      setActionState({ kind: 'error', label, detail: built.error })
+      setActionState(snippet, { kind: 'error', label, detail: built.error })
       return
     }
     if (label === 'Execute') { setExecutionPreview({name:snippet.name,params:built.params,epoch:authorityEpoch}); return }
-    void runAction(label, () => fn(built.params))
+    void runAction(snippet, label, () => fn(built.params))
   }
 
   const setInputValue = (key: string, name: string, value: string) => {
     setInputValues((current) => ({ ...current, [key]: { ...current[key], [name]: value } }))
   }
 
-  const running = actionState.kind === 'loading' ? actionState.label : null
+  const actionState = selected ? actionStates[actionKey(selected)] : undefined
+  // While any snippet's action runs, the detail buttons wait for it.
+  const runningAction = Object.entries(actionStates).flatMap(([key, state]) =>
+    state.kind === 'loading' && key.startsWith(`${authorityEpoch}:`) ? [state] : [])[0]
+  const running = runningAction?.label ?? null
+  const runningHere = actionState?.kind === 'loading' ? actionState.label : null
 
   const resetCreate = () => {
     setBuilderInputSpecsState({})
@@ -561,7 +569,7 @@ export function SnippetsPageContent() {
       if (runAfterSave) {
         setExecutionPreview({name:created.name,params:runParams,epoch:authorityEpoch})
       } else {
-        setActionState({ kind: 'success', label: 'Create', detail: `Created ${created.name}` })
+        setActionState(created, { kind: 'success', label: 'Create', detail: `Created ${created.name}` })
       }
     } catch (err) {
       setCreateError(errorMessage(err))
@@ -573,7 +581,7 @@ export function SnippetsPageContent() {
   const openEditor = () => {
     if (!selected || selected.source === 'builtin') return
     if (!selectedDetailLoaded || !selectedDetail) {
-      setActionState({ kind: 'error', label: 'Edit', detail: 'Wait for the snippet source to finish loading.' })
+      setActionState(selected, { kind: 'error', label: 'Edit', detail: 'Wait for the snippet source to finish loading.' })
       return
     }
     setEditDigest(selectedDetail.content_digest ?? undefined)
@@ -606,7 +614,7 @@ export function SnippetsPageContent() {
       await reload()
       setSelectedKey(snippetKey(updated))
       setEditOpen(false)
-      setActionState({ kind: 'success', label: 'Save', detail: `Saved ${updated.name}` })
+      setActionState(updated, { kind: 'success', label: 'Save', detail: `Saved ${updated.name}` })
     } catch (err) {
       setEditError(errorMessage(err))
     } finally {
@@ -644,6 +652,7 @@ export function SnippetsPageContent() {
       const removed = result.removed
       await reload()
       if (removed) {
+        setActionStates((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== actionKey(snippet))))
         toast.success(`Removed ${snippet.name}`)
       } else {
         toast.error(`${snippet.name} was not removed.`)
@@ -787,6 +796,8 @@ export function SnippetsPageContent() {
                           aria-label={`Execute ${snippet.name}`}
                           onClick={(event) => {
                             event.stopPropagation()
+                            // The result and any input error show in this snippet's detail.
+                            setSelectedKey(key)
                             withParams(snippet, 'Execute', (params) =>
                               snippetsApi.exec(snippet.name, params),
                             )
@@ -845,16 +856,16 @@ export function SnippetsPageContent() {
                           <DetailButton
                             label="Validate"
                             icon={<ShieldCheck size={11} />}
-                            busy={running === 'Validate'}
+                            busy={runningHere === 'Validate'}
                             disabled={running !== null}
                             onClick={() =>
-                              void runAction('Validate', () => snippetsApi.validate(snippet.name))
+                              void runAction(snippet, 'Validate', () => snippetsApi.validate(snippet.name))
                             }
                           />
                           <DetailButton
                             label="Test offline"
                             icon={<FlaskConical size={11} />}
-                            busy={running === 'Test offline'}
+                            busy={runningHere === 'Test offline'}
                             disabled={running !== null}
                             onClick={() => withParams(snippet, 'Test offline', (params) => {
                               const raw = fixtureJson[key]?.trim()
@@ -866,7 +877,7 @@ export function SnippetsPageContent() {
                           <DetailButton
                             label="Test live"
                             icon={<FlaskConical size={11} />}
-                            busy={running === 'Test'}
+                            busy={runningHere === 'Test'}
                             disabled={running !== null}
                             onClick={() =>
                               withParams(snippet, 'Test', (params) =>
@@ -877,7 +888,7 @@ export function SnippetsPageContent() {
                           <DetailButton
                             label="Execute"
                             icon={<Play size={11} fill="currentColor" strokeWidth={0} />}
-                            busy={running === 'Execute'}
+                            busy={runningHere === 'Execute'}
                             disabled={running !== null}
                             primary
                             onClick={() =>
@@ -1071,7 +1082,12 @@ export function SnippetsPageContent() {
                             )}
                           </div>
 
-                          {actionState.kind === 'idle' ? null : (
+                          {runningAction && !runningHere ? (
+                            <p role="status" className="m-0 text-xs text-aurora-text-muted">
+                              Waiting for {runningAction.label.toLowerCase()} of {runningAction.name} to finish.
+                            </p>
+                          ) : null}
+                          {!actionState ? null : (
                             <div>
                               <SectionLabel>
                                 {actionState.label}{' '}
@@ -1227,7 +1243,7 @@ export function SnippetsPageContent() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {executionPreview?.epoch === authorityEpoch ? <ExecutionPreview key={`${authorityEpoch}:${executionPreview.executionId??executionPreview.name}`} name={executionPreview.name} executionId={executionPreview.executionId} initialParams={executionPreview.params} onClose={()=>setExecutionPreview(undefined)} onRun={run=>{void runAction('Execute',run)}} /> : null}
+      {executionPreview?.epoch === authorityEpoch ? <ExecutionPreview key={`${authorityEpoch}:${executionPreview.executionId??executionPreview.name}`} name={executionPreview.name} executionId={executionPreview.executionId} initialParams={executionPreview.params} onClose={()=>setExecutionPreview(undefined)} onRun={run=>{const snippet=snippets.find(({name})=>name===executionPreview.name)??{source:'user' as const,name:executionPreview.name};void runAction(snippet,'Execute',run)}} /> : null}
       <ActionConfirmationDialog
         open={discardDraft !== null}
         title="Discard changes?"
