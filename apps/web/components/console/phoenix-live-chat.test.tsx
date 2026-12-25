@@ -235,6 +235,68 @@ test('an approval whose options only approve can be denied too, whatever their i
   assert.deepEqual(chat.dispatched.at(-1)?.action, { type: 'chat/toolCallConfirmed', turnId: 't1', toolCallId: 't1-c', approved: false, reason: 'denied' })
 })
 
+/** Another client's tool has run, and that client wants its result looked at first. */
+const ran = (result: Action = {}): Action => ({ type: 'chat/toolCallComplete', turnId: 't1', toolCallId: 't1-c', requiresResultConfirmation: true, result: { success: true, pastTenseMessage: 'Read the open file', content: [{ type: 'text', text: 'port: 1\nport: 2' }], ...result } })
+
+test('a tool result that waits for approval shows whole and is answered as a result', async (t) => {
+  const chat = await openChat(t)
+  const [start, ask] = command('t1', 'Read the file')
+  const running = [start, { ...ask, toolInput: '{"path":"a.yml"}', confirmed: 'not-needed' }]
+  chat.tell(chat.begin('t1', 'Look'), ...running, ran({ structuredContent: { lines: 2 } }))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['Read the open file'])
+  assert.deepEqual(answersOf(), ['Approve', 'Deny'])
+  const card = document.querySelector('[aria-label="Approval request"]')!
+  const fields = Object.fromEntries([...card.querySelectorAll('pre')].map((pre) => [pre.previousElementSibling?.textContent, pre.textContent]))
+  assert.deepEqual(fields, { 'result.success': 'true', 'result.content.0.type': 'text', 'result.content.0.text': 'port: 1\nport: 2', 'result.structuredContent.lines': '2', path: 'a.yml' })
+  assert.match(card.textContent ?? '', /already ran/)
+  await chat.press('Approve')
+  await chat.settle(20)
+  assert.deepEqual(chat.dispatched.at(-1), { channel: CHAT, clientSeq: 1, action: { type: 'chat/toolCallResultConfirmed', turnId: 't1', toolCallId: 't1-c', approved: true } })
+  chat.refuse('tool call result not pending confirmation')
+  await chat.settle()
+  assert.match(chat.alert() ?? '', /not pending confirmation/)
+  assert.deepEqual(chat.approvals(), ['Read the open file'], 'it still waits')
+  await chat.press('Deny')
+  await chat.settle(20)
+  const { action } = chat.dispatched.at(-1)!
+  assert.deepEqual(action, { type: 'chat/toolCallResultConfirmed', turnId: 't1', toolCallId: 't1-c', approved: false })
+  chat.tell(action)
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), [])
+  assert.equal(chat.alert(), undefined)
+})
+
+test('a call that was approved asks again with its result, also when that comes at once', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Look'), ...command('t1', 'Read the file'))
+  await chat.settle()
+  await chat.press('Allow')
+  await chat.settle(20)
+  chat.tell(chat.dispatched.at(-1)!.action, ran({ success: false, pastTenseMessage: { markdown: 'Could not read it' }, content: undefined, error: { message: 'no such file' } }))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['Could not read it'])
+  const said = document.querySelector('[aria-label="Approval request"]')?.textContent ?? ''
+  assert.match(said, /result\.successfalse.*result\.error\.messageno such file/)
+  await chat.press('Approve')
+  await chat.settle(20)
+  assert.equal(chat.dispatched.at(-1)!.action.type, 'chat/toolCallResultConfirmed')
+})
+
+test('a result comes into view although the approval of its call was read before', async (t) => {
+  const chat = await openChat(t)
+  const had = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'scrollIntoView')
+  const seen: Array<string | null | undefined> = []
+  Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', { configurable: true, value(this: HTMLElement) { seen.push(this.querySelector('.phoenix-approval-action')?.textContent) } })
+  t.after(() => { if (had) Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', had); else Reflect.deleteProperty(window.HTMLElement.prototype, 'scrollIntoView') })
+  chat.tell(chat.begin('t1', 'Look'), ...command('t1', 'Read the file'))
+  await chat.settle()
+  // Another client approves the call, and it is done before the panel draws again.
+  chat.tell({ type: 'chat/toolCallConfirmed', turnId: 't1', toolCallId: 't1-c', approved: true, confirmed: 'user-action' }, ran())
+  await chat.settle()
+  assert.deepEqual(seen, ['Read the file', 'Read the open file'])
+})
+
 test('a question another client raises shows, and goes when that client answers it', async (t) => {
   const chat = await openChat(t)
   const questions = [{ id: 'c', message: 'Which color?', kind: 'text' }]
@@ -537,6 +599,25 @@ test('an approval of a subagent without options is answered with a plain yes in 
   assert.deepEqual(chat.dispatched.map(({ channel, action }) => [channel, action]), [[WORKER, { type: 'chat/toolCallConfirmed', turnId: 'wt', toolCallId: 'w1', approved: true, confirmed: 'user-action' }]])
 })
 
+test('a tool result of a subagent is answered in its chat, also when the session goes straight to it', async (t) => {
+  const chat = await openChat(t)
+  chat.tellSession(added(), needsApproval('Read the file'))
+  await chat.settle()
+  await chat.press('Allow')
+  await chat.settle(20)
+  const { request } = needsApproval('Read the file') as { request: Action }
+  chat.tellSession({ type: 'session/inputNeededSet', request: { ...request, toolCall: { toolCallId: 'w1', toolName: 'look', displayName: 'Look', status: 'pending-result-confirmation', success: true, pastTenseMessage: 'Read it', content: [{ type: 'text', text: 'port: 1' }] } } })
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['Read it'])
+  assert.deepEqual(chat.askers(), ['Asked by the subagent cleanup'])
+  await chat.press('Approve')
+  await chat.settle(20)
+  assert.deepEqual([chat.dispatched.at(-1)!.channel, chat.dispatched.at(-1)!.action], [WORKER, { type: 'chat/toolCallResultConfirmed', turnId: 'wt', toolCallId: 'w1', approved: true }])
+  chat.tellSession(settled('tool:w1'))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), [])
+})
+
 test('a question of a subagent is answered in the open chat, and stays with the reason when the host refuses the answer', async (t) => {
   const chat = await openChat(t)
   chat.tell(chat.begin('t1', 'Clean up'))
@@ -597,14 +678,14 @@ test('what subagents wait for is there when a chat is opened, also without a nam
   const list = [needsApproval('a'), needsApproval('b', { chat: 'ahp-chat:/w2' }), needsApproval('c', { chat: 'ahp-chat:/gone' }), needsApproval('d', { chat: two })]
   Object.assign(chat.known, {
     chats: [added('clean\u202eup').summary, added('Subagent', 'ahp-chat:/w2').summary, { ...added('Side work', two).summary as Action, interactivity: 'full' }],
-    inputNeeded: [...list.map((entry) => entry.request), { ...needsApproval('e', { call: 'done' }).request as Action, toolCall: { toolCallId: 'done', status: 'pending-result-confirmation' } }, { kind: 'chatInput', id: 'link', chat: WORKER, request: { id: 'l1', message: 'Sign in', url: 'https://example.com/in' } }, { kind: 'later', id: 'x', chat: WORKER }],
+    inputNeeded: [...list.map((entry) => entry.request), { ...needsApproval('e', { call: 'done' }).request as Action, toolCall: { toolCallId: 'done', toolName: 'look', status: 'pending-result-confirmation', success: true, pastTenseMessage: 'e' } }, { kind: 'chatInput', id: 'link', chat: WORKER, request: { id: 'l1', message: 'Sign in', url: 'https://example.com/in' } }, { kind: 'later', id: 'x', chat: WORKER }],
   })
   await chat.toggle()
   await chat.settle(50)
   await chat.toggle()
   await chat.settle()
-  assert.deepEqual(chat.approvals(), ['a', 'b', 'c', 'd'])
-  assert.deepEqual(chat.askers(), ['Asked by the subagent clean[U+202E]up', 'Asked by a subagent', 'Asked by another chat of this session', 'Asked in the chat Side work', 'Asked by the subagent clean[U+202E]up'])
+  assert.deepEqual(chat.approvals(), ['a', 'b', 'c', 'd', 'e'])
+  assert.deepEqual(chat.askers(), ['Asked by the subagent clean[U+202E]up', 'Asked by a subagent', 'Asked by another chat of this session', 'Asked in the chat Side work', 'Asked by the subagent clean[U+202E]up', 'Asked by the subagent clean[U+202E]up'])
   assert.match(document.querySelector('[aria-label="Approval request"]')?.textContent ?? '', /Hidden characters are shown/)
   await chat.press('I opened it')
   await chat.settle(20)

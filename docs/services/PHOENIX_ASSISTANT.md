@@ -34,6 +34,13 @@ and offers none, or when none of its options approves in a way that Phoenix know
 card then says that the request can only be denied.
 When no option denies, the card adds Deny, so every approval can be turned down.
 
+A client that lends the agent a tool can ask that its result is looked at first (see
+[What clients lend a session](AGENT_HOST.md#what-clients-lend-a-session)). The card of such a
+result says that the tool already ran and shows the whole result above the input,
+with whether the tool succeeded. Approve gives the agent the result. Deny keeps it
+back, and the agent is told that it was refused. A call that was approved to run can
+ask again this way.
+
 An approval or a question comes into view once, a question first when both wait, and
 the conversation then stays where the operator scrolls it until the answer is given.
 A button points to another one that arrives meanwhile, of either kind. An approval
@@ -184,7 +191,8 @@ The focused suite covers:
 - each unavailable reason in the table above;
 - turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`);
 - approvals and questions of a subagent, answered in its own chat, refused, during a dropped connection and in an idle chat (same file);
-- approvals without options, or without one that denies (same file).
+- approvals without options, or without one that denies (same file);
+- a tool result that waits for approval, in the open chat and of a subagent (same file).
 
 Browser regression coverage should additionally exercise paste, steering while
 streaming, expansion and collapse, keyboard focus, and screenshot comparison

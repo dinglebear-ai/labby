@@ -28,8 +28,8 @@ function PhoenixMark() {
 // An agent streams many small changes; the panel draws them together.
 const REDRAW_MS = 100
 
-/** Two chats of a session can use one id. */
-const askId = (sessionId: string | undefined, ask: PhoenixPendingApproval | PhoenixPendingInput) => [sessionId, ask.asker?.chat, 'toolCallId' in ask ? ask.toolCallId : ask.requestId].join(' ')
+/** Two chats of a session can use one id, and a call can ask twice: to run, and to give the agent its result. */
+const askId = (sessionId: string | undefined, ask: PhoenixPendingApproval | PhoenixPendingInput) => [sessionId, ask.asker?.chat, 'toolCallId' in ask ? ask.toolCallId : ask.requestId, 'result' in ask ? 'result' : ''].join(' ')
 
 export function PhoenixAvailability() {
   const shell = useOptionalConsoleShell()

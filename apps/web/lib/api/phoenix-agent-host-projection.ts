@@ -15,6 +15,7 @@ type ToolCall = {
   toolInput?: unknown
   confirmationTitle?: unknown
   edits?: { items?: unknown }
+  pastTenseMessage?: unknown
   options?: Array<{ id: string; label: string; kind: string }>
   [key: string]: unknown
 }
@@ -49,7 +50,7 @@ export type PhoenixAsker = { chat: string; name?: string; subagent?: boolean }
 /** An answer the operator can give to an approval. One without an id is a plain yes or no, not an option of the host's. */
 export type PhoenixApprovalOption = { id?: string; label: string; kind: 'approve' | 'deny' }
 
-/** A tool call that waits for the operator's approval. */
+/** A tool call that waits for the operator's approval, to run or to give the agent its result. */
 export type PhoenixPendingApproval = {
   /** Missing when the open chat itself asks. */
   asker?: PhoenixAsker
@@ -57,6 +58,8 @@ export type PhoenixPendingApproval = {
   toolCallId: string
   title: string
   detail?: string
+  /** The result that waits, as JSON. Missing when the call itself does. */
+  result?: string
   /** All that the call was given, as the host sent it. */
   input?: string
   /** The file changes the host announced for the call, as JSON. */
@@ -137,10 +140,9 @@ export function agentLink(text: string): PhoenixLink {
 
 function text(value: unknown): string | undefined {
   if (typeof value === 'string') return value.trim() || undefined
-  if (value && typeof value === 'object' && 'value' in value && typeof (value as { value: unknown }).value === 'string') {
-    return ((value as { value: string }).value).trim() || undefined
-  }
-  return undefined
+  const { value: plain, markdown } = value && typeof value === 'object' ? value as { value?: unknown; markdown?: unknown } : {}
+  const said = markdown ?? plain
+  return typeof said === 'string' ? said.trim() || undefined : undefined
 }
 
 function parseInput(value: unknown): Record<string, unknown> {
@@ -201,14 +203,32 @@ function answersOf(call: ToolCall): PhoenixApprovalOption[] {
   return answers
 }
 
-function pendingApproval(turnId: string, call: ToolCall): PhoenixPendingApproval {
+/** Input that is no text names where the host keeps it. */
+function inputOf({ toolInput }: ToolCall): string | undefined {
+  return typeof toolInput === 'string' || !toolInput ? toolInput as string | undefined : JSON.stringify({ toolInput })
+}
+
+/** What waits for the operator at a call, if anything does. */
+function pendingApproval(turnId: string, call: ToolCall): PhoenixPendingApproval | undefined {
+  if (call.status === 'pending-result-confirmation') {
+    const { success, error, content, structuredContent } = call
+    return {
+      turnId,
+      toolCallId: call.toolCallId,
+      title: text(call.pastTenseMessage) ?? call.displayName ?? call.toolName,
+      detail: text(call.invocationMessage),
+      result: JSON.stringify({ result: { success, error, content, structuredContent } }),
+      input: inputOf(call),
+      options: [{ label: 'Approve', kind: 'approve' }, { label: 'Deny', kind: 'deny' }],
+    }
+  }
+  if (call.status !== 'pending-confirmation') return undefined
   return {
     turnId,
     toolCallId: call.toolCallId,
     title: text(call.confirmationTitle) ?? text(call.invocationMessage) ?? call.displayName ?? call.toolName,
     detail: text(call.invocationMessage),
-    // Input that is no text names where the host keeps it.
-    input: typeof call.toolInput === 'string' || !call.toolInput ? call.toolInput as string | undefined : JSON.stringify({ toolInput: call.toolInput }),
+    input: inputOf(call),
     edits: call.edits?.items ? JSON.stringify({ edits: call.edits.items }, withText) : undefined,
     options: answersOf(call),
   }
@@ -263,9 +283,8 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
         const error = call.error && typeof call.error === 'object' ? call.error as { message?: unknown } : {}
         push('error', { message: text(error.message) ?? text(call.pastTenseMessage) ?? `${call.displayName || call.toolName} failed` })
       }
-      if (call.status === 'pending-confirmation' && !finished) {
-        view.approvals.push(pendingApproval(turn.id, call))
-      }
+      const approval = finished ? undefined : pendingApproval(turn.id, call)
+      if (approval) view.approvals.push(approval)
     } else if (part.kind === 'inputRequest') {
       const request = part.request as InputRequest
       push('item/completed', { item: { type: 'inputRequest', id: request.id, text: inputText(request) } })
@@ -335,7 +354,8 @@ export function projectAgentHostWaits(session: AgentHostSession, own: Pick<Phoen
   needed.forEach(({ kind, chat, turnId, toolCall, request }, place) => {
     places.set(`${chat} ${toolCall?.toolCallId ?? request?.id}`, place)
     if (chat === session.defaultChat) return
-    if (kind === 'toolConfirmation' && turnId && toolCall?.status === 'pending-confirmation') approvals.push({ asker: askerOf(session, chat), ...pendingApproval(turnId, toolCall) })
+    const approval = kind === 'toolConfirmation' && turnId && toolCall ? pendingApproval(turnId, toolCall) : undefined
+    if (approval) approvals.push({ asker: askerOf(session, chat), ...approval })
     else if (kind === 'chatInput' && request) inputs.push({ asker: askerOf(session, chat), ...pendingInput(request) })
   })
   // The chat can tell of its own a moment before the session lists it.
