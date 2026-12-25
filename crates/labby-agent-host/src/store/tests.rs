@@ -454,6 +454,7 @@ async fn an_agent_session_that_only_read_is_known_after_its_row_is_gone() {
     store.delete_session(&SessionId::new("a")).await.unwrap();
     store.delete_session(&SessionId::new("b")).await.unwrap();
     assert!(store.only_reads("reads").await.unwrap());
+    assert!(store.only_reads("READS").await.unwrap());
     assert!(!store.only_reads("writes").await.unwrap());
 
     // As a build before this table left it.
@@ -465,6 +466,18 @@ async fn an_agent_session_that_only_read_is_known_after_its_row_is_gone() {
     store.delete_session(&SessionId::new("d")).await.unwrap();
     assert!(store.only_reads("earlier").await.unwrap());
     assert!(!store.only_reads("writes").await.unwrap());
+
+    // Such a build went on with one of them as if it could write.
+    for (id, agent) in [("e", "earlier"), ("f", "writes")] {
+        let mut session = record(id, "jake", 0);
+        session.provider_session_id = Some(agent.to_owned());
+        store.put_session(&session).await.unwrap();
+    }
+    let store = SqliteSessionStore::open_at(&path).unwrap();
+    for (id, read_only) in [("e", true), ("f", false)] {
+        let found = store.get_session(&SessionId::new(id)).await.unwrap();
+        assert_eq!(found.unwrap().read_only, read_only, "{id}");
+    }
 }
 
 /// The others are there, and an operator can find out which one is not.

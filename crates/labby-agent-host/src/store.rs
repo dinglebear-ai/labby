@@ -220,8 +220,11 @@ impl SessionStore for SqliteSessionStore {
     async fn only_reads(&self, provider_session_id: &str) -> Result<bool> {
         let id = provider_session_id.to_owned();
         self.run(move |db| {
+            // An agent on a disk that ignores case finds a chat by its id in
+            // any case.
             Ok(db.query_row(
-                "SELECT EXISTS (SELECT 1 FROM agent_read_only_sessions WHERE provider_session_id = ?1)",
+                "SELECT EXISTS (SELECT 1 FROM agent_read_only_sessions
+                 WHERE provider_session_id = ?1 COLLATE NOCASE)",
                 [id],
                 |row| row.get(0),
             )?)

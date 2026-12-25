@@ -82,14 +82,19 @@ const V5: &str = "
 ";
 
 /// The agent sessions that only read, which outlive their rows. No version of
-/// its own: an older Labby works with the file as before, and what it adds
-/// is taken over from the rows.
+/// its own: an earlier build of this version works with the file as before, and
+/// what it added is set right here, in both directions.
 const READ_ONLY: &str = "
     CREATE TABLE IF NOT EXISTS agent_read_only_sessions (
         provider_session_id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
     INSERT OR IGNORE INTO agent_read_only_sessions
         SELECT provider_session_id FROM agent_sessions
         WHERE read_only AND provider_session_id IS NOT NULL;
+    UPDATE agent_sessions SET read_only = 1
+        WHERE NOT read_only AND EXISTS (
+            SELECT 1 FROM agent_read_only_sessions AS known
+            WHERE known.provider_session_id
+                = agent_sessions.provider_session_id COLLATE NOCASE);
 ";
 
 /// Create the schema in an empty file, bring an older file forward,
