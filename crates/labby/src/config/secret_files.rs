@@ -40,6 +40,27 @@ pub(crate) fn restrict_secret_file_permissions(path: &Path) -> std::io::Result<(
     Ok(())
 }
 
+/// Say so when group or other users can access the secret file at `path`.
+/// `None` for a private or missing file, and on platforms without Unix modes.
+pub(crate) fn shared_secret_file_warning(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path).ok()?.permissions().mode() & 0o777;
+        (mode & 0o077 != 0).then(|| {
+            format!(
+                "mode {mode:04o} gives group or other users access; \
+                 restrict the file to its owner with chmod 600"
+            )
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Heal the environment file and every retained backup before secrets load.
 #[allow(dead_code)]
 pub fn heal_env_file_permissions(path: &Path) {

@@ -37,6 +37,8 @@ the active configuration, and follow the recovery procedure in
 
 `system.checks` also includes `config:startup-validation`. It runs the same offline `labby serve` config validations as the `setup check` `config` check. A fatal problem is a failure; a problem that would leave Artifact services unavailable, or disable one configured Artifact source on every path, is a warning. When doctor runs inside a serving process, each subsystem that started degraded appears as a failed `subsystem:<code>` finding (for example `subsystem:artifacts_unavailable`) with the full startup error chain. The public `/ready` probe reports only the codes.
 
+On Unix, `system.checks` includes `config:installation-root/.env:permissions` when `.env` exists. A warning means that group or other users have access to that secrets file; run `chmod 600` on it.
+
 ## Access-store health
 
 `access.check` returns one agent-safe `access` / `store` finding. It does not expose database paths, SQL, identities, or raw storage errors. Its stable health classifications project to findings as follows:
