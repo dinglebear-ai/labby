@@ -10,7 +10,7 @@ import { listNotifications, type LabbyNotification } from '@/lib/api/notificatio
 import { isAbortError } from '@/lib/api/service-action-client'
 
 export default function NotificationsSettingsPage(): React.ReactElement {
-  const [notifications, setNotifications] = useState<LabbyNotification[]>([])
+  const [notifications, setNotifications] = useState<LabbyNotification[]>()
   const [feedError, setFeedError] = useState<string>()
   const feedRequest = useRef<AbortController | undefined>(undefined)
 
@@ -47,7 +47,9 @@ export default function NotificationsSettingsPage(): React.ReactElement {
         action={<Button size="sm" variant="outline" onClick={() => loadNotifications()}><RefreshCw className="size-4" />Refresh</Button>}
       >
         {feedError ? <p role="alert" className="p-4 text-xs text-aurora-error">{feedError}</p> : null}
-        {notifications.length === 0 ? (
+        {!notifications ? (
+          <p role="status" className="p-4 text-xs text-aurora-text-muted">{feedError ? 'Notifications could not be read.' : 'Loading notifications…'}</p>
+        ) : notifications.length === 0 ? (
           <div className="flex items-center gap-2 p-4 text-xs text-aurora-text-muted"><Bell className="size-4" />No notifications recorded.</div>
         ) : notifications.map((notification) => (
           <div key={notification.id} className="border-t border-aurora-border-subtle p-4 first:border-t-0">

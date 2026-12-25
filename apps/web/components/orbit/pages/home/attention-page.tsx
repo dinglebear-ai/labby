@@ -84,19 +84,24 @@ export function AttentionPage(): React.ReactElement {
   const [findings, setFindings] = React.useState<DoctorFinding[]>([])
   const [events, setEvents] = React.useState<LabbyNotification[]>([])
   const [errors, setErrors] = React.useState<string[]>([])
+  /** Sources beside the server list: waiting, or read except for these. */
+  const [others, setOthers] = React.useState<'loading' | ReadonlySet<'capabilities' | 'notifications'>>('loading')
   const [search, setSearch] = React.useState('')
   const [chip, setChip] = React.useState<Chip>('all')
 
   React.useEffect(() => {
     const controller = new AbortController()
     const failures: string[] = []
-    const note = (label: string) => (reason: unknown) => {
-      if (!controller.signal.aborted && !isAbortError(reason)) failures.push(`${label}: ${reason instanceof Error ? reason.message : 'unavailable'}`)
+    const failed = new Set<'capabilities' | 'notifications'>()
+    const note = (label: string, source: 'capabilities' | 'notifications') => (reason: unknown) => {
+      if (controller.signal.aborted) return
+      failed.add(source)
+      if (!isAbortError(reason)) failures.push(`${label}: ${reason instanceof Error ? reason.message : 'unavailable'}`)
     }
     Promise.all([
-      doctorApi.capabilityStatus(controller.signal).then((report) => { if (!controller.signal.aborted) setFindings(report.findings.filter((finding) => finding.severity !== 'ok')) }, note('Capability health')),
-      admin ? listNotifications(controller.signal).then((items) => { if (!controller.signal.aborted) setEvents(items) }, note('Notifications')) : Promise.resolve(),
-    ]).then(() => { if (!controller.signal.aborted) setErrors(failures) })
+      doctorApi.capabilityStatus(controller.signal).then((report) => { if (!controller.signal.aborted) setFindings(report.findings.filter((finding) => finding.severity !== 'ok')) }, note('Capability health', 'capabilities')),
+      admin ? listNotifications(controller.signal).then((items) => { if (!controller.signal.aborted) setEvents(items) }, note('Notifications', 'notifications')) : Promise.resolve(),
+    ]).then(() => { if (!controller.signal.aborted) { setErrors(failures); setOthers(failed) } })
     return () => controller.abort()
   }, [admin])
 
@@ -110,7 +115,17 @@ export function AttentionPage(): React.ReactElement {
   const rows = items.filter((item) =>
     (chip === 'all' || item.severity.chip === chip)
     && (!query || `${item.title} ${item.detail} ${item.space}`.toLowerCase().includes(query)))
-  const count = (id: Exclude<Chip, 'all'>) => items.filter((item) => item.severity.chip === id).length
+  // A count is only known once every source that feeds it has been read.
+  const capabilitiesRead = others !== 'loading' && !others.has('capabilities')
+  const notificationsRead = others !== 'loading' && !others.has('notifications')
+  const known: Record<Chip, boolean> = {
+    all: Boolean(gateways) && capabilitiesRead && notificationsRead,
+    offline: Boolean(gateways),
+    degraded: Boolean(gateways) && capabilitiesRead,
+    review: notificationsRead,
+  }
+  const count = (id: Chip) => known[id] ? items.filter((item) => id === 'all' || item.severity.chip === id).length : undefined
+  const failed = Boolean(gatewaysError && !gateways) || (others !== 'loading' && others.size > 0)
 
   const columns: OrbitColumn<AttentionItem>[] = [
     { id: 'item', label: 'Item', width: '1.8fr', render: (item) => <span title={item.detail}><OrbitCellName icon={ICON[item.kind]} tone={item.kind === 'event' ? 'accent' : 'protocol'}>{item.title}</OrbitCellName></span> },
@@ -131,7 +146,7 @@ export function AttentionPage(): React.ReactElement {
           onSearch={setSearch}
           placeholder="Filter alerts"
           chips={[
-            { id: 'all', label: 'All', count: items.length },
+            { id: 'all', label: 'All', count: count('all') },
             { id: 'offline', label: 'Offline', count: count('offline') },
             { id: 'degraded', label: 'Degraded', count: count('degraded') },
             { id: 'review', label: 'Review', count: count('review') },
@@ -146,7 +161,9 @@ export function AttentionPage(): React.ReactElement {
           rowLabel={(item) => `${item.title}, ${item.severity.label}`}
           onOpen={(item) => router.push(item.href)}
           minWidth={640}
-          empty={!gateways && !gatewaysError ? 'Loading…' : items.length === 0 ? 'Nothing needs attention.' : undefined}
+          empty={known[chip] ? items.length === 0 ? 'Nothing needs attention.' : undefined
+            : failed ? 'Not everything could be read, so this list may be missing something.'
+            : 'Loading…'}
         />
       </div>
     </>

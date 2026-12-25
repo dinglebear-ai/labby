@@ -22,6 +22,7 @@ test('a failed notification feed says so and refresh clears its error', async ()
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
     assert.match(view.container.textContent ?? '', /Recent notifications/)
     assert.match(view.container.textContent ?? '', /feed unavailable/)
+    assert.doesNotMatch(view.container.textContent ?? '', /No notifications recorded/)
 
     feedAvailable = true
     const refresh = [...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Refresh'))
@@ -31,6 +32,7 @@ test('a failed notification feed says so and refresh clears its error', async ()
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
     assert.doesNotMatch(view.container.textContent ?? '', /feed unavailable/)
+    assert.match(view.container.textContent ?? '', /No notifications recorded/)
     await view.unmount()
   } finally {
     globalThis.fetch = originalFetch

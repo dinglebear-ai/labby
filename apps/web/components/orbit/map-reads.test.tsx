@@ -14,8 +14,11 @@ const gatewayRow = {
   discovery: { tools: [], resources: [], prompts: [] },
 }
 
+const mounted: Array<() => Promise<void>> = []
+test.afterEach(async () => { for (const close of mounted.splice(0)) await close() })
+
 /** Mount one element with its own SWR cache and a gateway API that answers through `respond`. */
-async function mount(element: () => Promise<React.ReactElement>, respond: (action: string) => unknown) {
+async function mount(element: () => Promise<React.ReactElement>, respond: (action: string, url: string) => unknown) {
   const [{ SWRConfig }, { renderClient }, { ShellRoute }, { __setBrowserSessionStateForTests }] = await Promise.all([
     import('swr'),
     import('@/lib/testing/dom-test-utils.tsx'),
@@ -25,13 +28,20 @@ async function mount(element: () => Promise<React.ReactElement>, respond: (actio
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'admin' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', isAdmin: true })
   const previousFetch = globalThis.fetch
   const actions: string[] = []
-  globalThis.fetch = async (_input, init) => {
+  globalThis.fetch = async (input, init) => {
     const action = init?.body ? String(JSON.parse(String(init.body)).action) : 'GET'
     actions.push(action)
-    const body = respond(action)
+    const body = respond(action, String(input))
     return body === undefined
       ? new Response(JSON.stringify({ kind: 'internal_error', message: 'gateway API is failing' }), { status: 500, headers: { 'content-type': 'application/json' } })
       : new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  let open = true
+  const close = async () => {
+    if (!open) return
+    open = false
+    await view.unmount()
+    globalThis.fetch = previousFetch
   }
   document.body.replaceChildren()
   const child = await element()
@@ -40,15 +50,16 @@ async function mount(element: () => Promise<React.ReactElement>, respond: (actio
       <ShellRoute pathname="/">{child}</ShellRoute>
     </SWRConfig>,
   )
+  mounted.push(close)
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
   await settle()
   return {
+    close,
     actions,
     settle,
     text: () => view.container.textContent ?? '',
     query: <T extends Element = Element>(selector: string) => view.container.querySelector<T>(selector),
     button: (label: string) => [...view.container.querySelectorAll('button')].find((button) => button.textContent?.trim() === label),
-    close: async () => { await view.unmount(); globalThis.fetch = previousFetch },
   }
 }
 
@@ -70,14 +81,12 @@ test('Home says the server list could not be read, never that no servers are con
   const before = page.actions.filter((action) => action === 'gateway.list').length
   await press(page.button('Retry'))
   assert.ok(page.actions.filter((action) => action === 'gateway.list').length > before, 'Retry reads the list again')
-  await page.close()
 })
 
 test('Home still shows a really empty gateway as empty', async () => {
   const page = await mount(mapHost('gateway', false), (action) => (action === 'gateway.list' ? [] : undefined))
   assert.match(page.text(), /No servers configured/)
   assert.match(page.text(), /0 of 0 servers healthy/)
-  await page.close()
 })
 
 test('Home keeps its servers and shows unknown call counts when only usage fails', async () => {
@@ -87,7 +96,6 @@ test('Home keeps its servers and shows unknown call counts when only usage fails
   assert.equal(page.query('.orbit-hero-num')?.textContent, '—')
   assert.doesNotMatch(page.text(), /\b0 calls/)
   assert.doesNotMatch(page.query('[data-server="deadhttp"]')?.getAttribute('aria-label') ?? '', /0 calls/)
-  await page.close()
 })
 
 test('Devices says clients could not be read instead of counting none', async () => {
@@ -95,7 +103,6 @@ test('Devices says clients could not be read instead of counting none', async ()
   assert.match(page.query('[role="alert"]')?.textContent ?? '', /could not be read/)
   assert.doesNotMatch(page.text(), /No clients in the last hour|reaching 0 servers|0 agents/)
   assert.ok(page.button('Retry'))
-  await page.close()
 })
 
 test('the Devices sheet does not claim an unread registry is empty', async () => {
@@ -105,7 +112,6 @@ test('the Devices sheet does not claim an unread registry is empty', async () =>
   }, () => undefined)
   assert.doesNotMatch(page.text(), /No clients have called this gateway/)
   assert.match(page.text(), /could not be read/)
-  await page.close()
 })
 
 test('Activity shows an unknown total and asks for each source only once when reads fail', { timeout: 20_000 }, async () => {
@@ -120,7 +126,6 @@ test('Activity shows an unknown total and asks for each source only once when re
   await page.settle()
   await page.settle()
   assert.equal(page.actions.length, settled, `no request storm while the API fails: ${page.actions.join(', ')}`)
-  await page.close()
 })
 
 test('Host reports an unread server list instead of zero processes', async () => {
@@ -131,7 +136,6 @@ test('Host reports an unread server list instead of zero processes', async () =>
   assert.match(page.text(), /server list could not be read/i)
   assert.doesNotMatch(page.text(), /0 stale|0 degraded/)
   assert.ok(page.button('Retry'))
-  await page.close()
 })
 
 test('the Overview sheet does not count servers it could not read', async () => {
@@ -142,5 +146,49 @@ test('the Overview sheet does not count servers it could not read', async () => 
   assert.doesNotMatch(page.text(), /no servers|0 of 0|0\/0 healthy/)
   assert.equal(page.query('[data-overview-quantity="Connected"]')?.textContent, '—')
   assert.match(page.text(), /server list could not be read/i)
-  await page.close()
+})
+
+test('Sessions does not claim no agent called while its sources are unreadable', async () => {
+  const page = await mount(async () => {
+    const { SessionsPage } = await import('./pages/workspace/sessions-page.tsx')
+    return <SessionsPage />
+  }, () => undefined)
+  assert.match(page.text(), /Sessions unavailable/)
+  assert.doesNotMatch(page.text(), /No agent has called|0 live|All0|Live0/)
+})
+
+test('Needs attention is only all clear once every source has been read', async () => {
+  const attention = async () => {
+    const { AttentionPage } = await import('./pages/home/attention-page.tsx')
+    return <AttentionPage />
+  }
+  const failing = await mount(attention, () => undefined)
+  assert.match(failing.text(), /The server list is unavailable/)
+  assert.doesNotMatch(failing.text(), /Nothing needs attention|All0|Offline0|Degraded0|Review0/)
+  await failing.close()
+
+  const partly = await mount(attention, (action) => (action === 'gateway.list' ? [] : undefined))
+  assert.doesNotMatch(partly.text(), /Nothing needs attention|Degraded0|Review0/)
+  assert.match(partly.text(), /Offline0/)
+})
+
+test('Protected routes says it could not read the routes, not that none are configured', async () => {
+  const page = await mount(async () => {
+    const { RoutesPage } = await import('./pages/gateway/routes-page.tsx')
+    return <RoutesPage />
+  }, () => undefined)
+  assert.match(page.text(), /could not be loaded/)
+  assert.doesNotMatch(page.text(), /No protected routes configured|All0/)
+})
+
+test('Stash says it could not read the files, not that it is empty', async () => {
+  const page = await mount(async () => {
+    const { StashPage } = await import('./pages/workspace/stash-page.tsx')
+    return <StashPage />
+  }, () => undefined)
+  // The page waits a quarter second for typing to stop before it reads.
+  for (let attempt = 0; attempt < 40 && !page.query('[role="alert"]'); attempt += 1) await page.settle()
+  assert.ok(page.query('[role="alert"]'))
+  assert.doesNotMatch(page.text(), /Your Stash is empty|Upload a file to make/)
+  assert.match(page.text(), /files could not be read/i)
 })
