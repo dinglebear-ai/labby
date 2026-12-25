@@ -305,7 +305,7 @@ test('desktop shell exposes the full palette trigger, Settings, and Devices voca
 
   await page.getByRole('button', { name: 'Account menu' }).click()
   // The dock carries its own Settings button; this checks the account menu's link.
-  const settingsLink = page.locator('[data-accountmenu]').getByRole('link', { name: 'Settings', exact: true })
+  const settingsLink = page.locator('[data-accountmenu]').getByRole('menuitem', { name: 'Settings', exact: true })
   await assert.doesNotReject(() => settingsLink.waitFor())
   assert.equal(await settingsLink.getAttribute('href'), '/settings/')
   await settingsLink.click()
