@@ -58,6 +58,8 @@ const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// Asking for an account's pool must not hold up saving.
 const POOL_TIMEOUT: Duration = Duration::from_secs(2);
+/// How far another Labby's clock may be ahead before the log says so.
+const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 /// Largest file of rows set aside that is read back.
 const MAX_ASIDE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -97,6 +99,8 @@ struct Saver {
     left_behind: Batch,
     /// Each session's last cost from earlier runs, for the recorder.
     costs: BTreeMap<String, recorder::CostReading>,
+    /// Turns of earlier runs whose tokens and cost are known, for the recorder.
+    priced: Vec<UsageRow>,
 }
 
 /// How looking up the pools of accounts goes.
@@ -228,6 +232,12 @@ impl Usage {
         self.record(|recorder, now| recorder.fresh(session, now));
     }
 
+    /// A session's Claude started, for the first time or again, so its next
+    /// cost may count from another total.
+    pub(crate) fn restarted(&self, session: &str) {
+        self.record(|recorder, _| recorder.restarted(session));
+    }
+
     /// A turn started or goes on.
     pub(crate) fn started(&self, at: &Place<'_>) {
         self.record(|recorder, now| recorder.started(at, now));
@@ -319,7 +329,11 @@ impl Usage {
                 Err(std::io::Error::other(format!("the saving task failed: {error}")).into())
             }
         };
-        lock(&self.inner.recorder).load_costs(std::mem::take(&mut saver.costs));
+        {
+            let mut recorder = lock(&self.inner.recorder);
+            recorder.load_costs(std::mem::take(&mut saver.costs));
+            recorder.load_prices(&std::mem::take(&mut saver.priced));
+        }
         match outcome {
             Ok(()) => {
                 let waits = {
@@ -408,7 +422,12 @@ impl Usage {
         let failed = self.look_up_pools(rows).await.err();
         let mut lookups = lock(&self.inner.lookups);
         let Some(why) = failed else {
-            lookups.failures = 0;
+            if std::mem::take(&mut lookups.failures) > 0 {
+                tracing::info!(
+                    surface = "agent_host",
+                    "the pools of a person can be read again, and the token use that waited for them names its pool"
+                );
+            }
             return;
         };
         lookups.failures = lookups.failures.saturating_add(1);
@@ -618,7 +637,7 @@ impl Usage {
         from: &str,
         owner: &OwnerId,
         lent: &HashSet<AccountId>,
-        rows: Vec<UsageRow>,
+        mut rows: Vec<UsageRow>,
     ) -> Result<usize> {
         let refuse = |why: String| Err(AgentHostError::InvalidRequest(why));
         if from == self.inner.machine {
@@ -627,9 +646,8 @@ impl Usage {
         if rows.len() > MAX_COPIED {
             return refuse(format!("send at most {MAX_COPIED} usage rows at a time"));
         }
-        let now = now_ms();
         for row in &rows {
-            row.check(now)?;
+            row.check()?;
             if row.machine != from || row.owner != owner.as_str() {
                 return refuse(
                     "a usage row names another machine or person than the one who sent it, so none of these rows were saved".into(),
@@ -644,6 +662,16 @@ impl Usage {
                     "a usage row names an account of this Labby that was not lent to its sender, so none of these rows were saved".into(),
                 );
             }
+        }
+        let now = now_ms();
+        let ahead = rows.iter_mut().map(|row| row.not_after(now)).max();
+        if let Some(ahead) = ahead.filter(|ahead| *ahead > CLOCK_SKEW_MS) {
+            tracing::warn!(
+                surface = "agent_host",
+                machine = from,
+                ahead_minutes = ahead / 60_000,
+                "a linked Labby sent token use from the future, so it counts as used now; check both machines' clocks"
+            );
         }
         self.with_store(move |connection| store::save_copies(connection, &rows))
             .await
@@ -695,6 +723,7 @@ fn write(
     };
     if !saver.begun {
         saver.costs = store::begin(connection, machine, &saver.left_behind, live)?;
+        saver.priced = store::priced(connection)?;
         if !saver.left_behind.is_empty() {
             tracing::info!(
                 surface = "agent_host",

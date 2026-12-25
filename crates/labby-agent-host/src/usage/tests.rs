@@ -813,7 +813,7 @@ async fn copies_that_claim_too_much_are_refused_as_a_whole() {
         with(|row| row.machine = "here".into()),
         with(|row| row.owner = "bob".into()),
         with(|row| row.account_home = Some("here".into())),
-        with(|row| row.updated_ms = i64::MAX),
+        with(|row| row.updated_ms = row.started_ms - 1),
         with(|row| row.rev = i64::MAX),
         with(|row| row.cost_micros = Some(-1)),
         with(|row| row.models[0].counts.input = Some(u64::MAX)),
@@ -918,6 +918,65 @@ fn a_clock_set_back_counts_no_cost_twice() {
     })
     .unwrap();
     assert_eq!(spent, 4_000_000, "the chat cost $4 in all");
+}
+
+/// Real turns, one of them written while its machine's clock was years ahead.
+#[tokio::test]
+async fn a_copy_from_the_future_counts_as_used_now() {
+    let folder = folder();
+    let usage = started(folder.path()).await;
+    let owner = OwnerId::new("ann");
+    let now = now_ms();
+    let rows = vec![row("a", "ann", now), row("b", "ann", now + 400 * DAY)];
+    let nobody = HashSet::new();
+    let saved = usage.save_copies("there", &owner, &nobody, rows).await;
+    assert_eq!(saved.unwrap(), 2);
+    assert_eq!(totals(&usage).await.turns, 2);
+}
+
+/// Claude's total goes on from what it saved when it stopped, or from zero.
+#[test]
+fn a_new_claude_counts_a_turn_in_full_whatever_it_counts_from() {
+    let who = Who::new("alice", ProviderKind::Claude);
+    let usd = |amount: f64| json!({"amount": amount, "currency": "USD"});
+    // $3 a million tokens. `new` is true when Claude started before it.
+    let run = |turns: &[(bool, u64, f64)]| {
+        let mut recorder = Recorder::new("here".into());
+        recorder.fresh("s1", 1);
+        for (n, (new, thousands, total)) in turns.iter().enumerate() {
+            let turn = n.to_string();
+            let at = who.at(Some(&turn));
+            if *new {
+                recorder.restarted("s1");
+            }
+            recorder.started(&at, 1);
+            recorder.cost(&at, &usd(*total), 1);
+            let used = claude(&[("big", thousands * 1000, 0, 0, 0)]);
+            recorder.answered(&at, &used, false, 1);
+            recorder.ended(&at, Ending::Complete, 1);
+        }
+        let mut rows = recorder.batch().rows;
+        rows.sort_by_key(|row| row.turn.clone());
+        let costs = rows.iter().map(|row| row.cost_micros);
+        costs.collect::<Vec<_>>()
+    };
+    let cents = |cents: i64| Some(cents * 10_000);
+    let first = (true, 100, 0.3);
+    // It stopped by itself, and goes on.
+    let costs = run(&[first, (true, 50, 0.45), (false, 100, 0.75)]);
+    assert_eq!(costs, [cents(30), cents(15), cents(30)]);
+    // It was killed: from zero, below the last total, the same, and above it.
+    for (thousands, total) in [(50, 0.15), (100, 0.3), (200, 0.6)] {
+        let costs = run(&[first, (true, thousands, total), (false, 100, total + 0.3)]);
+        assert_eq!(costs[1], cents(i64::try_from(thousands).unwrap() * 3 / 10));
+        assert_eq!(costs[2], cents(30));
+    }
+    // Killed after it went on from 0.30, so it goes on from there again.
+    let costs = run(&[first, (true, 100, 0.6), (true, 200, 0.9)]);
+    assert_eq!(costs, [cents(30), cents(30), cents(60)]);
+    // It fits nothing: not known, and the next turn is.
+    let costs = run(&[first, (true, 1, 9.0), (false, 100, 9.3)]);
+    assert_eq!(costs, [cents(30), None, cents(30)]);
 }
 
 /// Keeps a login as it is.

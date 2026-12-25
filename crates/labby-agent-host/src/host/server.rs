@@ -3341,6 +3341,11 @@ where
         // It stops again before it does anything with its settings.
         return true;
     }
+    if record.provider == ProviderKind::Claude
+        && let Some(usage) = &core.usage
+    {
+        usage.restarted(record.id.as_str());
+    }
     core.list_servers(uri, &started.mcp_servers);
     // Its modes and config options become the session config clients change,
     // and the values it reports are the ones a refused change goes back to.

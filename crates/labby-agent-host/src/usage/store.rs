@@ -332,6 +332,21 @@ pub(super) fn of_session(
     Ok(found)
 }
 
+/// The newest of Claude's turns whose cost is known, oldest first.
+pub(super) fn priced(connection: &Connection) -> Result<Vec<UsageRow>> {
+    let mut query = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM
+             (SELECT * FROM usage_turns WHERE provider = 'claude' AND cost_micros > 0
+              ORDER BY seq DESC LIMIT 200) AS t
+         JOIN usage_models AS m ON m.machine = t.machine AND m.id = t.id
+         ORDER BY t.seq, m.model"
+    ))?;
+    let mut rows = query.query([])?;
+    let mut found = Vec::new();
+    collect(&mut rows, |row| found.push(row), |_| Ok(()))?;
+    Ok(found)
+}
+
 /// Give every row that started in a time span to `each`. Only `owner`'s when
 /// given.
 pub(super) fn read(
