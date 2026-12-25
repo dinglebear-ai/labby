@@ -591,8 +591,10 @@ also requires this opt-in. The installer saves the channel beside the binary in
 `.labby-update-channel` as part of its rollback transaction.
 
 Use `labby host update --channel dev --version latest` for a manual dev update.
-For scheduled updates, use `labby host update auto enable --channel dev`. Automatic
-checks use the saved channel. Select `--channel stable` to return to stable.
+For scheduled updates, use `labby host update auto enable --channel dev`. Manual
+updates without `--channel` and automatic checks use the saved channel. Select
+`--channel stable` to return to stable. With neither `--channel` nor `--version`,
+`labby host update` refuses to replace the installed version with an older one.
 A dry run does not change the saved selection. The npm launcher uses its
 package version to select the matching channel and saves that selection with
 the installed binary.

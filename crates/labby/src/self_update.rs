@@ -109,7 +109,7 @@ pub(crate) fn validate_requested_release(tag: &str, channel: UpdateChannel) -> R
     let parsed = version(tag)?;
     if parsed.revision.is_some() != (channel == UpdateChannel::Dev) {
         bail!(
-            "Release {tag:?} does not belong to the {} channel",
+            "Release {tag:?} does not belong to the {} channel; choose its channel with --channel",
             channel.as_str()
         );
     }
@@ -225,14 +225,66 @@ fn installer_command(
     command
 }
 
+/// The channel an operator named, or else the one saved with the installation.
+pub(crate) fn requested_channel(
+    directory: &Path,
+    named: Option<UpdateChannel>,
+) -> Result<UpdateChannel> {
+    named.map_or_else(|| selected_channel(directory), Ok)
+}
+
+/// What an operator-requested update did.
+#[derive(Debug)]
+pub(crate) struct InstalledRelease {
+    pub channel: UpdateChannel,
+    /// Version before the update, when an installed binary could report it.
+    pub previous: Option<String>,
+    pub version: String,
+}
+
+fn installed_version(binary: &Path) -> Option<String> {
+    let output = Command::new(binary).arg("--version").output().ok()?;
+    let text = std::str::from_utf8(&output.stdout).ok()?.trim();
+    let text = text.strip_prefix("labby ").unwrap_or(text);
+    (output.status.success() && !text.is_empty()).then(|| text.to_owned())
+}
+
+/// The newest release of the channel. Going back to an older version is a
+/// choice, so it needs a named channel.
+fn latest_requested<'a>(
+    releases: &'a [Release],
+    installed: Option<&str>,
+    named: Option<UpdateChannel>,
+    channel: UpdateChannel,
+    asset: &str,
+) -> Result<&'a str> {
+    let tag = select_release_for_asset(releases, None, channel, asset).with_context(|| {
+        format!(
+            "No {} release containing {asset} and its checksum",
+            channel.as_str()
+        )
+    })?;
+    if named.is_none()
+        && let Some(installed) = installed
+        && let Ok(current) = version(installed)
+        && newer(current, version(tag)?)
+    {
+        bail!(
+            "The newest {channel} release {tag} is older than the installed {installed}; nothing was changed. Pass --channel {channel} to install it anyway, or name another channel",
+            channel = channel.as_str()
+        );
+    }
+    Ok(tag)
+}
+
 /// Run the same pinned, sanitized and mutually-exclusive installer used by
 /// automatic updates for an operator-requested release.
 pub(crate) async fn install_requested_release(
     tag: &str,
     directory: &Path,
-    channel: UpdateChannel,
-) -> Result<()> {
-    validate_requested_release(tag, channel)?;
+    named: Option<UpdateChannel>,
+) -> Result<InstalledRelease> {
+    validate_requested_release(tag, requested_channel(directory, named)?)?;
     fs::create_dir_all(directory)?;
     let lock = acquire_update_lock(directory)?;
     let temp = tempfile::tempdir()?;
@@ -245,25 +297,28 @@ pub(crate) async fn install_requested_release(
             .join(".labby-install/activation-journal")
             .try_exists()?
     {
+        let channel = requested_channel(directory, named)?;
         let mut command = installer_command(&script, tag, directory, channel);
         command.env("LABBY_INSTALL_RECOVER_ONLY", "1");
         run_installer(command, lock.try_clone()?).await?;
     }
+    // Recovery can bring back another binary and channel, so read both after it.
+    let channel = requested_channel(directory, named)?;
+    let previous = installed_version(&directory.join("labby"));
     let releases;
     let tag = if tag == "latest" {
         let asset = host_release_asset()?;
         releases = fetch_releases().await?;
-        select_release_for_asset(&releases, None, channel, asset).with_context(|| {
-            format!(
-                "No {} release containing {asset} and its checksum",
-                channel.as_str()
-            )
-        })?
+        latest_requested(&releases, previous.as_deref(), named, channel, asset)?
     } else {
         tag
     };
     install_release(&script, tag, directory, lock.try_clone()?, channel).await?;
-    Ok(())
+    Ok(InstalledRelease {
+        channel,
+        previous,
+        version: tag.trim_start_matches('v').to_owned(),
+    })
 }
 
 // Keep exclusion ownership until cancellation has killed and reaped the

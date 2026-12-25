@@ -580,6 +580,74 @@ fn explicit_tags_match_channels_and_versions_are_canonical() {
 }
 
 #[test]
+fn a_requested_update_stays_on_the_saved_channel() {
+    let directory = tempfile::tempdir().unwrap();
+    let channel = |named| requested_channel(directory.path(), named).unwrap();
+    assert_eq!(channel(None), UpdateChannel::Stable);
+    persist_channel(directory.path(), UpdateChannel::Dev).unwrap();
+    assert_eq!(channel(None), UpdateChannel::Dev);
+    assert_eq!(channel(Some(UpdateChannel::Stable)), UpdateChannel::Stable);
+    assert_eq!(
+        requested_channel(&directory.path().join("absent"), None).unwrap(),
+        UpdateChannel::Stable
+    );
+}
+
+#[test]
+fn a_requested_update_goes_back_only_to_a_named_channel() {
+    let mut dev = release("v3.0.0-dev.3");
+    dev.prerelease = true;
+    let releases = [release("v2.11.0"), dev];
+    let latest = |installed, named: Option<UpdateChannel>, saved| {
+        latest_requested(&releases, installed, named, named.unwrap_or(saved), ASSET)
+    };
+    let (stable, dev) = (UpdateChannel::Stable, UpdateChannel::Dev);
+    assert_eq!(
+        latest(Some("3.0.0-dev.2"), None, dev).unwrap(),
+        "v3.0.0-dev.3"
+    );
+    // The same version again is a repair, and an unreadable one is replaced.
+    assert_eq!(
+        latest(Some("3.0.0-dev.3"), None, dev).unwrap(),
+        "v3.0.0-dev.3"
+    );
+    for installed in [None, Some("unknown")] {
+        assert_eq!(latest(installed, None, stable).unwrap(), "v2.11.0");
+    }
+    // A dev build without a saved channel.
+    let error = latest(Some("3.0.0-dev.3"), None, stable)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("v2.11.0") && error.contains("3.0.0-dev.3"),
+        "{error}"
+    );
+    assert!(error.contains("--channel"), "{error}");
+    assert_eq!(
+        latest(Some("3.0.0-dev.3"), Some(stable), dev).unwrap(),
+        "v2.11.0"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn installed_version_is_read_from_the_binary() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = tempfile::tempdir().unwrap();
+    let binary = directory.path().join("labby");
+    assert_eq!(installed_version(&binary), None);
+    for (script, expected) in [
+        ("#!/bin/sh\necho 'labby 3.0.0-dev.3'\n", Some("3.0.0-dev.3")),
+        ("#!/bin/sh\necho 'labby 3.0.0'; exit 1\n", None),
+        ("#!/bin/sh\n:\n", None),
+    ] {
+        fs::write(&binary, script).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(installed_version(&binary).as_deref(), expected);
+    }
+}
+
+#[test]
 fn saved_channel_is_validated_and_survives_reload() {
     let directory = tempfile::tempdir().unwrap();
     assert_eq!(

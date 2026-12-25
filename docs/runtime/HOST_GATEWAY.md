@@ -222,7 +222,9 @@ labby host update
 sudo "$HOME/.local/bin/labby" host service restart --install-self --yes
 ```
 
-Add `--channel dev` to the first command for the dev channel. The second command
+Add `--channel dev` to the first command for the dev channel. That choice is saved
+beside the binary, and later updates keep it until you pass another `--channel`.
+The second command
 copies that binary to `/usr/local/bin/labby`, restarts the service, waits for
 `/ready`, and restores the previous binary and unit if any step fails. After a
 successful update, `sudo labby host service rollback --yes` returns to the

@@ -7179,7 +7179,7 @@ Commands:
 
 Options:
       --channel <CHANNEL>
-          Release channel; stable by default. Automatic checks retain the saved selection
+          Release channel. Defaults to the one saved with the installation, or stable for a new one
 
           [possible values: stable, dev]
 
