@@ -412,26 +412,24 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     let state = alice.call("subscribe", json!({"channel": first})).await;
     let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
     let state = alice.call("subscribe", json!({"channel": chat})).await;
-    let turn = state["result"]["snapshot"]["state"]["turns"][0]["id"].clone();
+    let told = state["result"]["snapshot"]["state"]["turns"][0]["id"].clone();
     let copy = json!({"channel": first, "chat": "ahp-chat:/copy",
-        "source": {"kind": "fork", "chat": chat, "turnId": turn}});
+        "source": {"kind": "fork", "chat": chat, "turnId": told}});
     let answer = alice.call("createChat", copy).await;
     assert!(answer.get("error").is_none(), "{answer}");
     let to_other = json!({"channel": "ahp-chat:/copy",
         "destination": {"kind": "session", "session": writes}});
     let answer = alice.call("moveChat", to_other).await;
     assert_eq!(answer["result"]["session"], writes, "{answer}");
-    let mut turn = Value::Null;
-    for _ in 0..200 {
-        let copy = rig.host.dispatcher().chat_state("ahp-chat:/copy").unwrap();
-        if let Some(copied) = copy.turns.first() {
-            turn = json!(copied.id);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    alice
+        .call("subscribe", json!({"channel": "ahp-chat:/copy"}))
+        .await;
+    alice.dispatch("ahp-chat:/copy", 3, turn("c1")).await;
+    alice
+        .wait(|m| action_of(m, "chat/turnComplete") && m["params"]["action"]["turnId"] == "c1")
+        .await;
     let aside = json!({"channel": writes, "chat": "ahp-chat:/aside",
-        "source": {"kind": "sideChat", "chat": "ahp-chat:/copy", "turnId": turn}});
+        "source": {"kind": "sideChat", "chat": "ahp-chat:/copy", "turnId": "c1"}});
     let answer = alice.call("createChat", aside).await;
     assert!(answer.get("error").is_none(), "{answer}");
     for _ in 0..200 {

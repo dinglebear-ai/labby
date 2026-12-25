@@ -136,10 +136,12 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the admin-only POST /v1/skill_sources dispatch for git skill sources,
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby (GET /v1/agent-host/peers/{name}), and its
-// POST account-action dispatch.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 119;
+// POST account-action dispatch, there and to a caller's device
+// (POST /v1/agent-host/peers/{name}),
+// and the public POST /webhooks/{address} for signed events.
+pub(crate) const PINNED_ROUTE_COUNT: usize = 121;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "6278468d036a145e91e708ea9d82b8cc41cc30ec6b8fc1fa5e4cdd8f5120594c";
+    "ffd036c7983054ed29672e5c56b9c2342236f4f83c8d87ff13cc03c0dc13f21c";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
@@ -343,6 +345,7 @@ fn sample_path(template: &str) -> Result<String, String> {
         ("{file_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
         ("{grant_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAW"),
         ("{ticket}", "unissued-route-matrix-ticket"),
+        ("{address}", "unopened-webhook"),
         ("{id}", "missing-upload"),
         ("{name}", "missing"),
         ("{service}", "doctor"),

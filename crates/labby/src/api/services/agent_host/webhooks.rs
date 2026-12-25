@@ -240,9 +240,9 @@ mod tests {
     #[tokio::test]
     async fn a_body_is_read_only_for_a_known_address_and_only_so_much() {
         let stand = stand(Receipt::Accepted);
-        let unread = Body::from_stream(futures::stream::once(async {
-            assert!(false, "the body was read");
-            Ok::<_, std::io::Error>("x")
+        type Read = std::task::Poll<Option<Result<&'static str, std::io::Error>>>;
+        let unread = Body::from_stream(futures::stream::poll_fn(|_| -> Read {
+            panic!("the body was read")
         }));
         let sent = send(&stand, "b", "webhook-signature", unread).await;
         assert_eq!(sent.status(), StatusCode::NOT_FOUND);
