@@ -44,6 +44,16 @@ export function phoenixCompletions(items: CompletionItem[], offset: number): Pho
   })
 }
 
+/** Whether the word that `item` replaces is that item already, so nothing is left to insert. */
+export function isWholeWord(item: PhoenixCompletion, text: string): boolean {
+  return item.end > item.start && text.slice(item.start, item.end) === item.insert.trimEnd()
+}
+
+/** Whether `item` only adds to the whole word it replaces. A host also lists items that merely contain what was typed. */
+export function continuesWord(item: PhoenixCompletion, text: string): boolean {
+  return item.insert.toLowerCase().startsWith(text.slice(item.start, item.end).toLowerCase())
+}
+
 /**
  * The items of an answer for `asked` that still fit `now`, so the menu stays
  * up between a key and its own answer. They fit while only their word changed

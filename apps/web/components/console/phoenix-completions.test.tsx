@@ -59,6 +59,7 @@ async function openChat(commands: string[], answer = async (text: string, offset
     const event = new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key })
     await act(async () => { field().dispatchEvent(event as unknown as Event) })
     await pause()
+    return event.defaultPrevented
   }
   return {
     sent, asked, field, click, type, press,
@@ -208,5 +209,86 @@ test('the open chat’s commands are not offered for a message that starts a cha
     await chat.click(document.querySelector('.phoenix-agent-button'))
     await chat.click([...document.querySelectorAll('.phoenix-agent-menu [role=radio]')].find((entry) => entry.textContent?.endsWith('Codex')))
     assert.deepEqual(chat.options(), [])
+  } finally { await chat.close() }
+})
+
+test('Enter completes only what goes on from the typed word, and sends the message when every match merely contains it', async () => {
+  const chat = await openChat(['fetch-docs', 'release'])
+  try {
+    await chat.openThread()
+    await chat.type('/etc')
+    await pause()
+    assert.deepEqual(chat.options(), ['/fetch-docs'], 'the host lists names that contain the word')
+    assert.equal(chat.chosen(), undefined)
+    await chat.press('Enter')
+    assert.deepEqual(chat.sent, ['/etc'])
+    await chat.type('/review', 3)
+    await pause()
+    assert.deepEqual(chat.options(), ['/release'], 'the host looks at the word up to the cursor')
+    await chat.press('Enter')
+    assert.deepEqual(chat.sent, ['/etc', '/review'])
+  } finally { await chat.close() }
+})
+
+test('the arrow keys mark any listed item for Enter, and go round at the ends', async () => {
+  const chat = await openChat(['web', 'web-search', 'cobweb'])
+  const marked = () => {
+    const id = chat.field().getAttribute('aria-activedescendant')
+    return id ? document.getElementById(id)?.querySelector('strong')?.textContent : undefined
+  }
+  try {
+    await chat.openThread()
+    assert.equal(chat.field().getAttribute('aria-controls'), null)
+    await chat.type('/web')
+    await pause()
+    assert.ok(document.querySelector('[role=listbox]')?.id)
+    assert.equal(chat.field().getAttribute('aria-controls'), document.querySelector('[role=listbox]')?.id)
+    assert.equal(marked(), undefined, 'the word is an item in full')
+    for (const [key, label] of [['ArrowDown', '/web'], ['ArrowDown', '/web-search'], ['ArrowDown', '/cobweb'], ['ArrowDown', '/web'], ['ArrowUp', '/cobweb']]) {
+      assert.equal(await chat.press(key), true, 'the cursor stays')
+      assert.equal(marked(), label)
+      assert.equal(chat.chosen(), label)
+    }
+    await chat.type('/we')
+    await pause()
+    assert.equal(marked(), '/web', 'typing starts again from the first match')
+    await chat.press('ArrowUp')
+    await chat.press('Enter')
+    assert.equal(chat.field().value, '/cobweb ')
+    assert.deepEqual(chat.sent, [])
+    assert.equal(await chat.press('ArrowUp'), false, 'without a menu the arrows move the cursor')
+  } finally { await chat.close() }
+})
+
+test('Escape on an item closes the menu alone and goes back to the message', async () => {
+  const chat = await openChat(['review'])
+  try {
+    await chat.openThread()
+    await chat.type('/re')
+    await pause()
+    const option = chat.option('/review') as HTMLElement
+    option.focus()
+    await act(async () => { option.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }) as unknown as Event) })
+    assert.ok(chat.panel(), 'the panel stays open')
+    assert.deepEqual(chat.options(), [])
+    assert.equal(document.activeElement, chat.field())
+    assert.equal(chat.field().value, '/re')
+  } finally { await chat.close() }
+})
+
+test('a word that already is what an item inserts is sent, whatever the item is called', async () => {
+  const chat = await openChat([], async (text, offset) => text.startsWith('@') ? [{ label: 'auth.rs', detail: '', kind: 'document', insert: '@src/auth.rs', start: 0, end: offset }] : [])
+  try {
+    await chat.openThread()
+    await chat.type('@src')
+    await pause()
+    assert.equal(document.querySelector('[role=listbox]')?.getAttribute('aria-label'), 'Phoenix mentions')
+    await chat.press('Enter')
+    assert.equal(chat.field().value, '@src/auth.rs')
+    await chat.type('')
+    await chat.type('@src/auth.rs')
+    await pause()
+    await chat.press('Enter')
+    assert.deepEqual(chat.sent, ['@src/auth.rs'])
   } finally { await chat.close() }
 })

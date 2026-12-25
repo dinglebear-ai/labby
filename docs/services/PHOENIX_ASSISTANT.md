@@ -47,8 +47,11 @@ offer. The host answers with the open chat's agent's own commands, for a `/` tha
 message, so there is no list for a new chat, for a path later in the message or,
 for now, after `@`. Messages over 16,384 characters are not completed.
 
-- Enter inserts the marked item, in place of the word at the cursor.
-- Once that word is a listed item in full, nothing is marked, and Enter sends the message.
+- Enter inserts the marked item, in place of the word at the cursor. The first item
+  that goes on from that word is marked; the up and down arrow keys mark another.
+- The host also lists names that only contain the typed text. None of those is marked
+  until an arrow key marks it, so Enter never swaps a word for a different one.
+- Once the word is a listed item in full, nothing is marked, and Enter sends the message.
 - Enter also sends when nothing is listed: no match, no answer yet, or no connection.
 - Escape closes the list and keeps the message. Typing opens it again.
 
@@ -112,7 +115,7 @@ The focused suite covers:
 - consecutive identical calls group into one icon-only node;
 - context usage parsing;
 - attachment-only and text-file input conversion;
-- Enter leaves a word alone that is a listed item in full or matches none, and the menu lists only what the host answered;
+- Enter leaves a word alone unless the marked item goes on from it or an arrow key marked the item, and the menu lists only what the host answered;
 - each unavailable reason in the table above.
 
 Browser regression coverage should additionally exercise paste, steering while
