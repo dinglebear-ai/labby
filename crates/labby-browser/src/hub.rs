@@ -395,14 +395,11 @@ impl BrowserBridge {
     ) -> Result<bool> {
         let (call_id, outcome) = match message {
             BrowserMessage::ToolResult { call_id, result } => (call_id, Ok(result)),
-            BrowserMessage::ToolError {
-                call_id,
-                kind,
-                message,
-            } => (
-                call_id,
-                Err(BrowserError::InvalidRequest(format!("{kind}: {message}"))),
-            ),
+            // The peer's own message is not carried: it is unbounded text from
+            // the browser side, and the kind already selects Labby's wording.
+            BrowserMessage::ToolError { call_id, kind, .. } => {
+                (call_id, Err(BrowserError::from_page_tool(&kind)))
+            }
             _ => {
                 return Err(BrowserError::InvalidRequest(
                     "expected tool completion".to_string(),
@@ -1200,6 +1197,109 @@ mod tests {
             assert!(
                 phases.iter().any(|phase| phase == terminal),
                 "missing {terminal}: {phases:?}"
+            );
+        }
+    }
+
+    /// Complete one admitted call with a page-tool failure and return its error.
+    async fn fail_call(kind: &str, message: &str) -> (BrowserError, Vec<(String, Option<String>)>) {
+        let bridge = BrowserBridge::memory().await.unwrap();
+        let mut connection = pair_and_authenticate(&bridge).await;
+        let browser_id = connection.browser_id.clone();
+        let generation = connection.connection_id.clone();
+        enable_tool(&bridge, &browser_id, &generation, 7, 3, "search").await;
+        let digest = current_digest(&bridge).await;
+        let caller = bridge.clone();
+        let call = tokio::spawn(async move {
+            caller
+                .call(
+                    &browser_id,
+                    7,
+                    "doc".into(),
+                    3,
+                    digest,
+                    "search".into(),
+                    Value::Null,
+                    Some(Duration::from_secs(2)),
+                )
+                .await
+        });
+        let BrowserMessage::ToolCall { call_id, .. } =
+            connection.receiver.recv().await.unwrap().0.message
+        else {
+            unreachable!()
+        };
+        assert!(
+            bridge
+                .complete(
+                    &connection.browser_id,
+                    &generation,
+                    BrowserMessage::ToolError {
+                        call_id,
+                        kind: kind.into(),
+                        message: message.into(),
+                    },
+                )
+                .unwrap()
+        );
+        let error = call.await.unwrap().unwrap_err();
+        let audits = bridge
+            .store()
+            .audit_outcomes_for_tool_for_test("search")
+            .await
+            .unwrap();
+        (error, audits)
+    }
+
+    #[tokio::test]
+    async fn page_tool_failures_keep_their_kind_in_the_reply_and_audit() {
+        for (reported, expected) in [
+            ("tool_failed", "tool_failed"),
+            ("permission_denied", "permission_denied"),
+            ("stale_document", "stale_document"),
+            ("stale_catalog", "stale_catalog"),
+            ("webmcp_unavailable", "webmcp_unavailable"),
+            ("tool_not_found", "tool_not_found"),
+            ("result_too_large", "result_too_large"),
+            (
+                "browser_call_capacity_exhausted",
+                "browser_call_capacity_exhausted",
+            ),
+            ("renderer_crashed", "renderer_crashed"),
+            ("worker_crashed", "worker_crashed"),
+            ("AbortError", "cancelled"),
+        ] {
+            let (error, audits) = fail_call(reported, "peer text").await;
+            assert_eq!(error.kind(), expected, "{reported}");
+            assert_eq!(
+                audits,
+                [("failed".to_string(), Some(expected.to_string()))],
+                "{reported}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unrecognized_page_tool_failures_use_one_kind_and_bounded_text() {
+        let long = "k".repeat(200_000);
+        for reported in [
+            "",
+            "tool_failed ",
+            "TOOL_FAILED",
+            "auth_failed",
+            "internal_error",
+            "invalid_request",
+            "line\nbreak",
+            long.as_str(),
+        ] {
+            let (error, audits) = fail_call(reported, &"marker ".repeat(50_000)).await;
+            assert_eq!(error.kind(), "tool_failed");
+            let text = error.to_string();
+            assert!(text.len() < 256, "message length {}", text.len());
+            assert!(!text.contains("marker"));
+            assert_eq!(
+                audits,
+                [("failed".to_string(), Some("tool_failed".to_string()))]
             );
         }
     }

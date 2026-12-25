@@ -92,9 +92,10 @@ impl IntoResponse for ApiError {
             | "source_unavailable"
             | "unavailable"
             | "browser_offline"
-            | "browser_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+            | "browser_unavailable"
+            | "webmcp_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
             "missing_param" | "invalid_param" | "validation_failed" | "invalid_hint"
-            | "tool_error" | "invalid_request" => StatusCode::UNPROCESSABLE_ENTITY,
+            | "tool_error" | "tool_failed" | "invalid_request" => StatusCode::UNPROCESSABLE_ENTITY,
             "relay_invalid_target" => StatusCode::UNPROCESSABLE_ENTITY,
             "relay_registry_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
             "relay_forwarder_init_failed" => StatusCode::BAD_GATEWAY,
@@ -103,7 +104,9 @@ impl IntoResponse for ApiError {
             "symlink_rejected" | "path_traversal" | "invalid_encoding" => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
-            "content_too_large" | "response_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
+            "content_too_large" | "response_too_large" | "result_too_large" => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
             "quota_exceeded" => StatusCode::PAYLOAD_TOO_LARGE,
             "not_supported" => StatusCode::NOT_IMPLEMENTED,
             "install_timeout"
@@ -115,18 +118,24 @@ impl IntoResponse for ApiError {
             | "tool_timeout" => StatusCode::GATEWAY_TIMEOUT,
             "oauth_needs_reauth" => StatusCode::UNAUTHORIZED,
             "oauth_state_invalid" => StatusCode::BAD_REQUEST,
-            "oauth_scope_upgrade_required" | "forbidden" => StatusCode::FORBIDDEN,
+            "oauth_scope_upgrade_required" | "forbidden" | "permission_denied" => {
+                StatusCode::FORBIDDEN
+            }
             "oauth_account_ambiguous"
             | "oauth_client_mismatch"
             | "oauth_shared_credential_protected" => StatusCode::CONFLICT,
             "unknown_action" | "unknown_subaction" | "unknown_instance" => StatusCode::BAD_REQUEST,
-            "unknown_upstream" | "unknown_tool" | "unknown_execution" => StatusCode::NOT_FOUND,
+            "unknown_upstream" | "unknown_tool" | "unknown_execution" | "tool_not_found" => {
+                StatusCode::NOT_FOUND
+            }
             "network_error"
             | "bad_gateway"
             | "server_error"
             | "upstream_error"
             | "protocol_error"
             | "cancelled"
+            | "renderer_crashed"
+            | "worker_crashed"
             | "oauth_resource_mismatch"
             | "oauth_issuer_mismatch"
             | "oauth_unsupported_method"
@@ -149,6 +158,8 @@ impl IntoResponse for ApiError {
             | "preview_stale"
             | "preview_unavailable"
             | "stale_document"
+            | "stale_catalog"
+            | "browser_call_capacity_exhausted"
             | "contract_changed"
             | "ambiguous_tool"
             | "restart_required"
@@ -203,6 +214,16 @@ mod tests {
             ("stale_document", StatusCode::CONFLICT),
             ("server_busy", StatusCode::TOO_MANY_REQUESTS),
             ("tool_timeout", StatusCode::GATEWAY_TIMEOUT),
+            ("tool_failed", StatusCode::UNPROCESSABLE_ENTITY),
+            ("permission_denied", StatusCode::FORBIDDEN),
+            ("stale_catalog", StatusCode::CONFLICT),
+            ("browser_call_capacity_exhausted", StatusCode::CONFLICT),
+            ("tool_not_found", StatusCode::NOT_FOUND),
+            ("webmcp_unavailable", StatusCode::SERVICE_UNAVAILABLE),
+            ("result_too_large", StatusCode::PAYLOAD_TOO_LARGE),
+            ("renderer_crashed", StatusCode::BAD_GATEWAY),
+            ("worker_crashed", StatusCode::BAD_GATEWAY),
+            ("cancelled", StatusCode::BAD_GATEWAY),
             ("invalid_request", StatusCode::UNPROCESSABLE_ENTITY),
             ("internal_error", StatusCode::INTERNAL_SERVER_ERROR),
         ] {

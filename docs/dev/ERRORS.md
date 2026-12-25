@@ -1,7 +1,7 @@
 ---
 title: "Error Contract"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-25"
 ---
 
 # Error Contract
@@ -126,6 +126,15 @@ Supported code may emit additional stable kinds, including:
   `relay_input_responses_invalid` (answer every pending key; the question
   stays pending); see
   [Legacy upstreams that ask the client](../surfaces/MCP.md#legacy-upstreams-that-ask-the-client);
+- [browser page calls](../services/BROWSER.md#page-call-failures): `tool_failed`
+  (the page tool threw, or the browser reported a kind Labby does not know;
+  `origin: tool_execution`, `side_effects: possible`, `inspect_and_escalate`
+  with `same_arguments: discouraged`), `stale_document`, `stale_catalog`, and
+  `tool_not_found` (`rediscover`, `same_arguments: never`,
+  `side_effects: unknown`), `webmcp_unavailable`,
+  `browser_call_capacity_exhausted`, `renderer_crashed`, and `worker_crashed`.
+  The paired browser reports the kind, so only this vocabulary plus
+  `permission_denied`, `result_too_large`, and `cancelled` is accepted;
 - relay/bridge: `bridge_transport_error` (the stdio bridge could not reach the
   canonical daemon), `relay_invalid_target`, `relay_forwarder_init_failed`;
 - validation/security: `validation_failed`, `invalid_hint`, `ssrf_blocked`,
@@ -294,17 +303,21 @@ so the `oauth_needs_reauth` refinement below is preserved.
 - authentication failure, including `oauth_needs_reauth`: 401;
 - `unknown_action`, `unknown_subaction`, `unknown_instance`, and
   `oauth_state_invalid`: 400;
-- forbidden scope/action, including `oauth_scope_upgrade_required`: 403;
-- unknown resource: 404;
+- forbidden scope/action, including `oauth_scope_upgrade_required` and
+  `permission_denied`: 403;
+- unknown resource, including `tool_not_found`: 404;
 - conflict/restart/stale/setup state, including `oauth_account_ambiguous`,
   `oauth_client_mismatch`, `oauth_shared_credential_protected`,
-  `access_setup_required`, and
-  `authority_changed`: 409;
-- invalid input, confirmation, SSRF, or path validation: 422;
-- payload limits: 413;
+  `access_setup_required`, `stale_document`, `stale_catalog`,
+  `browser_call_capacity_exhausted`, and `authority_changed`: 409;
+- invalid input, confirmation, SSRF, path validation, or a completed tool
+  failure (`tool_error`, `tool_failed`): 422;
+- payload limits, including `result_too_large`: 413;
 - rate/queue limits: 429;
-- upstream gateway failure, including `protocol_error`: 502;
-- service unavailable, including `unavailable` and `upstream_credential_missing`: 503;
+- upstream gateway failure, including `protocol_error`, `renderer_crashed`, and
+  `worker_crashed`: 502;
+- service unavailable, including `unavailable`, `webmcp_unavailable`, and
+  `upstream_credential_missing`: 503;
 - timeouts: 504;
 - unknown/internal kind: 500.
 
@@ -313,9 +326,8 @@ status code.
 
 The match in `crates/labby/src/api/error.rs` is authoritative: classification in
 the shared recovery vocabulary does not automatically add an HTTP mapping.
-For example, unmapped `permission_denied`, `auth_required`,
-`result_too_large`, `call_budget_exceeded`, and `runner_settlement_timeout`
-currently fall through to 500. Do not infer an HTTP status
+For example, unmapped `auth_required`, `call_budget_exceeded`, and
+`runner_settlement_timeout` currently fall through to 500. Do not infer an HTTP status
 from a kind's wording or retry advice.
 
 ### Upstream HTTP errors during lifecycle discovery

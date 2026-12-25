@@ -26,7 +26,7 @@ permissions, browser site access, and page execution around this library.
 | `BrowserRecord`, `PairingRequest`, `PairingStatus` | Durable browser identity and operator approval state. Public-key fields are excluded from normal serialization; private keys never enter the runtime. |
 | `DocumentSession`, `DocumentSessionSummary`, `SessionPage` | Exact catalog detail, metadata-only listings, and bounded cursor pagination. |
 | `BrowserStorageLock` | Offline ownership of the same protected storage directory used by the live runtime, without opening SQLite. |
-| `BrowserError`, `Result` | Typed failures retained until the product surface maps them. |
+| `BrowserError`, `PageToolFailure`, `Result` | Typed failures retained until the product surface maps them. |
 
 The private [hub](src/hub.rs), [protocol](src/protocol.rs), and
 [store](src/store.rs) modules implement these exports. [Cargo.toml](Cargo.toml)
@@ -140,7 +140,9 @@ form values, or callbacks for persistence.
 
 `BrowserError::kind()` distinguishes `auth_failed`, `browser_offline`,
 `server_busy`, `tool_timeout`, `cancelled`, and `stale_document`, plus validation
-and internal failures. Storage/JSON failures remain internal errors rather than
+and internal failures. A failure that the extension reports for a page call
+becomes `BrowserError::PageTool` with a fixed `PageToolFailure`; an unrecognized
+kind becomes `tool_failed`, and the reported text is not kept. Storage/JSON failures remain internal errors rather than
 appearing as a disconnected browser. Preserve these distinctions and avoid
 retrying a page mutation merely because its result was lost.
 
