@@ -166,11 +166,15 @@ impl ProviderRuntime for Provider {
             return Err(crate::AgentHostError::HeldElsewhere);
         }
         // A resumed agent session keeps its id, as the adapters do.
+        let new = format!("acp-{}", request.session_id);
+        let own = request.fork.as_ref();
+        let own = own.is_some_and(|fork| fork.provider_session_id == new);
         Ok(StartedSession {
-            provider_session_id: request
-                .resume
-                .clone()
-                .unwrap_or_else(|| format!("acp-{}", request.session_id)),
+            provider_session_id: match request.resume.clone() {
+                Some(resumed) => resumed,
+                None if own => format!("{new}-copy"),
+                None => new,
+            },
             result: modes_result(&request.session_id),
             reopens: !request.session_id.as_str().starts_with("once"),
         })
@@ -2647,4 +2651,5 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 }
 
 mod archive;
+mod going_back;
 mod manage;

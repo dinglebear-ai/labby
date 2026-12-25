@@ -1,7 +1,7 @@
 //! Going back to an earlier point of a session, asked for by a client
 //! (`chat/truncated`) or done by the agent (ACP `session/rewind` and
-//! `session_rewound`). For an agent without `session/rewind`, the host has
-//! already gone on in another of its sessions that ends there ([`GoBack`]).
+//! `session_rewound`). For an agent without `session/rewind`, the host goes on
+//! in another of its sessions, that ends there ([`GoBack`]).
 //!
 //! The chat a client truncated is cut at once. The host keeps the turns that
 //! went, and puts them back when the agent does not go back with it. A message
@@ -96,6 +96,7 @@ impl AcpMapper {
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
+        let how = rewind.how;
         self.with(context.session, |live| {
             live.chat = Some(rewind.chat.clone());
             live.rewinding = Some(Rewinding {
@@ -104,13 +105,17 @@ impl AcpMapper {
                 done: false,
             });
         });
-        if let Err(why) = attached {
-            let failed = json!({"error": why});
+        // A new session starts with the next message.
+        let answer = match attached {
+            Err(why) => Some(json!({"error": why})),
+            Ok(()) => (how == GoBack::New).then(|| json!({})),
+        };
+        if let Some(answer) = answer {
             self.rewind_result(
                 context.provider,
                 context.dispatcher,
                 context.session,
-                &failed,
+                &answer,
             )
             .await;
             return;
@@ -193,19 +198,24 @@ impl AcpMapper {
             None => {
                 // The update that says so comes first, but only the answer
                 // confirms it.
-                if !done {
+                let mut removed = rewind.removed_ids();
+                let mut spent = rewind.cursor_id.as_str();
+                let mut ended = false;
+                if rewind.how != GoBack::Rewind {
                     // The end of a copy is still a point to go back to.
-                    let spent = match rewind.how {
-                        GoBack::Rewind => rewind.cursor_id.as_str(),
-                        GoBack::Fork | GoBack::New => "",
-                    };
-                    self.forget_removed(
-                        dispatcher,
-                        session,
-                        spent,
-                        &rewind.removed_ids(),
-                        rewind.kept.is_none(),
-                    );
+                    spent = "";
+                    self.with(session, |live| live.cursors.forget_old());
+                    // What the agent did by itself until it stopped.
+                    let since = self.cut(dispatcher, session, &rewind.chat, rewind.kept.as_deref());
+                    ended = !since.is_empty();
+                    removed.extend(since);
+                }
+                if !done {
+                    let empty = rewind.kept.is_none();
+                    self.forget_removed(dispatcher, session, spent, &removed, empty);
+                }
+                if ended {
+                    dispatcher.consume_queued(&rewind.chat);
                 }
                 self.with(session, |live| live.rewinding = None);
                 self.tell_went_back(provider, dispatcher, session);

@@ -273,19 +273,20 @@ undo it. How the agent goes back depends on what it offers there:
 | --- | --- |
 | a cursor whose `capabilities` have `rewind` (claude-agent-acp, ACP v2 agents) | `session/rewind`: it cuts its own session |
 | a cursor that only has `fork` (codex-acp in ACP v1; Claude before a compaction) | `session/fork`: the session goes on in a copy that ends there |
-| before the first message, without a cursor | `session/new`: the session goes on in an empty one |
+| before the first message, without a cursor | `session/new`, with the next message: the session goes on in an empty one |
 
 - An `acpCursors` entry has `truncate` when a cut there is possible: `{}` for the
   whole chat, or `{"turnId"}` for the last turn that stays. That is so right
   before a client's message, and after all of a turn. Send a
   `chat/truncated` with exactly that, or without `turnId` for the whole chat,
   which needs no entry. A cut at an older cursor than those listed also works, up
-  to the 1,024 the host keeps. Any other is refused, as is one while a turn runs or while the agent is still going back. Until then the session
-  cannot be forked either.
+  to the 1,024 the host keeps. Any other is refused, as is one while a turn runs,
+  while the agent is still going back or while it deletes the session. Until it
+  has gone back, the session can be neither forked nor deleted with its agent.
 - A copy or a new session keeps the account, folders, MCP servers, system prompt,
   agent options and settings, under the same AHP session. The host's index names
-  it only once it has started, so a Labby that stops halfway goes on with the
-  whole history. The agent's session from before the cut stays in the agent's own
+  a copy only once it has started, so a Labby that stops before that goes on with
+  the whole history. The agent's session from before the cut stays in the agent's own
   history, with all its messages; `disposeSession` with `_meta.acp.delete` removes
   only the one in use. Its subagents and background work end.
 - The chat is cut at once, and a stopped agent is started for it. A message sent
@@ -307,8 +308,9 @@ undo it. How the agent goes back depends on what it offers there:
   Labby restart the host no longer knows which one that was, so they go out again
   after any cut, and with a fork at a cursor. They also do when the agent goes
   back by itself to a point that the host cannot place.
-- Files stay as they are, and so do the title and the settings. A subagent's chat
-  is not cut.
+- Files stay as they are, and so do the title and the settings. The agent hears
+  the title again for a copy or a new session, but one that takes no titles can
+  still give its own. A subagent's chat is not cut.
 
 ### Left out
 
@@ -326,7 +328,8 @@ undo it. How the agent goes back depends on what it offers there:
 ACP v2 is a draft, so the host offers it only with `acp_v2 = true` under
 `[agent_host]` (see [Configuration](../runtime/CONFIG.md#supported-sections)).
 Off, the host sends what it sent before v2. On, it offers version 2 first. An
-agent that answers with an error or with version 1 is stopped and started again with a version 1 `initialize`.
+agent that answers with an error or with version 1 is stopped and started again
+with a version 1 `initialize`.
 It is not offered v2 again until Labby restarts, its `agentInfo` changes or it no
 longer starts with version 1. An agent that exits on the offer, or does not
 answer it in 60 seconds, also gets version 1, with a warning in Labby's log, and

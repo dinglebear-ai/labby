@@ -111,6 +111,8 @@ pub(super) struct SessionEntry {
     agent_title: Option<String>,
     /// Its agent is going back to where a client cut the history.
     rewinding: bool,
+    /// Its agent is deleting it for a client.
+    deleting: bool,
     /// Where its agent can go back to.
     cuts: Cuts,
     /// Settings a restarted agent could not go back to. The next message is
@@ -778,6 +780,7 @@ impl Core {
                 renaming: false,
                 agent_title: None,
                 rewinding: false,
+                deleting: false,
                 cuts: Cuts::default(),
                 lost: BTreeMap::new(),
                 held: None,
@@ -1059,7 +1062,42 @@ impl Core {
                 "session is not ready",
             ));
         }
+        if entry.rewinding {
+            // It may go on in another session of its agent.
+            return Err(rpc_error(
+                ahp_codes::CONFLICT,
+                "the agent is still going back in the session to delete",
+            ));
+        }
         Ok((inc, entry.record.clone()))
+    }
+
+    /// A client's delete goes to the agent, or came back. A cut meanwhile would
+    /// go on in a session that the delete does not reach.
+    pub(super) fn set_deleting(&mut self, uri: &str, inc: u64, deleting: bool) {
+        if let Some(entry) = self.sessions.get_mut(uri).filter(|entry| entry.inc == inc) {
+            entry.deleting = deleting;
+        }
+    }
+
+    /// The session goes on in another one of its agent, which has to hear the
+    /// title that shows, or its own takes that one's place.
+    pub(super) fn title_again(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && !entry.state.title.is_empty()
+        {
+            entry.renamed = Some(entry.state.title.clone());
+        }
+    }
+
+    /// Have the session start in a new one of its agent.
+    pub(super) fn start_anew(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && let Some(record) = &mut entry.record
+        {
+            record.provider_session_id = None;
+        }
+        self.instructions_due(uri);
     }
 
     /// The agent deleted the session: remove it here too, also when the client
@@ -1460,7 +1498,7 @@ impl Core {
                 rewinding: self
                     .session_of(channel)
                     .and_then(|uri| self.sessions.get(&uri))
-                    .is_some_and(|entry| entry.rewinding),
+                    .is_some_and(|entry| entry.rewinding || entry.deleting),
                 cuts: self
                     .session_of(channel)
                     .and_then(|uri| self.sessions.get(&uri))
@@ -2703,7 +2741,10 @@ fn has_instructions(chat: &ChatState, cursor: &Value, instructed: Option<&str>) 
         return false;
     };
     let anchor = &cursor["anchor"];
-    let before = anchor["type"] == "user_message" && anchor["position"] == "before";
+    let cut = &cursor["truncate"];
+    // A cut there does not keep the turn.
+    let before = (anchor["type"] == "user_message" && anchor["position"] == "before")
+        || (cut.is_object() && cut["turnId"] != cursor["turnId"]);
     turn > carrier || (turn == carrier && !before)
 }
 
@@ -2961,6 +3002,23 @@ mod tests {
         assert!(!cleared);
         let (_, cleared) = diff(&json!({"a": 1, "b": 2}), &json!({"a": 1}));
         assert!(cleared);
+    }
+
+    #[test]
+    fn a_cursor_above_the_first_prompt_has_no_instructions() {
+        let turn = |id: &str| {
+            json!({"id": id, "responseParts": [], "state": "complete",
+                "message": {"text": id, "origin": {"kind": "user"}}})
+        };
+        let mut chat = empty_chat("ahp-chat:/c", "2026-12-25T00:00:00Z");
+        chat.turns = serde_json::from_value(json!([turn("t1"), turn("t2")])).unwrap();
+        // Behind the last thing said before `t2`, and so above it.
+        let above = json!({"turnId": "t2", "truncate": {"turnId": "t1"},
+            "anchor": {"type": "agent_message", "messageId": "m1", "position": "after"}});
+        let below = json!({"turnId": "t2", "truncate": {"turnId": "t2"}});
+        assert!(!has_instructions(&chat, &above, Some("t2")));
+        assert!(has_instructions(&chat, &above, Some("t1")));
+        assert!(has_instructions(&chat, &below, Some("t2")));
     }
 
     #[test]
