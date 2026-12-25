@@ -1,15 +1,13 @@
 //! Process-only status observations; authorization and capability health stay caller-local.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use super::owned_process::runtime_is_stale;
 use super::{
-    GatewayManager, PersistedGatewayRuntimeEntry, PersistedGatewayRuntimeState,
-    PoolPublicationGeneration, UpstreamPool, UpstreamRuntimeMetadata, epoch_now_secs,
-    likely_stale_process_groups, matching_processes, persisted_runtime_process_still_matches,
-    redacted_gateway_target, registered_runtime_identities, run_runtime_inspection,
-    runtime_owner_view, runtime_process_start_ticks, system_time_to_epoch_secs,
-    upstream_cleanup_patterns,
+    GatewayManager, PersistedGatewayRuntimeState, PoolPublicationGeneration, UpstreamPool,
+    UpstreamRuntimeMetadata, epoch_now_secs, live_runtime_entry,
+    persisted_runtime_process_still_matches, record_process_identity, run_runtime_inspection,
 };
 use labby_runtime::error::ToolError;
 
@@ -32,7 +30,7 @@ struct SnapshotKey {
 #[derive(Debug, Default)]
 struct RuntimeProcessSnapshot {
     persisted: PersistedGatewayRuntimeState,
-    stale_groups: HashMap<String, std::collections::BTreeSet<String>>,
+    stale_processes: HashMap<String, BTreeSet<String>>,
 }
 
 struct CachedSnapshot {
@@ -87,9 +85,9 @@ impl RuntimeStatusProcessContext {
     pub(super) fn persisted(&self) -> &PersistedGatewayRuntimeState {
         &self.snapshot.persisted
     }
-    pub(super) fn stale_groups(&self, name: &str) -> std::collections::BTreeSet<String> {
+    pub(super) fn stale_processes(&self, name: &str) -> BTreeSet<String> {
         self.snapshot
-            .stale_groups
+            .stale_processes
             .get(name)
             .cloned()
             .unwrap_or_default()
@@ -151,40 +149,13 @@ impl GatewayManager {
         live: &BTreeMap<String, UpstreamRuntimeMetadata>,
     ) -> Result<RuntimeProcessSnapshot, ToolError> {
         let state = self.load_runtime_state().await?;
-        let upstreams = config.upstream.clone();
-        let registered = registered_runtime_identities(live.values());
-        let live_processes: HashMap<_, _> = live
-            .iter()
-            .filter_map(|(name, runtime)| {
-                runtime
-                    .pid
-                    .map(|pid| (name.clone(), (pid, runtime.pgid.unwrap_or(pid))))
-            })
-            .collect();
+        let registered: HashSet<u32> = live.values().filter_map(|runtime| runtime.pid).collect();
         let entries: Vec<_> = config
             .upstream
             .iter()
             .filter_map(|upstream| {
                 let runtime = live.get(&upstream.name)?;
-                Some(PersistedGatewayRuntimeEntry {
-                    upstream: upstream.name.clone(),
-                    pid: runtime.pid?,
-                    pgid: runtime.pgid,
-                    started_at_epoch_secs: runtime.started_at.and_then(system_time_to_epoch_secs),
-                    process_start_ticks: None,
-                    observed_at_epoch_secs: epoch_now_secs(),
-                    origin: runtime.origin.clone(),
-                    owner: runtime.owner.as_ref().map(runtime_owner_view),
-                    transport: Some(
-                        if upstream.command.is_some() {
-                            "stdio"
-                        } else {
-                            "http"
-                        }
-                        .to_string(),
-                    ),
-                    target: redacted_gateway_target(upstream),
-                })
+                Some(live_runtime_entry(upstream, runtime.pid?, runtime))
             })
             .collect();
         let snapshot = run_runtime_inspection(move || {
@@ -196,7 +167,7 @@ impl GatewayManager {
                 state
                     .entries
                     .retain(|old| !(old.upstream == entry.upstream && old.pid == entry.pid));
-                entry.process_start_ticks = runtime_process_start_ticks(entry.pid);
+                record_process_identity(&mut entry);
                 state.entries.push(entry);
             }
             state.reconciled_at_epoch_secs = Some(epoch_now_secs());
@@ -205,36 +176,26 @@ impl GatewayManager {
                     .cmp(&right.upstream)
                     .then(left.pid.cmp(&right.pid))
             });
-            let patterns: Vec<_> = upstreams
-                .iter()
-                .filter(|upstream| upstream.command.is_some())
-                .flat_map(|upstream| upstream_cleanup_patterns(upstream, false))
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            let matches = if patterns.is_empty() {
-                Vec::new()
-            } else {
-                matching_processes(&patterns)
-            };
-            let stale_groups = upstreams
-                .iter()
-                .filter(|upstream| upstream.command.is_some())
-                .map(|upstream| {
-                    (
-                        upstream.name.clone(),
-                        likely_stale_process_groups(
-                            upstream,
-                            live_processes.get(&upstream.name).copied(),
-                            &registered,
-                            &matches,
-                        ),
-                    )
-                })
-                .collect();
+            let mut stale_processes: HashMap<String, BTreeSet<String>> = HashMap::new();
+            for entry in &state.entries {
+                if registered.contains(&entry.pid) || !runtime_is_stale(entry) {
+                    continue;
+                }
+                stale_processes
+                    .entry(entry.upstream.clone())
+                    .or_default()
+                    .insert(format!(
+                        "journal:{}:{}",
+                        entry.pid,
+                        entry
+                            .process_start_ticks
+                            .or(entry.started_at_epoch_secs)
+                            .unwrap_or(0)
+                    ));
+            }
             RuntimeProcessSnapshot {
                 persisted: state,
-                stale_groups,
+                stale_processes,
             }
         })
         .await?;
