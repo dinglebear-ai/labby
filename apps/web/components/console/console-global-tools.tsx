@@ -153,6 +153,8 @@ export function PhoenixAvailability() {
     if (!open || session.status !== 'authenticated') return
     const controller = new AbortController()
     setError(undefined)
+    // Why Phoenix could not run last time may have changed since.
+    setStatus((current) => current?.available ? current : undefined)
     void openPhoenixHost(agentHost).then(async (nextStatus) => {
       if (controller.signal.aborted) return
       setStatus(nextStatus)

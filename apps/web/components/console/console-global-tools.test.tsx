@@ -204,6 +204,44 @@ test('Phoenix without an agent account links to the page that adds one, for as l
   }
 })
 
+/** The panel on a host that is available; `finish` lets what was asked arrive. */
+async function openedPhoenix(t: test.TestContext, host: Partial<typeof phoenixTestHost> = {}) {
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
+  const original = { ...phoenixTestHost }
+  Object.assign(phoenixTestHost, { status: async () => ({ available: true }), models: async () => ({ models: [] }), list: async () => ({ sessions: [] }), ...host })
+  const { PhoenixAvailability } = await import('./console-global-tools.tsx')
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
+  const view = await renderClient(<PhoenixAvailability />)
+  t.after(async () => {
+    await view.unmount()
+    Object.assign(phoenixTestHost, original)
+    __setBrowserSessionStateForTests({ status: 'unauthenticated' })
+  })
+  const finish = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+  const toggle = async () => { await act(async () => openPhoenix()); await finish() }
+  const panel = () => document.querySelector<HTMLElement>('[aria-label="Phoenix session"]')
+  const press = async (label: string) => { await act(async () => panel()!.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click()) }
+  return { finish, toggle, panel, press }
+}
+
+test('a reopened panel gives no old reason while Phoenix asks again', async (t) => {
+  let answer!: (status: { available: boolean }) => void
+  const { finish, toggle, panel } = await openedPhoenix(t, { status: async () => ({ available: false, reason: 'You have no account here.', needsAccount: true }) })
+  await toggle()
+  assert.match(panel()?.textContent ?? '', /You have no account here/)
+  await toggle()
+  phoenixTestHost.status = () => new Promise((resolve) => { answer = resolve })
+  await toggle()
+  assert.match(panel()?.textContent ?? '', /Connecting to Phoenix/)
+  assert.doesNotMatch(panel()?.textContent ?? '', /You have no account here|unavailable/)
+  await act(async () => answer({ available: true })); await finish()
+  assert.ok(panel()?.querySelector('textarea'))
+  // A panel that worked keeps its composer meanwhile.
+  await toggle()
+  await toggle()
+  assert.ok(panel()?.querySelector('textarea'))
+})
+
 test('Phoenix docks as the left column and tells the shell while it is open', async () => {
   __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   const [{ PhoenixAvailability }, { ConsoleShellProvider, useConsoleShell }, { renderClient }] = await Promise.all([

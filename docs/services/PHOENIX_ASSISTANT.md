@@ -94,7 +94,8 @@ for now, after `@`. Messages over 16,384 characters are not completed.
 
 ## When Phoenix is not available
 
-Phoenix never hides why it cannot run. The panel shows one of these reasons:
+Phoenix never hides why it cannot run. It asks again each time the panel opens, and
+says that it is connecting until it knows. The panel then shows one of these reasons:
 
 | Reason | What to do |
 | --- | --- |
