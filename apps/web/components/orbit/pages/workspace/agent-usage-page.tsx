@@ -91,8 +91,8 @@ function columns(split: UsageDimension, largest: number): OrbitColumn<UsageGroup
     id: kind.id, label: kind.label, width: '108px', align: 'end', render: (row) => count(tokensOf(row, kind.id)),
   }))
   return [
-    { id: 'name', label: nameOf(split), width: '1.6fr', render: (row) => <span className="block truncate" title={row.name}>{row.name}</span> },
-    { id: 'share', label: 'Share', width: '1fr', render: (row) => <OrbitMeter value={row.total_tokens ?? 0} max={largest} /> },
+    { id: 'name', label: nameOf(split), width: 'minmax(150px, 1.6fr)', render: (row) => <span className="block truncate" title={row.name}>{row.name}</span> },
+    { id: 'share', label: 'Share', width: 'minmax(80px, 1fr)', render: (row) => <OrbitMeter value={row.total_tokens ?? 0} max={largest} /> },
     ...tokens,
     { id: 'total', label: 'Total', width: '80px', align: 'end', render: (row) => <b>{count(row.total_tokens)}</b> },
     {
@@ -295,7 +295,7 @@ export function AgentUsagePage(): React.ReactElement {
               rowLabel={(row) => `${row.name}, ${fullCount(row.total_tokens)} tokens. Show only this`}
               onOpen={canNarrow ? narrow : undefined}
               inspect={false}
-              minWidth={860}
+              minWidth={1000}
               title="Agent usage"
               empty="Nothing was used."
             />
