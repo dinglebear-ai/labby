@@ -318,6 +318,18 @@ test('upstream MCP UI markup stays inside the inner frame and reaches it unchang
   }
 })
 
+test('an MCP UI resource without HTML says so', async () => {
+  try {
+    const { container, unmount } = await renderMcpUi([{ uri: 'ui://demo/app.html', mimeType: 'image/png', blob: 'AA==' }])
+    assert.equal(container.querySelector('iframe'), null)
+    assert.match(container.textContent ?? '', /MCP UI resource did not return HTML\./)
+    assert.doesNotMatch(container.textContent ?? '', /reader unavailable/)
+    await unmount()
+  } finally {
+    globalThis.window.ExtApps = undefined
+  }
+})
+
 test('refreshing a trace with the same MCP UI keeps a restored inspector open', async () => {
   installTestDom()
   const trace = {

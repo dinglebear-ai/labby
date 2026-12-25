@@ -1064,7 +1064,9 @@ function McpUiResourcePanel({
               ? 'Loading MCP UI...'
               : state === 'error'
                 ? 'Failed to load MCP UI resource.'
-                : 'MCP UI resource reader unavailable.'}
+                : resourceReader
+                  ? 'MCP UI resource did not return HTML.'
+                  : 'MCP UI resource reader unavailable.'}
           </div>
         )}
       </div>
