@@ -959,6 +959,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_sign_in_that_never_finished_is_not_a_broken_one() {
+        // Unit tests bypass the entrypoint that installs our TLS provider.
+        drop(rustls::crypto::ring::default_provider().install_default());
         let root = tempfile::tempdir().unwrap();
         let server = server_url("https://labby.example").unwrap();
         let path = profile_path_for_root(root.path(), &server).unwrap();
