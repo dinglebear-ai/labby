@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,6 +20,12 @@ const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
 const AGENT_WORKSPACES: &str = "agent-host/workspaces";
 /// The git skill source cache, fetched again from the configured sources.
 const SKILL_SOURCES: &str = "skill-sources";
+const AUTH_DATABASE_ENV: &str = "LABBY_AUTH_SQLITE_PATH";
+const AUTH_KEY_ENV: &str = "LABBY_AUTH_KEY_PATH";
+/// Present from before a restore's first change until its clean-up is done.
+const RESTORE_JOURNAL: &str = "restore.journal.json";
+const RESTORE_JOURNAL_DRAFT: &str = ".restore-journal.tmp";
+const RESTORE_JOURNAL_FORMAT: u32 = 2;
 type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -41,60 +48,122 @@ pub struct DurableStateEntry {
 }
 
 #[derive(Debug)]
+pub struct DurableStateExport {
+    pub manifest: DurableStateManifest,
+    /// An earlier restore had been interrupted and was undone first.
+    pub undid_interrupted_restore: bool,
+}
+
+#[derive(Debug)]
 pub struct DurableStateRestore {
     pub manifest: DurableStateManifest,
+    /// An earlier restore had been interrupted and was undone first.
+    pub undid_interrupted_restore: bool,
     pub maintenance_warning: Option<String>,
 }
 
+/// Everything a restore will do, written before it does any of it. How far it
+/// got is read from the files themselves, so the plan is never rewritten: the
+/// only later write sets `committed`.
 #[derive(Debug, Serialize, Deserialize)]
 struct RestoreJournal {
+    /// Releases before format 2 rewrote the journal at every step and recorded
+    /// no digests.
+    #[serde(default = "first_journal_format")]
+    format: u32,
     committed: bool,
     entries: Vec<RestoreJournalEntry>,
+}
+
+const fn first_journal_format() -> u32 {
+    1
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct RestoreJournalEntry {
     target: PathBuf,
+    /// Where the live file goes until the commit; `None` if there was none.
     prior: Option<PathBuf>,
+    /// Where the restored file is prepared; `None` if the live file is only
+    /// removed.
     staged: Option<PathBuf>,
-    phase: RestorePhase,
+    /// The content being restored, to tell it from a later change.
+    #[serde(default)]
+    restored: Option<FileDigest>,
+    /// Format 1 only: the last step it recorded for this file.
+    #[serde(default, skip_serializing)]
+    phase: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum RestorePhase {
-    Planned,
-    PriorMoved,
-    Activated,
+impl RestoreJournalEntry {
+    /// There was no file, and the restore put none there either.
+    fn never_had_a_file(&self) -> bool {
+        self.prior.is_none() && (self.staged.is_none() || self.phase.as_deref() == Some("planned"))
+    }
 }
 
-pub fn export_bundle(destination: &Path) -> Result<DurableStateManifest> {
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct FileDigest {
+    size: u64,
+    sha256: String,
+}
+
+pub fn export_bundle(destination: &Path) -> Result<DurableStateExport> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
     ensure_bundle_outside_installation_root(destination, &paths)?;
-    let _lock = InstallationLifecycleLock::acquire_offline(&paths)?;
-    let _browser_lock = labby_browser::BrowserStorageLock::acquire_existing(
-        paths.root().join("browser/browser.db"),
-    )?;
-    recover_interrupted_restore(&paths)?;
-    ensure!(!destination.exists(), "backup destination already exists");
-    private_dir(destination)?;
-    private_dir(&destination.join("payload"))?;
-    let result = export_locked(&paths, destination);
-    let result = result.and_then(|manifest| {
-        write_bundle_authentication(destination, &paths)?;
-        Ok(manifest)
-    });
-    if result.is_err() {
-        drop(fs::remove_dir_all(destination));
+    let _locks = lock_for_recovery(&paths)?;
+    let undid_interrupted_restore = recover_interrupted_restore(&paths)?;
+    let export = || {
+        ensure!(!destination.exists(), "backup destination already exists");
+        private_dir(destination)?;
+        private_dir(&destination.join("payload"))?;
+        let result = export_locked(&paths, destination).and_then(|manifest| {
+            write_bundle_authentication(destination, &paths)?;
+            Ok(manifest)
+        });
+        if result.is_err() {
+            drop(fs::remove_dir_all(destination));
+        }
+        result
+    };
+    let manifest = mention_undone_restore(undid_interrupted_restore, export())?;
+    Ok(DurableStateExport {
+        manifest,
+        undid_interrupted_restore,
+    })
+}
+
+/// Export and restore undo an interrupted restore before their own work, so
+/// their failure must not hide that the live files changed.
+fn mention_undone_restore<T>(undone: bool, result: Result<T>) -> Result<T> {
+    if undone {
+        result.context(
+            "an earlier interrupted restore was undone first, so the installation is as it was before that restore; then this command failed",
+        )
+    } else {
+        result
     }
-    result
+}
+
+/// The lifecycle and browser locks, also while an interrupted restore is
+/// waiting to be settled.
+fn lock_for_recovery(
+    paths: &InstallationPaths,
+) -> Result<(
+    InstallationLifecycleLock,
+    Option<labby_browser::BrowserStorageLock>,
+)> {
+    let lifecycle = InstallationLifecycleLock::acquire_recovery(paths)?;
+    let database = paths.root().join("browser/browser.db");
+    let browser = labby_browser::BrowserStorageLock::acquire_existing(&database)?;
+    Ok((lifecycle, browser))
 }
 
 fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<DurableStateManifest> {
     let mut sources = Vec::new();
     collect_files(paths.root(), paths.root(), &mut sources)?;
-    for external in configured_external_files(paths)? {
+    for external in configured_external_files(paths, Unreadable::Refuse)? {
         if external.exists() && !external.starts_with(paths.root()) {
             validate_regular_source(&external)?;
             sources.push(external);
@@ -132,15 +201,12 @@ fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<Durabl
     Ok(manifest)
 }
 
+/// Check a bundle. The live installation is only locked, never changed.
 pub fn verify_bundle(bundle: &Path) -> Result<DurableStateManifest> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
     ensure_bundle_outside_installation_root(bundle, &paths)?;
-    let _lock = InstallationLifecycleLock::acquire_offline(&paths)?;
-    let _browser_lock = labby_browser::BrowserStorageLock::acquire_existing(
-        paths.root().join("browser/browser.db"),
-    )?;
-    recover_interrupted_restore(&paths)?;
+    let _locks = lock_for_recovery(&paths)?;
     verify_bundle_authentication(bundle, &paths)?;
     verify_bundle_locked(bundle, None)
 }
@@ -221,13 +287,22 @@ pub fn restore_bundle(bundle: &Path) -> Result<DurableStateRestore> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
     ensure_bundle_outside_installation_root(bundle, &paths)?;
-    let _lock = InstallationLifecycleLock::acquire_offline(&paths)?;
-    let _browser_lock = labby_browser::BrowserStorageLock::acquire_existing(
-        paths.root().join("browser/browser.db"),
-    )?;
-    recover_interrupted_restore(&paths)?;
-    verify_bundle_authentication(bundle, &paths)?;
-    restore_bundle_locked(&paths, bundle)
+    let _locks = lock_for_recovery(&paths)?;
+    let undone = recover_interrupted_restore(&paths)?;
+    let restore = || {
+        verify_bundle_authentication(bundle, &paths)?;
+        restore_locked(
+            &paths,
+            bundle,
+            &mut |path| fs::remove_file(path),
+            &mut |_| Ok(()),
+        )
+    };
+    let outcome = mention_undone_restore(undone, restore())?;
+    Ok(DurableStateRestore {
+        undid_interrupted_restore: undone,
+        ..outcome
+    })
 }
 
 fn recovery_key(paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
@@ -284,10 +359,12 @@ fn verify_authentication(key: &[u8], manifest: &[u8], signature: &[u8]) -> Resul
         .context("recovery authentication failed: wrong key or modified manifest")
 }
 
+#[cfg(test)]
 fn restore_bundle_locked(paths: &InstallationPaths, bundle: &Path) -> Result<DurableStateRestore> {
     restore_bundle_locked_with_cleanup(paths, bundle, &mut |path| fs::remove_file(path))
 }
 
+#[cfg(test)]
 fn restore_bundle_locked_with_cleanup(
     paths: &InstallationPaths,
     bundle: &Path,
@@ -296,159 +373,76 @@ fn restore_bundle_locked_with_cleanup(
     restore_bundle_locked_with_hooks(paths, bundle, cleanup_file, &mut |_| Ok(()))
 }
 
+#[cfg(test)]
 fn restore_bundle_locked_with_hooks(
     paths: &InstallationPaths,
     bundle: &Path,
     cleanup_file: &mut dyn FnMut(&Path) -> std::io::Result<()>,
-    after_prior_moved: &mut dyn FnMut(&Path) -> Result<()>,
+    after_step: &mut dyn FnMut(&Path) -> Result<()>,
+) -> Result<DurableStateRestore> {
+    restore_locked(paths, bundle, cleanup_file, after_step)
+}
+
+/// `cleanup_file` removes staged, rollback and journal files; `after_step` runs
+/// after every change to the file system. Tests make either of them fail.
+fn restore_locked(
+    paths: &InstallationPaths,
+    bundle: &Path,
+    cleanup_file: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+    after_step: &mut dyn FnMut(&Path) -> Result<()>,
 ) -> Result<DurableStateRestore> {
     let manifest = verify_bundle_locked(bundle, None)?;
     ensure!(
         manifest.installation_root == paths.root(),
         "backup targets a different installation root"
     );
-    let external = configured_external_files(paths)?;
+    let mut external = configured_external_files(paths, Unreadable::Ignore)?;
+    external.extend(external_files_configured_by_bundle(
+        paths, bundle, &manifest,
+    )?);
     let destinations = trusted_restore_destinations(paths, &manifest, &external)?;
-    let transaction_id = format!("{}-{}", std::process::id(), ulid::Ulid::new());
-    let journal_path = paths.root().join("restore.journal.json");
-    let mut journal = RestoreJournal {
-        committed: false,
-        entries: Vec::new(),
-    };
-    persist_journal(&journal_path, &journal)?;
-    let mut installed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let result = (|| -> Result<()> {
-        let expected: BTreeSet<_> = destinations.iter().cloned().collect();
-        let mut current = Vec::new();
-        collect_files(paths.root(), paths.root(), &mut current)?;
-        // External SQLite sidecars are part of the same snapshot as the database.
-        // Keeping a newer WAL beside a restored database can replay post-backup data.
-        for path in &external {
-            if !path.starts_with(paths.root()) && path.exists() {
-                validate_regular_source(path)?;
-                current.push(path.clone());
-            }
-        }
-        current.sort();
-        current.dedup();
-        for extra in current.into_iter().filter(|path| !expected.contains(path)) {
-            let name = extra
-                .file_name()
-                .context("state path has no name")?
-                .to_string_lossy();
-            let prior = extra
-                .parent()
-                .context("state path has no parent")?
-                .join(format!(".{name}.labby-rollback-{transaction_id}"));
-            journal.entries.push(RestoreJournalEntry {
-                target: extra.clone(),
-                prior: Some(prior.clone()),
-                staged: None,
-                phase: RestorePhase::Planned,
-            });
-            persist_journal(&journal_path, &journal)?;
-            fs::rename(&extra, &prior)?;
-            installed.push((extra.clone(), Some(prior)));
-            after_prior_moved(&extra)?;
-            sync_parent(&extra)?;
-            journal.entries.last_mut().unwrap().phase = RestorePhase::PriorMoved;
-            persist_journal(&journal_path, &journal)?;
-        }
-        for (entry, destination) in manifest.entries.iter().zip(&destinations) {
-            reject_symlink_chain(destination)?;
-            let parent = destination.parent().context("state path has no parent")?;
-            private_dir(parent)?;
-            let name = entry
-                .source
-                .file_name()
-                .context("state path has no name")?
-                .to_string_lossy();
-            let staged = parent.join(format!(".{name}.labby-restore-{transaction_id}"));
-            let prior = parent.join(format!(".{name}.labby-rollback-{transaction_id}"));
-            let backup = destination.exists().then_some(prior.clone());
-            journal.entries.push(RestoreJournalEntry {
-                target: destination.clone(),
-                prior: backup.clone(),
-                staged: Some(staged.clone()),
-                phase: RestorePhase::Planned,
-            });
-            persist_journal(&journal_path, &journal)?;
-            secure_copy_and_digest(&bundle.join(&entry.payload), &staged)?;
-            if destination.exists() {
-                validate_regular_source(destination)?;
-                fs::rename(destination, &prior)
-                    .with_context(|| format!("stage rollback for {}", destination.display()))?;
-                installed.push((destination.clone(), Some(prior)));
-                after_prior_moved(destination)?;
-                sync_parent(destination)?;
-            } else {
-                installed.push((destination.clone(), None));
-            }
-            journal.entries.last_mut().unwrap().phase = RestorePhase::PriorMoved;
-            persist_journal(&journal_path, &journal)?;
-            fs::rename(&staged, destination)
-                .with_context(|| format!("atomically restore {}", destination.display()))?;
-            set_mode(destination, entry.mode)?;
-            sync_parent(destination)?;
-            journal.entries.last_mut().unwrap().phase = RestorePhase::Activated;
-            persist_journal(&journal_path, &journal)?;
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let mut rollback_errors = Vec::new();
-        for (target, prior) in installed.into_iter().rev() {
-            if let Err(rollback) = fs::remove_file(&target) {
-                if rollback.kind() != std::io::ErrorKind::NotFound {
-                    rollback_errors.push(format!("remove {}: {rollback}", target.display()));
+    let (mut journal, sources) = plan_restore(paths, &manifest, &destinations, &external)?;
+    persist_journal(paths, &journal)?;
+    if let Err(error) = apply_restore(&journal, &sources, bundle, after_step) {
+        return Err(
+            match undo_restore(&mut journal, SystemTime::now(), cleanup_file, after_step)
+                .and_then(|()| remove_journal(paths))
+            {
+                Ok(()) => error.context("restore failed; prior files rolled back"),
+                Err(rollback) => {
+                    anyhow!("restore failed: {error:#}; rollback was incomplete: {rollback:#}")
                 }
-            }
-            if let Some(prior) = prior {
-                if let Err(rollback) = fs::rename(&prior, &target) {
-                    rollback_errors.push(format!("restore {}: {rollback}", target.display()));
-                } else if let Err(rollback) = sync_parent(&target) {
-                    rollback_errors.push(format!("sync {}: {rollback}", target.display()));
-                }
-            }
-        }
-        for staged in journal
-            .entries
-            .iter()
-            .filter_map(|entry| entry.staged.as_ref())
-        {
-            if let Err(cleanup) = cleanup_file(staged) {
-                if cleanup.kind() != std::io::ErrorKind::NotFound {
-                    rollback_errors.push(format!("remove staged {}: {cleanup}", staged.display()));
-                }
-            } else if let Err(cleanup) = sync_parent(staged) {
-                rollback_errors.push(format!("sync staged {}: {cleanup}", staged.display()));
-            }
-        }
-        if rollback_errors.is_empty() {
-            fs::remove_file(&journal_path)?;
-            sync_parent(&journal_path)?;
-            return Err(error.context("restore failed; prior files rolled back"));
-        }
-        bail!(
-            "restore failed: {error:#}; rollback was incomplete: {}",
-            rollback_errors.join("; ")
+            },
         );
     }
     journal.committed = true;
-    persist_journal(&journal_path, &journal)?;
+    persist_journal(paths, &journal)
+        .context("the restored files are in place, but the commit could not be recorded; run the restore again")?;
+    after_step(&paths.root().join(RESTORE_JOURNAL))?;
     let mut cleanup_failure_count = 0_usize;
-    for (_, prior) in installed {
-        if let Some(prior) = prior {
-            if cleanup_file(&prior).is_err() || sync_parent(&prior).is_err() {
-                cleanup_failure_count += 1;
-            }
+    let mut touched = BTreeSet::new();
+    for prior in journal
+        .entries
+        .iter()
+        .filter_map(|entry| entry.prior.as_ref())
+    {
+        if cleanup_file(prior).is_err() {
+            cleanup_failure_count += 1;
         }
+        touched.extend(prior.parent().map(Path::to_path_buf));
+        after_step(prior)?;
     }
-    if cleanup_file(&journal_path).is_err() || sync_parent(&journal_path).is_err() {
+    cleanup_failure_count += touched
+        .iter()
+        .filter(|directory| sync_directory(directory).is_err())
+        .count();
+    let journal_path = paths.root().join(RESTORE_JOURNAL);
+    if cleanup_file(&journal_path).is_err() || sync_directory(paths.root()).is_err() {
         cleanup_failure_count += 1;
     }
     Ok(DurableStateRestore {
         manifest,
+        undid_interrupted_restore: false,
         maintenance_warning: (cleanup_failure_count > 0).then(|| {
             format!(
                 "restore committed, but {cleanup_failure_count} cleanup operation(s) failed; inspect the installation root for retained rollback or journal artifacts"
@@ -457,29 +451,343 @@ fn restore_bundle_locked_with_hooks(
     })
 }
 
-fn persist_journal(path: &Path, journal: &RestoreJournal) -> Result<()> {
-    let parent = path.parent().context("restore journal has no parent")?;
-    private_dir(parent)?;
-    let temporary = parent.join(format!(".restore-journal-{}.tmp", ulid::Ulid::new()));
-    write_private(&temporary, &serde_json::to_vec(journal)?)?;
-    fs::rename(&temporary, path)?;
-    sync_parent(path)
+/// Work out every change of a restore without making any. The second value
+/// holds, for each journal entry, the backup file that goes there.
+fn plan_restore<'a>(
+    paths: &InstallationPaths,
+    manifest: &'a DurableStateManifest,
+    destinations: &[PathBuf],
+    external: &[PathBuf],
+) -> Result<(RestoreJournal, Vec<Option<&'a DurableStateEntry>>)> {
+    let transaction_id = format!("{}-{}", std::process::id(), ulid::Ulid::new());
+    let beside = |target: &Path, purpose: &str| -> Result<PathBuf> {
+        let name = target.file_name().context("state path has no name")?;
+        let parent = target.parent().context("state path has no parent")?;
+        Ok(parent.join(format!(
+            ".{}.labby-{purpose}-{transaction_id}",
+            name.to_string_lossy()
+        )))
+    };
+    let mut plan = Vec::with_capacity(destinations.len());
+    for (entry, target) in manifest.entries.iter().zip(destinations) {
+        reject_symlink_chain(target)?;
+        let live = lexists(target)?;
+        if live {
+            validate_regular_source(target)?;
+        }
+        plan.push((
+            RestoreJournalEntry {
+                target: target.clone(),
+                prior: live.then(|| beside(target, "rollback")).transpose()?,
+                staged: Some(beside(target, "restore")?),
+                restored: Some(FileDigest {
+                    size: entry.size,
+                    sha256: entry.sha256.clone(),
+                }),
+                phase: None,
+            },
+            Some(entry),
+        ));
+    }
+    let mut current = BTreeSet::new();
+    let mut in_root = Vec::new();
+    collect_files(paths.root(), paths.root(), &mut in_root)?;
+    current.extend(in_root);
+    // External SQLite sidecars are part of the same snapshot as the database.
+    // Keeping a newer WAL beside a restored database can replay post-backup data.
+    for path in external {
+        if !path.starts_with(paths.root()) && lexists(path)? {
+            validate_regular_source(path)?;
+            current.insert(path.clone());
+        }
+    }
+    for target in destinations {
+        current.remove(target);
+    }
+    for target in current {
+        plan.push((
+            RestoreJournalEntry {
+                prior: Some(beside(&target, "rollback")?),
+                target,
+                staged: None,
+                restored: None,
+                phase: None,
+            },
+            None,
+        ));
+    }
+    let (mut entries, mut sources) = (Vec::new(), Vec::new());
+    plan.sort_by(|(a, _), (b, _)| sidecars_first(a, b));
+    for (entry, source) in plan {
+        entries.push(entry);
+        sources.push(source);
+    }
+    Ok((
+        RestoreJournal {
+            format: RESTORE_JOURNAL_FORMAT,
+            committed: false,
+            entries,
+        },
+        sources,
+    ))
 }
 
-fn recover_interrupted_restore(paths: &InstallationPaths) -> Result<()> {
-    let journal_path = paths.root().join("restore.journal.json");
-    if !journal_path.exists() {
-        return Ok(());
+/// Descending by path, so `x.db-wal` is handled before `x.db` in either
+/// direction: a database that a restore or its undo has settled never has a
+/// write-ahead log that is still to be replaced.
+fn sidecars_first(a: &RestoreJournalEntry, b: &RestoreJournalEntry) -> std::cmp::Ordering {
+    b.target.cmp(&a.target)
+}
+
+fn apply_restore(
+    journal: &RestoreJournal,
+    sources: &[Option<&DurableStateEntry>],
+    bundle: &Path,
+    after_step: &mut dyn FnMut(&Path) -> Result<()>,
+) -> Result<()> {
+    let mut directories = BTreeSet::new();
+    // The slow part changes no live file.
+    for (entry, source) in journal.entries.iter().zip(sources) {
+        let parent = entry.target.parent().context("state path has no parent")?;
+        directories.insert(parent.to_path_buf());
+        if let (Some(staged), Some(source)) = (&entry.staged, source) {
+            let (size, sha256, _) = secure_copy_and_digest(&bundle.join(&source.payload), staged)?;
+            ensure!(
+                entry.restored == Some(FileDigest { size, sha256 }),
+                "backup payload changed while it was being restored"
+            );
+            set_mode(staged, source.mode)?;
+            after_step(staged)?;
+        }
+    }
+    for entry in &journal.entries {
+        if let Some(prior) = &entry.prior {
+            fs::rename(&entry.target, prior)
+                .with_context(|| format!("stage rollback for {}", entry.target.display()))?;
+            after_step(prior)?;
+        }
+    }
+    // Every original is safe under its rollback name before anything takes its
+    // place.
+    sync_directories(&directories)?;
+    for entry in &journal.entries {
+        if let Some(staged) = &entry.staged {
+            ensure!(
+                !lexists(&entry.target)?,
+                "{} appeared while the restore was running",
+                entry.target.display()
+            );
+            fs::rename(staged, &entry.target)
+                .with_context(|| format!("atomically restore {}", entry.target.display()))?;
+            after_step(&entry.target)?;
+        }
+    }
+    sync_directories(&directories)
+}
+
+/// Put back every file an uncommitted restore moved, and remove what it added.
+/// Refuses, changing nothing, when that would lose a later change. Safe to run
+/// again after it was itself interrupted.
+fn undo_restore(
+    journal: &mut RestoreJournal,
+    interrupted_at: SystemTime,
+    cleanup_file: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+    after_step: &mut dyn FnMut(&Path) -> Result<()>,
+) -> Result<()> {
+    let changed = changed_since_interruption(journal, interrupted_at)?;
+    ensure!(
+        changed.is_empty(),
+        "these files changed after a restore was interrupted, and undoing the restore would lose that, so nothing was done: {}. Where such a file existed before the restore, that copy is beside it, named .NAME.labby-rollback-ID. To go back to the state from before the restore, move the listed files out of the way and run this again. To keep the installation as it is now, remove {RESTORE_JOURNAL} from the installation root",
+        list_paths(&changed)
+    );
+    journal.entries.sort_by(sidecars_first);
+    let mut errors = Vec::new();
+    let mut directories = BTreeSet::new();
+    for entry in &journal.entries {
+        let parent = entry.target.parent().context("state path has no parent")?;
+        let undone = match &entry.prior {
+            Some(prior) if lexists(prior)? => Some(fs::rename(prior, &entry.target)),
+            // Not moved yet, or already put back: this is the original.
+            Some(_) => None,
+            None if !entry.never_had_a_file() && lexists(&entry.target)? => {
+                Some(fs::remove_file(&entry.target))
+            }
+            None => None,
+        };
+        if let Some(result) = undone {
+            directories.insert(parent.to_path_buf());
+            match result {
+                Ok(()) => after_step(&entry.target)?,
+                Err(error) => errors.push(format!("undo {}: {error}", entry.target.display())),
+            }
+        }
+        if let Some(staged) = &entry.staged
+            && lexists(staged)?
+        {
+            directories.insert(parent.to_path_buf());
+            match cleanup_file(staged) {
+                Ok(()) => after_step(staged)?,
+                Err(error) => errors.push(format!("remove staged {}: {error}", staged.display())),
+            }
+        }
+    }
+    if let Err(error) = sync_directories(&directories) {
+        errors.push(format!("{error:#}"));
+    }
+    ensure!(errors.is_empty(), "{}", errors.join("; "));
+    Ok(())
+}
+
+/// Files that hold something undoing the restore would lose.
+fn changed_since_interruption(
+    journal: &RestoreJournal,
+    interrupted_at: SystemTime,
+) -> Result<Vec<PathBuf>> {
+    let planned: BTreeSet<&Path> = journal
+        .entries
+        .iter()
+        .map(|entry| entry.target.as_path())
+        .collect();
+    let written_since =
+        |metadata: &fs::Metadata| metadata.modified().is_ok_and(|at| at > interrupted_at);
+    let mut changed = Vec::new();
+    for entry in &journal.entries {
+        let moved = entry.prior.as_deref().map(lexists).transpose()?;
+        if moved == Some(false) || entry.never_had_a_file() {
+            continue; // Undoing leaves this file alone.
+        }
+        let live = match fs::symlink_metadata(&entry.target) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(metadata) = &live {
+            let as_restored = metadata.is_file()
+                && match (&entry.staged, &entry.restored) {
+                    _ if metadata.len() == 0 => true,
+                    (Some(_), Some(restored)) => {
+                        let (size, sha256) = digest_file(&entry.target)?;
+                        *restored == FileDigest { size, sha256 }
+                    }
+                    (Some(_), None) => !written_since(metadata),
+                    // The restore puts nothing here.
+                    (None, _) => false,
+                };
+            if !as_restored {
+                changed.push(entry.target.clone());
+            }
+        }
+        if moved.is_none() && live.is_none() {
+            continue;
+        }
+        // A new log holds transactions of the live database that is about to
+        // be replaced. One that was there before the restore has its own entry,
+        // except in a format 1 journal.
+        for suffix in ["-wal", "-journal"] {
+            let log = with_suffix(&entry.target, suffix);
+            if !planned.contains(log.as_path())
+                && let Ok(metadata) = fs::symlink_metadata(&log)
+                && metadata.len() > 0
+                && (journal.format > 1 || written_since(&metadata))
+            {
+                changed.push(log);
+            }
+        }
+    }
+    changed.sort();
+    Ok(changed)
+}
+
+/// For a message: the first of `paths`, and how many are left out.
+fn list_paths(paths: &[PathBuf]) -> String {
+    const SHOWN: usize = 20;
+    let mut list = paths
+        .iter()
+        .take(SHOWN)
+        // Quoted, with control characters escaped.
+        .map(|path| format!("{path:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() > SHOWN {
+        list.push_str(&format!(" and {} more", paths.len() - SHOWN));
+    }
+    list
+}
+
+fn persist_journal(paths: &InstallationPaths, journal: &RestoreJournal) -> Result<()> {
+    let draft = paths.root().join(RESTORE_JOURNAL_DRAFT);
+    remove_if_present(&draft)?;
+    write_private(&draft, &serde_json::to_vec(journal)?)
+        .and_then(|()| Ok(fs::rename(&draft, paths.root().join(RESTORE_JOURNAL))?))
+        .and_then(|()| sync_directory(paths.root()))
+        .context("write the restore journal")
+}
+
+fn remove_journal(paths: &InstallationPaths) -> Result<()> {
+    remove_if_present(&paths.root().join(RESTORE_JOURNAL_DRAFT))?;
+    remove_if_present(&paths.root().join(RESTORE_JOURNAL))?;
+    sync_directory(paths.root())
+}
+
+fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether a restore was interrupted between its first change and its commit.
+/// The live files are then a mix of two states that nothing may build on. A
+/// journal that cannot be read counts, because it cannot say otherwise.
+pub(crate) fn restore_is_unfinished(paths: &InstallationPaths) -> bool {
+    #[derive(Deserialize)]
+    struct Outcome {
+        committed: bool,
+    }
+    let path = paths.root().join(RESTORE_JOURNAL);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        _ => !fs::read(&path).is_ok_and(|raw| {
+            serde_json::from_slice::<Outcome>(&raw).is_ok_and(|outcome| outcome.committed)
+        }),
+    }
+}
+
+/// Settle what an earlier restore left: undo it, or finish its clean-up if it
+/// had committed. True if live files were put back.
+fn recover_interrupted_restore(paths: &InstallationPaths) -> Result<bool> {
+    recover_interrupted_restore_with_hook(paths, &mut |_| Ok(()))
+}
+
+fn recover_interrupted_restore_with_hook(
+    paths: &InstallationPaths,
+    after_step: &mut dyn FnMut(&Path) -> Result<()>,
+) -> Result<bool> {
+    let journal_path = paths.root().join(RESTORE_JOURNAL);
+    if !lexists(&journal_path)? {
+        remove_if_present(&paths.root().join(RESTORE_JOURNAL_DRAFT))?;
+        return Ok(false);
     }
     validate_regular_source(&journal_path)?;
-    let journal: RestoreJournal = serde_json::from_slice(&fs::read(&journal_path)?)?;
-    let committed = journal.committed;
-    let external: BTreeSet<_> = configured_external_files(paths)?.into_iter().collect();
-    let mut errors = Vec::new();
-    for entry in journal.entries.into_iter().rev() {
+    let interrupted_at = fs::metadata(&journal_path)?.modified()?;
+    let mut journal: RestoreJournal = serde_json::from_slice(&fs::read(&journal_path)?)
+        .with_context(|| format!("parse restore journal {}", journal_path.display()))?;
+    ensure!(
+        journal.format <= RESTORE_JOURNAL_FORMAT,
+        "restore journal {} was written by a newer Labby; use that version to settle it",
+        journal_path.display()
+    );
+    let external = external_files_of_interrupted_restore(paths, &journal)?;
+    for entry in &journal.entries {
+        // After the commit only the restore's own copies are touched.
         ensure!(
-            entry.target.starts_with(paths.root()) || external.contains(&entry.target),
-            "restore journal contains an untrusted destination"
+            entry.target.starts_with(paths.root())
+                || journal.committed
+                || external.contains(&entry.target),
+            "restore journal contains an untrusted destination: {}. If it is this installation's auth database or key, set {AUTH_DATABASE_ENV} or {AUTH_KEY_ENV} to it and run this again",
+            entry.target.display()
         );
         ensure!(
             entry.target != paths.root().join("browser/browser.db.lock"),
@@ -490,134 +798,267 @@ fn recover_interrupted_restore(paths: &InstallationPaths) -> Result<()> {
         } else {
             reject_symlink_chain(&entry.target)?;
         }
-        let parent = entry
-            .target
-            .parent()
-            .context("journal target has no parent")?;
-        for artifact in entry.prior.iter().chain(entry.staged.iter()) {
-            ensure!(
-                artifact.parent() == Some(parent),
-                "restore journal artifact escaped destination parent"
-            );
-            reject_symlink_chain(artifact)?;
-        }
-        let uncommitted_new_target_activation = entry.phase == RestorePhase::PriorMoved
-            && entry.prior.is_none()
-            && entry.target.exists();
-        // In-process rollback may already have moved the prior back before a
-        // later cleanup/sync failure retained this journal. Without a remaining
-        // prior, an existing target can be the only surviving original copy.
-        let can_replace_target = entry.prior.as_ref().is_none_or(|prior| prior.exists());
-        if !committed
-            && (entry.phase == RestorePhase::Activated || uncommitted_new_target_activation)
-            && can_replace_target
-            && entry.target.exists()
-        {
-            if let Err(error) = fs::remove_file(&entry.target) {
-                errors.push(format!("remove {}: {error}", entry.target.display()));
+        for (artifact, purpose) in [(&entry.prior, "rollback"), (&entry.staged, "restore")] {
+            if let Some(artifact) = artifact {
+                ensure_artifact_of(&entry.target, artifact, purpose)?;
+                reject_symlink_chain(artifact)?;
             }
-        }
-        if let Some(prior) = entry.prior {
-            if prior.exists() {
-                let result = if committed {
-                    fs::remove_file(&prior)
-                } else if entry.phase != RestorePhase::Planned || !entry.target.exists() {
-                    fs::rename(&prior, &entry.target)
-                } else {
-                    Ok(())
-                };
-                if let Err(error) = result {
-                    errors.push(format!("reconcile {}: {error}", entry.target.display()));
-                }
-            }
-        }
-        if let Some(staged) = entry.staged {
-            if staged.exists() {
-                if let Err(error) = fs::remove_file(&staged) {
-                    errors.push(format!("remove {}: {error}", staged.display()));
-                }
-            }
-        }
-        if let Err(error) = sync_parent(&entry.target) {
-            errors.push(format!("sync {}: {error}", entry.target.display()));
         }
     }
-    ensure!(
-        errors.is_empty(),
-        "interrupted restore recovery incomplete: {}",
-        errors.join("; ")
-    );
-    fs::remove_file(&journal_path)?;
-    sync_parent(&journal_path)
+    let undo = !journal.committed;
+    let result = if undo {
+        undo_restore(
+            &mut journal,
+            interrupted_at,
+            &mut |path| fs::remove_file(path),
+            after_step,
+        )
+    } else {
+        finish_cleanup(&journal, after_step)
+    };
+    result.context("an interrupted restore could not be settled")?;
+    remove_journal(paths)?;
+    Ok(undo)
 }
 
-fn configured_external_files(paths: &InstallationPaths) -> Result<Vec<PathBuf>> {
-    let mut values = std::collections::HashMap::new();
-    if paths.dotenv().is_file() {
-        for item in dotenvy::from_path_iter(paths.dotenv())? {
-            let (key, value) = item?;
-            if matches!(
-                key.as_str(),
-                "LABBY_AUTH_SQLITE_PATH" | "LABBY_AUTH_KEY_PATH"
-            ) {
-                values.insert(key, value);
+fn finish_cleanup(
+    journal: &RestoreJournal,
+    after_step: &mut dyn FnMut(&Path) -> Result<()>,
+) -> Result<()> {
+    let mut directories = BTreeSet::new();
+    for entry in &journal.entries {
+        for artifact in entry.prior.iter().chain(&entry.staged) {
+            if lexists(artifact)? {
+                remove_if_present(artifact)?;
+                directories.extend(artifact.parent().map(Path::to_path_buf));
+                after_step(artifact)?;
             }
         }
     }
-    for key in ["LABBY_AUTH_SQLITE_PATH", "LABBY_AUTH_KEY_PATH"] {
-        if let Ok(value) = std::env::var(key) {
-            values.insert(key.to_owned(), value);
+    sync_directories(&directories)
+}
+
+/// A journal may only name the copies a restore itself makes.
+fn ensure_artifact_of(target: &Path, artifact: &Path, purpose: &str) -> Result<()> {
+    let name = target.file_name().context("journal target has no name")?;
+    let prefix = format!(".{}.labby-{purpose}-", name.to_string_lossy());
+    ensure!(
+        artifact.parent() == target.parent()
+            && artifact
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix)),
+        "restore journal artifact escaped destination parent"
+    );
+    Ok(())
+}
+
+/// Whether anything, a dangling link included, is at `path`.
+fn lexists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
+    }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    name.into()
+}
+
+/// What to do with a config or dotenv file that cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unreadable {
+    Refuse,
+    /// Restore is how such a file is repaired, so it counts as absent.
+    Ignore,
+}
+
+/// The auth files that may live outside the installation root.
+#[derive(Debug, Default)]
+struct AuthFiles {
+    database: Option<PathBuf>,
+    key: Option<PathBuf>,
+}
+
+impl AuthFiles {
+    fn from_process() -> Self {
+        let read = |name| std::env::var(name).ok().map(PathBuf::from);
+        Self {
+            database: read(AUTH_DATABASE_ENV),
+            key: read(AUTH_KEY_ENV),
         }
     }
-    if paths.config_toml().is_file() {
-        let config: crate::config::LabConfig = crate::config::load_toml(&[paths.config_toml()])?;
-        if config.file_stash.root.is_some() {
-            let stash_root = crate::config::file_stash_root_path(&config)?;
-            ensure!(
-                stash_root.starts_with(paths.root()),
-                "backup of an externally configured File Stash root is unsupported; move file_stash.root under the Labby installation root before exporting"
-            );
+
+    fn from_dotenv(path: &Path, unreadable: Unreadable) -> Result<Self> {
+        let mut files = Self::default();
+        if !path.is_file() {
+            return Ok(files);
         }
-        if let Some(auth) = config.auth {
-            if let Some(path) = auth.sqlite_path {
-                values
-                    .entry("LABBY_AUTH_SQLITE_PATH".into())
-                    .or_insert_with(|| path.display().to_string());
+        let mut read = || -> Result<()> {
+            for item in dotenvy::from_path_iter(path)? {
+                let (key, value) = item?;
+                match key.as_str() {
+                    AUTH_DATABASE_ENV => files.database = Some(value.into()),
+                    AUTH_KEY_ENV => files.key = Some(value.into()),
+                    _ => {}
+                }
             }
-            if let Some(path) = auth.key_path {
-                values
-                    .entry("LABBY_AUTH_KEY_PATH".into())
-                    .or_insert_with(|| path.display().to_string());
+            Ok(())
+        };
+        match read() {
+            Err(error) if unreadable == Unreadable::Refuse => {
+                Err(error).with_context(|| format!("read {}", path.display()))
             }
+            _ => Ok(files),
         }
     }
-    let sqlite_path = values.get("LABBY_AUTH_SQLITE_PATH").map(PathBuf::from);
-    let mut files: Vec<PathBuf> = values
-        .into_values()
-        .map(PathBuf::from)
-        .map(|path| {
-            ensure!(
-                path.is_absolute(),
-                "configured external auth/key path must be absolute: {}",
-                path.display()
-            );
-            canonicalize_external_allow_missing(&path)
+
+    fn from_config(path: &Path, unreadable: Unreadable) -> Result<Self> {
+        #[derive(Default, Deserialize)]
+        struct Config {
+            #[serde(default)]
+            auth: Auth,
+        }
+        #[derive(Default, Deserialize)]
+        struct Auth {
+            sqlite_path: Option<PathBuf>,
+            key_path: Option<PathBuf>,
+        }
+        if !path.is_file() {
+            return Ok(Self::default());
+        }
+        let read = || -> Result<Config> { Ok(toml::from_str(&fs::read_to_string(path)?)?) };
+        let config = match read() {
+            Err(error) if unreadable == Unreadable::Refuse => {
+                return Err(error).with_context(|| format!("read {}", path.display()));
+            }
+            config => config.unwrap_or_default(),
+        };
+        Ok(Self {
+            database: config.auth.sqlite_path,
+            key: config.auth.key_path,
         })
-        .collect::<Result<_>>()?;
-    if let Some(database) = sqlite_path {
-        for suffix in ["-wal", "-shm"] {
-            let sidecar = PathBuf::from(format!("{}{suffix}", database.display()));
-            files.push(canonicalize_external_allow_missing(&sidecar)?);
+    }
+
+    fn or(self, fallback: Self) -> Self {
+        Self {
+            database: self.database.or(fallback.database),
+            key: self.key.or(fallback.key),
         }
     }
-    files.sort();
-    files.dedup();
+
+    /// Canonical paths, with the database's sidecars.
+    fn resolve(self, unreadable: Unreadable) -> Result<Vec<PathBuf>> {
+        let mut files = Vec::new();
+        if let Some(database) = &self.database {
+            files.extend(["-wal", "-shm"].map(|suffix| with_suffix(database, suffix)));
+        }
+        files.extend(self.database);
+        files.extend(self.key);
+        if unreadable == Unreadable::Ignore {
+            files.retain(|path| path.is_absolute());
+        }
+        let mut files = files
+            .iter()
+            .map(|path| {
+                ensure!(
+                    path.is_absolute(),
+                    "configured external auth/key path must be absolute: {}",
+                    path.display()
+                );
+                canonicalize_external_allow_missing(path)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+}
+
+fn configured_external_files(
+    paths: &InstallationPaths,
+    unreadable: Unreadable,
+) -> Result<Vec<PathBuf>> {
+    if paths.config_toml().is_file() {
+        match crate::config::load_toml(&[paths.config_toml()]) {
+            Ok(config) if config.file_stash.root.is_some() => {
+                let stash_root = crate::config::file_stash_root_path(&config)?;
+                ensure!(
+                    stash_root.starts_with(paths.root()),
+                    "backup of an externally configured File Stash root is unsupported; move file_stash.root under the Labby installation root before exporting"
+                );
+            }
+            Err(error) if unreadable == Unreadable::Refuse => return Err(error),
+            _ => {}
+        }
+    }
+    AuthFiles::from_process()
+        .or(AuthFiles::from_dotenv(&paths.dotenv(), unreadable)?)
+        .or(AuthFiles::from_config(&paths.config_toml(), unreadable)?)
+        .resolve(unreadable)
+}
+
+/// The external files the installation will have once `bundle` is restored,
+/// read from the config and dotenv the bundle holds. Their digests are part of
+/// the authenticated manifest.
+fn external_files_configured_by_bundle(
+    paths: &InstallationPaths,
+    bundle: &Path,
+    manifest: &DurableStateManifest,
+) -> Result<Vec<PathBuf>> {
+    let payload_of = |source: PathBuf| {
+        manifest
+            .entries
+            .iter()
+            .find(|entry| entry.source == source)
+            .map(|entry| bundle.join(&entry.payload))
+    };
+    let mut files = AuthFiles::from_process();
+    if let Some(dotenv) = payload_of(paths.dotenv()) {
+        files = files.or(AuthFiles::from_dotenv(&dotenv, Unreadable::Ignore)?);
+    }
+    if let Some(config) = payload_of(paths.config_toml()) {
+        files = files.or(AuthFiles::from_config(&config, Unreadable::Ignore)?);
+    }
+    files.resolve(Unreadable::Ignore)
+}
+
+/// Every external file the restore could have been given. The live config and
+/// dotenv may themselves be moved or half restored, so their copies count too.
+fn external_files_of_interrupted_restore(
+    paths: &InstallationPaths,
+    journal: &RestoreJournal,
+) -> Result<BTreeSet<PathBuf>> {
+    let mut dotenvs = vec![paths.dotenv()];
+    let mut configs = vec![paths.config_toml()];
+    for entry in &journal.entries {
+        let copies = entry.prior.iter().chain(&entry.staged).cloned();
+        if entry.target == paths.dotenv() {
+            dotenvs.extend(copies);
+        } else if entry.target == paths.config_toml() {
+            configs.extend(copies);
+        }
+    }
+    let mut named = vec![AuthFiles::from_process()];
+    for dotenv in dotenvs {
+        named.push(AuthFiles::from_dotenv(&dotenv, Unreadable::Ignore)?);
+    }
+    for config in configs {
+        named.push(AuthFiles::from_config(&config, Unreadable::Ignore)?);
+    }
+    let mut files = BTreeSet::new();
+    for auth in named {
+        files.extend(auth.resolve(Unreadable::Ignore)?);
+    }
     Ok(files)
 }
 
 fn ensure_bundle_outside_installation_root(bundle: &Path, paths: &InstallationPaths) -> Result<()> {
     reject_symlink_chain(bundle)?;
-    let root = fs::canonicalize(paths.root()).context("canonicalize installation root")?;
+    // Already canonical, and absent on a host that is being restored.
+    let root = paths.root();
     let absolute = if bundle.is_absolute() {
         bundle.to_path_buf()
     } else {
@@ -636,21 +1077,28 @@ fn ensure_bundle_outside_installation_root(bundle: &Path, paths: &InstallationPa
         resolved.push(component);
     }
     ensure!(
-        !resolved.starts_with(&root),
+        !resolved.starts_with(root),
         "backup bundle must be stored outside the Labby installation root"
     );
     Ok(())
 }
 
 fn canonicalize_external_allow_missing(path: &Path) -> Result<PathBuf> {
-    if path.exists() {
-        return Ok(fs::canonicalize(path)?);
+    let mut existing = path;
+    let mut missing = Vec::new();
+    while !existing.exists() {
+        missing.push(
+            existing
+                .file_name()
+                .context("external state path has no name")?,
+        );
+        existing = existing
+            .parent()
+            .context("external state path has no parent")?;
     }
-    let parent = path.parent().context("external state path has no parent")?;
-    let name = path
-        .file_name()
-        .context("external state path has no name")?;
-    Ok(fs::canonicalize(parent)?.join(name))
+    let mut resolved = fs::canonicalize(existing)?;
+    resolved.extend(missing.into_iter().rev());
+    Ok(resolved)
 }
 
 fn trusted_restore_destinations(
@@ -661,21 +1109,22 @@ fn trusted_restore_destinations(
     let allowed_external: BTreeSet<_> = external.iter().cloned().collect();
     let mut destinations = Vec::with_capacity(manifest.entries.len());
     for entry in &manifest.entries {
-        let destination =
-            if let Ok(relative) = entry.source.strip_prefix(&manifest.installation_root) {
-                ensure!(
-                    safe_relative(relative) && relative != Path::new("browser/browser.db.lock"),
-                    "unsafe installation-relative restore path"
-                );
-                paths.root().join(relative)
-            } else {
-                ensure!(
-                    allowed_external.contains(&entry.source),
-                    "manifest targets an unconfigured external state path: {}",
-                    entry.source.display()
-                );
-                entry.source.clone()
-            };
+        let destination = if let Ok(relative) =
+            entry.source.strip_prefix(&manifest.installation_root)
+        {
+            ensure!(
+                safe_relative(relative) && relative != Path::new("browser/browser.db.lock"),
+                "unsafe installation-relative restore path"
+            );
+            paths.root().join(relative)
+        } else {
+            ensure!(
+                allowed_external.contains(&entry.source),
+                "manifest targets an unconfigured external state path: {}. If it is this installation's auth database or key, set {AUTH_DATABASE_ENV} or {AUTH_KEY_ENV} to it and restore again",
+                entry.source.display()
+            );
+            entry.source.clone()
+        };
         if destination.starts_with(paths.root()) {
             reject_symlinks_below(paths.root(), &destination)?;
         }
@@ -711,7 +1160,8 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
             let relative = path.strip_prefix(root)?;
             if relative != Path::new("lifecycle.lock")
                 && relative != Path::new("browser/browser.db.lock")
-                && relative != Path::new("restore.journal.json")
+                && relative != Path::new(RESTORE_JOURNAL)
+                && relative != Path::new(RESTORE_JOURNAL_DRAFT)
             {
                 out.push(path);
             }
@@ -953,13 +1403,22 @@ fn ensure_supported_platform() -> Result<()> {
 }
 
 fn sync_parent(path: &Path) -> Result<()> {
+    sync_directory(path.parent().context("path has no parent directory")?)
+}
+
+fn sync_directories(directories: &BTreeSet<PathBuf>) -> Result<()> {
+    directories
+        .iter()
+        .try_for_each(|directory| sync_directory(directory))
+}
+
+fn sync_directory(directory: &Path) -> Result<()> {
     #[cfg(unix)]
-    {
-        let parent = path.parent().context("path has no parent directory")?;
-        fs::File::open(parent)?.sync_all()?;
-    }
+    fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .with_context(|| format!("sync directory {}", directory.display()))?;
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = directory;
     Ok(())
 }
 
@@ -994,7 +1453,7 @@ mod tests {
         .unwrap();
         let paths = InstallationPaths::from_root(&root).unwrap();
 
-        let files = configured_external_files(&paths).unwrap();
+        let files = configured_external_files(&paths, Unreadable::Refuse).unwrap();
 
         assert!(files.contains(&fs::canonicalize(&external_db).unwrap()));
         assert!(!files.contains(&temp.path().join("unrelated")));
@@ -1518,6 +1977,27 @@ mod tests {
         );
     }
 
+    /// The journal of releases that rewrote it at every step and recorded no
+    /// digests. An installation can still hold one after an update.
+    fn write_format_1_journal(
+        paths: &InstallationPaths,
+        committed: bool,
+        target: &Path,
+        prior: Option<&PathBuf>,
+        staged: Option<&PathBuf>,
+        phase: &str,
+    ) {
+        let entry = serde_json::json!({
+            "target": target, "prior": prior, "staged": staged, "phase": phase,
+        });
+        let journal = serde_json::json!({ "committed": committed, "entries": [entry] });
+        write_private(
+            &paths.root().join("restore.journal.json"),
+            journal.to_string().as_bytes(),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn fsynced_journal_recovers_an_interrupted_activation() {
         let temp = tempfile::tempdir().unwrap();
@@ -1530,19 +2010,14 @@ mod tests {
         write_private(&prior, b"prior").unwrap();
         write_private(&target, b"replacement").unwrap();
         write_private(&staged, b"staged").unwrap();
-        persist_journal(
-            &paths.root().join("restore.journal.json"),
-            &RestoreJournal {
-                committed: false,
-                entries: vec![RestoreJournalEntry {
-                    target: target.clone(),
-                    prior: Some(prior.clone()),
-                    staged: Some(staged.clone()),
-                    phase: RestorePhase::Activated,
-                }],
-            },
-        )
-        .unwrap();
+        write_format_1_journal(
+            &paths,
+            false,
+            &target,
+            Some(&prior),
+            Some(&staged),
+            "activated",
+        );
         recover_interrupted_restore(&paths).unwrap();
         assert_eq!(fs::read(target).unwrap(), b"prior");
         assert!(!prior.exists());
@@ -1560,19 +2035,14 @@ mod tests {
         let prior = paths.root().join(".state.labby-rollback-test");
         let staged = paths.root().join(".state.labby-restore-test");
         write_private(&target, b"original").unwrap();
-        persist_journal(
-            &paths.root().join("restore.journal.json"),
-            &RestoreJournal {
-                committed: false,
-                entries: vec![RestoreJournalEntry {
-                    target: target.clone(),
-                    prior: Some(prior),
-                    staged: Some(staged),
-                    phase: RestorePhase::Planned,
-                }],
-            },
-        )
-        .unwrap();
+        write_format_1_journal(
+            &paths,
+            false,
+            &target,
+            Some(&prior),
+            Some(&staged),
+            "planned",
+        );
         recover_interrupted_restore(&paths).unwrap();
         assert_eq!(fs::read(target).unwrap(), b"original");
     }
@@ -1582,7 +2052,7 @@ mod tests {
         struct Case {
             name: &'static str,
             committed: bool,
-            phase: RestorePhase,
+            phase: &'static str,
             target: Option<&'static [u8]>,
             prior: Option<&'static [u8]>,
             staged: bool,
@@ -1592,7 +2062,7 @@ mod tests {
             Case {
                 name: "existing-planned",
                 committed: false,
-                phase: RestorePhase::Planned,
+                phase: "planned",
                 target: Some(b"old"),
                 prior: None,
                 staged: false,
@@ -1601,7 +2071,7 @@ mod tests {
             Case {
                 name: "existing-renamed-before-phase",
                 committed: false,
-                phase: RestorePhase::Planned,
+                phase: "planned",
                 target: None,
                 prior: Some(b"old"),
                 staged: true,
@@ -1610,7 +2080,7 @@ mod tests {
             Case {
                 name: "existing-prior-moved",
                 committed: false,
-                phase: RestorePhase::PriorMoved,
+                phase: "prior_moved",
                 target: None,
                 prior: Some(b"old"),
                 staged: true,
@@ -1619,7 +2089,7 @@ mod tests {
             Case {
                 name: "existing-activated",
                 committed: false,
-                phase: RestorePhase::Activated,
+                phase: "activated",
                 target: Some(b"new"),
                 prior: Some(b"old"),
                 staged: false,
@@ -1628,16 +2098,25 @@ mod tests {
             Case {
                 name: "new-planned",
                 committed: false,
-                phase: RestorePhase::Planned,
+                phase: "planned",
                 target: None,
                 prior: None,
                 staged: true,
                 expected: None,
             },
             Case {
+                name: "new-planned-then-created-by-someone",
+                committed: false,
+                phase: "planned",
+                target: Some(b"theirs"),
+                prior: None,
+                staged: true,
+                expected: Some(b"theirs"),
+            },
+            Case {
                 name: "new-prior-moved",
                 committed: false,
-                phase: RestorePhase::PriorMoved,
+                phase: "prior_moved",
                 target: None,
                 prior: None,
                 staged: true,
@@ -1646,7 +2125,7 @@ mod tests {
             Case {
                 name: "new-activated",
                 committed: false,
-                phase: RestorePhase::Activated,
+                phase: "activated",
                 target: Some(b"new"),
                 prior: None,
                 staged: false,
@@ -1655,7 +2134,7 @@ mod tests {
             Case {
                 name: "committed-activated",
                 committed: true,
-                phase: RestorePhase::Activated,
+                phase: "activated",
                 target: Some(b"new"),
                 prior: Some(b"old"),
                 staged: false,
@@ -1678,19 +2157,15 @@ mod tests {
             if case.staged {
                 write_private(&staged, b"new").unwrap();
             }
-            persist_journal(
-                &paths.root().join("restore.journal.json"),
-                &RestoreJournal {
-                    committed: case.committed,
-                    entries: vec![RestoreJournalEntry {
-                        target: target.clone(),
-                        prior: case.prior.map(|_| prior.clone()),
-                        staged: case.staged.then_some(staged.clone()),
-                        phase: case.phase,
-                    }],
-                },
-            )
-            .unwrap();
+            write_format_1_journal(
+                &paths,
+                case.committed,
+                &target,
+                // Both paths are recorded before anything exists there.
+                (!case.name.starts_with("new-")).then_some(&prior),
+                Some(&staged),
+                case.phase,
+            );
             recover_interrupted_restore(&paths).unwrap();
             assert_eq!(target.exists(), case.expected.is_some(), "{}", case.name);
             if let Some(expected) = case.expected {
@@ -1712,19 +2187,7 @@ mod tests {
         // Exact crash point: the staged file was renamed into place, but the
         // durable journal still records the preceding PriorMoved phase.
         write_private(&target, b"new").unwrap();
-        persist_journal(
-            &paths.root().join("restore.journal.json"),
-            &RestoreJournal {
-                committed: false,
-                entries: vec![RestoreJournalEntry {
-                    target: target.clone(),
-                    prior: None,
-                    staged: Some(staged.clone()),
-                    phase: RestorePhase::PriorMoved,
-                }],
-            },
-        )
-        .unwrap();
+        write_format_1_journal(&paths, false, &target, None, Some(&staged), "prior_moved");
 
         recover_interrupted_restore(&paths).unwrap();
 
@@ -1759,9 +2222,11 @@ mod tests {
                     fs::remove_file(path)
                 }
             },
-            &mut |_| {
-                moved += 1;
-                ensure!(moved != 2, "injected failure after first target activation");
+            &mut |path| {
+                if path.to_string_lossy().contains(".labby-rollback-") {
+                    moved += 1;
+                    ensure!(moved != 2, "injected failure after moving a second file");
+                }
                 Ok(())
             },
         )
@@ -1789,19 +2254,7 @@ mod tests {
         let prior = paths.root().join(".state.labby-rollback-test");
         write_private(&prior, b"prior").unwrap();
         write_private(&target, b"replacement").unwrap();
-        persist_journal(
-            &paths.root().join("restore.journal.json"),
-            &RestoreJournal {
-                committed: true,
-                entries: vec![RestoreJournalEntry {
-                    target: target.clone(),
-                    prior: Some(prior.clone()),
-                    staged: None,
-                    phase: RestorePhase::Activated,
-                }],
-            },
-        )
-        .unwrap();
+        write_format_1_journal(&paths, true, &target, Some(&prior), None, "activated");
         recover_interrupted_restore(&paths).unwrap();
         assert_eq!(fs::read(target).unwrap(), b"replacement");
         assert!(!prior.exists());
@@ -1827,7 +2280,13 @@ mod tests {
                 &paths,
                 &bundle,
                 &mut |path| fs::remove_file(path),
-                &mut |_| bail!("injected failure before directory sync"),
+                &mut |path| {
+                    ensure!(
+                        !path.to_string_lossy().contains(".labby-rollback-"),
+                        "injected failure before directory sync"
+                    );
+                    Ok(())
+                },
             )
             .unwrap_err();
             assert!(format!("{error:#}").contains("prior files rolled back"));
@@ -1995,24 +2454,377 @@ mod tests {
         assert_eq!(fs::metadata(first).unwrap().mode() & 0o777, 0o600);
     }
 
+    /// A bundle of `backup` and an installation holding `live`, by relative path.
+    fn installation_and_bundle(
+        temp: &Path,
+        backup: &[(&str, &str)],
+        live: &[(&str, &str)],
+    ) -> (InstallationPaths, PathBuf) {
+        let root = temp.join("installation");
+        private_dir(&root).unwrap();
+        let paths = InstallationPaths::from_root(&root).unwrap();
+        let fill = |files: &[(&str, &str)]| {
+            for (name, bytes) in files {
+                let path = paths.root().join(name);
+                private_dir(path.parent().unwrap()).unwrap();
+                write_private(&path, bytes.as_bytes()).unwrap();
+            }
+        };
+        fill(backup);
+        let bundle = temp.join("bundle");
+        private_dir(&bundle.join("payload")).unwrap();
+        export_locked(&paths, &bundle).unwrap();
+        for (name, _) in backup {
+            fs::remove_file(paths.root().join(name)).unwrap();
+        }
+        fill(live);
+        (paths, bundle)
+    }
+
+    /// Every file below `root` with its content.
+    fn tree(root: &Path) -> std::collections::BTreeMap<String, String> {
+        fn walk(root: &Path, path: &Path, out: &mut std::collections::BTreeMap<String, String>) {
+            for entry in fs::read_dir(path).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    out.insert(
+                        path.strip_prefix(root).unwrap().display().to_string(),
+                        String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned(),
+                    );
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk(root, root, &mut out);
+        out
+    }
+
+    const BACKUP: &[(&str, &str)] = &[
+        (".env", "TOKEN=backup"),
+        ("access.db", "access backup"),
+        ("access.db-wal", "wal backup"),
+        ("only-in-backup", "backup"),
+        ("snippets/a.ts", "a backup"),
+    ];
+    const LIVE: &[(&str, &str)] = &[
+        (".env", "TOKEN=live"),
+        ("access.db", "access live"),
+        ("access.db-wal", "wal live"),
+        ("newer", "newer live"),
+        ("snippets/a.ts", "a live"),
+        ("snippets/newer.ts", "newer snippet"),
+    ];
+
+    /// Run a restore whose process dies at its `at`th step. `None` when the
+    /// restore has fewer steps and finished.
+    fn die_at_step(paths: &InstallationPaths, bundle: &Path, at: usize) -> Option<()> {
+        let mut step = 0;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            restore_bundle_locked_with_hooks(
+                paths,
+                bundle,
+                &mut |path| fs::remove_file(path),
+                &mut |_| {
+                    step += 1;
+                    assert_ne!(step, at, "process dies here");
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }));
+        outcome.is_err().then_some(())
+    }
+
+    fn committed(paths: &InstallationPaths) -> bool {
+        fs::read_to_string(paths.root().join("restore.journal.json"))
+            .is_ok_and(|journal| journal.contains("\"committed\":true"))
+    }
+
     #[test]
-    fn only_bundles_of_the_same_major_that_are_not_newer_are_compatible() {
-        for (producer, current, compatible) in [
-            ("3.0.0-dev.3", "3.0.0-dev.3", true),
-            ("3.0.0-dev.2", "3.0.0-dev.10", true),
-            ("3.0.0-dev.3", "3.0.0", true),
-            ("3.0.0", "3.1.0-dev.1", true),
-            ("3.0.0-dev.3", "3.0.0-dev.1", false),
-            ("3.0.0", "3.0.0-dev.1", false),
-            ("3.0.1-dev.1", "3.0.0", false),
-            ("2.11.0", "3.0.0", false),
-            ("3.0.0-other", "3.0.0", false),
-        ] {
-            assert_eq!(
-                ensure_compatible(producer, current).is_ok(),
-                compatible,
-                "{producer} on {current}"
+    fn recovery_keeps_changes_made_after_the_restore_was_interrupted() {
+        let mut interrupted = 0;
+        for at in 1.. {
+            let temp = tempfile::tempdir().unwrap();
+            let (paths, bundle) = installation_and_bundle(temp.path(), BACKUP, LIVE);
+            if die_at_step(&paths, &bundle, at).is_none() {
+                break;
+            }
+            interrupted += 1;
+            // The installation is used again before anything settles the restore.
+            for (name, _) in BACKUP.iter().chain(LIVE) {
+                let path = paths.root().join(name);
+                drop(fs::remove_file(&path));
+                write_private(&path, b"written since").unwrap();
+            }
+            let changed = tree(paths.root());
+            let outcome = recover_interrupted_restore(&paths);
+            let after = tree(paths.root());
+            for (name, _) in BACKUP.iter().chain(LIVE) {
+                assert_eq!(
+                    after.get(*name).map(String::as_str),
+                    Some("written since"),
+                    "step {at}: {name}"
+                );
+            }
+            if let Err(error) = outcome {
+                assert_eq!(after, changed, "step {at}: a refusal changes nothing");
+                assert!(format!("{error:#}").contains("changed after"), "{error:#}");
+            }
+        }
+        assert!(interrupted > 4, "{interrupted}");
+    }
+
+    #[test]
+    fn a_new_write_ahead_log_counts_as_a_change_to_its_restored_database() {
+        for at in 1.. {
+            let temp = tempfile::tempdir().unwrap();
+            let (paths, bundle) = installation_and_bundle(
+                temp.path(),
+                &[("access.db", "backup")],
+                &[("access.db", "live")],
             );
+            if die_at_step(&paths, &bundle, at).is_none() {
+                assert!(at > 1);
+                break;
+            }
+            let before = tree(paths.root());
+            let settled = committed(&paths);
+            let wal = paths.root().join("access.db-wal");
+            write_private(&wal, b"committed since").unwrap();
+            if recover_interrupted_restore(&paths).is_ok() {
+                // Fine only while the database itself had not been touched, or
+                // once it is there to stay.
+                let database = before.get("access.db").map(String::as_str);
+                assert!(
+                    settled || database == Some("live"),
+                    "step {at}: {database:?}"
+                );
+            }
+            assert_eq!(fs::read(&wal).unwrap(), b"committed since", "step {at}");
+        }
+    }
+
+    #[test]
+    fn an_interrupted_restore_is_undone_when_nothing_else_changed() {
+        let restored = BACKUP
+            .iter()
+            .map(|(name, bytes)| (name.to_string(), bytes.to_string()))
+            .collect();
+        for at in 1.. {
+            let temp = tempfile::tempdir().unwrap();
+            let (paths, bundle) = installation_and_bundle(temp.path(), BACKUP, LIVE);
+            let before = tree(paths.root());
+            if die_at_step(&paths, &bundle, at).is_none() {
+                assert!(at > 5);
+                break;
+            }
+            let expected = if committed(&paths) {
+                &restored
+            } else {
+                &before
+            };
+            recover_interrupted_restore(&paths).unwrap();
+            assert_eq!(tree(paths.root()), *expected, "step {at}");
+        }
+    }
+
+    #[test]
+    fn a_restore_that_fails_at_any_step_leaves_the_state_from_before_or_after() {
+        for at in 1.. {
+            let temp = tempfile::tempdir().unwrap();
+            let (paths, bundle) = installation_and_bundle(temp.path(), BACKUP, LIVE);
+            let before = tree(paths.root());
+            let mut step = 0;
+            let outcome = restore_bundle_locked_with_hooks(
+                &paths,
+                &bundle,
+                &mut |path| fs::remove_file(path),
+                &mut |_| {
+                    step += 1;
+                    ensure!(step != at, "injected failure");
+                    Ok(())
+                },
+            );
+            if outcome.is_ok() {
+                assert!(at > 5);
+                break;
+            }
+            if committed(&paths) {
+                continue; // Only the clean-up is left, covered above.
+            }
+            assert_eq!(tree(paths.root()), before, "step {at}");
+            assert!(!restore_is_unfinished(&paths), "step {at}");
+        }
+    }
+
+    #[test]
+    fn a_recovery_that_is_itself_interrupted_can_be_run_again() {
+        for restore_dies_at in [4, 9, 12, 16] {
+            for recovery_dies_at in 1.. {
+                let temp = tempfile::tempdir().unwrap();
+                let (paths, bundle) = installation_and_bundle(temp.path(), BACKUP, LIVE);
+                let before = tree(paths.root());
+                die_at_step(&paths, &bundle, restore_dies_at).unwrap();
+                assert!(restore_is_unfinished(&paths));
+                let mut step = 0;
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    recover_interrupted_restore_with_hook(&paths, &mut |_| {
+                        step += 1;
+                        assert_ne!(step, recovery_dies_at, "process dies here");
+                        Ok(())
+                    })
+                    .unwrap();
+                }));
+                if outcome.is_err() {
+                    assert!(restore_is_unfinished(&paths));
+                    recover_interrupted_restore(&paths).unwrap();
+                }
+                assert_eq!(
+                    tree(paths.root()),
+                    before,
+                    "{restore_dies_at} then {recovery_dies_at}"
+                );
+                if outcome.is_ok() {
+                    assert!(recovery_dies_at > 1);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_interrupted_restore_of_external_files_is_undone_without_the_live_config() {
+        for at in 1.. {
+            let temp = tempfile::tempdir().unwrap();
+            let external = fs::canonicalize(temp.path()).unwrap().join("ext");
+            private_dir(&external).unwrap();
+            let (database, key) = (external.join("auth.db"), external.join("auth.pem"));
+            write_private(&database, b"auth backup").unwrap();
+            write_private(&key, b"key backup").unwrap();
+            let config = format!("config_version = 1\n[auth]\nsqlite_path = {database:?}\n");
+            let dotenv = format!("LABBY_AUTH_KEY_PATH={}\n", key.display());
+            let files = [("config.toml", config.as_str()), (".env", dotenv.as_str())];
+            let (paths, bundle) = installation_and_bundle(temp.path(), &files, &files);
+            fs::write(&database, b"auth live").unwrap();
+            fs::write(&key, b"key live").unwrap();
+            write_private(&external.join("auth.db-wal"), b"wal live").unwrap();
+            let before = tree(temp.path());
+            if die_at_step(&paths, &bundle, at).is_none() {
+                assert!(at > 5);
+                assert_eq!(fs::read(&database).unwrap(), b"auth backup");
+                assert!(!external.join("auth.db-wal").exists());
+                break;
+            }
+            let settled = committed(&paths);
+            recover_interrupted_restore(&paths).unwrap();
+            assert!(settled || tree(temp.path()) == before, "step {at}");
+        }
+    }
+
+    #[test]
+    fn restore_never_overwrites_a_file_that_appears_while_it_runs() {
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, bundle) = installation_and_bundle(temp.path(), BACKUP, LIVE);
+        let target = paths.root().join("only-in-backup");
+        let error = restore_bundle_locked_with_hooks(
+            &paths,
+            &bundle,
+            &mut |path| fs::remove_file(path),
+            &mut |_| {
+                if !target.exists() {
+                    write_private(&target, b"someone else's")?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("appeared"), "{error:#}");
+        assert_eq!(fs::read(&target).unwrap(), b"someone else's");
+    }
+
+    #[test]
+    fn recovery_keeps_changes_made_after_an_older_labbys_restore_was_interrupted() {
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        for name in ["state", "state-wal"] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = InstallationPaths::from_root(temp.path().join("installation")).unwrap();
+            private_dir(paths.root()).unwrap();
+            let target = paths.root().join("state");
+            let prior = paths.root().join(".state.labby-rollback-test");
+            write_private(&prior, b"prior").unwrap();
+            write_private(&target, b"restored").unwrap();
+            let staged = paths.root().join(".state.labby-restore-test");
+            write_format_1_journal(
+                &paths,
+                false,
+                &target,
+                Some(&prior),
+                Some(&staged),
+                "activated",
+            );
+            let changed = paths.root().join(name);
+            fs::write(&changed, b"written since").unwrap();
+            let file = OpenOptions::new().write(true).open(&changed).unwrap();
+            file.set_modified(later).unwrap();
+            let error = recover_interrupted_restore(&paths).unwrap_err();
+            assert!(format!("{error:#}").contains(name), "{error:#}");
+            assert_eq!(fs::read(&changed).unwrap(), b"written since");
+            assert_eq!(fs::read(&prior).unwrap(), b"prior");
+        }
+    }
+
+    #[test]
+    fn a_journal_that_is_foreign_or_from_a_newer_labby_is_not_acted_on() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = InstallationPaths::from_root(temp.path().join("installation")).unwrap();
+        private_dir(paths.root()).unwrap();
+        let live = paths.root().join("state");
+        write_private(&live, b"live").unwrap();
+        let entry = |target: &Path, prior: &Path| serde_json::json!({ "target": target, "prior": prior, "staged": null });
+        let outside = temp.path().join("outside");
+        let copy = temp.path().join(".outside.labby-rollback-test");
+        for (format, entry, message) in [
+            (3, entry(&live, &live), "newer Labby"),
+            (2, entry(&live, &live), "escaped destination parent"),
+            (2, entry(&outside, &copy), "untrusted destination"),
+        ] {
+            let journal = serde_json::json!({
+                "format": format, "committed": false, "entries": [entry],
+            });
+            let path = paths.root().join("restore.journal.json");
+            drop(fs::remove_file(&path));
+            write_private(&path, journal.to_string().as_bytes()).unwrap();
+            let error = recover_interrupted_restore(&paths).unwrap_err();
+            assert!(format!("{error:#}").contains(message), "{error:#}");
+            assert!(restore_is_unfinished(&paths));
+            assert_eq!(fs::read(&live).unwrap(), b"live");
+        }
+    }
+
+    #[test]
+    fn restore_writes_its_journal_once_before_the_first_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, bundle) = installation_and_bundle(temp.path(), BACKUP, LIVE);
+        let mut seen = BTreeSet::new();
+        restore_bundle_locked_with_hooks(
+            &paths,
+            &bundle,
+            &mut |path| fs::remove_file(path),
+            &mut |_| {
+                let journal = fs::read_to_string(paths.root().join("restore.journal.json"))?;
+                // The one other write records the commit, before the clean-up.
+                if !journal.contains("\"committed\":true") {
+                    seen.insert(journal);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(seen.len(), 1, "{seen:#?}");
+        for (name, _) in BACKUP.iter().chain(LIVE) {
+            assert!(seen.first().unwrap().contains(name), "{name}");
         }
     }
 
@@ -2049,5 +2861,73 @@ mod tests {
         let mut files = Vec::new();
         let error = collect_files(&root, &root, &mut files).unwrap_err();
         assert!(error.to_string().contains("symlink"), "{error}");
+    }
+
+    #[test]
+    fn restore_replaces_a_damaged_config_and_dotenv() {
+        for (name, damaged) in [("config.toml", "[mcp"), (".env", "FOO=\"unterminated")] {
+            let temp = tempfile::tempdir().unwrap();
+            let (paths, bundle) = installation_and_bundle(
+                temp.path(),
+                &[("config.toml", "config_version = 1\n"), (".env", "A=b\n")],
+                &[("config.toml", "config_version = 1\n"), (".env", "A=b\n")],
+            );
+            let live = paths.root().join(name);
+            fs::write(&live, damaged).unwrap();
+            // Export cannot tell which external files belong to the state.
+            let refused = temp.path().join("refused");
+            private_dir(&refused.join("payload")).unwrap();
+            let error = export_locked(&paths, &refused).unwrap_err();
+            assert!(format!("{error:#}").contains(name), "{error:#}");
+
+            restore_bundle_locked(&paths, &bundle).unwrap();
+            assert_ne!(fs::read_to_string(&live).unwrap(), damaged, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_host_restores_the_external_files_its_bundle_configures() {
+        let temp = tempfile::tempdir().unwrap();
+        let external = fs::canonicalize(temp.path()).unwrap().join("ext/labby");
+        private_dir(&external).unwrap();
+        write_private(&external.join("auth.db"), b"auth").unwrap();
+        write_private(&external.join("auth.pem"), b"key").unwrap();
+        let config = format!(
+            "config_version = 1\n[auth]\nsqlite_path = {:?}\n",
+            external.join("auth.db")
+        );
+        let dotenv = format!(
+            "LABBY_AUTH_KEY_PATH={}\n",
+            external.join("auth.pem").display()
+        );
+        let backup = [("config.toml", config.as_str()), (".env", dotenv.as_str())];
+        let (paths, bundle) = installation_and_bundle(temp.path(), &backup, &[]);
+        fs::remove_dir_all(temp.path().join("ext")).unwrap();
+
+        restore_bundle_locked(&paths, &bundle).unwrap();
+
+        assert_eq!(fs::read(external.join("auth.db")).unwrap(), b"auth");
+        assert_eq!(fs::read(external.join("auth.pem")).unwrap(), b"key");
+    }
+
+    #[test]
+    fn only_bundles_of_the_same_major_that_are_not_newer_are_compatible() {
+        for (producer, current, compatible) in [
+            ("3.0.0-dev.3", "3.0.0-dev.3", true),
+            ("3.0.0-dev.2", "3.0.0-dev.10", true),
+            ("3.0.0-dev.3", "3.0.0", true),
+            ("3.0.0", "3.1.0-dev.1", true),
+            ("3.0.0-dev.3", "3.0.0-dev.1", false),
+            ("3.0.0", "3.0.0-dev.1", false),
+            ("3.0.1-dev.1", "3.0.0", false),
+            ("2.11.0", "3.0.0", false),
+            ("3.0.0-other", "3.0.0", false),
+        ] {
+            assert_eq!(
+                ensure_compatible(producer, current).is_ok(),
+                compatible,
+                "{producer} on {current}"
+            );
+        }
     }
 }

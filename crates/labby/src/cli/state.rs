@@ -49,7 +49,6 @@ pub enum StateAccessCommand {
     Migrate,
 }
 
-#[allow(clippy::print_stdout)]
 #[derive(Serialize)]
 struct StateOutcome {
     operation: &'static str,
@@ -57,9 +56,15 @@ struct StateOutcome {
     entries_verified: usize,
     manifest_version: u32,
     maintenance_warning: Option<String>,
+    /// An earlier interrupted restore was undone first.
+    undid_interrupted_restore: bool,
 }
 
+const UNDID_INTERRUPTED_RESTORE: &str = "An earlier restore had been interrupted. It was undone first, so the installation's files went back to what they were before it.";
+
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 pub async fn run(args: StateArgs, format: OutputFormat) -> Result<ExitCode> {
+    let mut undid_interrupted_restore = false;
     let (operation, committed, manifest, maintenance_warning) = match args.command {
         StateCommand::MigrateAccess
         | StateCommand::Access(StateAccessArgs {
@@ -74,12 +79,11 @@ pub async fn run(args: StateArgs, format: OutputFormat) -> Result<ExitCode> {
             print(&outcome, format)?;
             return Ok(ExitCode::SUCCESS);
         }
-        StateCommand::Export { output } => (
-            "export",
-            true,
-            crate::durable_state::export_bundle(&output)?,
-            None,
-        ),
+        StateCommand::Export { output } => {
+            let outcome = crate::durable_state::export_bundle(&output)?;
+            undid_interrupted_restore = outcome.undid_interrupted_restore;
+            ("export", true, outcome.manifest, None)
+        }
         StateCommand::Verify { bundle } => (
             "verify",
             false,
@@ -88,6 +92,7 @@ pub async fn run(args: StateArgs, format: OutputFormat) -> Result<ExitCode> {
         ),
         StateCommand::Restore { bundle } => {
             let outcome = crate::durable_state::restore_bundle(&bundle)?;
+            undid_interrupted_restore = outcome.undid_interrupted_restore;
             (
                 "restore",
                 true,
@@ -102,10 +107,14 @@ pub async fn run(args: StateArgs, format: OutputFormat) -> Result<ExitCode> {
         entries_verified: manifest.entries.len(),
         manifest_version: manifest.manifest_version,
         maintenance_warning,
+        undid_interrupted_restore,
     };
     if format.is_json() {
         print(&outcome, format)?;
     } else {
+        if undid_interrupted_restore {
+            eprintln!("{UNDID_INTERRUPTED_RESTORE}");
+        }
         println!(
             "{} durable-state entries verified (manifest v{})",
             outcome.entries_verified, outcome.manifest_version
