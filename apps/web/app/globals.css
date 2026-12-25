@@ -328,14 +328,21 @@
   --console-section-label: #4a6872;
   --console-workspace-label: #4a6872;
   --console-context-text: #4a6872;
-  --aurora-accent-primary: #0288d1;
-  --aurora-accent-strong: #0277bd;
+  /* Accent and status text reads at 4.5:1 or more on page, panel and control surfaces. */
+  --aurora-accent-primary: #0269a1;
+  --aurora-accent-strong: #016097;
   --aurora-accent-deep: #01579b;
-  --aurora-warn: #8a6914;
+  --aurora-warn: #856513;
   --aurora-error: #9c3545;
-  --aurora-success: #2d7d6e;
-  --aurora-focus-ring: rgba(2, 136, 209, 0.34);
-  --aurora-active-glow: 0 0 0 1px rgba(2, 136, 209, 0.18), 0 0 16px rgba(2, 136, 209, 0.08);
+  --aurora-success: #297465;
+  /* Light accents and status colours are dark, so what sits on them is white. */
+  --primary-foreground: #ffffff;
+  --sidebar-primary-foreground: #ffffff;
+  --info-foreground: #ffffff;
+  --success-foreground: #ffffff;
+  --destructive-foreground: #ffffff;
+  --aurora-focus-ring: rgba(2, 105, 161, 0.34);
+  --aurora-active-glow: 0 0 0 1px rgba(2, 105, 161, 0.18), 0 0 16px rgba(2, 105, 161, 0.08);
   --aurora-shadow-medium: 0 12px 24px rgba(0, 0, 0, 0.08);
   --aurora-shadow-strong: 0 20px 38px rgba(0, 0, 0, 0.12);
   --aurora-highlight-medium: inset 0 1px 0 rgba(255, 255, 255, 0.7);
@@ -402,6 +409,11 @@
   --aurora-border-default: #1d3d4e;
   --aurora-border-strong: #24536c;
   --aurora-control-outline: #73a5c1;
+  --aurora-accent-primary: #29b6f6;
+  --aurora-accent-strong: #67cbfa;
+  --aurora-warn: #c6a36b;
+  --aurora-error: #c78490;
+  --aurora-success: #7dd3c7;
   --aurora-panel-strong: #0d2233;
   --aurora-panel-strong-top: #123048;
   --aurora-panel-medium: #0c1f2e;
@@ -1798,10 +1810,12 @@ html:not(.light) .orbit-sheet {
   transform: translateX(-50%);
   font: 700 9.5px/1 var(--font-sans);
   letter-spacing: 0.14em;
-  color: rgba(103, 203, 250, 0.6);
+  color: rgba(103, 203, 250, 0.7);
   white-space: nowrap;
   pointer-events: none;
 }
+
+.light .orbit-ring-label { color: var(--aurora-text-muted); }
 
 /* Prototype edges: solid, tone-coloured, glowing; packets ride them. */
 .orbit-edge {
@@ -1963,6 +1977,8 @@ html:not(.light) .orbit-sheet {
 
 .orbit-moon small { font: 500 10px/1 var(--font-sans); color: var(--aurora-text-muted); }
 .orbit-moon-title { font: 700 9px/1 var(--font-sans); letter-spacing: 0.16em; color: #67cbfa; }
+.light .orbit-moon { background: color-mix(in srgb, var(--aurora-panel-strong) 94%, transparent); border-color: var(--aurora-border-default); box-shadow: var(--aurora-shadow-medium); }
+.light .orbit-moon-title { color: var(--aurora-accent-strong); }
 .orbit-moon-row { display: flex; justify-content: space-between; gap: 16px; }
 .orbit-idle-servers { color: var(--aurora-text-muted); text-decoration: none; border-style: dashed; }
 .orbit-idle-servers:hover { color: var(--aurora-text-primary); }
@@ -2045,6 +2061,9 @@ html:not(.light) .orbit-sheet {
   background: rgba(41, 182, 246, 0.14);
 }
 
+.light .orbit-chip { background: color-mix(in srgb, var(--aurora-panel-strong) 92%, transparent); border-color: var(--aurora-border-default); }
+.light .orbit-chip[aria-pressed='true'] { background: var(--aurora-hover-bg); border-color: var(--aurora-accent-primary); }
+
 .orbit-column-label {
   position: absolute;
   transform: translateX(-50%);
@@ -2082,6 +2101,8 @@ html:not(.light) .orbit-sheet {
   color: transparent;
 }
 .orbit-insp-big span.warn { background: linear-gradient(180deg, #f3dcb4, var(--aurora-warn)); -webkit-background-clip: text; background-clip: text; }
+.light .orbit-insp-big span { background: linear-gradient(180deg, var(--aurora-accent-primary), var(--aurora-accent-deep)); -webkit-background-clip: text; background-clip: text; }
+.light .orbit-insp-big span.warn { background: var(--aurora-warn); -webkit-background-clip: text; background-clip: text; }
 .orbit-insp-big small { font-size: 12px; color: var(--aurora-text-muted); }
 .orbit-insp-spark { display: block; width: calc(100% + 36px); margin: -6px -18px 0; height: 60px; }
 .orbit-insp-spark .fill { fill: color-mix(in srgb, var(--aurora-accent-primary) 14%, transparent); }
@@ -2463,7 +2484,7 @@ html:not(.light) .orbit-sheet {
   border-color: color-mix(in srgb, var(--aurora-accent-primary) 30%, transparent);
 }
 
-.orbit-chip-count { font-variant-numeric: tabular-nums; opacity: 0.75; }
+.orbit-chip-count { font-variant-numeric: tabular-nums; }
 
 .orbit-card {
   border-radius: var(--radius-3);
