@@ -1561,6 +1561,8 @@ impl Core {
             );
             state.title = record.title.clone().unwrap_or_default();
             state.origin = session_origin(&extras);
+            state.meta = shown_account(&record)
+                .map(|account| Map::from_iter([(ACCOUNT_KEY.to_owned(), account)]));
             if extras.first_closed {
                 state.chats.clear();
                 state.default_chat = None;
@@ -3871,6 +3873,24 @@ impl Core {
         }
     }
 
+    /// Tell clients which account the session at `uri` is under now.
+    pub(super) fn show_account(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let account = entry.record.as_ref().and_then(shown_account);
+        let meta = entry.state.meta.as_ref();
+        if account.as_ref() == meta.and_then(|meta| meta.get(ACCOUNT_KEY)) {
+            return;
+        }
+        drop(self.update_meta(uri, |meta| {
+            match account {
+                Some(account) => meta.insert(ACCOUNT_KEY.to_owned(), account),
+                None => meta.remove(ACCOUNT_KEY),
+            };
+        }));
+    }
+
     /// Change a session's `_meta` and send it, with no other change between
     /// the read and the write.
     pub(super) fn update_meta(
@@ -4634,6 +4654,17 @@ fn elapsed_ms(started_at: &str) -> i64 {
         })
         .unwrap_or(0)
         .max(0)
+}
+
+/// The session `_meta` key for the id of the account it is under.
+const ACCOUNT_KEY: &str = "account";
+
+/// The account clients are shown of a session: none for an agent that brings
+/// its own login.
+fn shown_account(record: &SessionRecord) -> Option<Value> {
+    let account = record.account.as_ref();
+    let account = account.filter(|_| record.provider.has_accounts())?;
+    Some(account.as_str().into())
 }
 
 fn session_state(

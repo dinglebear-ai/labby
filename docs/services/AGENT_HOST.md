@@ -960,6 +960,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result. When an option has the id or the category `mode`, that option sets the mode and `modes` is ignored |
 | `session/workingDirectory*`, `session/mcpServerStartRequested` and `session/mcpServerStopRequested` | the agent's session opened again with the [folders and MCP servers](#folders-and-mcp-servers) it has now |
 | `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. When one change names several settings and one resets another, the reset one is set once more. A message that starts a turn after a change waits for it, and is not sent if any part of the change fails. A steering message for a turn that already runs does not wait |
+| `session/metaChanged` `_meta.account` | nothing: the host's own. The id of the account the session is under, once its agent has started, also when nobody picked one or the pick was a pool. It changes when a [pool](#pools) moves the chat, and stays after a restart. `agent_host.accounts.list` has the name. An agent that brings its own login has none |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
 | `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
@@ -1082,7 +1083,8 @@ runs; one known not to fork is refused at once.
   another provider has a `config.schema` of its own. AHP can send a new one only
   with a move, so clients see a later change when they subscribe again.
 - **`_meta`.** What the agents of the other chats report, such as `acpCursors` and
-  `acpOffers`, is in the session's `_meta.chats`, by chat URI.
+  `acpOffers`, and the `account` each is under, is in the session's `_meta.chats`,
+  by chat URI.
 - **`moveChat`** puts a chat elsewhere in its session, in another session or in
   a new one, which it becomes the first chat of. Its agent goes on
   undisturbed, also in the middle of a turn. A session's first chat and a
@@ -1138,7 +1140,7 @@ A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
 
 | Field | Becomes |
 | --- | --- |
-| `config.account` | the Labby account the adapter runs under, fixed for the session. The name is reserved: a custom agent's own option with the id `account` cannot be set here, only once the session is ready |
+| `config.account` | the id of the Labby account the adapter runs under, or of a [pool](#pools), as `resolveSessionConfig` lists them; without one, or with `null`, the default account. Anything else, an empty string too, is refused with invalid params. The session's `_meta.account` says which account it got. The name is reserved: a custom agent's own option with the id `account` cannot be set here, only once the session is ready |
 | `workingDirectories` | the agent's working folder (`file:` URIs on the host), then any more folders it may work in (ACP `additionalDirectories`), for an agent that [takes them](#folders-and-mcp-servers). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind, and one that fails to start removes the folder made for it. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
 | any other `config` key | the agent's mode or config option of that id, set before the session is ready. One that did not take is under `_meta.refusedConfig` with why, and reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error"}` |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner. A Claude session that is [open outside the host](#a-claude-session-open-elsewhere) is not started |
@@ -1515,7 +1517,8 @@ client asks or when a [webhook](#webhooks) arrives. Its owner's clients create, 
   agent that cannot open a session again stops after the usual idle time, which
   ends that conversation.
 - **Settings are not optional.** When the agent refuses a value in
-  `session.config`, the run fails and says which, and sends no message.
+  `session.config`, the run fails and says which, and sends no message. An
+  `account` there that is not an id is refused when the automation is saved.
 - **Permissions are not relaxed.** An automation that should not wait for a
   person has to choose a mode for that in its `session.config`.
 - **Labby's tools** come from the owner's OAuth connection to this process, so

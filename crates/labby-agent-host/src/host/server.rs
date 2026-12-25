@@ -1181,13 +1181,20 @@ fn one_directory(agent: &AgentInfo, directories: &[String]) -> Result<(), RpcErr
 }
 
 /// The account a session's starting config names, which is not a setting of
-/// its agent.
-fn take_account(config: &mut serde_json::Map<String, Value>) -> Option<AccountId> {
-    config
-        .remove(crate::accounts::ACCOUNT_CONFIG_KEY)
-        .as_ref()
-        .and_then(Value::as_str)
-        .map(AccountId::new)
+/// its agent. `null` names none, as a missing one does. Anything else that is
+/// not an id is refused, so that no session runs under an account that nobody
+/// asked for.
+fn take_account(
+    config: &mut serde_json::Map<String, Value>,
+) -> Result<Option<AccountId>, RpcError> {
+    match config.remove(crate::accounts::ACCOUNT_CONFIG_KEY) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if !id.is_empty() => Ok(Some(AccountId::new(id))),
+        Some(_) => Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            "config.account must be the id of an account or a pool, as a non-empty string",
+        )),
+    }
 }
 
 fn create_session<S, P, A, M>(
@@ -1244,7 +1251,7 @@ where
         }
     };
     let mut config = p.config.clone().unwrap_or_default();
-    let mut account = take_account(&mut config);
+    let mut account = take_account(&mut config)?;
     let fork = if let Some(source) = source {
         // A copy lives with the original: same agent, login and folders.
         if source.provider != provider
@@ -3360,6 +3367,7 @@ where
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
     }
+    core.show_account(uri);
     if record.provider == ProviderKind::Codex {
         // Codex keeps it apart from the session's file.
         core.title_again(uri);
@@ -4057,6 +4065,7 @@ where
     // The attached count takes the reserved slot over under the same lock the
     // cap check takes, so no other start sees it free in between.
     core.set_attached(uri, Some(record.clone()), started.reopens, picked);
+    core.show_account(uri);
     core.takes_directories(record.provider, started.takes_directories);
     core.takes_client_tools(record.provider, started.takes_client_tools);
     inner.starting.fetch_sub(1, Ordering::SeqCst);

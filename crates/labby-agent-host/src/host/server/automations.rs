@@ -218,7 +218,7 @@ fn plan(agents: &[AgentInfo], definition: &AutomationDefinition) -> Result<Plan,
         ));
     }
     let mut config = template.config.clone().unwrap_or_default();
-    let account = take_account(&mut config);
+    let account = take_account(&mut config).map_err(|error| error.message)?;
     Ok(Plan {
         provider,
         directories,
