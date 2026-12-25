@@ -165,28 +165,37 @@ const TIMEOUT = /timeout|timed out/i
 const CAUSES = [AUTHENTICATION, ACCESS, TIMEOUT]
 const CAUSE_WORD = /^(?:401|403|unauthorized|invalid[_ ]token|authentication is required|forbidden|timeout|timed out)$/i
 
-const ADDRESS = /\b[a-z][a-z0-9+.-]{0,20}:\/\/\S+/gi
+/** A URL, or an IP address or localhost with its port. */
+const ADDRESS = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s'"`<>]+|(?:\b\d{1,3}(?:\.\d{1,3}){3}|\blocalhost|\[[\da-f:.]{2,45}\]|::):\d+\b/gi
 /** An absolute, home or relative file path, or a scoped package such as `@scope/name`. */
 const PATH = /(?<![\w@.~\\/-])(?:~|\.{1,2}|[a-z]:|@[\w.-]+)?[\\/][^\s'"`:<>]*/gi
+/** The name of a missing credential, as the gateway words it. */
+const CREDENTIAL = /\b(credential|env var) `[^`]*`/gi
+/** The version after a package name, as in `name@1.2` or `name==1.2`. */
+const VERSION = /(?<=\w)(?:@|[=<>~!]=)[^@/]*$/
 
 /** What the operator called the server and the command it runs. */
 type GatewayLabels = { name?: string; config?: { command?: string; args?: ReadonlyArray<string> } }
 
 /**
- * The part of an error that says what went wrong. Addresses, file paths and the server's own name, command and
- * arguments can hold any word or number, such as port 403 or a server named `srv-403`.
+ * The part of an error that says what went wrong. Addresses, file paths, credential names and the server's own
+ * name, command and arguments can hold any word or number, such as port 403 or a server named `srv-403`.
  */
 function causeOf(reason: string, server: GatewayLabels): string {
-  let cause = reason.replace(ADDRESS, '')
+  let cause = reason.replace(ADDRESS, '').replace(CREDENTIAL, '$1')
   const labels = [server.name, server.config?.command, ...(server.config?.args ?? [])]
     .map((label) => label?.trim() ?? '')
+    .flatMap((label) => [label, label.replace(VERSION, '')])
     .filter((label) => CAUSES.some((pattern) => pattern.test(label)))
     .sort((left, right) => right.length - left.length)
   for (const label of new Set(labels)) {
     const literal = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    // A server may be named exactly `timeout`: that word is its name only where the message names the server.
-    const named = CAUSE_WORD.test(label) ? '(?<=\\b(?:upstream|executable)\\s|[`\'"])' : '(?<![\\w-])'
-    cause = cause.replace(new RegExp(`${named}${literal}(?![\\w-])`, 'g'), '')
+    // A server may be named exactly `timeout`: that word is its name only where the message names the server, not
+    // in "upstream timeout" or in a quoted value such as {"error":"timeout"}.
+    const named = CAUSE_WORD.test(label)
+      ? `(?<=\\bexecutable\\s)${literal}(?![\\w-])|(?<=\\bupstream\\s)${literal}(?=\\s\\w)|(?<!":\\s?)([\`'"])${literal}\\1`
+      : `(?<![\\w-])${literal}(?![\\w-])`
+    cause = cause.replace(new RegExp(named, 'g'), '')
   }
   return cause.replace(PATH, '')
 }

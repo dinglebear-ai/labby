@@ -219,3 +219,34 @@ test('recovery summary goes by the cause, not by the name, command or paths of t
   assert.match(summary('odd', { name: ' ', config: { command: '403 (.*[', args: ['', '403 (.*['] } }), attention)
   assert.match(summary('/'.repeat(100_000), { config: { args: ['403'.repeat(1_000)] } }), attention)
 })
+
+test('recovery summary skips ports, credential names and package versions, and keeps a quoted cause', async () => {
+  const { gatewayRecoverySummary } = await import('./gateway-operational-state')
+  const summary = (last_error: string, server: { name?: string; config?: { command?: string; args?: string[] } } = {}) =>
+    gatewayRecoverySummary(describeGatewayOperationalState({ status: { connected: false, healthy: false, last_error } }), server)
+  const attention = /^The server needs attention/
+
+  for (const address of ['127.0.0.1:403', 'localhost:401', '[::1]:403', ':::401']) {
+    assert.match(summary(`connect ECONNREFUSED ${address}`), attention, address)
+    assert.match(summary(`${address} replied 403`), /access was denied/, address)
+  }
+  assert.match(summary('request failed status:403'), /access was denied/)
+  assert.match(summary('HTTPError:401'), /authentication failed/)
+  assert.match(summary('{"url":"http://nas/mcp","status":401}'), /authentication failed/)
+
+  assert.match(summary('Required upstream credential `TIMEOUT_API_TOKEN` is missing or empty.'), attention)
+  assert.match(summary('Secret env var `REQUEST_TIMEOUT` for upstream `files` has no value in credential `srv-403`.'), attention)
+
+  for (const version of ['', '@latest', '@1.2.0', '==1.2']) {
+    const server = { name: 'files', config: { command: 'npx', args: ['-y', `srv-403${version}`] } }
+    assert.match(summary(`srv-403 was not found in the package registry and you require srv-403${version}`, server), attention, version)
+  }
+
+  const timeout = { name: 'files', config: { command: 'timeout', args: ['30', 'node'] } }
+  for (const error of ['{"error":"timeout after 5s"}', '{"error":"timeout"}', '{"error": "timeout"}', 'upstream timeout', 'upstream timeout: no reply']) {
+    assert.match(summary(error, timeout), /did not respond in time/, error)
+  }
+  assert.match(summary("'timeout' is not recognized as a command", timeout), attention)
+  assert.match(summary('sandboxed stdio executable timeout was not found on PATH', timeout), attention)
+  assert.match(summary('[::'.repeat(50_000) + 'a@'.repeat(50_000)), attention)
+})
