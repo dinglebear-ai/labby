@@ -7,6 +7,7 @@ import { useGatewayNotifications } from '@/lib/notification-acknowledgements'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 import { Cable, RotateCw, TriangleAlert } from 'lucide-react'
 
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { OrbitButton, OrbitPageHead, type OrbitTone } from '@/components/orbit/orbit-page'
 import { formatCompactNumber, WINDOW_LABELS } from '@/lib/dashboard/dashboard-metrics'
 import type { LiveFleetStats } from '@/lib/dashboard/dashboard-metrics'
@@ -99,6 +100,7 @@ function gatewayTone(gateway: Gateway): { color: string; state: string } {
 }
 
 function StatTile({ stat }: { stat: HeroStat }) {
+  const mayOpen = useMayOpenPage()
   const content = (
     <>
       <span className="hs-tile-label">{stat.label}</span>
@@ -107,16 +109,17 @@ function StatTile({ stat }: { stat: HeroStat }) {
       </span>
     </>
   )
-  if (stat.href) {
+  if (stat.href && mayOpen(stat.href)) {
     return <Link href={stat.href} title={`${stat.label} — open details`} className="hs-tile">{content}</Link>
   }
   return <div title={stat.label} className="hs-tile">{content}</div>
 }
 
-/** One square per server; the whole strip opens the Gateway space. */
+/** One square per server; the whole strip opens the Gateway space where the session may. */
 function FleetHealth({ gateways, healthy, total }: { gateways: Gateway[]; healthy: number; total: number }) {
-  return (
-    <Link href="/gateways" className="hs-fleet" title="Fleet health — one square per server. Click to open Gateway.">
+  const mayOpen = useMayOpenPage()
+  const content = (
+    <>
       <span className="hs-fleet-label">Fleet health</span>
       <span className="hs-fleet-squares">
         {gateways.map((gateway) => {
@@ -125,8 +128,11 @@ function FleetHealth({ gateways, healthy, total }: { gateways: Gateway[]; health
         })}
       </span>
       <span className="hs-fleet-count">{healthy}/{total} healthy</span>
-    </Link>
+    </>
   )
+  return mayOpen('/gateways')
+    ? <Link href="/gateways" className="hs-fleet" title="Fleet health — one square per server. Click to open Gateway.">{content}</Link>
+    : <div className="hs-fleet" title="Fleet health — one square per server.">{content}</div>
 }
 
 export function OverviewHead({
@@ -153,6 +159,7 @@ export function OverviewHead({
   metricsStale?: boolean
 }) {
   const secondsSinceLoad = useSecondsSince(loadedAt)
+  const mayOpen = useMayOpenPage()
 
   const { isDismissed } = useGatewayNotifications()
   const activeGatewayStates = gateways
@@ -257,10 +264,12 @@ export function OverviewHead({
                 Needs attention · {troubled.length}
               </Link>
             ) : null}
-            <Link href="/gateways" data-visible-label="1" className="orbit-btn orbit-btn-outline">
-              <Cable aria-hidden="true" />
-              Manage servers
-            </Link>
+            {mayOpen('/gateways') ? (
+              <Link href="/gateways" data-visible-label="1" className="orbit-btn orbit-btn-outline">
+                <Cable aria-hidden="true" />
+                Manage servers
+              </Link>
+            ) : null}
           </>
         }
       />

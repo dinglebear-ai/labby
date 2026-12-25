@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -123,6 +124,7 @@ function statusPresentation(status: SkillsRowStatus) {
 
 export function SkillsPageContent({ upstream, embedded = false }: { upstream?: string; embedded?: boolean }) {
   const router = useRouter()
+  const mayOpenServer = useMayOpenPage()('/gateway')
   const { updateGateway } = useGatewayMutations()
   const [state, setState] = useState<LoadState>({ kind: 'loading' })
   const [query, setQuery] = useState('')
@@ -333,7 +335,7 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
                   <DashboardPanel
                     title="Upstream status"
                     icon={<Icon className={cn('size-4', tone)} />}
-                    action={
+                    action={mayOpenServer ? (
                       <Button
                         variant="outline"
                         size="sm"
@@ -343,7 +345,7 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
                       >
                         Server settings
                       </Button>
-                    }
+                    ) : null}
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="secondary">{label}</Badge>

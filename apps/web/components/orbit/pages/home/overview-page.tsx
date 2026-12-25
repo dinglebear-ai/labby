@@ -11,6 +11,7 @@ import { ServerVolumeChart, ServerVolumeLegend, useServerVolume } from '@/compon
 import { RecentServers } from '@/components/dashboard/recent-servers'
 import { ReorderableOverview } from '@/components/dashboard/reorderable-overview'
 import { AppHeader } from '@/components/app-header'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { Skeleton } from '@/components/ui/skeleton'
 import { OverviewHead } from './overview-head'
 import { LeastUsedPanel, MostActivePanel } from '@/components/dashboard/activity-insight-panels'
@@ -62,6 +63,8 @@ export function OverviewSheetPage() {
   const [chartMode, setChartMode] = useState<'servers' | 'volume' | 'outcomes' | 'errors'>('volume')
   const { data: gateways, isLoading: gatewaysLoading, error: gatewaysError, mutate: reloadGateways } = useGateways(true, false, false)
   const [activeWindow, setActiveWindow] = useState<MetricsWindow>('1h')
+  // Figures drill into Activity only for a session that may open it.
+  const openUsage = useMayOpenPage()('/usage') ? (query: string) => router.push(`/usage/?window=${activeWindow}&${query}`) : undefined
   const [drill, setDrill] = useState<DrillTarget | null>(null)
   const {
     data: metrics,
@@ -128,13 +131,13 @@ export function OverviewSheetPage() {
         <ReorderableOverview cards={[
           { id: 'Chart', wide: true, content: <DashboardPanel title="Calls by server" elevation="strong" headerStyle={{ padding: '12px 18px' }} bodyStyle={{ padding: '16px 18px 12px' }} titleControl={<OverviewChartMenu value={chartMode} onChange={setChartMode} />} meta={<span className="flex items-center gap-3">{chartMode === 'servers' ? <ServerVolumeLegend names={serverVolume.data?.names ?? []} /> : metrics ? <ToolVolumeLegend data={metrics.timeseries} mode={chartMode} /> : null}{WINDOW_LABELS[activeWindow]}</span>}>
               {metrics && chartMode === 'servers' ? (
-                serverVolume.error ? <ErrorNotice message="Calls by server could not be reconciled for this window." onRetry={() => { reloadMetrics(); serverVolume.mutate() }} /> : serverVolume.data ? <ServerVolumeChart data={serverVolume.data} onSelectBucket={(from, to) => router.push(`/usage/?window=${activeWindow}&from=${Math.round(from)}&to=${Math.round(to)}`)} /> : <div role="status" className="grid h-[232px] place-items-center text-xs text-aurora-text-muted">Loading calls by server…</div>
+                serverVolume.error ? <ErrorNotice message="Calls by server could not be reconciled for this window." onRetry={() => { reloadMetrics(); serverVolume.mutate() }} /> : serverVolume.data ? <ServerVolumeChart data={serverVolume.data} onSelectBucket={openUsage && ((from, to) => openUsage(`from=${Math.round(from)}&to=${Math.round(to)}`))} /> : <div role="status" className="grid h-[232px] place-items-center text-xs text-aurora-text-muted">Loading calls by server…</div>
               ) : metrics ? (
                 <ToolVolumeChart
                   data={metrics.timeseries}
                   mode={chartMode === 'servers' ? 'outcomes' : chartMode}
                   window={activeWindow}
-                  onSelectBucket={(from, to) => router.push(`/usage/?window=${activeWindow}&from=${Math.round(from)}&to=${Math.round(to)}`)}
+                  onSelectBucket={openUsage && ((from, to) => openUsage(`from=${Math.round(from)}&to=${Math.round(to)}`))}
                 />
               ) : metricsLoading ? (
                 <Skeleton className="h-[200px] w-full" />
@@ -155,14 +158,14 @@ export function OverviewSheetPage() {
               )}
             </DashboardPanel> },
           ...(metrics ? [
-              { id: 'Call outcomes', content: <CallOutcomesPanel toolCalls={metrics.tool_calls} errors={metrics.errors} window={activeWindow} onSelectOutcome={(outcome) => router.push(`/usage/?window=${activeWindow}&outcome=${outcome}`)} onSelectError={(kind) => router.push(`/usage/?window=${activeWindow}&outcome=failed&error=${encodeURIComponent(kind)}`)}/> },
+              { id: 'Call outcomes', content: <CallOutcomesPanel toolCalls={metrics.tool_calls} errors={metrics.errors} window={activeWindow} onSelectOutcome={openUsage && ((outcome) => openUsage(`outcome=${outcome}`))} onSelectError={openUsage && ((kind) => openUsage(`outcome=failed&error=${encodeURIComponent(kind)}`))}/> },
               { id: 'Least Used Tools', content: <LeastUsedPanel
                   tools={metrics.tools.least}
                   distinct={metrics.tools.distinct}
                   onSelect={(name) => setDrill({ type: 'tool', name })}
                 /> },
               { id: 'Most Active Agents', rail: true, content: <MostActivePanel overviewMode actors={metrics.actors} window={activeWindow} actorKindsCollected={metrics.collected.actor_kinds} onSelectActor={(entry) => setDrill(actorDrillTarget(entry))}/> },
-              { id: 'Most Active Servers', rail: true, content: <UpstreamsPanel upstreams={metrics.upstreams} window={activeWindow} onSelect={(name) => router.push(`/usage/?window=${activeWindow}&upstream=${encodeURIComponent(name)}`)}/> },
+              { id: 'Most Active Servers', rail: true, content: <UpstreamsPanel upstreams={metrics.upstreams} window={activeWindow} onSelect={openUsage && ((name) => openUsage(`upstream=${encodeURIComponent(name)}`))}/> },
             ] : metricsLoading ? (
               ['Call outcomes','Least Used Tools','Most Active Agents','Most Active Servers'].map((id) => ({ id, rail: id === 'Most Active Agents' || id === 'Most Active Servers', content: <Skeleton className="h-[176px] w-full rounded-aurora-2" /> }))
             ) : (

@@ -7,6 +7,7 @@ import useSWR from 'swr'
 
 import { fetchServerUsage } from '@/lib/api/metrics-client'
 
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { layoutGatewayMap, type LaidOutServer } from './gateway-map-layout'
 import { DONUT_RADIUS, ORBIT_OFFLINE, RING_LABEL_ANGLE, curvePath, edgeWidth, formatLatency, mapZoom, polar } from './map-geometry'
@@ -220,6 +221,7 @@ export function GatewayMap({
   const mapWidth = (width ?? measured.width) / zoom
   const mapHeight = (height ?? measured.height) / zoom
   const shell = useOptionalConsoleShell()
+  const mayOpen = useMayOpenPage()
   const [selected, setSelected] = React.useState<string | null>(null)
   const [hovered, setHovered] = React.useState<string | null>(null)
   /** The pointer is on a client or the core: hold the orbit so it is easy to click. */
@@ -384,11 +386,10 @@ export function GatewayMap({
       {layout.hidden > 0 ? (() => {
         // Idle servers past the cap collapse into one pill on the outer ring.
         const at = polar(layout.core, ORBIT_OFFLINE * scale, 75)
-        return (
-          <Link href="/gateways" className="orbit-node sans orbit-idle-servers" data-hidden-servers style={{ left: at.x, top: at.y }}>
-            +{layout.hidden} {callsKnown ? 'idle' : 'more'} {layout.hidden === 1 ? 'server' : 'servers'}
-          </Link>
-        )
+        const label = `+${layout.hidden} ${callsKnown ? 'idle' : 'more'} ${layout.hidden === 1 ? 'server' : 'servers'}`
+        return mayOpen('/gateways')
+          ? <Link href="/gateways" className="orbit-node sans orbit-idle-servers" data-hidden-servers style={{ left: at.x, top: at.y }}>{label}</Link>
+          : <span className="orbit-node sans orbit-idle-servers" data-hidden-servers style={{ left: at.x, top: at.y, cursor: 'default' }}>{label}</span>
       })() : null}
       {layout.overflow > 0 && layout.clients.length ? (
         <span className="orbit-node sans" style={{ left: layout.clients[layout.clients.length - 1].x, top: layout.clients[layout.clients.length - 1].y + 52 }}>
@@ -458,7 +459,9 @@ export function GatewayMap({
             const server = note.serverId ? layout.servers.find((candidate) => candidate.id === note.serverId) : undefined
             return server
               ? <button key={note.id} type="button" className="orbit-glass orbit-map-note" data-map-note={note.id} onClick={() => { if (selected !== server.id) select(server) }}>{body}</button>
-              : <Link key={note.id} href={note.href} className="orbit-glass orbit-map-note" data-map-note={note.id}>{body}</Link>
+              : mayOpen(note.href)
+                ? <Link key={note.id} href={note.href} className="orbit-glass orbit-map-note" data-map-note={note.id}>{body}</Link>
+                : <div key={note.id} className="orbit-glass orbit-map-note" data-map-note={note.id}>{body}</div>
           })}
         </div>
       ) : null}
@@ -467,7 +470,7 @@ export function GatewayMap({
       {!data.loading && reads.servers === 'ready' && data.servers.length === 0 ? (
         <div className="orbit-map-empty">
           <strong>No servers configured</strong>
-          <Link href="/gateways">Add a server</Link>
+          {mayOpen('/gateways') ? <Link href="/gateways">Add a server</Link> : null}
         </div>
       ) : null}
 

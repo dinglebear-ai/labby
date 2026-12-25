@@ -20,6 +20,7 @@ import { cn, getErrorMessage } from '@/lib/utils'
 import { LOADOUT_CAPABILITIES, LoadoutFormDialog } from '@/components/loadouts/loadout-form-dialog'
 import { LoadoutProfileLayout } from '@/components/loadouts/loadout-profile-row'
 import { portableLoadoutFilename, portableLoadoutSource, type LoadoutExportTarget } from '@/components/loadouts/loadout-portability'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { useBrowserSession } from '@/lib/auth/session'
 
 export function filterLoadouts(loadouts: GatewayLoadout[], query: string): GatewayLoadout[] {
@@ -51,6 +52,7 @@ function downloadLoadout(loadout: GatewayLoadout, target: LoadoutExportTarget) {
 
 export function LoadoutsPage() {
   const session = useBrowserSession()
+  const mayOpen = useMayOpenPage()
   const canManage = session.status === 'authenticated'
     && Boolean(session.authority?.capabilities.includes('scope.manage'))
   const [formOpen, setFormOpen] = useState(false)
@@ -158,7 +160,7 @@ export function LoadoutsPage() {
         <div className="orbit-card mt-2 grid gap-3 p-4">
           <p>Bundle MCP servers and tools, plugins, prompts, resources, Skills, and Code Mode into one portable unit. Export its APM source or a target request for Claude Code, Codex, or Gemini CLI.</p>
           <p>A Loadout can also back a protected Labby route. Hosting is optional; it is not required for composing, sharing, or exporting a Loadout.</p>
-          <div className="flex gap-3"><Link className="text-aurora-accent-strong hover:underline" href="/create">Publish in Labby</Link><Link className="text-aurora-accent-strong hover:underline" href="/routes">Manage routes</Link></div>
+          <div className="flex gap-3">{mayOpen('/create') ? <Link className="text-aurora-accent-strong hover:underline" href="/create">Publish in Labby</Link> : null}{mayOpen('/routes') ? <Link className="text-aurora-accent-strong hover:underline" href="/routes">Manage routes</Link> : null}</div>
         </div>
       </details>
     </div>

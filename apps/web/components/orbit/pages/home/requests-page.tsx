@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { MonitorSmartphone } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { OrbitBadge, OrbitBanner, OrbitCellName, OrbitPageHead, OrbitTable, OrbitToolbar, type OrbitColumn, type OrbitTone } from '@/components/orbit/orbit-page'
 import { browserApi } from '@/lib/api/browser-client'
 import { isAbortError } from '@/lib/api/service-action-client'
@@ -27,6 +28,7 @@ const STATUS: Record<BrowserPairing['status'], { label: string; tone: OrbitTone 
  */
 export function RequestsPage(): React.ReactElement {
   const router = useRouter()
+  const mayOpen = useMayOpenPage()
   const [pairings, setPairings] = React.useState<BrowserPairing[]>()
   const [error, setError] = React.useState<string>()
   const [search, setSearch] = React.useState('')
@@ -76,7 +78,7 @@ export function RequestsPage(): React.ReactElement {
           rows={rows}
           rowKey={(pairing) => pairing.id}
           rowLabel={(pairing) => `Pair browser ${pairing.display_name}, ${STATUS[pairing.status].label}`}
-          onOpen={() => router.push('/browsers')}
+          onOpen={mayOpen('/browsers') ? () => router.push('/browsers') : undefined}
           minWidth={640}
           empty={error ? 'Requests could not be read.' : pairings === undefined ? 'Loading requests…' : all.length === 0 ? 'No agent is waiting on you.' : undefined}
         />
