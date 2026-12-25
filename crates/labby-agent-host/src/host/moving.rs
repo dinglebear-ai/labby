@@ -1664,6 +1664,11 @@ where
                 "this Labby already has the session",
             ));
         }
+        // Another person's chat, also after Labby let go of it.
+        let former = store.former_owner(provider, agent_session).await;
+        if (former.map_err(from_host)?).is_some_and(|former| former != self.owner) {
+            return Err(resume_refused(agent_session, "", false));
+        }
         match store
             .find_by_provider_session(provider, agent_session)
             .await
@@ -1755,6 +1760,10 @@ where
             let provider = waiting.records[chat].provider;
             let store = &self.inner.store;
             let known = store.find_by_provider_session(provider, &id).await;
+            let former = store.former_owner(provider, &id).await;
+            if (former.map_err(from_host)?).is_some_and(|former| former != self.owner) {
+                return Err(resume_refused(&id, "", false));
+            }
             let resumed = (self.inner.dispatcher.lock().resumed).contains_key(&(provider, id));
             if resumed || known.map_err(from_host)?.is_some() {
                 return Err(refused(

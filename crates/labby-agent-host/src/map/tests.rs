@@ -64,6 +64,15 @@ impl SessionStore for Store {
         self.1.lock().unwrap().remove(id);
         Ok(())
     }
+    async fn add_sessions(
+        &self,
+        _: Vec<(SessionRecord, SessionExtras)>,
+    ) -> Result<std::collections::HashSet<SessionId>> {
+        unreachable!("nothing imports chats here")
+    }
+    async fn former_owner(&self, provider: ProviderKind, id: &str) -> Result<Option<OwnerId>> {
+        unreachable!("nothing asks for {provider:?} {id} here")
+    }
     async fn find_by_provider_session(
         &self,
         provider: ProviderKind,
@@ -178,6 +187,14 @@ impl Adapter {
 }
 
 impl ProviderRuntime for Adapter {
+    async fn stored_chats(
+        &self,
+        _: ProviderKind,
+        _: &AccountLaunch,
+        _: crate::provider::StoredChatQuery<'_>,
+    ) -> Result<crate::provider::StoredChats> {
+        unreachable!("nothing imports chats here")
+    }
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         self.record("start", json!({"resume": request.resume}));
         let result = self.answers.lock().unwrap().get("start").cloned();

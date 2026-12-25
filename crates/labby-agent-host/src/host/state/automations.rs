@@ -506,7 +506,7 @@ impl Core {
         working_directories: Vec<String>,
         message: Message,
         job: Job,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let extras = SessionExtras {
             automation: Some(ahp_types::state::AutomationSessionOrigin {
                 automation: run.state.automation.clone(),

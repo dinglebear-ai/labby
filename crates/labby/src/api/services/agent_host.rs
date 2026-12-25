@@ -91,7 +91,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; installs or removes Labby on the caller's devices over SSH",
+                "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; lists the chats of the machine's own Claude and Codex and adds them as the caller's sessions; installs or removes Labby on the caller's devices over SSH",
             ),
         RouteDescriptor::new(
             "GET",
@@ -115,7 +115,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
         .side_effects(
-            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device",
+            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device, or lists and adds the chats it has",
         ),
     ]
 }
@@ -183,6 +183,24 @@ async fn people(state: &AppState) -> BTreeMap<String, String> {
     }
 }
 
+/// The installation's agent host, started if it does not run yet.
+async fn host(
+    state: &AppState,
+) -> Result<
+    (
+        accounts::LabbyHost,
+        Option<Arc<accounts::mcp_tokens::AgentMcpTokens>>,
+    ),
+    ToolError,
+> {
+    let gate = accounts::automations::AdministratorGate::new(
+        Arc::clone(&state.access_runtime),
+        state.oauth_state.clone(),
+        state.bearer_token.is_some(),
+    );
+    accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref(), gate).await
+}
+
 async fn handle_action(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -223,19 +241,8 @@ async fn handle_action(
         request,
         accounts::ACTIONS,
         |action, params| async move {
-            // Only a move needs the host; starting it for a list would be waste.
-            let host = if action == accounts::MOVE_SESSION {
-                let gate = accounts::automations::AdministratorGate::new(
-                    Arc::clone(&state.access_runtime),
-                    state.oauth_state.clone(),
-                    state.bearer_token.is_some(),
-                );
-                let host = accounts::installation_host(
-                    &state.config.agent_host,
-                    state.oauth_state.as_ref(),
-                    gate,
-                );
-                Some(host.await?.0)
+            let host = if accounts::needs_host(&action) {
+                Some(host(&state).await?.0)
             } else {
                 None
             };
@@ -247,6 +254,7 @@ async fn handle_action(
                 links,
                 caller,
                 devices: accounts::devices::installation_devices().await,
+                host,
             };
             accounts::dispatch(&context, &action, params).await
         },
@@ -491,21 +499,13 @@ async fn upgrade(
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     signed_in.admit().await?;
-    let gate = accounts::automations::AdministratorGate::new(
-        Arc::clone(&state.access_runtime),
-        state.oauth_state.clone(),
-        state.bearer_token.is_some(),
-    );
-    let (connector, tokens) =
-        accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref(), gate)
-            .await
-            .map_err(ApiError::new)?;
+    let (host, tokens) = host(&state).await.map_err(ApiError::new)?;
     if let Some(tokens) = tokens {
         // A Labby OAuth token is the one sign-in an agent's token can stand in
         // for; the agent's own token never gets here, having no `lab:admin`.
         tokens.connected(&owner, &auth.sub, client.is_some(), &auth.scopes);
     }
-    let connection = connector(owner, auth.actor_key.clone());
+    let connection = host.connector()(owner, auth.actor_key.clone());
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)

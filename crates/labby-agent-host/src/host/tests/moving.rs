@@ -527,6 +527,16 @@ async fn names_from_the_other_side_stay_in_their_folder() {
             .await
             .expect_err(id);
     }
+    let mut bad = offer.clone();
+    let mut original = bad["manifest"]["files"][1].clone();
+    original["place"] = json!("original");
+    original["name"] = json!(format!("rollout-2026-12-24T07-48-04-{FIRST}.jsonl"));
+    bad["manifest"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(original);
+    let why = receive(&mut there, &bad, &mac.uri_of()).await.unwrap_err();
+    assert!(why.contains("only a Codex chat"), "{why}");
     assert_eq!(waiting(&mac), 0);
     // The same offer as it was is still welcome.
     receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
@@ -1375,6 +1385,10 @@ async fn a_session_keeps_the_account_it_was_first_finished_with() {
     mac.store
         .2
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut other = id.clone();
+    other["account"] = json!("personal");
+    let why = step(&mut there, "finish", other).await.unwrap_err();
+    assert!(why.contains("with the first account already"), "{why}");
     step(&mut there, "finish", id).await.unwrap();
     for (id, record) in &*mac.store.0.lock().unwrap() {
         assert_eq!(record.account, Some(AccountId::new("work")), "{id}");
@@ -1676,8 +1690,12 @@ async fn an_original_can_follow_its_fork() {
     // What went on there on its own is not replaced.
     step(&mut there, "cancel", id.clone()).await.unwrap();
     step(&mut here, "cancel", id).await.unwrap();
-    std::fs::write(mac.rollout(FIRST), meta(None) + "else\n").unwrap();
     let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    std::fs::write(mac.rollout(FIRST), meta(None) + "something else\n").unwrap();
+    receive(&mut there, &offer, &mac.uri_of())
+        .await
+        .unwrap_err();
+    std::fs::write(mac.rollout(FIRST), meta(None) + "else\n").unwrap();
     receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
     let id = json!({"move": offer["manifest"]["move"]});
     let part = json!({"move": id["move"], "file": 0, "offset": 0, "data": BASE64.encode(&all)});
@@ -1871,6 +1889,8 @@ async fn an_archived_codex_chat_is_archived_again_when_it_stays() {
         core.let_go(URI);
         let extras = &mut core.sessions.get_mut(URI).unwrap().extras;
         (extras.archived, extras.agent_archived) = (true, true);
+        let mut kept = den.store.1.lock().unwrap();
+        kept.insert(SessionId::new("m1"), extras.clone());
     }
     let is_archived = || {
         let dispatcher = den.host.dispatcher();
@@ -2240,4 +2260,58 @@ async fn a_returning_fork_does_not_hide_that_its_original_left() {
     std::fs::write(den.rollout(FIRST), meta(None)).unwrap();
     let offer = step(&mut here, "offer", json!({})).await.unwrap();
     assert_eq!(offer["committed"], id["move"]);
+}
+
+#[tokio::test]
+async fn a_chat_that_was_another_persons_here_is_not_received() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let key = (ProviderKind::Claude, AGENT.to_owned());
+    let was = |owner: &str| {
+        let mut former = mac.store.5.lock().unwrap();
+        former.insert(key.clone(), OwnerId::new(owner));
+    };
+    was("eve");
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let why = receive(&mut there, &offer, &mac.uri_of()).await;
+    let why = why.unwrap_err();
+    assert!(why.contains("agent session not found"), "{why}");
+    assert_eq!(waiting(&mac), 0);
+    let cancel = json!({"move": offer["manifest"]["move"]});
+    step(&mut here, "cancel", cancel).await.unwrap();
+    // One's own can come back.
+    was("alice");
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    step(&mut there, "finish", id).await.unwrap();
+    assert!(mac.knows());
+}
+
+#[tokio::test]
+async fn a_chat_that_arrives_is_not_imported_meanwhile() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    *mac.provider.1.stored.lock().unwrap() = vec![crate::provider::StoredChat {
+        id: AGENT.into(),
+        folder: mac.project(),
+        title: None,
+        updated_at: None,
+        archived: false,
+    }];
+    let account = AccountId::new("machine-1");
+    for (owner, session) in [("alice", Some(URI)), ("eve", None)] {
+        let (owner, ids) = (OwnerId::new(owner), vec![AGENT.to_owned()]);
+        let import = mac
+            .host
+            .import_chats(&owner, ProviderKind::Claude, &account, ids);
+        let import = import.await.unwrap().remove(0);
+        assert!(import.skipped.is_some());
+        assert_eq!(import.session.as_deref(), session);
+    }
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    step(&mut there, "finish", id).await.unwrap();
+    assert!(mac.knows());
 }

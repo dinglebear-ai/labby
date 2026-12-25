@@ -208,9 +208,19 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
     settle().await;
     assert_eq!((account(), closes()), (Some(AccountId::new("personal")), 1));
 
+    // A client that follows it is told of the new account, and one that opens
+    // it now sees it.
     let snapshot = alice
         .call("subscribe", json!({"channel": "ahp-session:/s1"}))
         .await;
+    let shown = &snapshot["result"]["snapshot"]["state"]["_meta"]["acpAccount"];
+    assert_eq!(shown, "personal");
+    let mut told: Vec<_> = (alice.seen.iter())
+        .filter(|m| action_of(m, "session/metaChanged"))
+        .map(|m| m["params"]["action"]["_meta"]["acpAccount"].clone())
+        .collect();
+    told.dedup();
+    assert_eq!(told, ["personal"]);
     let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
     alice.dispatch(chat.as_str().unwrap(), 2, turn("t1")).await;
     provider_saw(&provider, "start s1 /tmp/work Some(\"acp-s1\") personal").await;

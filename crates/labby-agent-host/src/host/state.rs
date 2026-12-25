@@ -211,7 +211,7 @@ pub(super) struct SessionEntry {
     /// The setting the last start got no answer for, until the agent gives one.
     unanswered: Option<String>,
     pub(super) unsaved: Unsaved,
-    jobs: mpsc::UnboundedSender<Job>,
+    jobs: mpsc::UnboundedSender<Box<Job>>,
 }
 
 /// What the store did not take, to be tried again.
@@ -241,6 +241,12 @@ pub(super) struct ForkSource {
     pub(super) extras: SessionExtras,
     pub(super) point: ForkPoint,
 }
+
+/// The key in a session's `_meta` with the id of the account it runs under.
+const ACCOUNT_KEY: &str = "acpAccount";
+
+/// The key there that is `true` while the chat lacks messages its agent has.
+const UNREAD_KEY: &str = "acpUnread";
 
 impl SessionEntry {
     /// When the session last changed: its newest chat change, else its creation.
@@ -1237,7 +1243,7 @@ impl Core {
         modified_at: String,
         record: Option<SessionRecord>,
         extras: SessionExtras,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let (jobs, receiver) = mpsc::unbounded_channel();
         let id = SessionId::new(session_id_of(uri).unwrap_or(uri));
         let chat = |chat_uri: String| ChatState {
@@ -1355,7 +1361,7 @@ impl Core {
         active_client: Option<Value>,
         extras: SessionExtras,
         job: Job,
-    ) -> Result<mpsc::UnboundedReceiver<Job>, RpcError> {
+    ) -> Result<mpsc::UnboundedReceiver<Box<Job>>, RpcError> {
         if kind_of(uri) != Some(Kind::Session) {
             return Err(rpc_error(
                 rpc_codes::INVALID_PARAMS,
@@ -1412,7 +1418,7 @@ impl Core {
         active_client: Option<Value>,
         extras: SessionExtras,
         job: Job,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
         let mut state = session_state(
@@ -1452,7 +1458,7 @@ impl Core {
     pub(super) fn hydrate(
         &mut self,
         mut records: Vec<(SessionRecord, SessionExtras)>,
-    ) -> Vec<(String, mpsc::UnboundedReceiver<Job>)> {
+    ) -> Vec<(String, mpsc::UnboundedReceiver<Box<Job>>)> {
         let mut queues = Vec::new();
         let mut owners = HashSet::new();
         self.settle_parents(&mut records);
@@ -1493,6 +1499,16 @@ impl Core {
             );
             state.title = record.title.clone().unwrap_or_default();
             state.origin = session_origin(&extras);
+            state.meta = record
+                .account
+                .as_ref()
+                .map(|account| Map::from_iter([(ACCOUNT_KEY.to_owned(), json!(account.as_str()))]));
+            // One with no message yet has no history.
+            let unread = !extras.unprompted && record.provider_session_id.is_some();
+            if unread {
+                let meta = state.meta.get_or_insert_default();
+                meta.insert(UNREAD_KEY.to_owned(), json!(true));
+            }
             if extras.first_closed {
                 state.chats.clear();
                 state.default_chat = None;
@@ -1519,13 +1535,8 @@ impl Core {
             let servers = self.servers(&uri, &extras, &self.next_servers(&extras));
             if let Some(entry) = self.sessions.get_mut(&uri) {
                 entry.state.customizations = serde_json::from_value(servers).ok();
-                // One with no message yet has no history.
-                entry.unread = !extras.unprompted
-                    && entry
-                        .record
-                        .as_ref()
-                        .is_some_and(|record| record.provider_session_id.is_some());
-                entry.partial = entry.unread;
+                entry.unread = unread;
+                entry.partial = unread;
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
                 let extras = &entry.extras;
@@ -1583,6 +1594,7 @@ impl Core {
                     entry.record = Some(record);
                     entry.last_activity = Instant::now();
                 }
+                self.show_account(uri);
                 // A client may have changed them meanwhile.
                 self.sync_changesets(uri, true);
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
@@ -1838,9 +1850,20 @@ impl Core {
 
     /// Whether the chat lacks history that the agent's session has.
     pub(super) fn set_partial(&mut self, uri: &str, partial: bool) {
-        if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.partial = partial;
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        if std::mem::replace(&mut entry.partial, partial) == partial {
+            return;
         }
+        // Fails only for a session that is gone.
+        drop(self.update_meta(uri, |meta| {
+            if partial {
+                meta.insert(UNREAD_KEY.to_owned(), json!(true));
+            } else {
+                meta.remove(UNREAD_KEY);
+            }
+        }));
     }
 
     /// The agent deleted the session: remove it here too, also when the client
@@ -1881,6 +1904,11 @@ impl Core {
     pub(super) fn agent_titled(&mut self, uri: &str, title: &str, replayed: bool) {
         let Some(entry) = self.sessions.get_mut(uri) else {
             return;
+        };
+        // How claude-agent-acp keeps in the chat's file that it is archived.
+        let title = match entry.state.provider.as_str() {
+            "claude" => title.strip_prefix("[archived] ").unwrap_or(title),
+            _ => title,
         };
         if entry.state.title == title {
             self.agent_agrees(uri);
@@ -2066,43 +2094,33 @@ impl Core {
             Some(limit) => usize::try_from(limit).unwrap_or(max).min(max),
             None => max,
         };
-        let mut items: Vec<(String, String, Value)> = self
+        let mut items: Vec<(&str, &String)> = self
             .sessions
             .iter()
             .filter(|(_, s)| s.owner == owner && s.parent.is_none())
-            .map(|(uri, _)| {
-                let summary = self.session_summary(uri);
-                let modified = summary["modifiedAt"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                (modified, uri.clone(), summary)
-            })
+            .map(|(uri, s)| (s.modified_at(), uri))
             .collect();
         // Newest first, then by URI.
-        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        items.sort_unstable_by(|a, b| b.0.cmp(a.0).then_with(|| a.1.cmp(b.1)));
         let start = match cursor {
             None => 0,
             Some(cursor) => {
                 let (modified, uri) = cursor
                     .split_once('|')
                     .ok_or_else(|| rpc_error(rpc_codes::INVALID_PARAMS, "invalid cursor"))?;
-                items
-                    .iter()
-                    .position(|(m, u, _)| {
-                        m.as_str() < modified || (m.as_str() == modified && u.as_str() > uri)
-                    })
-                    .unwrap_or(items.len())
+                items.partition_point(|(m, u)| {
+                    *m > modified || (*m == modified && u.as_str() <= uri)
+                })
             }
         };
         let end = (start + limit).min(items.len());
         let page: Vec<Value> = items[start..end]
             .iter()
-            .map(|(_, _, s)| s.clone())
+            .map(|(_, uri)| self.session_summary(uri))
             .collect();
         let mut result = json!({"items": page});
         if end < items.len() {
-            let (modified, uri, _) = &items[end - 1];
+            let (modified, uri) = items[end - 1];
             result["nextCursor"] = json!(format!("{modified}|{uri}"));
         }
         Ok(result)
@@ -3128,7 +3146,7 @@ impl Core {
             {
                 return;
             }
-            drop(entry.jobs.send(job));
+            drop(entry.jobs.send(Box::new(job)));
         }
     }
 
@@ -3533,6 +3551,23 @@ impl Core {
         }
     }
 
+    /// Whether the session's first chat shows no messages.
+    pub(super) fn is_blank(&self, uri: &str) -> bool {
+        let state = self.session_state(uri);
+        let chat = state.and_then(|state| state.default_chat);
+        chat.and_then(|chat| self.chat_state(&chat))
+            .is_some_and(|chat| chat.turns.is_empty())
+    }
+
+    /// The agent has opened the session, so looking at it may as well.
+    pub(super) fn opened(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && std::mem::take(&mut entry.extras.unopened)
+        {
+            self.enqueue(uri, Job::PersistExtras(None));
+        }
+    }
+
     /// An adapter that was being stopped has stopped.
     pub(super) fn stopped(&mut self) {
         self.stopping = self.stopping.saturating_sub(1);
@@ -3610,6 +3645,27 @@ impl Core {
                 self.enqueue(uri, Job::Rename);
             }
         }
+        self.show_account(uri);
+    }
+
+    /// Show the account a session runs under now.
+    pub(super) fn show_account(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let record = entry.record.as_ref();
+        let account = record.and_then(|record| Some(json!(record.account.as_ref()?.as_str())));
+        let shown = entry.state.meta.as_ref();
+        if shown.and_then(|meta| meta.get(ACCOUNT_KEY)) == account.as_ref() {
+            return;
+        }
+        // Fails only for a session that is gone.
+        drop(self.update_meta(uri, |meta| {
+            match account {
+                Some(account) => meta.insert(ACCOUNT_KEY.to_owned(), account),
+                None => meta.remove(ACCOUNT_KEY),
+            };
+        }));
     }
 
     /// Change a session's `_meta` and send it, with no other change between
