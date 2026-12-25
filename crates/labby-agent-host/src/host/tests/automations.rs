@@ -948,6 +948,6 @@ async fn the_agent_of_a_run_stops_soon_unless_that_ends_its_session() {
     let mut core = dispatcher.lock();
     assert!(core.idle_timeout_of(made) < usual);
     assert_eq!(core.idle_timeout_of("ahp-session:/s1"), usual);
-    core.set_attached(made, None, false);
+    core.set_attached(made, None, false, std::time::Instant::now());
     assert_eq!(core.idle_timeout_of(made), usual);
 }
