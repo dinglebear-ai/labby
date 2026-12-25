@@ -1000,6 +1000,8 @@ async fn very_deep_folders_are_survived() {
     }
     let work = desk.uri("work");
     // The OS takes no path that long, so nobody could watch the end of it.
+    // It takes seconds on a busy machine to look up those that just fit.
+    desk.alice.patience = Duration::from_secs(60);
     let params = json!({"uri": work, "recursive": true});
     let code = desk.code("createResourceWatch", params).await;
     assert_eq!(code, rpc::INVALID_PARAMS);

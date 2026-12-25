@@ -607,6 +607,7 @@ A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
 | `_meta.acp.agentOptions` | the agent's own options, under its adapter's names. Claude: the Claude Agent SDK's `additionalDirectories`, `allowedTools`, `disallowedTools`, `plugins`, `settingSources` and `strictMcpConfig`, `enabledPlugins` and `fastMode` in `settings`, and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and `CLAUDE_CODE_PROMPT_CACHE_TTL` in `env`. Codex: the `config.toml` tables `features`, `mcp_servers`, `memories`, `plugins`, `projects`, `sandbox_workspace_write` and `skills`, and `compact_prompt`, `model_auto_compact_token_limit`, `model_post_turn_compact_threshold_percent` and `tool_output_token_limit`. Any other option, and any at all for another agent, is refused with invalid params, since it could pick another session, login or program than the host's. Codex's replace the same top-level keys of a `CODEX_CONFIG` in the provider's `env`. codex-acp reads them once, so sessions with different options run in processes of their own. They are in that process's environment, where the agent and other programs of the same user can read them, so put no secret there. A fork that gives none, or an empty object, takes over the original's |
+| `_meta.acp.approveMcpServers` | names of MCP servers whose tool calls the host approves itself, Codex only; see [Tool calls without a client](#tool-calls-without-a-client). Each must be `labby`, which has no effect while Labby gives the session no such server, or one of the session's `mcpServers`; any other name, and any at all for another agent, is refused with invalid params. A fork that does not give the field takes over the original's, but not for a server it replaces with its own `mcpServers`; an empty list takes over none |
 
 The servers, the system prompt and the options are sent on every reattach. A server's
 headers or environment, or an option, can hold secrets, so they are never in the session
@@ -635,6 +636,29 @@ none when no session of theirs has run. Another folder,
 account or model can offer others: starting values go in `createSession`'s
 `config` unchanged, `resolveSessionConfig` echoes them, and the new session's
 own config and `_meta.refusedConfig` say what took.
+
+### Tool calls without a client
+
+Codex asks before it calls a tool that its MCP server marks as changing
+something, Labby's `codemode` included. The question waits for a client, so a
+session whose client is closed stops there. A client that would always answer
+yes can say so when it creates the session, with
+`"_meta": {"acp": {"approveMcpServers": ["labby"]}}`. The host then allows those
+calls itself, one at a time, with or without a client connected, in the
+session's subagents and after Labby restarts too. Clients see such a call as
+running with `confirmed: "setting"`.
+
+The host still asks clients:
+
+- in every mode but `workspace-write` and `agent`, from the moment a client
+  picks it, and in Codex's plan mode. A permission profile of the person's Codex
+  configuration is a mode too, and the host can't tell whether it may write;
+- about anything else: commands, file changes, other servers' tools, and what a
+  server itself asks during a call.
+
+Claude has `allowedTools` in `_meta.acp.agentOptions` for the same purpose.
+Codex's own `default_tools_approval_mode` for a server also stops the questions,
+but in `read-only` as well. The list is fixed for the session.
 
 ### A Claude session open elsewhere
 
@@ -700,7 +724,22 @@ signs for the session's owner:
 A restored session's messages are with its agent. When a client first subscribes
 to the session's chat, Labby starts the agent, shows them, and stops it again.
 At most two sessions are read at a time, each in one of the running slots.
-Reading leaves the session's settings and its place in the list alone. A message
+Reading leaves the session's settings and its place in the list alone.
+The agent's replay does not say when a reply ran, so replayed replies have no
+start and no duration. A reply that runs while Labby stops ends with the error
+`hostStopped`, which clients see before their connection closes.
+The agent does not give back the words it had not finished, and its replay shows
+such a reply as a finished one. Codex also leaves out the words of a reply that
+the person stopped. So Labby keeps, with the session's extras, what it needs to
+give those back: while a reply runs its turn id, its start and the last 64
+characters of the message it answers, and once Labby or the person stops it the
+text after its last tool call. That is at most 256 KiB for a session, the oldest
+dropped first, and goes with `disposeSession`. Nothing is kept of a reply that
+finished, or of one that the person stopped in Claude, which has the words.
+After a restart the replayed reply shows that text and its start, and either
+`hostStopped`, with which it can be resumed, or that it was stopped. Words that
+the replay has are not shown twice. After a kill there is no text, and the error
+says that the last words are lost. A message
 sent meanwhile goes out after it, to an agent started again with those settings.
 If there is nothing to show, the reason reaches `_meta.acp`
 (`{"method": "session/load", "error"}`), and when the agent did not start, the
@@ -867,9 +906,10 @@ with `flowControl`.
   customizations or MCP servers in AHP state, so `session/customizationToggled`
   and `session/mcpServer*Requested` have no effect. Working-directory actions
   change AHP state only; a running agent is not told.
-- **The host never auto-approves.** Permission requests and elicitations go to
-  clients and wait for an answer. Full-access modes are something a client
-  asks for.
+- **The host approves nothing by its own choice.** Permission requests and
+  elicitations go to clients and wait for an answer. Full-access modes, and
+  [tool calls approved without a client](#tool-calls-without-a-client), are
+  something a client asks for.
 - **Admin only.** An agent session is a shell on a real machine, and so is a
   [terminal](#terminals). The route
   requires Labby authentication with `lab:admin`, and it is never

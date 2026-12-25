@@ -583,9 +583,20 @@ async fn a_reset_goes_through_in_both_directions() {
     destination.set_zero_linger().unwrap();
     drop(destination);
     credit(&alice, T1, 100).await;
-    data(&alice, T1, b"x").await;
-    data(&alice, T1, b"x").await;
-    alice.wait(|m| m["method"] == "tcp/reset").await;
+    // The host sees it with a write, but not with one from before it arrived.
+    let told = async {
+        loop {
+            data(&alice, T1, b"x").await;
+            if raw(&mut alice)
+                .await
+                .is_some_and(|m| m.contains("tcp/reset"))
+            {
+                break;
+            }
+        }
+    };
+    let told = tokio::time::timeout(Duration::from_secs(5), told).await;
+    told.expect("a reset in time");
     credit(&alice, T1, 1 << 40).await;
     assert!(raw(&mut alice).await.is_none(), "data after a reset");
 }

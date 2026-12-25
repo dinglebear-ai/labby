@@ -10,7 +10,7 @@
 
 mod chats;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -46,6 +46,7 @@ use super::{GoBack, Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 mod annotations;
+mod replies;
 mod tcp;
 mod telemetry;
 mod windows;
@@ -164,6 +165,8 @@ pub(super) struct SessionEntry {
     pub(super) extras_unread: bool,
     /// A [`Job::PersistExtras`] waits that will keep what they are by then.
     extras_queued: bool,
+    /// This run of the agent has Labby's own MCP server.
+    pub(super) labby_given: bool,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,
     /// The agent is being told one.
@@ -327,6 +330,8 @@ pub(super) struct Core {
     /// disposed session's adapter runs until its dispose job ends, so each
     /// stays until its start fails or its dispose finishes.
     pub(super) resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
+    /// Labby is stopping, which ends every agent.
+    ending: bool,
     /// Adapters being stopped; they keep their running slot until stopped.
     stopping: usize,
     /// Bumped on every disposal, so a restore can tell its listing is stale.
@@ -338,6 +343,12 @@ pub(super) struct Core {
 
 /// How many turns a client gets at a time that first asked for none.
 const TURNS_PAGE: usize = 50;
+
+/// How a reply ends that Labby stopped under.
+const HOST_STOPPED: (&str, &str) = (
+    "hostStopped",
+    "Labby stopped before this reply was finished",
+);
 
 /// Most settings kept for a session's next start.
 const MAX_KEPT_SETTINGS: usize = 256;
@@ -389,6 +400,7 @@ impl Core {
             next_conn: 1,
             disposing: HashSet::new(),
             resumed: HashMap::new(),
+            ending: false,
             stopping: 0,
             disposals: 0,
             tcp_waits: Waits::default(),
@@ -1170,6 +1182,7 @@ impl Core {
                 extras,
                 extras_queued: false,
                 extras_unread: false,
+                labby_given: false,
                 renamed: None,
                 renaming: false,
                 agent_title: None,
@@ -2071,6 +2084,7 @@ impl Core {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.rewinding = false;
         }
+        self.forget_replies(uri);
     }
 
     fn reject(&mut self, conn: ConnId, channel: &str, action: Value, origin: &Value, reason: &str) {
@@ -2390,6 +2404,7 @@ impl Core {
                 if consume {
                     self.consume_queued(channel);
                 }
+                self.keep_reply(channel, action);
                 self.sync_chat(channel);
             }
         }
@@ -3211,13 +3226,49 @@ impl Core {
         };
         entry.attached = false;
         entry.exits += 1;
-        if entry.kept_settings.is_some() {
+        if self.ending {
+            self.end_work(uri, None, HOST_STOPPED.0, HOST_STOPPED.1);
+        } else if entry.kept_settings.is_some() {
             // It only read the history. What was sent meanwhile is for the next.
             self.end_own_work(uri);
         } else {
             self.end_work(uri, None, "providerExited", reason);
         }
         self.settle_archive(uri);
+    }
+
+    /// Labby is stopping: end what every session does, saying so. The receivers
+    /// hear when the replies cut off with it are written down.
+    pub(super) fn end_all(&mut self) -> Vec<oneshot::Receiver<bool>> {
+        self.ending = true;
+        let running = self.chats.values();
+        let running = running.filter(|chat| chat.state.active_turn.is_some());
+        let running: Vec<String> = running.map(|chat| self.shown_in(&chat.session)).collect();
+        if !running.is_empty() {
+            let sessions: BTreeSet<&String> = running.iter().collect();
+            tracing::info!(
+                surface = "agent_host",
+                replies = running.len(),
+                sessions = ?sessions,
+                "ending running replies because Labby is stopping"
+            );
+        }
+        let sessions: Vec<String> = self.sessions.keys().cloned().collect();
+        for uri in &sessions {
+            self.end_work(uri, None, HOST_STOPPED.0, HOST_STOPPED.1);
+        }
+        // Also the end of one that finished just before.
+        let kept = |uri: &String| {
+            let entry = &self.sessions[uri];
+            entry.attached || !entry.extras.replies.is_empty()
+        };
+        let sessions: Vec<String> = sessions.into_iter().filter(kept).collect();
+        let write = |uri: &String| {
+            let (written, heard) = oneshot::channel();
+            self.enqueue(uri, Job::PersistExtras(Some(written)));
+            heard
+        };
+        sessions.iter().map(write).collect()
     }
 
     /// The agent was stopped: end what it was doing by itself, which it can say

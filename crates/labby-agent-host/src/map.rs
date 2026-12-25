@@ -349,6 +349,32 @@ impl Live {
         self.cancelled.is_some() || self.is_changing() || self.rewinding.is_some()
     }
 
+    /// Whether the host may approve an MCP tool call: the agent's mode is one
+    /// of Codex's own that write, and no other is on its way or among the
+    /// settings clients see, `shown`. A permission profile of the person's
+    /// configuration is a mode too, and can be for reading only.
+    fn may_approve(&self, shown: &Map<String, Value>) -> bool {
+        let restricts = |key: &str, value: &Value| match key {
+            config::MODE_KEY => value != "workspace-write" && value != "agent",
+            "collaboration_mode" => value != "default",
+            _ => false,
+        };
+        let changes = self.changes.iter().map(|(key, value)| (key, value));
+        self.config.contains_key(config::MODE_KEY)
+            && !self
+                .config
+                .iter()
+                .chain(
+                    self.changing
+                        .iter()
+                        .map(|change| (&change.key, &change.value)),
+                )
+                .chain(self.overdue.values().map(|(key, value)| (key, value)))
+                .chain(changes)
+                .chain(shown)
+                .any(|(key, value)| restricts(key, value))
+    }
+
     /// Settings a client changed that the agent has not answered for yet.
     fn pending_keys(&self) -> HashSet<String> {
         self.changing
@@ -637,10 +663,10 @@ impl AcpMapper {
         turn_id: &str,
         message: &Value,
         shown: Shown,
+        started_ms: i64,
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
-        let now = now_ms();
         let blocks = prompt::to_acp_prompt(message, &annotations(context, message));
         let (actions, send) = self.with(context.session, |live| {
             live.chat = Some(chat.to_owned());
@@ -648,20 +674,23 @@ impl AcpMapper {
             // It was written for a chat that the agent did not go back to.
             let refused = live.refused_turn.take_if(|(refused, _)| refused == turn_id);
             match refused.map_or(blocks, |(_, why)| Err(why)) {
-                Err(reason) => (live.refuse(turn_id, now, shown, &reason), None),
+                Err(reason) => (live.refuse(turn_id, started_ms, shown, &reason), None),
                 Ok(blocks) if live.holds_prompts() => {
                     let mut after = live.pending_keys();
                     after.extend(live.together.keys().cloned());
                     live.deferred = Some(Deferred {
                         turn_id: turn_id.to_owned(),
-                        started_ms: now,
+                        started_ms,
                         shown,
                         blocks,
                         after,
                     });
                     (Vec::new(), None)
                 }
-                Ok(blocks) => (live.mapper().begin_local(turn_id, now, shown), Some(blocks)),
+                Ok(blocks) => (
+                    live.mapper().begin_local(turn_id, started_ms, shown),
+                    Some(blocks),
+                ),
             }
         });
         self.publish(context.dispatcher, context.session, actions);
@@ -1022,7 +1051,7 @@ impl AcpMapper {
                 .map_err(|error| error.to_string())
                 .and_then(|started| context.dispatcher.dispatch(chat, started));
             let Err(error) = started else {
-                self.start_turn(context, chat, &turn_id, message, Shown::default())
+                self.start_turn(context, chat, &turn_id, message, Shown::default(), now_ms())
                     .await;
                 return;
             };
@@ -1853,7 +1882,7 @@ impl AcpMapper {
         dispatcher: &Dispatcher,
         session: &SessionId,
         child: Option<&str>,
-        turns: Vec<ahp_types::state::Turn>,
+        mut turns: Vec<ahp_types::state::Turn>,
     ) {
         let chat = match child {
             None => self.chat_of(dispatcher, session),
@@ -1872,6 +1901,14 @@ impl AcpMapper {
         }
         if child.is_none() {
             self.with(session, |live| live.shown_before = true);
+        }
+        // A replay does not say when a turn ran, only when it was replayed.
+        for turn in &mut turns {
+            turn.started_at = None;
+            turn.duration = None;
+        }
+        if child.is_none() {
+            dispatcher.restore_replies(&dispatcher.session_uri(session), &mut turns);
         }
         let loaded = json!({"type": "chat/turnsLoaded", "turns": turns});
         self.publish_in(dispatcher, session, child, vec![loaded]);
@@ -2036,6 +2073,43 @@ impl AcpMapper {
         if asks && !cancelled {
             self.open_for_request(dispatcher, session, child);
         }
+        if asks
+            && !cancelled
+            && let Some((answer, server)) = self.approve(dispatcher, session, child, &params)
+        {
+            let provider = context.provider.clone();
+            let session = session.clone();
+            let call = text(field(&params, "toolCall"), "toolCallId");
+            let tool = call.and_then(|call| {
+                self.with(&session, |live| {
+                    live.lane(child)?.mapper().mcp_tool(call).map(str::to_owned)
+                })
+            });
+            // Every session's events wait behind this one.
+            run_apart(async move {
+                match provider.respond(&session, request_id, Ok(answer)).await {
+                    Ok(()) => tracing::info!(
+                        surface = "agent_host",
+                        session = %session,
+                        server = ?server,
+                        tool = ?tool,
+                        "approved an MCP tool call as the session's client asked"
+                    ),
+                    // The text is the host's own, with nothing of the call.
+                    Err(error) => tracing::warn!(
+                        surface = "agent_host",
+                        session = %session,
+                        server = ?server,
+                        tool = ?tool,
+                        kind = error.kind(),
+                        error = %error,
+                        "the approval of an MCP tool call was not delivered"
+                    ),
+                }
+            })
+            .await;
+            return;
+        }
         let shown = match method.as_str() {
             "session/request_permission" => {
                 self.permission(dispatcher, session, child, &request_id, &params)
@@ -2081,6 +2155,50 @@ impl AcpMapper {
                 json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
             );
         }
+    }
+
+    /// The answer to Codex's question whether a tool of an MCP server may run,
+    /// when a client asked at the session's start that the host approves that
+    /// server's calls, and that server. Only in a mode known to write.
+    fn approve(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        params: &Value,
+    ) -> Option<(Value, String)> {
+        let uri = dispatcher.session_uri(session);
+        // It has a client's change before the session's queue gets to it.
+        let shown = dispatcher.session_state(&uri)?.config?.values;
+        let server = self.with(session, |live| {
+            if !live.may_approve(&shown) {
+                return None;
+            }
+            let lane = live.lane(child)?;
+            let server = lane.mapper().approval_server(params)?.to_owned();
+            let call = text(field(params, "toolCall"), "toolCallId")?;
+            // Another question about the call is open.
+            (!lane.parked.contains_key(call)).then_some(server)
+        })?;
+        if !dispatcher.approves_mcp_server(&uri, &server) {
+            return None;
+        }
+        // Only this call: a lasting answer would hold in read-only mode too.
+        let option = field(params, "options")
+            .as_array()?
+            .iter()
+            .find(|option| text(option, "kind") == Some("allow_once"))
+            .and_then(|option| text(option, "optionId"))?;
+        let actions = self.with(session, |live| {
+            Some(
+                live.lane(child)?
+                    .mapper()
+                    .approved_by_setting(field(params, "toolCall")),
+            )
+        })?;
+        self.publish_in(dispatcher, session, child, actions);
+        let answer = json!({"outcome": {"outcome": "selected", "optionId": option}});
+        Some((answer, server))
     }
 
     fn permission(
@@ -2797,6 +2915,7 @@ where
                     &start.turn_id,
                     &message,
                     Shown::default(),
+                    now_ms(),
                 )
                 .await;
                 self.send_waiting_steer(&context, channel).await;
@@ -2812,8 +2931,20 @@ where
                 if let Some(turn) = active {
                     let message = serde_json::to_value(&turn.message).unwrap_or_default();
                     let shown = Shown::of(&turn);
-                    self.start_turn(&context, channel, &resume.turn_id, &message, shown)
-                        .await;
+                    // It lasts from its first start, as clients compute its end.
+                    let started_ms = turn
+                        .started_at
+                        .parse::<jiff::Timestamp>()
+                        .map_or_else(|_| now_ms(), jiff::Timestamp::as_millisecond);
+                    self.start_turn(
+                        &context,
+                        channel,
+                        &resume.turn_id,
+                        &message,
+                        shown,
+                        started_ms,
+                    )
+                    .await;
                     self.send_waiting_steer(&context, channel).await;
                 }
             }

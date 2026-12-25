@@ -220,6 +220,11 @@ impl Core {
             // They are one agent's, and can be what it must not do.
             extras.agent_options = agent.extras.agent_options.clone();
         }
+        if provider.as_str() == session.state.provider {
+            // They name the session's servers. A source chat that was moved in
+            // can have others of the same name.
+            extras.approve_mcp_servers = session.extras.approve_mcp_servers.clone();
+        }
         match (&p.source, from) {
             (Some(ChatSource::Fork(source)), Some(from)) => {
                 let cursor = self.fork_cursor(source, from)?;
@@ -228,6 +233,7 @@ impl Core {
                 extras.mcp_servers = copied.extras.mcp_servers;
                 extras.system_prompt = copied.extras.system_prompt;
                 extras.agent_options = copied.extras.agent_options;
+                extras.approve_mcp_servers = copied.extras.approve_mcp_servers;
                 extras.context = copied.extras.context;
                 extras.instructions_delivered = copied.extras.instructions_delivered;
                 config = copied.extras.settings;
@@ -958,6 +964,7 @@ impl Core {
         }
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.extras.first_closed = true;
+            entry.extras.replies.clear();
         }
         self.enqueue(uri, Job::PersistExtras(None));
         self.enqueue(uri, Job::Detach);
