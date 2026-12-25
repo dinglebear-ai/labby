@@ -404,6 +404,8 @@ struct Client {
     conn: Connection,
     next_id: i64,
     seen: Vec<Value>,
+    /// How long to wait for each message.
+    patience: Duration,
 }
 
 impl Client {
@@ -412,6 +414,7 @@ impl Client {
             conn: host.connect(OwnerId::new(owner)),
             next_id: 0,
             seen: Vec::new(),
+            patience: Duration::from_secs(5),
         }
     }
 
@@ -420,7 +423,7 @@ impl Client {
     }
 
     async fn next(&mut self) -> Value {
-        let text = tokio::time::timeout(Duration::from_secs(5), self.conn.outbound.recv())
+        let text = tokio::time::timeout(self.patience, self.conn.outbound.recv())
             .await
             .expect("message in time")
             .expect("connection open");
