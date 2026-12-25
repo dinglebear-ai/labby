@@ -132,6 +132,8 @@ pub(super) struct SessionEntry {
     /// The stored extras could not be read back. `extras` is then only what
     /// this run added, so it is never written over the stored copy.
     pub(super) extras_unread: bool,
+    /// The last write of the extras failed, and clients know.
+    pub(super) extras_unsaved: bool,
     /// This run of the agent has Labby's own MCP server.
     pub(super) labby_given: bool,
     /// The title a client gave the session that its agent has yet to hear.
@@ -1114,6 +1116,7 @@ impl Core {
                 record,
                 extras: SessionExtras::default(),
                 extras_unread: false,
+                extras_unsaved: false,
                 labby_given: false,
                 renamed: None,
                 renaming: false,
@@ -2308,14 +2311,6 @@ impl Core {
         Some(crate::retry_delay(unsaved.failures))
     }
 
-    /// Whether the store refused something of the session at the last try, so
-    /// clients know of it.
-    pub(super) fn is_unsaved(&self, uri: &str) -> bool {
-        self.sessions
-            .get(uri)
-            .is_some_and(|entry| entry.unsaved.failures > 0)
-    }
-
     /// Save what [`Self::saved`] noted as refused, as it is now.
     pub(super) fn save_again(&mut self, uri: &str) {
         let Some(entry) = self.sessions.get_mut(uri) else {
@@ -3148,7 +3143,7 @@ impl Core {
         // Also the end of one that finished just before.
         let kept = |uri: &String| {
             let entry = &self.sessions[uri];
-            entry.attached || !entry.extras.replies.is_empty()
+            entry.attached || entry.extras_unsaved || !entry.extras.replies.is_empty()
         };
         let write = |uri: &String| {
             let (written, heard) = oneshot::channel();

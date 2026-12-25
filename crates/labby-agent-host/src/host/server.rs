@@ -1579,13 +1579,21 @@ where
     M: Mapper<P>,
 {
     let uri = dispatchable::session_uri(session.as_str());
-    let unread = inner
-        .dispatcher
-        .lock()
-        .sessions
-        .get(&uri)
-        .is_some_and(|entry| entry.extras_unread);
+    // Whether the last try failed too, which the log and the clients then know.
+    let failed = |failed: bool| {
+        let mut core = inner.dispatcher.lock();
+        let entry = core.sessions.get_mut(&uri);
+        entry.is_some_and(|entry| std::mem::replace(&mut entry.extras_unsaved, failed))
+    };
+    let unread = {
+        let core = inner.dispatcher.lock();
+        let entry = core.sessions.get(&uri);
+        entry.is_some_and(|entry| entry.extras_unread)
+    };
     if unread {
+        if failed(true) {
+            return false;
+        }
         tracing::warn!(
             surface = "agent_host",
             action = "keep_extras",
@@ -1596,6 +1604,10 @@ where
         return false;
     }
     if let Err(error) = inner.store.put_extras(session, extras).await {
+        note_saved(inner, &uri, true, false);
+        if failed(true) {
+            return false;
+        }
         tracing::warn!(
             surface = "agent_host",
             action = "keep_extras",
@@ -1604,21 +1616,18 @@ where
             %error,
             "could not keep a session's MCP servers, instructions, settings, offered choices, archive state and cut off replies"
         );
-        // Not at every try.
-        if !inner.dispatcher.lock().is_unsaved(&uri) {
-            let why = format!(
-                "this session's MCP servers, instructions, settings, archive state and cut off replies could not be saved. Labby keeps trying; until it can, a restart loses them. {}",
-                error.with_advice()
-            );
-            crate::map::pass_through(
-                &inner.dispatcher,
-                session,
-                json!({"method": "createSession", "error": why}),
-            );
-        }
-        note_saved(inner, &uri, true, false);
+        let why = format!(
+            "this session's MCP servers, instructions, settings, archive state and cut off replies could not be saved. Labby keeps trying; until it can, a restart loses them. {}",
+            error.with_advice()
+        );
+        crate::map::pass_through(
+            &inner.dispatcher,
+            session,
+            json!({"method": "createSession", "error": why}),
+        );
         return false;
     }
+    failed(false);
     note_saved(inner, &uri, true, true);
     true
 }
@@ -1933,6 +1942,14 @@ async fn run_session<S, P, A, M>(
                     continue;
                 }
                 stop_adapter(&inner, &uri, &session).await;
+                let core = inner.dispatcher.lock();
+                if core
+                    .sessions
+                    .get(&uri)
+                    .is_some_and(|entry| entry.extras_unsaved)
+                {
+                    core.enqueue(&uri, Job::PersistExtras(None));
+                }
             }
             Job::ReadHistory(permit) => read_history(&inner, &uri, &session, permit).await,
             Job::Archive => sync_archive(&inner, &uri).await,
@@ -2688,9 +2705,9 @@ where
 /// A message ended before it got to its agent.
 const TAKEN_BACK: &str = "the message was taken back";
 /// The agent runs, but not with the settings the person chose.
-const SETTINGS_LOST: &str = "settingsLost";
+pub(super) const SETTINGS_LOST: &str = "settingsLost";
 /// No agent could be started.
-const PROVIDER_UNAVAILABLE: &str = "providerUnavailable";
+pub(super) const PROVIDER_UNAVAILABLE: &str = "providerUnavailable";
 
 /// Say why a steering message did not go out. It stays pending, so a client can
 /// send it again.
