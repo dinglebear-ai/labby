@@ -5,7 +5,7 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
-use crate::output::{OutputFormat, print};
+use crate::output::{OutputFormat, print, write_line};
 
 #[derive(Debug, Args)]
 pub struct StateArgs {
@@ -49,7 +49,6 @@ pub enum StateAccessCommand {
     Migrate,
 }
 
-#[allow(clippy::print_stdout)]
 #[derive(Serialize)]
 struct StateOutcome {
     operation: &'static str,
@@ -106,10 +105,10 @@ pub async fn run(args: StateArgs, format: OutputFormat) -> Result<ExitCode> {
     if format.is_json() {
         print(&outcome, format)?;
     } else {
-        println!(
+        write_line(format_args!(
             "{} durable-state entries verified (manifest v{})",
             outcome.entries_verified, outcome.manifest_version
-        );
+        ))?;
         if outcome.maintenance_warning.is_some() {
             eprintln!("restore committed with a maintenance warning; use --json for details");
         }

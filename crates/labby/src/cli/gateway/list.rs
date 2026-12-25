@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::cli::gateway::LazyGatewayManager;
 use crate::config::LabConfig;
 use crate::dispatch::gateway::view_models::ServerView;
-use crate::output::OutputFormat;
+use crate::output::{OutputError, OutputFormat, write_line};
 
 use crate::live_gateway as remote;
 
@@ -29,17 +29,11 @@ pub(super) async fn run_gateway_list(
     let servers = fetch_servers(manager, config).await?;
 
     if format.is_json() {
-        #[allow(clippy::print_stdout)]
-        {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&servers).unwrap_or_else(|_| "[]".to_string())
-            );
-        }
+        write_line(serde_json::to_string_pretty(&servers).unwrap_or_else(|_| "[]".to_string()))?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    render_gateway_list_human(&servers, format);
+    render_gateway_list_human(&servers, format)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -75,8 +69,10 @@ async fn fetch_servers(
     manager.list().await
 }
 
-#[allow(clippy::print_stdout)]
-fn render_gateway_list_human(servers: &[ServerView], format: OutputFormat) {
+fn render_gateway_list_human(
+    servers: &[ServerView],
+    format: OutputFormat,
+) -> Result<(), OutputError> {
     use crate::output::theme::CliTheme;
     let theme = CliTheme::from_context(format.render_context());
 
@@ -94,19 +90,18 @@ fn render_gateway_list_human(servers: &[ServerView], format: OutputFormat) {
     }
 
     let total = servers.len();
-    println!(
+    write_line(format_args!(
         "{} {}",
         theme.section(&format!("Lab Gateway · {total} servers")),
         theme.muted(format!(
             "({} connected, {} disconnected, {} disabled)",
             connected, failed, disabled
         )),
-    );
-    println!();
+    ))?;
+    write_line("")?;
 
     if servers.is_empty() {
-        println!("  {}", theme.muted("no servers configured"));
-        return;
+        return write_line(format_args!("  {}", theme.muted("no servers configured")));
     }
 
     let mut servers: Vec<&ServerView> = servers.iter().collect();
@@ -214,6 +209,7 @@ fn render_gateway_list_human(servers: &[ServerView], format: OutputFormat) {
             (None, None) => String::new(),
         };
 
-        println!("  {icon} {name}  {transport}  {status_detail}  {tail}");
+        write_line(format_args!("  {icon} {name}  {transport}  {status_detail}  {tail}"))?;
     }
+    Ok(())
 }

@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::output::theme::CliTheme;
-use crate::output::{OutputFormat, print};
+use crate::output::{OutputFormat, print, write_line};
 
 mod browser_handoff;
 #[cfg(feature = "gateway")]
@@ -457,7 +457,7 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
     let mut yes = args.yes;
     let plan = crate::dispatch::setup::provision::provision_plan_text(args.skip_deps);
     if !format.is_json() {
-        println!("{plan}");
+        write_line(plan)?;
     }
     if !args.dry_run && !yes {
         if !crate::cli::helpers::interactive_allowed() {
@@ -486,13 +486,13 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
     if format.is_json() {
         print(&serde_json::to_value(outcome)?, format)?;
     } else if outcome.dry_run {
-        println!("dry-run complete; no changes made");
+        write_line("dry-run complete; no changes made")?;
     } else {
-        println!(
+        write_line(format_args!(
             "provision complete: executed={}, skipped={}",
             outcome.executed.len(),
             outcome.skipped.len()
-        );
+        ))?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -601,7 +601,7 @@ async fn run_command(command: SetupCommand, format: OutputFormat) -> Result<Exit
         }
         SetupCommand::Install => {
             let dest = install_self()?;
-            println!("installed -> {}", dest.display());
+            write_line(format_args!("installed -> {}", dest.display()))?;
         }
     }
     Ok(ExitCode::SUCCESS)

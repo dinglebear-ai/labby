@@ -2,15 +2,12 @@
 use crate::{
     cli::Cli,
     config::LabConfig,
-    output::{OutputFormat, print},
+    output::{OutputFormat, print, write_line, write_text},
 };
 use anyhow::Result;
 use clap::{Args, CommandFactory, Subcommand};
 use clap_complete::{Shell, generate};
-use std::{
-    io::{self, Write as _},
-    process::ExitCode,
-};
+use std::process::ExitCode;
 
 #[derive(Debug, Args)]
 #[command(arg_required_else_help = true, args_conflicts_with_subcommands = true)]
@@ -159,7 +156,7 @@ pub async fn run(
                     format,
                 )?;
             } else {
-                io::stdout().lock().write_all(script.as_bytes())?;
+                write_text(&script)?;
             }
         }
         Some(CompletionCommand::Query { words }) => {
@@ -178,9 +175,8 @@ pub async fn run(
             if format.is_json() {
                 print(&values, format)?;
             } else {
-                let mut stdout = io::stdout().lock();
                 for value in values {
-                    writeln!(stdout, "{value}")?;
+                    write_line(value)?;
                 }
             }
         }

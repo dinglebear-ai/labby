@@ -7,6 +7,7 @@ CLI code parses arguments, invokes shared dispatch/runtime behavior, and renders
 - keep command adapters thin; move shared validation/operation logic into dispatch or the owning reusable crate
 - use the shared output system under `crate::output`; do not add command-local styling frameworks
 - `--json` must remain machine-readable and unstyled
+- write results with `output::print`, `write_line`, or `write_text`, never `println!`, which panics when stdout is closed or full
 - destructive confirmation derives from shared action metadata plus CLI policy
 - admin authorization and destructive classification are separate concepts
 - preserve typed errors; use `anyhow` only at the outer CLI boundary where appropriate

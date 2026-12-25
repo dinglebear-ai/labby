@@ -30,11 +30,14 @@ use std::process::ExitCode;
 
 use crate::cli::Cli;
 use crate::log_fmt::formatter::PremiumEventFormatter;
-use crate::output::{ColorPolicy, RenderEnv, human_output_styling_enabled};
+use crate::output::{ColorPolicy, OutputError, RenderEnv, human_output_styling_enabled};
 use crate::{cli, config};
 use clap::error::ErrorKind as ClapErrorKind;
 use clap::{ColorChoice, CommandFactory, FromArgMatches};
-use labby_runtime::agent_error::{AgentErrorContext, build_agent_error_value};
+use labby_runtime::agent_error::{
+    AgentErrorContext, AgentRecoveryAction, AgentRecoveryAdvice, AgentSameArgumentsRetry,
+    build_agent_error_value,
+};
 use serde_json::{Value, json};
 use tracing::Instrument as _;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
@@ -441,6 +444,17 @@ fn cli_error_value(command: &str, error: &anyhow::Error, fallback_kind: &str) ->
         ..AgentErrorContext::default()
     };
 
+    if error.downcast_ref::<OutputError>().is_some() {
+        // Only the result was lost, so say what to check instead of pointing
+        // at diagnostics of an operation that may have worked.
+        context.recovery = Some(AgentRecoveryAdvice {
+            action: AgentRecoveryAction::InspectAndEscalate,
+            same_arguments: AgentSameArgumentsRetry::Discouraged,
+            guidance: "Free disk space or send the output somewhere that accepts it. Check the current state before repeating a command that makes changes.".to_string(),
+            retry_after_ms: None,
+        });
+    }
+
     let agent_error = if let Some(tool_error) =
         error.downcast_ref::<crate::dispatch::error::ToolError>()
     {
@@ -508,13 +522,19 @@ fn emit_cli_failure(
     emit_failure_value(json_output, &value);
 }
 
-#[allow(clippy::print_stderr)]
 fn emit_failure_value(json_output: bool, value: &Value) {
     if json_output {
-        eprintln!("{value}");
+        write_failure_line(value);
     } else {
-        eprintln!("{}", cli::diagnostics::render_failure(value));
+        write_failure_line(cli::diagnostics::render_failure(value));
     }
+}
+
+/// Report a failure on stderr. When stderr is closed too (`2>&1 | head`) only
+/// the exit status is left to tell it, so a failed write is ignored.
+fn write_failure_line(line: impl std::fmt::Display) {
+    use std::io::Write as _;
+    writeln!(std::io::stderr().lock(), "{line}").ok();
 }
 
 pub async fn run() -> ExitCode {
@@ -547,17 +567,23 @@ pub async fn run() -> ExitCode {
                 error.kind(),
                 ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             );
-            if display_only || !argv_requests_json(&argv) {
-                #[allow(clippy::print_stderr)]
-                if let Err(print_error) = error.print() {
-                    eprintln!("failed to render command-line error: {print_error}");
+            if display_only {
+                if let Err(output_error) = crate::output::stdout::finish(error.print()) {
+                    emit_cli_failure(
+                        argv_requests_json(&argv),
+                        &argv_command_label(&argv),
+                        &output_error.into(),
+                        "internal_error",
+                        false,
+                    );
+                    return ExitCode::from(1);
                 }
-            } else {
+            } else if argv_requests_json(&argv) {
                 let command = argv_command_label(&argv);
-                #[allow(clippy::print_stderr)]
-                {
-                    eprintln!("{}", clap_error_value(&command, &error));
-                }
+                write_failure_line(clap_error_value(&command, &error));
+            } else {
+                // A usage error goes to stderr; see `write_failure_line`.
+                error.print().ok();
             }
             return ExitCode::from(exit_code);
         }

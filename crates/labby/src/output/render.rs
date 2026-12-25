@@ -3,8 +3,6 @@
 //! All CLI handlers should call [`print()`] with their data. It chooses
 //! human-readable or JSON output and keeps the styling logic in one place.
 
-#![allow(clippy::print_stdout)]
-
 use std::fmt::Write as _;
 
 use anyhow::Result;
@@ -19,7 +17,7 @@ use super::theme::{CliTheme, OutputFormat, OutputKind, RenderContext};
 /// `Human` emits a structured terminal view with color and icons when
 /// stdout supports ANSI.
 pub fn print<T: Serialize>(value: &T, format: OutputFormat) -> Result<()> {
-    println!("{}", render(value, format)?);
+    super::stdout::write_line(render(value, format)?)?;
     Ok(())
 }
 

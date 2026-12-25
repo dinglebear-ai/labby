@@ -91,14 +91,13 @@ pub fn print_dry_run(
     if format.is_json() {
         return print(&preview, format);
     }
-    use std::io::Write as _;
     let theme = CliTheme::from_context(format.render_context());
-    writeln!(std::io::stdout().lock(), "{} {}", theme.warn("[dry-run]"),
-        theme.muted(format!("would dispatch {service} action `{action}`; no operation was executed. Redacted parameters: {}", preview["params"])))?;
+    write_line(format_args!("{} {}", theme.warn("[dry-run]"),
+        theme.muted(format!("would dispatch {service} action `{action}`; no operation was executed. Redacted parameters: {}", preview["params"]))))?;
     Ok(())
 }
 
-use crate::output::{OutputFormat, print};
+use crate::output::{OutputFormat, print, write_line};
 
 /// Run an action-style CLI command and emit the canonical dispatch log shape.
 pub fn run_action_command<F, Fut>(

@@ -67,10 +67,24 @@ pub fn tail_service_journal(lines: usize, follow: bool) -> anyhow::Result<()> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()?;
-    if status.success() {
+    if status.success() || reader_closed_pipe(status) {
         Ok(())
     } else {
         anyhow::bail!("Labby journal command exited with {status}")
+    }
+}
+
+/// Whether the command ended because its reader stopped early (`... | head`).
+fn reader_closed_pipe(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        status.signal() == Some(nix::sys::signal::Signal::SIGPIPE as i32)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
     }
 }
 

@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Args;
 
-use crate::output::{OutputFormat, print};
+use crate::output::{OutputFormat, print, write_line};
 
 #[derive(Debug, Args, Clone)]
 pub struct UpdateArgs {
@@ -107,9 +107,9 @@ fn render_outcome(outcome: UpdateOutcome, format: OutputFormat) -> Result<()> {
         return Ok(());
     }
     if outcome.dry_run {
-        println!("dry-run: validated the requested Labby installation update");
+        write_line("dry-run: validated the requested Labby installation update")?;
     } else {
-        println!("updated labby: {}", outcome.binary.display());
+        write_line(format_args!("updated labby: {}", outcome.binary.display()))?;
     }
     Ok(())
 }
