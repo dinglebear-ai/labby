@@ -684,11 +684,12 @@ async fn eventually_stored(store: &Store, id: &str, at: jiff::Timestamp) {
 }
 
 /// A host that restarted, and the chat of its one session, which ran before.
-async fn restarted_with_a_chat() -> (TestHost, Provider, Client, String) {
+async fn restarted_with_a_chat(id: &str) -> (TestHost, Provider, Client, String) {
     let (host, store, provider, _) = host(Limits::default());
     let mut alice = Client::new(&host, "alice");
     alice.initialize("c1").await;
-    ready_session(&mut alice, "ahp-session:/s1").await;
+    let session = format!("ahp-session:/{id}");
+    ready_session(&mut alice, &session).await;
     let host = Host::new(
         Limits::default(),
         store,
@@ -699,9 +700,7 @@ async fn restarted_with_a_chat() -> (TestHost, Provider, Client, String) {
     provider.0.lock().unwrap().clear();
     let mut alice = Client::new(&host, "alice");
     alice.initialize("c2").await;
-    let snapshot = alice
-        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
-        .await;
+    let snapshot = alice.call("subscribe", json!({"channel": session})).await;
     let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
     let chat = chat.as_str().unwrap().to_owned();
     (host, provider, alice, chat)
@@ -709,7 +708,7 @@ async fn restarted_with_a_chat() -> (TestHost, Provider, Client, String) {
 
 #[tokio::test]
 async fn a_message_sent_while_history_loads_goes_out_after_it() {
-    let (_host, provider, mut alice, chat) = restarted_with_a_chat().await;
+    let (_host, provider, mut alice, chat) = restarted_with_a_chat("s1").await;
     let gate = provider.hold_starts();
     alice.call("subscribe", json!({"channel": chat})).await;
     provider_saw(&provider, r#"start s1 /tmp/work Some("acp-s1") default"#).await;
@@ -727,35 +726,118 @@ async fn a_message_sent_while_history_loads_goes_out_after_it() {
 /// end it.
 #[tokio::test]
 async fn work_the_agent_starts_while_it_stops_ends_with_it() {
-    let (host, store, provider, _) = host(Limits::default());
-    let mut alice = Client::new(&host, "alice");
-    alice.initialize("c1").await;
-    ready_session(&mut alice, "ahp-session:/slow1").await;
-    let host = Host::new(
-        Limits::default(),
-        store,
-        provider.clone(),
-        Accounts,
-        Recorder::default(),
-    );
-    let mut alice = Client::new(&host, "alice");
-    alice.initialize("c2").await;
-    let snapshot = alice
-        .call("subscribe", json!({"channel": "ahp-session:/slow1"}))
-        .await;
-    let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
-    let chat = chat.as_str().unwrap().to_owned();
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("slow1").await;
     alice.call("subscribe", json!({"channel": chat})).await;
     provider_saw(&provider, "close slow1").await;
     let dispatcher = host.dispatcher();
+    // A title it gives then is no change to a chat someone only looks at.
+    let row = || {
+        let core = dispatcher.lock();
+        let record = core.sessions["ahp-session:/slow1"].record.clone();
+        record.unwrap()
+    };
+    let before = row().updated_at;
+    let titled = json!({"type": "session/titleChanged", "title": "Late"});
+    dispatcher
+        .dispatch(
+            "ahp-session:/slow1",
+            serde_json::from_value(titled).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(row().updated_at, before);
     let mut own = turn("own");
     own["message"]["origin"]["kind"] = json!("agent");
     dispatcher
         .dispatch(&chat, serde_json::from_value(own).unwrap())
         .unwrap();
+    let work = json!({"type": "chat/backgroundWorkSet", "work": {
+        "kind": "subagent", "id": "sub-1", "label": "Slow", "startedAt": "2026-12-22T00:00:00Z",
+    }});
+    dispatcher
+        .dispatch(&chat, serde_json::from_value(work).unwrap())
+        .unwrap();
     assert!(dispatcher.chat_state(&chat).unwrap().active_turn.is_some());
     provider_saw(&provider, "closed slow1").await;
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    let shown = dispatcher.chat_state(&chat).unwrap();
+    assert!(shown.background_work.iter().flatten().next().is_none());
+}
+
+/// What an agent says of its settings and subagents while its history is read
+/// is not what the session goes on with, and no news in it.
+#[tokio::test]
+async fn reading_a_chat_keeps_its_settings_and_its_place_in_the_list() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("modes1").await;
+    let session = "ahp-session:/modes1";
+    let dispatcher = host.dispatcher();
+    let mode = || {
+        let config = dispatcher.session_state(session).unwrap().config.unwrap();
+        config.values["mode"].clone()
+    };
+    assert_eq!(mode(), "ask");
+    let listed = json!({"channel": "ahp-root://"});
+    let before = alice.call("listSessions", listed.clone()).await;
+    let gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let changed = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    dispatcher
+        .dispatch(session, serde_json::from_value(changed).unwrap())
+        .unwrap();
+    assert_eq!(mode(), "code");
+    let shown = crate::host::WorkerChat {
+        title: "Earlier".to_owned(),
+        origin: None,
+        working_directories: None,
+        cancellable: false,
+    };
+    dispatcher.set_worker_chat(session, "ahp-chat:/sub-1", shown, true);
+    gate.add_permits(5);
+    // The recorder's agent has no history, and the client hears so.
+    let told = alice
+        .wait(|m| {
+            action_of(m, "session/metaChanged")
+                && m["params"]["action"]["_meta"]["acp"]["method"] == "session/load"
+        })
+        .await;
+    let why = &told["params"]["action"]["_meta"]["acp"]["error"];
+    assert_eq!(why, "the agent gave no earlier messages");
+    assert_eq!(mode(), "ask");
+    let after = alice.call("listSessions", listed).await;
+    let changed_at = |list: &Value| list["result"]["items"][0]["modifiedAt"].clone();
+    assert!(changed_at(&before).is_string());
+    assert_eq!(changed_at(&after), changed_at(&before));
+}
+
+/// A client that comes back is not sent a new snapshot, and still sees a chat
+/// that could not be read before.
+#[tokio::test]
+async fn reconnecting_to_an_unread_chat_reads_it() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("s1").await;
+    provider.fail_next_resume("acp-s1");
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let failed = |m: &Value| {
+        action_of(m, "session/metaChanged")
+            && m["params"]["action"]["_meta"]["acp"]["method"] == "session/load"
+    };
+    let told = alice.wait(failed).await;
+    let seen = told["params"]["serverSeq"].as_i64().unwrap();
+    drop(alice);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    provider.0.lock().unwrap().clear();
+    let mut again = Client::new(&host, "alice");
+    let replay = again
+        .call(
+            "reconnect",
+            json!({
+                "channel": "ahp-root://",
+                "clientId": "c2",
+                "lastSeenServerSeq": seen,
+                "subscriptions": [chat],
+            }),
+        )
+        .await;
+    assert_eq!(replay["result"]["type"], "replay", "{replay}");
+    provider_saw(&provider, "close s1").await;
 }
 
 #[tokio::test]
@@ -826,7 +908,7 @@ async fn opening_many_chats_leaves_room_for_a_message() {
 
 #[tokio::test]
 async fn history_that_does_not_load_says_why_and_is_asked_for_again() {
-    let (_host, provider, mut alice, chat) = restarted_with_a_chat().await;
+    let (_host, provider, mut alice, chat) = restarted_with_a_chat("s1").await;
     provider.fail_next_resume("acp-s1");
     alice.call("subscribe", json!({"channel": chat})).await;
     alice
@@ -1959,7 +2041,11 @@ async fn wait_ready(client: &mut Client, uri: &str) -> bool {
         _ => {}
     }
     let ended = client
-        .wait(|m| action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        .wait(|m| {
+            // An earlier session's word can still be waiting here.
+            m["params"]["channel"] == uri
+                && (action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        })
         .await;
     action_of(&ended, "session/ready")
 }
