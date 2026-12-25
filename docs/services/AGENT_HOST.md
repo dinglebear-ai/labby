@@ -406,6 +406,10 @@ undo it. How the agent goes back depends on what it offers there:
   the whole history. The agent's session from before the cut stays in the agent's own
   history, with all its messages; `disposeSession` with `_meta.acp.delete` removes
   only the one in use. Its subagents and background work end.
+- The whole chat can only be cut that way when it shows all that its agent has.
+  It does not after a restart whose history could not be read, such as while
+  Claude has the session open in a terminal, or with an agent that cannot tell
+  its history again.
 - The chat is cut at once, and a stopped agent is started for it. A message sent
   right after waits until the agent has gone back.
 - If the agent refuses, exits or takes over a minute, the turns come back, the

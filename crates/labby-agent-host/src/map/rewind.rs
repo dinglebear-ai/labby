@@ -244,6 +244,12 @@ impl AcpMapper {
                 );
                 let unsent = self.with(session, |live| {
                     live.rewinding = None;
+                    if rewind.how == GoBack::Fork {
+                        if live.root.history.take().is_some() {
+                            live.cursors = std::mem::take(&mut live.replaced_cursors);
+                        }
+                        live.cursors.forget_new();
+                    }
                     let Some(waiting) = live.deferred.take() else {
                         // One a client has sent whose turn has not come here yet.
                         let mapper = live.mapper();

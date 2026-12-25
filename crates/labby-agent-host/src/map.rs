@@ -1824,7 +1824,11 @@ impl AcpMapper {
         self.finish_children(dispatcher, session, failed);
         if !failed {
             // A load that failed partway shows no half-replayed history.
+            let first = self.with(session, |live| !live.shown_before);
             self.load_turns(dispatcher, session, None, chat.turns);
+            if first {
+                dispatcher.shows_all(&dispatcher.session_uri(session));
+            }
             if let Some(title) = title {
                 dispatcher.agent_titled(&dispatcher.session_uri(session), &title, true);
             }

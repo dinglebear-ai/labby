@@ -3,7 +3,7 @@
 
 use super::*;
 
-const SESSION: &str = "ahp-session:/s1";
+const SESSION: &str = "ahp-session:/modes";
 
 /// A session with one turn, which its agent can fork before.
 async fn cuttable() -> (TestHost, Store, Provider, Client, String) {
@@ -29,7 +29,7 @@ fn cut() -> Value {
 
 fn agent_session(store: &Store) -> Option<String> {
     let rows = store.0.lock().unwrap();
-    rows[&SessionId::new("s1")].provider_session_id.clone()
+    rows[&SessionId::new("modes")].provider_session_id.clone()
 }
 
 async fn until(what: impl Fn() -> bool) {
@@ -51,7 +51,7 @@ async fn a_chat_cut_whole_starts_anew_with_the_next_message() {
         let again;
         let rename = json!({"type": "session/titleChanged", "title": "Mine"});
         alice.dispatch(SESSION, 2, rename).await;
-        provider_saw(&provider, "stored acp-s1 Mine").await;
+        provider_saw(&provider, "stored acp-modes Mine").await;
         alice.dispatch(&chat, 3, cut()).await;
         until(|| agent_session(&store).is_none()).await;
         let before = provider.calls().len();
@@ -70,11 +70,11 @@ async fn a_chat_cut_whole_starts_anew_with_the_next_message() {
             let calls = provider.calls();
             calls[before..]
                 .iter()
-                .any(|call| call == "stored acp-s1 Mine")
+                .any(|call| call == "stored acp-modes Mine")
         };
         until(title).await;
         let calls = provider.calls()[before..].join("\n");
-        assert!(calls.contains("start s1 /tmp/work None"), "{calls}");
+        assert!(calls.contains("start modes /tmp/work None"), "{calls}");
     }
 }
 
@@ -83,12 +83,12 @@ async fn a_cut_the_index_does_not_take_is_undone() {
     let (_host, store, provider, alice, chat) = cuttable().await;
     store.2.store(true, std::sync::atomic::Ordering::SeqCst);
     alice.dispatch(&chat, 2, cut()).await;
-    provider_saw(&provider, "close s1").await;
+    provider_saw(&provider, "close modes").await;
     store.2.store(false, std::sync::atomic::Ordering::SeqCst);
     alice.dispatch(&chat, 3, turn("t2")).await;
-    let resumed = |call: &String| call.starts_with("start s1 /tmp/work Some(\"acp-s1\")");
+    let resumed = |call: &String| call.starts_with("start modes /tmp/work Some(\"acp-modes\")");
     until(|| provider.calls().iter().any(resumed)).await;
-    assert_eq!(agent_session(&store).as_deref(), Some("acp-s1"));
+    assert_eq!(agent_session(&store).as_deref(), Some("acp-modes"));
 }
 
 /// The chat has its whole history again then, so a restarted host must not open
@@ -102,9 +102,9 @@ async fn the_index_does_not_keep_a_copy_whose_agent_exited() {
         let _pump = host.run_provider_events(receiver);
         let gate = provider.hold_starts();
         alice.dispatch(&chat, 2, cut()).await;
-        provider_saw(&provider, "fork s1 of acp-s1, instructed false").await;
+        provider_saw(&provider, "fork modes of acp-modes, instructed false").await;
         if exits {
-            let (session_id, reason) = (SessionId::new("s1"), "killed".into());
+            let (session_id, reason) = (SessionId::new("modes"), "killed".into());
             let exited = ProviderEvent::Exited { session_id, reason };
             events.send(exited).await.unwrap();
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -114,10 +114,10 @@ async fn the_index_does_not_keep_a_copy_whose_agent_exited() {
             provider
                 .calls()
                 .iter()
-                .filter(|call| *call == "close s1")
+                .filter(|call| *call == "close modes")
                 .count()
         };
-        let named = if exits { "acp-s1" } else { "acp-s1-copy" };
+        let named = if exits { "acp-modes" } else { "acp-modes-copy" };
         until(|| closes() == 1 + usize::from(exits)).await;
         until(|| agent_session(&store).as_deref() == Some(named)).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -135,11 +135,54 @@ async fn a_session_that_is_being_deleted_is_not_cut() {
     alice
         .send(json!({"jsonrpc": "2.0", "id": 99, "method": "disposeSession", "params": delete}))
         .await;
-    provider_saw(&provider, "delete acp-s1").await;
+    provider_saw(&provider, "delete acp-modes").await;
     alice.dispatch(&chat, 2, cut()).await;
     let answer = alice.wait(|m| action_of(m, "chat/truncated")).await;
     assert!(answer["params"]["rejectionReason"].is_string(), "{answer}");
     gate.add_permits(1);
-    provider_saw(&provider, "forget s1").await;
+    provider_saw(&provider, "forget modes").await;
     assert!(!provider.calls().iter().any(|call| call.starts_with("fork")));
+}
+
+/// After a restart only the agent may have the older messages.
+#[tokio::test]
+async fn a_chat_that_lacks_its_history_is_not_cut_whole() {
+    let (_host, store, provider, _alice, _) = cuttable().await;
+    let (limits, rows) = (Limits::default(), store.clone());
+    let host = Host::new(limits, rows, provider, Accounts, Recorder::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let answer = alice.call("subscribe", json!({"channel": SESSION})).await;
+    let state = &answer["result"]["snapshot"]["state"];
+    let chat = state["defaultChat"].as_str().unwrap().to_owned();
+    alice.dispatch(&chat, 1, turn("t2")).await;
+    let turns = || host.dispatcher().chat_state(&chat).unwrap().turns.len();
+    until(|| turns() == 1).await;
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice.dispatch(&chat, 2, cut()).await;
+    let refused = |m: &Value| m["params"]["rejectionReason"].is_string();
+    let answer = alice.wait(refused).await;
+    let why = answer["params"]["rejectionReason"].as_str().unwrap();
+    assert!(why.contains("whole history"), "{answer}");
+    host.dispatcher().shows_all(SESSION);
+    alice.dispatch(&chat, 3, cut()).await;
+    until(|| agent_session(&store).is_none()).await;
+}
+
+/// A setting waits for the message that starts the new session.
+#[tokio::test]
+async fn a_setting_alone_starts_no_new_session() {
+    let (host, store, provider, alice, chat) = cuttable().await;
+    alice.dispatch(&chat, 2, cut()).await;
+    until(|| agent_session(&store).is_none()).await;
+    let before = provider.calls().len();
+    let change = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(SESSION, 3, change).await;
+    until(|| {
+        host.dispatcher()
+            .kept_settings(SESSION)
+            .contains_key("mode")
+    })
+    .await;
+    assert_eq!(provider.calls().len(), before);
 }

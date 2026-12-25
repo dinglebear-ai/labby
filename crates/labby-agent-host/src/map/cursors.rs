@@ -163,6 +163,11 @@ impl Cursors {
         self.0.retain(|cursor| !cursor.old);
     }
 
+    /// The copy that announced the others did not last.
+    pub(super) fn forget_new(&mut self) {
+        self.0.retain(|cursor| cursor.old);
+    }
+
     /// Where a cursor of the session's own conversation is.
     pub(super) fn place(&self, id: &str) -> Option<(String, Side)> {
         self.0
