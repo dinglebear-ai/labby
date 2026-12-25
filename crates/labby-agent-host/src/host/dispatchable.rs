@@ -190,20 +190,37 @@ pub(super) struct Env<'a> {
     pub(super) rewinding: bool,
 }
 
+/// Whether the agent takes a listed cursor for `method`.
+pub(super) fn takes(cursor: &Value, method: &str) -> bool {
+    cursor["capabilities"][method].is_object()
+}
+
+/// Whether a cut takes all of the session's own chat. That needs no cursor: the
+/// session goes on in a new one of its agent. One that shows nothing may only
+/// not have its history yet.
+fn cuts_all(session: &SessionState, chat: &ChatState, kept: Option<&str>) -> bool {
+    kept.is_none()
+        && !chat.turns.is_empty()
+        && session.default_chat.as_deref() == Some(chat.resource.as_str())
+}
+
 /// The agent's cursor for a cut of `chat` that keeps the turns up to `kept`:
-/// the newest one the session lists for exactly that cut.
+/// the newest one the session lists for exactly that cut, and one the agent can
+/// go back to in place before one it can only fork at.
 pub(super) fn rewind_point<'a>(
     session: &'a SessionState,
     chat: &str,
     kept: Option<&str>,
 ) -> Option<&'a Value> {
     let cursors = session.meta.as_ref()?.get(CURSORS_KEY)?.as_array()?;
-    cursors.iter().rev().find(|cursor| {
+    let mut fitting = cursors.iter().rev().filter(|cursor| {
         cursor.get("chat").and_then(Value::as_str) == Some(chat)
             && cursor
                 .get("truncate")
                 .is_some_and(|cut| cut.get("turnId").and_then(Value::as_str) == kept)
-    })
+    });
+    let newest = fitting.clone().next();
+    fitting.find(|cursor| takes(cursor, "rewind")).or(newest)
 }
 
 /// `None` when the host should accept the action, otherwise the reason it
@@ -452,8 +469,11 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         }
         StateAction::ChatTruncated(cut) => env
             .session
-            .and_then(|session| rewind_point(session, &chat.resource, cut.turn_id.as_deref()))
-            .is_none()
+            .is_none_or(|session| {
+                let kept = cut.turn_id.as_deref();
+                rewind_point(session, &chat.resource, kept).is_none()
+                    && !cuts_all(session, chat, kept)
+            })
             .then(|| {
                 "the agent cannot go back to this point; `_meta.acpCursors` lists where it can, with a `truncate` each".to_owned()
             }),

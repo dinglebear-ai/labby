@@ -27,7 +27,7 @@ use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
-use super::{Job, Limits, Rewind, Unset};
+use super::{GoBack, Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 /// Bits of `status` that carry activity rather than flags.
@@ -1493,16 +1493,27 @@ impl Core {
         let chat = self.chats.get(channel)?;
         let session = &self.sessions.get(&chat.session)?.state;
         let kept = cut.turn_id.clone();
-        let cursor = dispatchable::rewind_point(session, channel, kept.as_deref())?;
+        let cursor = dispatchable::rewind_point(session, channel, kept.as_deref());
+        let how = match cursor {
+            Some(cursor) if dispatchable::takes(cursor, "rewind") => GoBack::Rewind,
+            Some(_) => GoBack::Fork,
+            None => GoBack::New,
+        };
         let turns = &chat.state.turns;
         let after = match &kept {
             None => 0,
             Some(kept) => turns.iter().position(|turn| turn.id == *kept)? + 1,
         };
+        // A copy of all of it is no way back.
+        if how != GoBack::Rewind && turns.len() == after {
+            return None;
+        }
+        let cursor = cursor.unwrap_or(&Value::Null);
         Some(Rewind {
             chat: channel.to_owned(),
-            cursor_id: cursor.get("cursorId")?.as_str()?.to_owned(),
-            anchor: cursor.get("anchor").cloned().unwrap_or_default(),
+            how,
+            cursor_id: cursor["cursorId"].as_str().unwrap_or_default().to_owned(),
+            anchor: cursor["anchor"].clone(),
             kept,
             removed: turns[after..].to_vec(),
         })

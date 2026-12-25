@@ -13,7 +13,6 @@ use super::turns::{ChatMapper, Side, field, text};
 use super::{AcpMapper, set_meta};
 use crate::SessionId;
 use crate::host::Dispatcher;
-use crate::provider::MARK;
 
 /// The session `_meta` key that lists the usable cursors.
 pub(crate) const CURSORS_KEY: &str = "acpCursors";
@@ -37,8 +36,6 @@ struct Cursor {
     /// agent can announce positions in any order. First how often the turn went
     /// on since: what it got later is below, and counted anew.
     depth: Option<(Reverse<usize>, (usize, bool))>,
-    /// It came from an agent whose protocol has `session/rewind`.
-    v2: bool,
     /// The methods that take it now.
     capabilities: Map<String, Value>,
 }
@@ -94,7 +91,6 @@ impl Cursors {
                 anchor: Value::Null,
                 place: None,
                 depth: None,
-                v2: update.get(MARK).is_some(),
                 capabilities: Map::new(),
             });
             self.0.len() - 1
@@ -133,7 +129,7 @@ impl Cursors {
                     entry["turnId"] = json!(turn_id);
                     // The last turn a cut here keeps. The caller fills in the
                     // one above.
-                    if cursor.v2 && cursor.child.is_none() && cursor.rewinds() {
+                    if cursor.child.is_none() && (cursor.takes("rewind") || cursor.takes("fork")) {
                         match side {
                             Side::Before => entry["truncate"] = json!({}),
                             Side::After => entry["truncate"] = json!({"turnId": turn_id}),
@@ -200,7 +196,7 @@ impl Cursors {
         let mut usable = self
             .0
             .iter()
-            .filter(|cursor| cursor.child.is_none() && cursor.rewinds());
+            .filter(|cursor| cursor.child.is_none() && cursor.takes("rewind"));
         usable
             .clone()
             .find(|cursor| cursor.id == id)
@@ -262,10 +258,8 @@ impl Cursors {
 }
 
 impl Cursor {
-    fn rewinds(&self) -> bool {
-        self.capabilities
-            .get("rewind")
-            .is_some_and(Value::is_object)
+    fn takes(&self, method: &str) -> bool {
+        self.capabilities.get(method).is_some_and(Value::is_object)
     }
 }
 

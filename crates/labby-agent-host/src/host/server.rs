@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use super::dispatchable::{self, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
-use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted};
+use super::{GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, Rewind};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -1434,10 +1434,14 @@ async fn run_session<S, P, A, M>(
                 }
             }
             Job::Rewind(rewind) => {
-                let cut = StateAction::ChatTruncated(ChatTruncatedAction {
-                    turn_id: rewind.kept.clone(),
-                });
-                let attached = ensure_attached(&inner, &uri, &rewind.chat, &cut).await;
+                let attached = if rewind.how == GoBack::Rewind {
+                    let cut = StateAction::ChatTruncated(ChatTruncatedAction {
+                        turn_id: rewind.kept.clone(),
+                    });
+                    ensure_attached(&inner, &uri, &rewind.chat, &cut).await
+                } else {
+                    go_on_before(&inner, &uri, &rewind).await
+                };
                 let context = MapContext {
                     provider: &inner.provider,
                     dispatcher: &inner.dispatcher,
@@ -1957,22 +1961,85 @@ where
     M: Mapper<P>,
 {
     let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
-    if !inner.provider.is_held_elsewhere(&session).await || !inner.dispatcher.lock().let_go(uri) {
+    if inner.provider.is_held_elsewhere(&session).await {
+        let reason = crate::AgentHostError::HeldElsewhere.to_string();
+        let_go(inner, uri, channel, HELD_ELSEWHERE, &reason).await;
+    }
+}
+
+/// Close the session of an agent that runs, but not the turn of `channel`,
+/// which waits for the next start.
+async fn let_go<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    channel: &str,
+    kind: &str,
+    reason: &str,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    if !inner.dispatcher.lock().let_go(uri) {
         return;
     }
+    let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
     if let Err(error) = inner.provider.close(&session).await {
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
-            "could not let go of a session that another process has open"
+            "could not let go of an agent's session"
         );
     }
     inner.revoke_mcp(&session);
     let mut core = inner.dispatcher.lock();
     // Such as a subagent still at work, which nothing reports on any more.
-    let reason = crate::AgentHostError::HeldElsewhere.to_string();
-    core.end_work(uri, Some(channel), HELD_ELSEWHERE, &reason);
+    core.end_work(uri, Some(channel), kind, reason);
     core.stopped();
+}
+
+/// Go back with an agent that cannot cut its own session: go on in a copy of it
+/// that ends at the cut, or in a new one when nothing stays. The agent keeps the
+/// session as it was, and the index names it until the other one runs, so
+/// whatever stops this halfway leaves the whole history.
+async fn go_on_before<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    rewind: &Rewind,
+) -> Result<(), String>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let record = {
+        let core = inner.dispatcher.lock();
+        let entry = core.sessions.get(uri);
+        entry.and_then(|entry| entry.record.clone())
+    };
+    let Some((account, provider_session_id)) =
+        record.and_then(|record| Some((record.account, record.provider_session_id?)))
+    else {
+        return Err("the session has not started yet".to_owned());
+    };
+    let reason = "the session went back to an earlier point";
+    let_go(inner, uri, &rewind.chat, "wentBack", reason).await;
+    let fork = (rewind.how == GoBack::Fork).then(|| ForkPoint {
+        provider_session_id,
+        cursor_id: Some(rewind.cursor_id.clone()),
+    });
+    match attach(inner, uri, account, None, fork).await {
+        Ok((_, asked)) => {
+            restore_settings(inner, uri, asked).await;
+            Ok(())
+        }
+        Err(NotStarted { message, .. }) => {
+            inner.dispatcher.lock().settle_archive(uri);
+            Err(message)
+        }
+    }
 }
 
 /// A message ended before it got to its agent.
@@ -2165,9 +2232,9 @@ where
         )
     };
     let mut extras = extras;
-    if resume.is_some() && std::mem::take(&mut extras.agent_archived) {
-        // Starting a session takes it out of the agent's archive. Kept now,
-        // so a Labby that stops halfway archives it again.
+    if std::mem::take(&mut extras.agent_archived) {
+        // Starting a session takes it out of the agent's archive, and a copy is
+        // not in it. Kept now, so a Labby that stops halfway archives it again.
         inner.dispatcher.lock().agent_archived(uri, false);
         keep_extras(inner, &id, &extras).await;
     }

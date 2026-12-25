@@ -1,6 +1,7 @@
 //! Going back to an earlier point of a session, asked for by a client
-//! (`chat/truncated`) or done by the agent (ACP v2 `session/rewind` and
-//! `session_rewound`).
+//! (`chat/truncated`) or done by the agent (ACP `session/rewind` and
+//! `session_rewound`). For an agent without `session/rewind`, the host has
+//! already gone on in another of its sessions that ends there ([`GoBack`]).
 //!
 //! The chat a client truncated is cut at once. The host keeps the turns that
 //! went, and puts them back when the agent does not go back with it. A message
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::turns::{Shown, Side, field, now_ms, text};
 use super::{AcpMapper, Deferred, Live, pass_through, without_mark};
-use crate::host::{Dispatcher, MapContext, Rewind};
+use crate::host::{Dispatcher, GoBack, MapContext, Rewind};
 use crate::{ProviderEvent, ProviderRuntime, SessionId};
 
 /// The answer to a `session/rewind` the mapper sent, which it delivers to
@@ -127,11 +128,15 @@ impl AcpMapper {
     }
 
     /// Send the `session/rewind` that waits, unless a replay still goes on.
-    pub(super) async fn send_rewind<P>(&self, provider: &P, session: &SessionId)
-    where
+    pub(super) async fn send_rewind<P>(
+        &self,
+        provider: &P,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+    ) where
         P: ProviderRuntime + Clone + 'static,
     {
-        let cursor_id = self.with(session, |live| {
+        let due = self.with(session, |live| {
             if live.root.history.is_some() {
                 return None;
             }
@@ -141,11 +146,17 @@ impl AcpMapper {
             if let Some(now) = live.cursors.now(&rewind.cursor_id, &rewind.anchor) {
                 rewind.cursor_id = now;
             }
-            Some(rewind.cursor_id.clone())
+            Some((rewind.how, rewind.cursor_id.clone()))
         });
-        let Some(cursor_id) = cursor_id else {
+        let Some((how, cursor_id)) = due else {
             return;
         };
+        if how != GoBack::Rewind {
+            // The agent runs in a session that ends there already.
+            self.rewind_result(provider, dispatcher, session, &json!({}))
+                .await;
+            return;
+        }
         self.spawn_request(
             provider,
             session,
@@ -183,10 +194,15 @@ impl AcpMapper {
                 // The update that says so comes first, but only the answer
                 // confirms it.
                 if !done {
+                    // The end of a copy is still a point to go back to.
+                    let spent = match rewind.how {
+                        GoBack::Rewind => rewind.cursor_id.as_str(),
+                        GoBack::Fork | GoBack::New => "",
+                    };
                     self.forget_removed(
                         dispatcher,
                         session,
-                        &rewind.cursor_id,
+                        spent,
                         &rewind.removed_ids(),
                         rewind.kept.is_none(),
                     );

@@ -3066,7 +3066,7 @@ impl AcpMapper {
                                 .await;
                         }
                     }
-                    self.send_rewind(context.provider, session).await;
+                    self.send_rewind(context.provider, dispatcher, session).await;
                 }
                 CAUGHT_UP_METHOD => {
                     let waiting = text(&params, "id").and_then(|id| {
@@ -3079,7 +3079,7 @@ impl AcpMapper {
                         let _late = waiting.send(());
                     }
                 }
-                REWIND_DUE_METHOD => self.send_rewind(context.provider, session).await,
+                REWIND_DUE_METHOD => self.send_rewind(context.provider, dispatcher, session).await,
                 PROMPT_TAKEN_METHOD => {
                     if let (Some(message), Some(turn)) =
                         (text(&params, "messageId"), text(&params, "turnId"))

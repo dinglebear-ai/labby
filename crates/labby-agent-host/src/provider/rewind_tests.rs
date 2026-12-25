@@ -394,9 +394,9 @@ async fn a_restarted_agent_goes_back_to_the_turns_the_chat_shows() {
     assert_eq!(agent.sent("session/rewind").len(), 1);
 }
 
-/// Only ACP v2 has the method.
+/// claude-agent-acp takes the method in ACP v1 too, from a client that says so.
 #[tokio::test]
-async fn a_v1_agents_cursor_offers_no_cut() {
+async fn an_agent_goes_back_in_acp_v1_too() {
     let update = |id: &str, body: Value| {
         let mut update = body;
         update["messageId"] = json!(id);
@@ -404,22 +404,155 @@ async fn a_v1_agents_cursor_offers_no_cut() {
     };
     let profile = json!({
         "initialize": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}},
-        "on": {"session/new": {"result": {"sessionId": "s-1"}}, "session/prompt": {
-            "updates": [
-                update("u1", json!({"sessionUpdate": "user_message_chunk",
-                    "content": {"type": "text", "text": "hi"}})),
-                cursor("c1", "u1")[1].clone(),
-            ],
-            "result": {"stopReason": "end_turn"},
-        }},
+        "on": {
+            "session/new": {"result": {"sessionId": "s-1"}},
+            "session/prompt": {
+                "updates": [
+                    update("u1", json!({"sessionUpdate": "user_message_chunk",
+                        "content": {"type": "text", "text": "hi"}})),
+                    cursor("c1", "u1")[1].clone(),
+                ],
+                "result": {"stopReason": "end_turn"},
+            },
+            "session/rewind": {"updates": [rewound("c1")[1].clone()], "result": {}},
+        },
     });
     let mut agent =
         CustomAgent::start_as(super::conformance_tests::MOCK_AGENT, profile, false).await;
+    let able = &agent.sent("initialize")[0]["clientCapabilities"]["session"];
+    assert_eq!(able["rewind"], json!({}));
     act(&mut agent, turn("t1")).await;
     eventually(|| shown(&agent) == ["t1"] && offered(&agent).len() == 1).await;
-    assert_eq!(offered(&agent)[0].1, Value::Null);
-    let refused = act(&mut agent, cut(None)).await.unwrap();
-    assert!(refused.contains("cannot go back"), "{refused}");
+    assert_eq!(offered(&agent)[0].1, json!({}));
+    assert_eq!(act(&mut agent, cut(None)).await, None);
+    eventually(|| offered(&agent).is_empty()).await;
+    assert_eq!(shown(&agent), Vec::<String>::new());
+    assert_eq!(agent.sent("session/rewind").len(), 1);
+    assert_eq!(agent.sent("session/new").len(), 1);
+}
+
+/// The same steps of an agent that can only fork at its cursors.
+fn only_forks(steps: &Value) -> Value {
+    let steps = steps.to_string();
+    serde_json::from_str(&steps.replace(r#""rewind":{}"#, r#""fork":{}"#)).unwrap()
+}
+
+/// The history up to the first exchange, told again, with its end.
+fn first_told_again() -> Value {
+    let end = json!(["update", {"sessionUpdate": "cursor_update", "cursorId": "end",
+        "capabilities": {"fork": {}},
+        "anchor": {"type": "agent_message", "messageId": "m1", "position": "after"}}]);
+    let over = json!(["update", {"sessionUpdate": "replay_complete"}]);
+    only_forks(&json!([user("u1"), cursor("c1", "u1"), says("m1"), end, over]))
+}
+
+#[tokio::test]
+async fn an_agent_that_can_only_fork_goes_on_in_a_copy() {
+    let profile = json!({
+        "capabilities": {"session": {"fork": {}}},
+        "prompts": {
+            "s-1": only_forks(&exchanges(3)),
+            "s-2": only_forks(&json!([exchange(4, &[])])),
+        },
+        "resumed": {"s-2": first_told_again()},
+        "on": {"session/fork": {"result": {"sessionId": "s-2"}}},
+    });
+    let mut agent = after(3, profile).await;
+    let kept = agent.dispatcher.chat_state(&agent.chat).unwrap().turns[0].clone();
+    for (from, cursor, prompts) in [("s-1", "c2", 4), ("s-2", "c4", 5)] {
+        let forks = agent.sent("session/fork").len();
+        assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+        let next = format!("again{prompts}");
+        assert_eq!(act(&mut agent, turn(&next)).await, None);
+        eventually(|| shown(&agent) == ["t1", &next]).await;
+        assert!(turn_text(&agent, &next).contains("m4"));
+        let turns = agent.dispatcher.chat_state(&agent.chat).unwrap().turns;
+        assert_eq!(turns[0], kept);
+        let fork = agent.sent("session/fork")[forks].clone();
+        assert_eq!((&fork["sessionId"], &fork["cursorId"]), (&json!(from), &json!(cursor)));
+        let sent = agent.sent("session/prompt");
+        assert_eq!(sent.len(), prompts);
+        assert_eq!(sent[prompts - 1]["sessionId"], "s-2");
+        assert_eq!(
+            offered(&agent),
+            [
+                ("c1".to_owned(), json!({})),
+                ("end".to_owned(), json!({"turnId": "t1"})),
+                ("c4".to_owned(), json!({"turnId": "t1"})),
+            ]
+        );
+    }
+    assert_eq!(agent.sent("session/rewind"), Vec::<Value>::new());
+}
+
+/// The agent's session is as it was, so the chat goes on with all of it.
+#[tokio::test]
+async fn a_copy_that_does_not_start_leaves_the_whole_history() {
+    let refused = json!({"error": {"code": -32602, "message": "compacted since"}});
+    for (fork, why) in [
+        (refused, "compacted since"),
+        (json!({"steps": [["exit"]]}), "did not go back"),
+    ] {
+        let profile = json!({
+            "capabilities": {"session": {"fork": {}}},
+            "prompts": only_forks(&exchanges(2)),
+            "on": {"session/fork": fork},
+        });
+        let mut agent = after(2, profile).await;
+        let before = agent.dispatcher.chat_state(&agent.chat).unwrap().turns;
+        assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+        assert_eq!(act(&mut agent, turn("t3")).await, None);
+        eventually(|| shown(&agent) == ["t1", "t2", "t3"]).await;
+        let turns = agent.dispatcher.chat_state(&agent.chat).unwrap().turns;
+        assert_eq!(turns[..2], before);
+        assert!(turn_text(&agent, "t3").contains(why));
+        assert_eq!(agent.sent("session/prompt").len(), 2);
+        assert_eq!(act(&mut agent, turn("t4")).await, None);
+        eventually(|| agent.sent("session/prompt").len() == 3).await;
+        assert_eq!(agent.sent("session/resume")[0]["sessionId"], "s-1");
+        assert_eq!(agent.sent("session/prompt")[2]["sessionId"], "s-1");
+    }
+}
+
+/// No agent has a cursor before its first message, which all of them can start
+/// from anew.
+#[tokio::test]
+async fn a_chat_cut_before_its_first_message_starts_anew() {
+    let acp = json!({"systemPrompt": {"mode": "append",
+        "content": [{"type": "text", "text": "Be brief."}]}});
+    let plain = |n: usize| {
+        let mut steps = exchange(n, &[]);
+        steps.as_array_mut().unwrap().remove(3);
+        steps
+    };
+    let profile = json!({"prompts": [plain(1), plain(2)]});
+    let limit = Duration::from_mins(1);
+    let agent = CustomAgent::start_v2(MOCK_V2_AGENT, profile, acp, limit).await;
+    let mut agent = answered(agent, 2).await;
+    assert_eq!(act(&mut agent, cut(None)).await, None);
+    assert_eq!(act(&mut agent, turn("t3")).await, None);
+    eventually(|| shown(&agent) == ["t3"]).await;
+    assert_eq!(agent.sent("session/new").len(), 2);
+    assert_eq!(agent.sent("session/resume"), Vec::<Value>::new());
+    assert_eq!(first_text(&agent, 2), "Be brief.");
+    assert!(turn_text(&agent, "t3").contains("m1"));
+}
+
+#[tokio::test]
+async fn a_cut_that_takes_nothing_makes_no_copy() {
+    let end = json!(["update", {"sessionUpdate": "cursor_update", "cursorId": "end",
+        "capabilities": {"fork": {}},
+        "anchor": {"type": "agent_message", "messageId": "m1", "position": "after"}}]);
+    let profile = json!({
+        "capabilities": {"session": {"fork": {}}},
+        "prompts": [exchange(1, &[end]), exchange(2, &[])],
+    });
+    let mut agent = after(1, profile).await;
+    assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+    assert_eq!(act(&mut agent, turn("t2")).await, None);
+    eventually(|| shown(&agent) == ["t1", "t2"]).await;
+    assert_eq!(agent.sent("session/fork"), Vec::<Value>::new());
+    assert_eq!(agent.sent("session/prompt")[1]["sessionId"], "s-1");
 }
 
 /// The agent can put a stopped message in only once the next one is on its way.

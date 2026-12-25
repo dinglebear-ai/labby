@@ -1483,6 +1483,8 @@ fn initialize_params() -> Result<Value> {
     capabilities["session"]["promptSuggestions"] = json!({});
     capabilities["session"]["tokenUsage"] = json!({});
     capabilities["session"]["cursors"] = json!({});
+    // Unstable in ACP v1, where claude-agent-acp takes it.
+    capabilities["session"]["rewind"] = json!({});
     capabilities["plan"] = json!({});
     // Each subagent is shown as a chat of its own.
     capabilities["subagents"] = json!({});

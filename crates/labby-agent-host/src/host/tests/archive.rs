@@ -242,7 +242,7 @@ async fn a_session_on_its_way_back_keeps_its_agent() {
     alice.initialize("c1").await;
     let chat = ready_session(&mut alice, "ahp-session:/s1").await;
     let dispatcher = host.dispatcher();
-    let cursors = json!([{"cursorId": "c1", "chat": chat, "truncate": {}}]);
+    let cursors = json!([{"cursorId": "c1", "chat": chat, "capabilities": {"rewind": {}}, "truncate": {}}]);
     dispatcher
         .update_meta("ahp-session:/s1", |meta| {
             meta.insert("acpCursors".to_owned(), cursors);
