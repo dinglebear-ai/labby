@@ -65,10 +65,9 @@ import {
  * snippet table, and an inline detail region that expands under the selected
  * row. Everything in here is sized/coloured from that mock's live DOM.
  *
- * Four of the mock's columns — SERVERS, RUNS, FAILS, AVG — and the HISTORY
- * sparkline have no field on `SnippetInfo`, so they render `—`. The mock does
- * the same wherever its own fixture is missing a value; nothing is invented.
- * Upstream servers *are* recoverable for the selected snippet, because its
+ * `SnippetInfo` carries no run data. CALLS, RUNS, LAST RUN and STATUS come from
+ * the caller's recent receipts and render `—` when those could not be read;
+ * nothing is invented. Upstream servers *are* recoverable for the selected snippet, because its
  * resolved body is fetched — they surface as the TOOLS CALLED chips.
  */
 
@@ -101,20 +100,36 @@ async function recentRunHistory(signal: AbortSignal): Promise<SnippetRunHistory>
 }
 
 type SnippetStatusChip = 'all' | 'ok' | 'failed'
-type SnippetRunStats = { runs: number; calls: number; lastRunMs: number; status: 'ok' | 'failed' }
+/** `unfinished`: no completion was recorded, so the run is still going or was interrupted. */
+type SnippetRunStatus = 'ok' | 'failed' | 'unfinished'
+type SnippetRunStats = { runs: number; calls: number; lastRunMs: number; status: SnippetRunStatus }
+
+const RUN_STATUS_BADGE: Record<SnippetRunStatus, { tone: 'success' | 'error' | 'neutral'; label: string }> = {
+  ok: { tone: 'success', label: 'OK' },
+  failed: { tone: 'error', label: 'Failed' },
+  unfinished: { tone: 'neutral', label: 'Unfinished' },
+}
+const UNFINISHED_RUN = 'The most recent run has no recorded completion: it is still going or was interrupted'
+
+function receiptStatus(receipt: SnippetExecutionReceipt): SnippetRunStatus {
+  if (receipt.error_kind !== null) return 'failed'
+  const status = receipt.status.toLowerCase()
+  if (status === 'started') return 'unfinished'
+  return ['ok', 'success', 'succeeded', 'completed'].includes(status) ? 'ok' : 'failed'
+}
 
 /** Per-snippet telemetry from the most recent receipts: run count, last run's calls, time and outcome. */
 export function snippetRunStats(receipts: readonly SnippetExecutionReceipt[]): Map<string, SnippetRunStats> {
   const stats = new Map<string, SnippetRunStats>()
   for (const receipt of receipts) {
     const current = stats.get(receipt.snippet_name)
-    const failed = receipt.error_kind !== null || !['ok', 'success', 'succeeded', 'completed'].includes(receipt.status.toLowerCase())
+    const status = receiptStatus(receipt)
     if (!current) {
-      stats.set(receipt.snippet_name, { runs: 1, calls: receipt.tool_calls, lastRunMs: receipt.created_at_ms, status: failed ? 'failed' : 'ok' })
+      stats.set(receipt.snippet_name, { runs: 1, calls: receipt.tool_calls, lastRunMs: receipt.created_at_ms, status })
       continue
     }
     current.runs += 1
-    if (receipt.created_at_ms > current.lastRunMs) Object.assign(current, { calls: receipt.tool_calls, lastRunMs: receipt.created_at_ms, status: failed ? 'failed' : 'ok' })
+    if (receipt.created_at_ms > current.lastRunMs) Object.assign(current, { calls: receipt.tool_calls, lastRunMs: receipt.created_at_ms, status })
   }
   return stats
 }
@@ -342,13 +357,15 @@ export function SnippetsPageContent() {
   }, [selectedKey, snippets])
 
   const tags = React.useMemo(() => collectSnippetTags(snippets), [snippets])
-  const [runHistory, setRunHistory] = React.useState<SnippetRunHistory>({ kind: 'loading' })
+  const [readHistory, setReadHistory] = React.useState<{ epoch: number; history: SnippetRunHistory } | null>(null)
+  // Receipts belong to the authority that read them, so another one starts from nothing.
+  const runHistory = React.useMemo<SnippetRunHistory>(() => readHistory?.epoch === authorityEpoch ? readHistory.history : { kind: 'loading' }, [readHistory, authorityEpoch])
   const [statusChip, setStatusChip] = React.useState<SnippetStatusChip>('all')
   React.useEffect(() => {
     const controller = new AbortController()
     recentRunHistory(controller.signal)
-      .then((history) => { if (!controller.signal.aborted) setRunHistory(history) })
-      .catch((err) => { if (!controller.signal.aborted) setRunHistory({ kind: 'error', message: errorMessage(err) }) })
+      .then((history) => { if (!controller.signal.aborted) setReadHistory({ epoch: authorityEpoch, history }) })
+      .catch((err) => { if (!controller.signal.aborted) setReadHistory({ epoch: authorityEpoch, history: { kind: 'error', message: errorMessage(err) } }) })
     return () => controller.abort()
   }, [authorityEpoch, historyRevision])
   const runStats = React.useMemo(() => snippetRunStats(runHistory.kind === 'ready' ? runHistory.receipts : []), [runHistory])
@@ -727,10 +744,10 @@ export function SnippetsPageContent() {
                           </span>
                         </span>
                       </span>
-                      <span className="orbit-td">{stats ? stats.calls : <MissingCell align="start" title={`Calls — ${noTelemetry}`} />}</span>
+                      <span className="orbit-td">{stats && stats.status !== 'unfinished' ? stats.calls : <MissingCell align="start" title={`Calls — ${stats ? UNFINISHED_RUN : noTelemetry}`} />}</span>
                       <span className="orbit-td">{stats ? stats.runs : <MissingCell align="start" title={`Runs — ${noTelemetry}`} />}</span>
                       <span className="orbit-td orbit-muted">{stats ? formatRunAge(stats.lastRunMs) : <MissingCell align="start" title={`Last run — ${noTelemetry}`} />}</span>
-                      <span className="orbit-td">{stats ? <OrbitBadge tone={stats.status === 'ok' ? 'success' : 'error'}>{stats.status === 'ok' ? 'OK' : 'Failed'}</OrbitBadge> : historyRead ? <OrbitBadge tone="neutral">Not run</OrbitBadge> : <MissingCell align="start" title={`Status — ${noTelemetry}`} />}</span>
+                      <span className="orbit-td" title={stats?.status === 'unfinished' ? UNFINISHED_RUN : undefined}>{stats ? <OrbitBadge tone={RUN_STATUS_BADGE[stats.status].tone}>{RUN_STATUS_BADGE[stats.status].label}</OrbitBadge> : historyRead ? <OrbitBadge tone="neutral">Not run</OrbitBadge> : <MissingCell align="start" title={`Status — ${noTelemetry}`} />}</span>
                       <span className="orbit-td orbit-td-trail">
                         <button
                           type="button"

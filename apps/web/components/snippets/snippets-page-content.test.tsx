@@ -1063,6 +1063,8 @@ test('snippet run stats summarize the latest receipt per snippet', async () => {
   assert.deepEqual(stats.get('alpha'), { runs: 2, calls: 4, lastRunMs: 30, status: 'failed' })
   assert.deepEqual(stats.get('beta'), { runs: 1, calls: 1, lastRunMs: 20, status: 'ok' })
   assert.equal(stats.get('gamma'), undefined)
+  // `started` means completion was not recorded, so it is neither a success nor a failure.
+  assert.equal(snippetRunStats([receipt('alpha', 40, 'started', 0), receipt('alpha', 30, 'succeeded', 1)]).get('alpha')?.status, 'unfinished')
 })
 
 /** A history endpoint with the server's contract: `limit` 1-50, newest first, an opaque cursor. */
@@ -1130,6 +1132,9 @@ test('unreadable run history is reported instead of shown as never run', async (
     await waitFor(() => assert.match(document.body.textContent ?? '', /Run history could not be read.*journal is locked/))
     assert.doesNotMatch(snippetRow('hello-snip').textContent ?? '', /Not run/)
     assert.equal(filterChip('OK').textContent, 'OK')
+    await act(async () => filterChip('Failed').click())
+    assert.match(document.body.textContent ?? '', /Run history could not be read, so snippets cannot be filtered by status/)
+    await act(async () => filterChip('All').click())
     failing = false
     await act(async () => buttonNamed('Retry').click())
     await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /Not run/))
@@ -1143,4 +1148,57 @@ test('disabled receipts leave the run status unknown', async () => {
     await waitFor(() => assert.match(document.body.textContent ?? '', /Run receipts are disabled on this gateway/))
     assert.doesNotMatch(snippetRow('hello-snip').textContent ?? '', /Not run/)
   } finally { await view.unmount() }
+})
+
+test('a run without a recorded completion is not counted as failed', async () => {
+  const now = Date.now()
+  const server = historyServer([{ ...receiptOf('hello-snip', now), status: 'started', tool_calls: 0 }, receiptOf('hello-snip', now - 1_000)])
+  const view = await remediationPage(server.fetcher)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /—2just nowUnfinished/))
+    assert.equal(filterChip('OK').textContent, 'OK0')
+    assert.equal(filterChip('Failed').textContent, 'Failed0')
+  } finally { await view.unmount() }
+})
+
+test('a finished run refreshes the run columns', async () => {
+  const receipts: Array<Record<string, unknown>> = []
+  const server = historyServer(receipts)
+  const view = await remediationPage(server.fetcher)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /Not run/))
+    receipts.push(receiptOf('hello-snip', Date.now(), true))
+    await act(async () => buttonNamed('Test live').click())
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /21just nowFailed/))
+  } finally { await view.unmount() }
+})
+
+test('run columns of the previous authority are dropped when the browser authority changes', async () => {
+  const { __setBrowserSessionStateForTests, loadBrowserSession } = await import('@/lib/auth/session-store')
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'first' }, expiresAt: 9999, csrfToken: 'csrf' })
+  const server = historyServer([receiptOf('hello-snip', Date.now())])
+  let answer: (() => void) | undefined
+  let hold = false
+  const view = await remediationPage((async (input, init) => {
+    if (String(input) === '/auth/session') return jsonResponse({ authenticated: false })
+    const { action, params } = JSON.parse(String(init?.body))
+    if (hold && action === 'snippets.history' && !params.name) {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return jsonResponse({ receipts: [], next_cursor: null, receipt_status: 'persisted' })
+    }
+    return server.fetcher(input, init)
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /21just nowOK/))
+    hold = true
+    await act(async () => { await loadBrowserSession() })
+    assert.match(snippetRow('hello-snip').textContent ?? '', /————$/)
+    assert.equal(filterChip('OK').textContent, 'OK')
+    await waitFor(() => assert.ok(answer))
+    await act(async () => answer!())
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /Not run/))
+  } finally {
+    await view.unmount()
+    __setBrowserSessionStateForTests({ status: 'loading' })
+  }
 })
