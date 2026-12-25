@@ -214,7 +214,11 @@ GitHub anchor, numbers repeated headings the same way, and moves to the section
 named by a `#section` link or by the page address, so write heading fragments
 for GitHub. In the page, the element ids carry the prefix `md-section-`, which
 keeps heading text away from ids the UI uses; links and addresses never contain
-it. The rules live in `apps/web/components/markdown/section-links.ts`.
+it. Back to the address without a section returns to the start of the document.
+The rules live in `apps/web/components/markdown/section-links.ts`.
+
+YAML front matter at the top of a file is shown as a code block above the text.
+Its `status` is also the badge beside the document's name.
 
 ## Historical and generated boundaries
 

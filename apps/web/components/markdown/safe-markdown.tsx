@@ -61,6 +61,7 @@ export type SafeMarkdownProps = {
    * Gives headings the anchors GitHub gives them, follows `#section` links in
    * place, and opens at the section in the page address. For a page that shows
    * one document: the address names one section, not which text it is in.
+   * Not for streaming text, which is parsed in blocks that each number anew.
    */
   sectionLinks?: boolean
 }

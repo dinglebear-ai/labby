@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   encodeDocAssetPath,
+  fenceFrontMatter,
   parseDocsManifest,
   resolveDocHref,
 } from './catalog'
@@ -113,4 +114,20 @@ test('keeps repo-relative links from escaping the repository root', () => {
 
 test('encodes individual path segments for static asset fetches', () => {
   assert.equal(encodeDocAssetPath('guides/My Guide.md'), 'guides/My%20Guide.md')
+})
+
+test('shows front matter as a code block and leaves other text alone', () => {
+  assert.equal(
+    fenceFrontMatter('---\ntitle: "A"\n# note\nupdated: "2026-12-25"\n---\n\n# A\n\n---\n'),
+    '```yaml\ntitle: "A"\n# note\nupdated: "2026-12-25"\n```\n\n\n# A\n\n---\n',
+  )
+  assert.equal(fenceFrontMatter('---\r\ntitle: A\r\n---\r\n# A'), '```yaml\ntitle: A\n```\n\n# A')
+  assert.equal(fenceFrontMatter('---\ntitle: A\n---'), '```yaml\ntitle: A\n```\n\n')
+  assert.equal(fenceFrontMatter('---\ntext: |\n  ```\n---\nB'), '````yaml\ntext: |\n  ```\n````\n\nB')
+
+  for (const text of [
+    '', '# A\n\n---\ntitle: A\n---\n', '---\nJust a sentence.\n---\n', '---\ntitle: A\n', '---\n---\n', ' ---\ntitle: A\n---\n',
+  ]) {
+    assert.equal(fenceFrontMatter(text), text)
+  }
 })

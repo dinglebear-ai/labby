@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   encodeDocAssetPath,
+  fenceFrontMatter,
   parseDocsManifest,
   resolveDocHref,
   type EmbeddedDoc,
@@ -244,7 +245,7 @@ export function DocsPageContent() {
             onSelect={selectDocument}
           />
 
-          <main className="min-w-0 rounded-aurora-2 border border-aurora-border-default bg-aurora-panel-strong">
+          <section aria-label="Document" className="min-w-0 rounded-aurora-2 border border-aurora-border-default bg-aurora-panel-strong">
             {selectedDoc ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-aurora-border-subtle px-5 py-3 sm:px-7">
@@ -286,7 +287,7 @@ export function DocsPageContent() {
                     </div>
                   ) : (
                     <SafeMarkdown
-                      text={markdown}
+                      text={fenceFrontMatter(markdown)}
                       transformUrl={transformDocUrl}
                       sectionLinks
                       className="text-[14px] leading-[1.7] [&_h1]:mb-5 [&_h1]:text-[30px] [&_h1]:font-semibold [&_h1]:tracking-[-0.03em] [&_h2]:mb-3 [&_h2]:mt-8 [&_h2]:text-[22px] [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-6 [&_h3]:text-[17px] [&_p]:my-3 [&_pre]:my-4 [&_table]:my-4"
@@ -314,7 +315,7 @@ export function DocsPageContent() {
                 No embedded documentation was found in this build.
               </div>
             )}
-          </main>
+          </section>
         </div>
       )}
     </div>

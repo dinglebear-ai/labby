@@ -14,6 +14,7 @@ window.addEventListener('hashchange', (event) => { if (!addressChanges.has(event
 
 const FILES: Record<string, string> = {
   'README.md': '# Overview\n\nWelcome to the overview.',
+  'NOTES.md': '---\ntitle: "Notes"\nupdated: "2026-12-25"\n---\n\n# Notes\n\nText.',
   'runtime/CONFIG.md': [
     '# Configuration',
     '[Limits](#limits) [Second limits](#limits-1) [Precedence](#env--toml-precedence) [Café](#caf%C3%A9)',
@@ -68,7 +69,7 @@ async function openDocs(url: string) {
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
   await settle()
 
-  const main = () => view.container.querySelector('main') as HTMLElement
+  const main = () => view.container.querySelector('section[aria-label="Document"]') as HTMLElement
   return {
     requests,
     pushed,
@@ -199,4 +200,17 @@ test('no requested document still opens the overview', async () => {
     assert.doesNotMatch(docs.main().textContent ?? '', /not found/i)
     await mounted.pop()?.()
   }
+})
+
+test('front matter is shown as code, not as a heading', async () => {
+  const docs = await openDocs('/docs?doc=NOTES.md')
+  const headings = [...docs.main().querySelectorAll('h1, h2')].map((heading) => heading.textContent)
+  assert.deepEqual(headings, ['Notes'])
+  assert.match(docs.main().querySelector('pre')?.textContent ?? '', /updated: "2026-12-25"/)
+})
+
+test('the document is a region of the page, not a second main landmark', async () => {
+  const docs = await openDocs('/docs')
+  assert.equal(docs.main().querySelectorAll('main').length, 0)
+  assert.equal(document.querySelectorAll('[data-docs-page] main').length, 0)
 })
