@@ -522,6 +522,11 @@ pub async fn run() -> ExitCode {
     if let Some(exit_code) = crate::stdio_sandbox::maybe_run(&argv) {
         return exit_code;
     }
+    // Before the parse, which already takes noticeable time in a debug build.
+    // Another command with this argument merely ignores the signal.
+    if argv.iter().skip(1).any(|arg| arg == "serve") {
+        cli::serve::hold_reload_signal();
+    }
     #[cfg(feature = "gateway")]
     labby_codemode::check_snippets_in_runner();
     // Must happen before any TLS connection is possible (reqwest is built with

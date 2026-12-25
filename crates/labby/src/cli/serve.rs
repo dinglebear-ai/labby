@@ -1728,12 +1728,42 @@ fn notify_systemd_ready(service: &'static str) {
     let _ = service;
 }
 
+/// The SIGUSR1 stream opened by [`hold_reload_signal`].
+#[cfg(unix)]
+static EARLY_RELOAD_SIGNAL: std::sync::Mutex<Option<tokio::signal::unix::Signal>> =
+    std::sync::Mutex::new(None);
+
+/// Catch SIGUSR1 from now on. The supervisor accepts a reload as soon as the
+/// process exists, and the signal's default action ends the process. One that
+/// arrives during the start is applied once the listener is ready.
+pub(crate) fn hold_reload_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        // Tracing is not set up yet. `wait_for_reload_signals` registers again
+        // when nothing is held here, and reports the error.
+        *EARLY_RELOAD_SIGNAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            signal(SignalKind::user_defined1()).ok();
+    }
+}
+
 #[cfg(unix)]
 async fn wait_for_reload_signals(transport: &'static str) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let mut sigusr1 =
-        signal(SignalKind::user_defined1()).context("failed to register SIGUSR1 handler")?;
+    let held = EARLY_RELOAD_SIGNAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let mut sigusr1 = match held {
+        Some(held) => held,
+        None => {
+            signal(SignalKind::user_defined1()).context("failed to register SIGUSR1 handler")?
+        }
+    };
     loop {
         sigusr1.recv().await;
         tracing::info!(

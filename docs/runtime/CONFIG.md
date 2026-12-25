@@ -110,6 +110,8 @@ editors that write in several steps are applied once. A save that leaves both
 files unchanged does nothing. `SIGUSR1` (`systemctl reload labby` for the host
 service), `labby gateway reload` and `gateway.reload` remain available; set
 `LABBY_CONFIG_WATCH=0` to turn the watcher off.
+A `SIGUSR1` that arrives while `labby serve` is still starting does not stop
+it; the reload runs once the listener is ready.
 
 A file-save reload first validates the whole file exactly as startup does. If
 any section is invalid, nothing is applied, the running configuration stays in
