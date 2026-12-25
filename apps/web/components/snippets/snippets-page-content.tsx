@@ -573,6 +573,9 @@ export function SnippetsPageContent() {
     setCreateStep(2)
   }
 
+  /** Whether the draft that was being saved still belongs to the signed-in user. */
+  const sameSession = () => getBrowserSessionEpoch() === authorityEpoch
+
   const createSnippet = async (runAfterSave = false) => {
     const name = createName.trim()
     if (!name) {
@@ -596,6 +599,7 @@ export function SnippetsPageContent() {
         ...(createDescription.trim() ? { description: createDescription.trim() } : {}),
       })
       await reload()
+      if (!sameSession()) return
       setSelectedKey(snippetKey(created))
       setCreateOpen(false)
       resetCreate()
@@ -605,7 +609,7 @@ export function SnippetsPageContent() {
         setActionState(created, { kind: 'success', label: 'Create', detail: `Created ${created.name}` })
       }
     } catch (err) {
-      setCreateError(errorMessage(err))
+      if (sameSession()) setCreateError(errorMessage(err))
     } finally {
       setCreating(false)
     }
@@ -645,11 +649,12 @@ export function SnippetsPageContent() {
         expected_digest: editDigest,
       })
       await reload()
+      if (!sameSession()) return
       setSelectedKey(snippetKey(updated))
       setEditOpen(false)
       setActionState(updated, { kind: 'success', label: 'Save', detail: `Saved ${updated.name}` })
     } catch (err) {
-      setEditError(errorMessage(err))
+      if (sameSession()) setEditError(errorMessage(err))
     } finally {
       setSaving(false)
     }
@@ -806,8 +811,8 @@ export function SnippetsPageContent() {
                           <span className="orbit-icon-box" aria-hidden="true" title={`${snippet.source} snippet · ${snippet.path}`}><FileCode2 /></span>
                           <span>
                             <button type="button" className="catalog-row-toggle" aria-pressed={isSelected} onClick={() => setSelectedKey(isSelected ? null : key)}>
-                              <span className="orbit-mono">{snippet.name}</span>
-                              <span className="orbit-muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: 12 }}>{snippet.description ?? 'No description provided.'}</span>
+                              <span className="orbit-mono">{snippet.name}</span>{' '}
+                              <span className="orbit-muted" style={{ fontWeight: 400, marginLeft: 4, fontSize: 12 }}>{snippet.description ?? 'No description provided.'}</span>
                             </button>
                           </span>
                         </span>

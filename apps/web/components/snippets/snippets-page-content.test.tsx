@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import React from 'react'
 import { act } from 'react'
 
@@ -1557,10 +1558,14 @@ async function resultPage({ refuse }: { refuse?: string } = {}) {
   let user = 'first'
   const finish: Record<string, () => void> = {}
   const executed: string[] = []
+  let listHeld = false
   const view = await remediationPage((async (url, init) => {
     if (String(url).includes('/auth/session')) return jsonResponse({ authenticated: true, user: { sub: user }, expires_at: 9999999999, csrf_token: 'csrf' })
     const { action, params } = JSON.parse(String(init?.body))
-    if (action === 'snippets.list') return jsonResponse({ snippets })
+    if (action === 'snippets.list') {
+      if (listHeld) await new Promise<void>((resolve) => { finish.list = resolve })
+      return jsonResponse({ snippets })
+    }
     if (action === 'snippets.get') return jsonResponse(snippets.find(({ name }) => name === params.name))
     if (action === 'snippets.validate') {
       await new Promise<void>((resolve) => { finish[params.name] = resolve })
@@ -1569,6 +1574,7 @@ async function resultPage({ refuse }: { refuse?: string } = {}) {
     }
     if (action === 'snippets.remove') { snippets = snippets.filter(({ name }) => name !== params.name); return jsonResponse({ removed: true }) }
     if (action === 'snippets.preview') return jsonResponse({ name: params.name, mode: 'metadata', coverage: 'declared_tools_only', can_execute: true, preview_fingerprint: 'p', drift: [], declared_tools: [], warnings: [] })
+    if (action === 'snippets.create') return jsonResponse(make(params.name))
     if (action === 'snippets.exec') { executed.push(params.name); return jsonResponse({ result: { ok: true }, ran: params.name }) }
     return jsonResponse({ receipts: [] })
   }) as typeof fetch)
@@ -1576,7 +1582,7 @@ async function resultPage({ refuse }: { refuse?: string } = {}) {
   const signIn = async (sub: string) => { user = sub; const { loadBrowserSession } = await import('@/lib/auth/session-store'); await act(async () => { await loadBrowserSession() }) }
   const select = (name: string) => act(async () => snippetRow(name).click())
   const done = (name: string) => act(async () => { finish[name](); await new Promise((resolve) => setTimeout(resolve, 20)) })
-  return { view, select, done, signIn, executed, restore: (name: string) => { snippets = [...snippets, make(name)] } }
+  return { view, select, done, signIn, executed, holdList: () => { listHeld = true }, restore: (name: string) => { snippets = [...snippets, make(name)] } }
 }
 const pageText = () => document.body.textContent ?? ''
 
@@ -1745,10 +1751,14 @@ test('a snippet row is opened by a button of its own that holds no other control
     const nested = Array.from(list.querySelectorAll('button, [role="button"]')).filter((control) => control.querySelector('button, a, input, [role="button"], [tabindex]'))
     assert.deepEqual(nested.map((control) => control.textContent), [])
     assert.equal(snippetToggle('beta').tagName, 'BUTTON')
+    assert.equal(snippetToggle('beta').textContent, 'beta beta', 'the name and the description are read as separate words')
 
     // The button and any other place in the row each toggle it once.
     await click(snippetToggle('beta'))
     assert.deepEqual(pressed(), ['false', 'true'])
+    const styles = readFileSync(new URL('../../app/orbit/catalog.css', import.meta.url), 'utf8')
+    const selectedStyle = styles.match(/\[data-catalog-page\] (\.orbit-tr[^{]*aria-pressed='true'[^{]*?) \{/)?.[1]
+    assert.deepEqual(Array.from(view.container.querySelectorAll(selectedStyle ?? 'none'), (row) => row === snippetRow('beta')), [true], 'the selected row has its own look')
     await click(snippetToggle('beta'))
     assert.deepEqual(pressed(), ['false', 'false'])
     const lastRun = snippetRow('beta').children[3]
@@ -1764,20 +1774,64 @@ test('a snippet row is opened by a button of its own that holds no other control
   } finally { await view.unmount() }
 })
 
+const builderAlerts = () => Array.from(document.body.querySelectorAll('[role="dialog"] [role="alert"]')).map((alert) => alert.textContent)
+
 test('going back in the snippet builder leaves the error of the later step behind', async () => {
   const { view } = await resultPage()
-  const alerts = () => Array.from(document.body.querySelectorAll('[role="dialog"] [role="alert"]')).map((alert) => alert.textContent)
   try {
     await press('New snippet')
     await press('Use this pattern')
     await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'Not A Name'))
     await press('Build draft')
-    assert.match(alerts().join(), /Workflow name must contain/)
+    assert.match(builderAlerts().join(), /Workflow name must contain/)
     await press('Back')
-    assert.deepEqual(alerts(), [])
+    assert.deepEqual(builderAlerts(), [])
     await press('Use this pattern')
-    assert.doesNotMatch(alerts().join(), /Workflow name must contain/)
+    assert.doesNotMatch(builderAlerts().join(), /Workflow name must contain/)
     await press('Build draft')
-    assert.match(alerts().join(), /Workflow name must contain/, 'the draft is checked again')
+    assert.match(builderAlerts().join(), /Workflow name must contain/, 'the draft is checked again')
   } finally { await view.unmount() }
 })
+
+for (const during of ['the check', 'the reload'] as const) {
+  test(`a new snippet whose save is overtaken during ${during} by another sign-in leaves that user's draft alone`, async () => {
+    const { view, done, holdList, signIn } = await resultPage()
+    const start = async (name: string) => {
+      await press('New snippet')
+      await act(async () => Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.startsWith('Start from code'))!.click())
+      await press('Use this pattern')
+      await setField('snippet-name', name)
+    }
+    try {
+      await signIn('first')
+      await start('gamma')
+      await press('Review code')
+      await press('Validate and save')
+      if (during === 'the reload') { holdList(); await done('gamma') }
+      await signIn('second')
+      await waitFor(() => assert.equal(draftDialogs(), 0))
+      await start('delta')
+      await done(during === 'the reload' ? 'list' : 'gamma')
+      assert.equal(document.body.querySelector<HTMLInputElement>('#snippet-name')?.value, 'delta')
+      assert.deepEqual(builderAlerts(), [])
+    } finally { await view.unmount() }
+  })
+
+  test(`an edited snippet whose save is overtaken during ${during} by another sign-in leaves that user's editor alone`, async () => {
+    const { view, done, holdList, signIn } = await resultPage()
+    try {
+      await signIn('first')
+      await press('Edit')
+      await setField('snippet-edit-description', 'Changed')
+      await press('Validate and save')
+      if (during === 'the reload') { holdList(); await done('alpha') }
+      await signIn('second')
+      await waitFor(() => assert.equal(draftDialogs(), 0))
+      await press('Edit')
+      assert.equal(draftDialogs(), 1)
+      await done(during === 'the reload' ? 'list' : 'alpha')
+      assert.equal(draftDialogs(), 1)
+      assert.deepEqual(builderAlerts(), [])
+    } finally { await view.unmount() }
+  })
+}
