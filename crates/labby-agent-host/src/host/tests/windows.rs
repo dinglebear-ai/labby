@@ -802,6 +802,12 @@ async fn a_terminal_waits_for_the_credit_of_its_window() {
     alice.initialize("c1").await;
     let mut root = Window::open(&mut alice, "ahp-root://", (8192, 4096)).await;
     root.next(&mut alice).await;
+    // Another client of the owner has not even taken the snapshot of its window.
+    let mut full = Client::new(&host, "alice");
+    full.initialize("c3").await;
+    Window::open(&mut full, "ahp-root://", (1024, 1024)).await;
+    let waiting = |host: &TestHost| host.dispatcher().lock().waiting_on_windows();
+    let unread = waiting(&host);
     let claim = json!({"kind": "client", "clientId": "c1"});
     let params = json!({"channel": T1, "claim": claim, "cwd": "file:///tmp"});
     alice
@@ -812,6 +818,8 @@ async fn a_terminal_waits_for_the_credit_of_its_window() {
     assert_eq!(listed["params"]["action"]["type"], "root/terminalsChanged");
     let list = &listed["params"]["action"]["terminals"];
     assert_eq!(list[0]["resource"], T1);
+    assert!(waiting(&host) > unread);
+    drop(full);
 
     let mut window = Window::open(&mut alice, T1, (4096, 1024)).await;
     let input = |keys: &str| json!({"type": "terminal/input", "data": keys});
@@ -829,7 +837,6 @@ async fn a_terminal_waits_for_the_credit_of_its_window() {
     while let Some(text) = raw(&mut alice).await {
         window.take(&text);
     }
-    let waiting = |host: &TestHost| host.dispatcher().lock().waiting_on_windows();
     let before = waiting(&host);
     assert!(before < 512 * 1024, "{before} bytes wait");
     tokio::time::sleep(Duration::from_millis(500)).await;

@@ -1388,6 +1388,10 @@ async fn a_watch_on_a_window_merges_changes_until_there_is_credit() {
             continue;
         }
         consumed += crate::host::window::size(&text);
+        assert!(
+            crate::host::window::size(&text) <= 1024,
+            "too large: {text}"
+        );
         if message["method"] == "channel/frame" {
             joined.push_str(message["params"]["data"].as_str().unwrap());
             if message["params"]["final"] == true {

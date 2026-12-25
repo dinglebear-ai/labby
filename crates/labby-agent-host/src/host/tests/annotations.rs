@@ -350,6 +350,11 @@ async fn a_restored_session_counts_its_comments_from_the_start() {
             && m["params"]["changes"]["annotations"]["annotationCount"] == 1
     };
     again.wait(told).await;
+    let session = again.call("subscribe", json!({"channel": SESSION})).await;
+    assert_eq!(
+        session["result"]["snapshot"]["state"]["annotations"],
+        json!({"resource": "ahp-annotations:/s1", "annotationCount": 1, "entryCount": 1})
+    );
     // What could not be read is not written over.
     {
         let dispatcher = restarted.dispatcher();

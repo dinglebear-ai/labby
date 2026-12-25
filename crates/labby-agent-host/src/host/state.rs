@@ -784,7 +784,13 @@ impl Core {
         let state = match kind_of(uri)? {
             Kind::Root => to_value(&self.root_for(&self.owner_of(conn)?)),
             Kind::Telemetry => json!({}),
-            Kind::Session => to_value(&self.sessions.get(uri)?.state),
+            Kind::Session => {
+                let entry = self.sessions.get(uri)?;
+                let mut state = to_value(&entry.state);
+                // No action changes it, so it is not part of the kept state.
+                state["annotations"] = annotations::summary(uri, entry);
+                state
+            }
             Kind::Chat => to_value(&self.chats.get(uri)?.state),
             Kind::Annotations => annotations::snapshot(self.annotated(uri)?),
             Kind::Watch => {
