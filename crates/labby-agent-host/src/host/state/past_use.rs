@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::Core;
 use crate::ProviderKind;
+use crate::map::TOKEN_COUNTS;
 use crate::usage::{Counts, UsageRow};
 
 impl Core {
@@ -18,6 +19,13 @@ impl Core {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.past_use = rows;
         }
+    }
+
+    /// Whether the agent of `chat` counts cached input as input too.
+    pub(in crate::host) fn counts_cached_as_input(&self, chat: &str) -> bool {
+        self.session_of(chat)
+            .and_then(|uri| self.sessions.get(&uri))
+            .is_some_and(|entry| counts_cached(entry.provider))
     }
 
     /// Give replayed turns what they used. `said` has the ids of the messages
@@ -36,10 +44,15 @@ impl Core {
         let past = Past::of(&entry.past_use);
         for turn in turns.iter_mut().filter(|turn| turn.usage.is_none()) {
             let rows = said.get(&turn.id).and_then(|said| past.rows(said));
-            let used = rows.and_then(|rows| used(&rows, entry.provider == ProviderKind::Codex));
+            let used = rows.and_then(|rows| used(&rows, counts_cached(entry.provider)));
             turn.usage = used.and_then(|used| serde_json::from_value(used).ok());
         }
     }
+}
+
+/// Whether an agent counts cached input as input too.
+fn counts_cached(provider: ProviderKind) -> bool {
+    provider == ProviderKind::Codex
 }
 
 /// Rows by what a replayed turn can be told by.
@@ -107,10 +120,14 @@ fn used(rows: &[&UsageRow], cached_in_input: bool) -> Option<Value> {
         }
         let by_model: Vec<_> = each
             .into_iter()
-            .map(|(model, sum)| json!({"model": model, "usage": counts(sum, cached_in_input, "cachedReadTokens")}))
+            .map(|(model, sum)| json!({"model": model, "usage": sum.as_acp(cached_in_input)}))
             .collect();
-        usage = counts(all, cached_in_input, "cacheReadTokens");
-        usage.remove("cachedWriteTokens");
+        let all = all.as_acp(cached_in_input);
+        for (from, to) in TOKEN_COUNTS {
+            if let Some(count) = all.get(from) {
+                usage.insert(to.to_owned(), count.clone());
+            }
+        }
         if let [only] = by_model.as_slice()
             && only["model"].is_string()
         {
@@ -132,22 +149,6 @@ fn used(rows: &[&UsageRow], cached_in_input: bool) -> Option<Value> {
     }
     usage.insert("_meta".to_owned(), Value::Object(meta));
     Some(Value::Object(usage))
-}
-
-fn counts(counts: Counts, cached_in_input: bool, read_as: &str) -> Map<String, Value> {
-    let cached = counts.cache_read.unwrap_or(0) + counts.cache_write.unwrap_or(0);
-    let input = counts
-        .input
-        .map(|input| input + if cached_in_input { cached } else { 0 });
-    [
-        ("inputTokens", input),
-        ("outputTokens", counts.output),
-        (read_as, counts.cache_read),
-        ("cachedWriteTokens", counts.cache_write),
-    ]
-    .into_iter()
-    .filter_map(|(name, count)| Some((name.to_owned(), json!(count?))))
-    .collect()
 }
 
 #[cfg(test)]

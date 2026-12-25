@@ -39,6 +39,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 pub use counts::{Counts, ModelUse};
+pub(crate) use counts::{all_zero, of_prompt};
 pub use report::{Bucket, Dimension, Group, MAX_GROUPS, Query, Recording, Report, Use};
 pub use row::{Problem, TurnState, UsageRow};
 

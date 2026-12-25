@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::counts::{self, Counts, ModelUse};
+use super::counts::{self, Counts, ModelUse, all_zero};
 use super::row::{MAX_MICROS, Problem, TurnState, UsageRow};
 use crate::{AccountId, OwnerId, ProviderKind};
 
@@ -810,10 +810,4 @@ fn learn(prices: &mut Prices, row: &UsageRow) {
         let price = prices.entry(one.model.clone()).or_insert((least, most));
         *price = (price.0.min(least), price.1.max(most));
     }
-}
-
-fn all_zero(models: &[(Option<String>, Counts)]) -> bool {
-    models
-        .iter()
-        .all(|(_, counts)| counts.total().unwrap_or(0) == 0)
 }

@@ -60,6 +60,7 @@ use elicitation::{Folded, FormPlan};
 pub use rewind::REWIND_RESULT_METHOD;
 use rewind::{REWIND_DUE_METHOD, REWIND_TIMEOUT, Rewinding};
 use subagents::{Child, Children, close_lost};
+pub(crate) use turns::TOKEN_COUNTS;
 use turns::{ChatMapper, Shown, field, now_ms, text};
 
 /// The answer to a prompt the mapper sent, which it delivers to itself
@@ -826,7 +827,14 @@ impl AcpMapper {
             })
             .unwrap_or_else(|| turn_id.to_owned());
         let counted = self.with(session, |live| live.mapper().is_counted());
-        let usage = prompt_usage(dispatcher, chat.as_deref(), &visible, result, counted);
+        let usage = prompt_usage(
+            dispatcher,
+            chat.as_deref(),
+            &visible,
+            result,
+            counted,
+            prompt_stopped(params),
+        );
         let actions = self.with(session, |live| {
             if live.cancelled.as_deref() == Some(turn_id) {
                 live.cancelled = None;
@@ -928,11 +936,11 @@ impl AcpMapper {
                 // takes while it holds the host's.
                 let mut actions = Vec::new();
                 let ended = turn.as_deref();
+                let stopped = text(params, "stopReason") != Some("end_turn");
                 if let Some(turn) = ended
                     && let Some(chat) = &chat
                     && field(params, "usage").is_object()
                 {
-                    let stopped = text(params, "stopReason") != Some("end_turn");
                     dispatcher.record_usage(chat, Some(turn), |record, at| {
                         record.answered(at, params, stopped);
                         if let Some(said) = &said {
@@ -942,7 +950,7 @@ impl AcpMapper {
                 }
                 if let Some(turn) = ended
                     && let Some(usage) =
-                        prompt_usage(dispatcher, chat.as_deref(), turn, params, counted)
+                        prompt_usage(dispatcher, chat.as_deref(), turn, params, counted, stopped)
                 {
                     actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
                 }
@@ -1225,8 +1233,7 @@ impl AcpMapper {
             )
         });
         let result = field(params, "result");
-        let stopped = text(params, "error").is_some()
-            || matches!(text(result, "stopReason"), Some("cancelled" | "error"));
+        let stopped = prompt_stopped(params);
         dispatcher.record_usage(&chat, Some(&turn), |usage, at| {
             usage.answered(at, result, stopped);
             if let Some(message) = &message {
@@ -2817,23 +2824,34 @@ fn keep_newer_steer(dispatcher: &Dispatcher, chat: Option<&str>, started: &mut V
     }
 }
 
-/// `chat/usage` for the token counts and the model in the `answer` that ended a
-/// turn, keeping the context-window report already on it.
+/// `chat/usage` for the token counts and the models in the `answer` that ended
+/// a turn, keeping the context-window report already on it. The counts are of
+/// every model the turn used, as in the [record](crate::usage), which is where
+/// the turn gets them from after a restart. `stopped` when it did not end by
+/// itself.
 fn prompt_usage(
     dispatcher: &Dispatcher,
     chat: Option<&str>,
     turn_id: &str,
     answer: &Value,
     counted: bool,
+    stopped: bool,
 ) -> Option<Value> {
     let usage = Some(field(answer, "usage")).filter(|usage| usage.is_object());
+    let read = crate::usage::of_prompt(answer, None);
     // Claude's and Codex's adapters list the models here. AHP has room for one,
     // so with several, such as a subagent's own, none is named.
     let model = match field(field(field(answer, "_meta"), "quota"), "model_usage").as_array() {
         Some(models) if models.len() == 1 => text(&models[0], "model").filter(|m| !m.is_empty()),
         _ => None,
     };
-    if usage.is_none() && !(counted && model.is_some()) {
+    if usage.is_none()
+        && if counted {
+            model.is_none()
+        } else {
+            read.is_err()
+        }
+    {
         return None;
     }
     let shown = chat
@@ -2853,24 +2871,70 @@ fn prompt_usage(
     if let Some(usage) = usage {
         meta.insert("acp".to_owned(), usage.clone());
     }
-    if let Some(model) = model {
-        info.entry("model").or_insert_with(|| json!(model));
-        // Codex counts each call without saying which model it was.
-        let counts = meta.get_mut("tokenUsage").and_then(Value::as_array_mut);
-        for count in counts.into_iter().flatten() {
-            if count["model"].is_null() {
-                count["model"] = json!(model);
+    if counted {
+        // The model calls' own counts stand. Codex counts each call without
+        // saying which model it was.
+        if let Some(model) = model {
+            info.entry("model").or_insert_with(|| json!(model));
+            let counts = meta.get_mut("tokenUsage").and_then(Value::as_array_mut);
+            for count in counts.into_iter().flatten() {
+                if count["model"].is_null() {
+                    count["model"] = json!(model);
+                }
+            }
+        }
+    } else {
+        match &read {
+            // Stopped before the agent counted, so what it used is not known.
+            Ok(models) if stopped && crate::usage::all_zero(models) => {}
+            Ok(models) => {
+                let cached = chat.is_some_and(|chat| dispatcher.counts_cached_as_input(chat));
+                for (model, counts) in models {
+                    let tokens = counts.as_acp(cached);
+                    add_tokens(&mut info, &tokens);
+                    turns::add_by_model(&mut meta, model.as_deref(), &tokens);
+                }
+                info.remove("model");
+                if let Some([only]) = meta
+                    .get("tokenUsage")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    && let Some(model) = text(only, "model")
+                {
+                    info.insert("model".to_owned(), json!(model));
+                }
+            }
+            // Counts that contradict each other are shown as they came.
+            Err(_) => {
+                if let Some(tokens) = usage.and_then(Value::as_object) {
+                    add_tokens(&mut info, tokens);
+                }
+                if let Some(model) = model {
+                    info.entry("model").or_insert_with(|| json!(model));
+                }
             }
         }
     }
     info.insert("_meta".to_owned(), json!(meta));
-    // The model calls' own counts stand.
-    for (from, to) in turns::TOKEN_COUNTS.iter().filter(|_| !counted) {
-        if let Some(count) = usage.and_then(|usage| usage.get(*from)?.as_u64()) {
-            turns::add_count(&mut info, to, count);
+    Some(Value::Object(info))
+}
+
+/// Whether the prompt that `params` answers did not end by itself.
+fn prompt_stopped(params: &Value) -> bool {
+    text(params, "error").is_some()
+        || matches!(
+            text(field(params, "result"), "stopReason"),
+            Some("cancelled" | "error")
+        )
+}
+
+/// Add ACP's token counts to those of a turn.
+fn add_tokens(info: &mut Map<String, Value>, tokens: &Map<String, Value>) {
+    for (from, to) in TOKEN_COUNTS {
+        if let Some(count) = tokens.get(from).and_then(Value::as_u64) {
+            turns::add_count(info, to, count);
         }
     }
-    Some(Value::Object(info))
 }
 
 /// The answers a client drafted on an open input request.

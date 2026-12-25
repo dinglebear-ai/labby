@@ -1691,34 +1691,7 @@ impl ChatMapper {
         if let Some(model) = model {
             turn.usage.insert("model".to_owned(), json!(model));
         }
-        // AHP has room for one model and three counts: all of them, by model.
-        let mut models = usage_meta(turn)
-            .remove("tokenUsage")
-            .and_then(|models| match models {
-                Value::Array(models) => Some(models),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let known = models
-            .iter()
-            .position(|entry| text(entry, "model") == model)
-            .or_else(|| (models.len() >= MAX_MODELS).then(|| models.len() - 1));
-        let at = known.unwrap_or_else(|| {
-            models.push(json!({"model": model, "usage": {}}));
-            models.len() - 1
-        });
-        if let Some(sums) = models
-            .get_mut(at)
-            .and_then(|entry| entry.get_mut("usage"))
-            .and_then(Value::as_object_mut)
-        {
-            for (key, count) in tokens {
-                if let Some(count) = count.as_u64() {
-                    add_count(sums, key, count);
-                }
-            }
-        }
-        usage_meta(turn).insert("tokenUsage".to_owned(), Value::Array(models));
+        add_by_model(usage_meta(turn), model, tokens);
         Some(vec![usage_action(turn)])
     }
 
@@ -1793,7 +1766,7 @@ pub(super) fn notice_part(update: &Value) -> Option<Value> {
 }
 
 /// ACP's token counts that AHP has a field for.
-pub(super) const TOKEN_COUNTS: [(&str, &str); 3] = [
+pub(crate) const TOKEN_COUNTS: [(&str, &str); 3] = [
     ("inputTokens", "inputTokens"),
     ("outputTokens", "outputTokens"),
     ("cachedReadTokens", "cacheReadTokens"),
@@ -1833,6 +1806,42 @@ pub(super) fn add_count(counts: &mut Map<String, Value>, key: &str, count: u64) 
     // AHP counts are signed.
     let sum = sum.saturating_add(count).min(i64::MAX.unsigned_abs());
     counts.insert(key.to_owned(), json!(sum));
+}
+
+/// Add what one `model` used to `_meta.tokenUsage` of a turn's usage. AHP has
+/// room for one model and three counts, so that has all of them, by model.
+pub(super) fn add_by_model(
+    meta: &mut Map<String, Value>,
+    model: Option<&str>,
+    tokens: &Map<String, Value>,
+) {
+    let mut models = meta
+        .remove("tokenUsage")
+        .and_then(|models| match models {
+            Value::Array(models) => Some(models),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let known = models
+        .iter()
+        .position(|entry| text(entry, "model") == model)
+        .or_else(|| (models.len() >= MAX_MODELS).then(|| models.len() - 1));
+    let at = known.unwrap_or_else(|| {
+        models.push(json!({"model": model, "usage": {}}));
+        models.len() - 1
+    });
+    if let Some(sums) = models
+        .get_mut(at)
+        .and_then(|entry| entry.get_mut("usage"))
+        .and_then(Value::as_object_mut)
+    {
+        for (key, count) in tokens {
+            if let Some(count) = count.as_u64() {
+                add_count(sums, key, count);
+            }
+        }
+    }
+    meta.insert("tokenUsage".to_owned(), Value::Array(models));
 }
 
 /// `chat/usage` with what the turn has used so far.
