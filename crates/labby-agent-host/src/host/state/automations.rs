@@ -620,7 +620,7 @@ impl Core {
 
     /// How long a session's agent stays with nobody watching. One made for a
     /// run stops soon after it, or frequent runs would take every slot.
-    pub(super) fn idle_timeout_of(&self, uri: &str) -> std::time::Duration {
+    pub(in crate::host) fn idle_timeout_of(&self, uri: &str) -> std::time::Duration {
         let timeout = self.limits.idle_timeout;
         let reopens = self.sessions.get(uri).is_some_and(|entry| entry.reopens);
         let for_run = reopens && self.is_for_run(uri);

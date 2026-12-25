@@ -169,6 +169,14 @@ async fn an_owner_sees_and_runs_only_its_own() {
     bob.wait(|m| action_of(m, "automation/removed")).await;
     let kept = rig.entry("alice", |_| true).await;
     assert_eq!(kept["definition"]["message"]["text"], "go");
+    // Nor does the same request id give the other's run.
+    let theirs = run(&mut alice, "same").await["result"]["resource"].clone();
+    rig.entry("alice", last_is("completed")).await;
+    create(&mut bob, 4, A, definition("bob's")).await;
+    let own = run(&mut bob, "same").await["result"]["resource"].clone();
+    assert!(own.is_string());
+    assert_ne!(own, theirs);
+    rig.entry("bob", last_is("completed")).await;
 
     let hold = json!({"message": {"text": "hold", "origin": {"kind": "automation"}}});
     update(&mut alice, 2, hold).await;
@@ -177,7 +185,7 @@ async fn an_owner_sees_and_runs_only_its_own() {
     let answer = bob.call("subscribe", json!({"channel": made})).await;
     assert!(answer.get("error").is_some(), "{answer}");
     let cancel = json!({"type": "automationRun/cancelRequested"});
-    bob.dispatch(made.as_str().unwrap(), 3, cancel).await;
+    bob.dispatch(made.as_str().unwrap(), 5, cancel).await;
     bob.call("ping", json!({"channel": "ahp-root://"})).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     rig.entry("alice", last_is("running")).await;
@@ -691,4 +699,53 @@ async fn a_run_ends_with_the_chat_it_was_to_start_in() {
     alice.call("disposeChat", json!({"channel": chat})).await;
     rig.entry("alice", last_is("cancelled")).await;
     gate.add_permits(10);
+}
+
+#[tokio::test]
+async fn a_run_a_person_asked_for_does_not_hold_up_the_schedule() {
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, definition("hold")).await;
+    run(&mut alice, "r").await;
+    let entry = rig.entry("alice", last_is("running")).await;
+    rig.host.tick_automations(next_of(&entry)).await;
+    let both = |entry: &Value| {
+        let runs = entry["runs"].as_array().unwrap();
+        let running = |run: &&Value| run["lifecycle"]["status"] == "running";
+        runs.iter().filter(running).count() == 2
+    };
+    rig.entry("alice", both).await;
+}
+
+#[tokio::test]
+async fn an_owner_has_a_limited_number_of_automations() {
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    for n in 0..100 {
+        let resource = format!("ahp-automation:/a{n}");
+        create(&mut alice, n, &resource, definition("go")).await;
+    }
+    let one_more = definition("go");
+    create_refused(&mut alice, 100, "ahp-automation:/b", one_more, "the most").await;
+    // The limit is each owner's own.
+    let mut bob = rig.client("bob").await;
+    create(&mut bob, 1, A, definition("go")).await;
+}
+
+#[tokio::test]
+async fn the_agent_of_a_run_stops_soon_unless_that_ends_its_session() {
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, definition("go")).await;
+    run(&mut alice, "r").await;
+    let entry = rig.entry("alice", last_is("completed")).await;
+    let made = entry["runs"][0]["primarySession"].as_str().unwrap();
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    let usual = Limits::default().idle_timeout;
+    let dispatcher = rig.host.dispatcher();
+    let mut core = dispatcher.lock();
+    assert!(core.idle_timeout_of(made) < usual);
+    assert_eq!(core.idle_timeout_of("ahp-session:/s1"), usual);
+    core.set_attached(made, None, false);
+    assert_eq!(core.idle_timeout_of(made), usual);
 }
