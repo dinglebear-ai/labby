@@ -10,6 +10,7 @@ import { DetailIconButton } from '../components/gateway/gateway-detail-chrome'
 import { EmptyState } from '../components/gateway/empty-state'
 import { AURORA_GATEWAY_DISABLED_ROW, AURORA_GATEWAY_ROW, gatewayActionTone } from '../components/gateway/gateway-theme'
 import { GatewayTableSkeleton } from '../components/gateway/table-skeleton'
+import { LogsPageContent } from '../components/logs/logs-page-content'
 import { Checkbox } from '../components/ui/checkbox'
 import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group'
 
@@ -278,11 +279,48 @@ test('map connections, packets, note dots and one-colour client logos stand out 
   }
 })
 
-test('log column headers are opaque, so scrolled lines never show through', () => {
-  // The dark sheet makes panel tokens translucent, so the tint sits on the solid page colour.
-  assert.match(rule(read('./orbit/observe.css'), '[data-observe-page] .observe-log-head'), /background: linear-gradient\([^;]*\) var\(--aurora-page-bg\)/)
-  const embedded = readFileSync(new URL('../components/logs/logs-page-content.tsx', import.meta.url), 'utf8')
-  const header = embedded.match(/data-log-header="1" className="([^"]*)"/)?.[1] ?? ''
-  assert.match(header, /(^| )bg-aurora-page-bg( |$)/)
-  assert.doesNotMatch(globals, /html:not\(\.light\) \.orbit-sheet \{[^}]*--aurora-page-bg/)
+/** The column header of each log stream: the tint and the colour under it, its height, and the height the stream reserves for it. */
+function logStreams() {
+  const token = (value = '') => value.match(/var\((--[\w-]+)\)/)?.[1] ?? ''
+  const observe = read('./orbit/observe.css')
+  const head = rule(observe, '[data-observe-page] .observe-log-head')
+  const [, tint, base] = head.match(/\n {2}background: (linear-gradient\(.*\) )?(var\(.*\));/) ?? []
+  const embedded = renderToStaticMarkup(createElement(LogsPageContent, { embedded: true }))
+  const header = ` ${embedded.match(/data-log-header="1" class="([^"]*)"/)?.[1]} `
+  const color = globals.match(new RegExp(`--color-${header.match(/ bg-(aurora-[\w-]+) /)?.[1]}: (.*);`))?.[1]
+  return [
+    {
+      name: 'the Logs page', tint: token(tint), base: token(base),
+      height: head.match(/\n {2}min-height: (\d+)px;/)?.[1],
+      reserved: rule(observe, '[data-observe-page] .observe-log-scroll').match(/scroll-padding-top: (\d+)px;/)?.[1],
+    },
+    {
+      // An arbitrary colour would win over the named one; a gradient lies on top of it.
+      name: 'the server page', tint: token(header.match(/ bg-\[(linear-gradient\(.*?)\] /)?.[1]), base: token(header.match(/ bg-\[(var\(.*?)\] /)?.[1] ?? color),
+      height: header.match(/ h-(\d+) /)?.[1],
+      reserved: embedded.match(/role="log"[^>]* class="[^"]*\bscroll-pt-(\d+)\b/)?.[1],
+    },
+  ]
+}
+
+for (const [at, name] of ['the Logs page', 'the server page'].entries()) {
+  test(`${name}: the log column header is opaque and readable in both themes, so scrolled lines never show through`, () => {
+    // Inside the dark sheet panel tokens are see-through, so the colour under the tint has to be a solid one there too.
+    const sheet = { ...dark, ...tokens('html:not(.light) .orbit-sheet') }
+    assert.match(sheet['--aurora-panel-medium'], /^rgba/)
+    const { tint, base } = logStreams()[at]
+    for (const [themeName, theme] of Object.entries({ sheet, light })) {
+      const solid = hex(theme, base)
+      const [r, g, b, alpha] = theme[tint]?.match(/^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/)?.slice(1).map(Number) ?? [...hex(theme, tint), 1]
+      const ratio = contrast(hex(theme, '--aurora-text-muted'), over([r, g, b], alpha, solid))
+      assert.ok(ratio >= 4.5, `${themeName}: ${ratio.toFixed(2)}`)
+    }
+  })
+}
+
+test('a log line reached from below stops under the column header, not behind it', () => {
+  for (const { name, height, reserved } of logStreams()) {
+    assert.ok(height, `${name}: the header has a fixed height`)
+    assert.equal(reserved, height, name)
+  }
 })

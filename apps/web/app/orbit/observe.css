@@ -20,7 +20,8 @@
 [data-observe-page] .observe-footer-pager { display: flex; align-items: center; gap: 8px; }
 
 /* Logs: the prototype's mono log rows (mk-log-row, mk-lvl). */
-[data-observe-page] .observe-log-scroll { overflow: auto; min-height: 0; flex: 1; }
+/* The padding is the height of the sticky header, so a focused line is never behind it. */
+[data-observe-page] .observe-log-scroll { overflow: auto; min-height: 0; flex: 1; scroll-padding-top: 36px; }
 
 [data-observe-page] .observe-log-row {
   display: grid;

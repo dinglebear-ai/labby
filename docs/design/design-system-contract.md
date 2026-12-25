@@ -532,6 +532,7 @@ Rules:
 - use mono only where value alignment or log readability benefits from it
 - if alternating row tones are used in dense operational tables, keep them restrained, keep them inside the Aurora blue surface family, and derive them from Aurora tokens only; do not ship hardcoded RGB or hex striping in product code
 - tables, lists, and inspectors should expose `data-density="compact | default | comfortable"` when density can vary by page, viewport, or user preference
+- a header that rows scroll under sits on a solid colour such as `--aurora-page-bg`: inside the dark sheet the panel and control tokens are translucent, so a tint goes on top of that colour; its scroll container reserves the header's height with `scroll-padding-top`, so a focused row is never behind it
 - density tiers define row height, vertical padding, and font ramp together; do not tune compactness by guessing independent pixel values per call site
 
 Density tier defaults:

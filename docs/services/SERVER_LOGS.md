@@ -32,6 +32,8 @@ The Logs page and the Logs tab have a button that pauses this.
   stays open, keyboard focus stays on it, and a screen reader is told only
   about lines that are new. When newer lines push it out of the view, its row
   goes. Pause to keep it.
+- The column names stay at the top while lines scroll under them. A line reached
+  with the keyboard stops below them, never behind them.
 - Enter or Space on a line opens or closes its fields. On the line's copy
   button they copy the line. A browser without a clipboard, such as on a page
   served over plain HTTP, gets a message that nothing was copied.
