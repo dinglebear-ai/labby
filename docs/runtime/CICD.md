@@ -123,6 +123,17 @@ files. Edits to either enable `npm`, as `packages/labby-mcp/` and `server.json`
 do, so a stale copy fails the change that caused it. Refresh the copies with
 `node packages/labby-mcp/scripts/sync-readme.js`.
 
+Rust sources also include some files from outside `crates/`, or read them in a
+test: the root `README.md`, a few guides and contracts under `docs/`, installer
+scripts, and the web console's action clients and page directories. An edit to one
+of them can fail a Rust test, so `RUST_TEST_INPUTS` in `changed_paths.py` lists them
+and enables `rust_test`. Other prose keeps its light routing. When you add an
+`include_str!` or `include_bytes!` of a file outside `crates/`, add the file there;
+`crates/labby/tests/ci_changed_paths.rs` compares the list with the macros and names
+any file that is missing. Two groups need only `docs_check`: files under
+`docs/generated/`, which that job compares with the Rust sources, and the workflows
+and CI scripts that `ci_changed_paths.rs` itself reads, because the job runs it.
+
 The independent `tools/verification/` Cargo workspace has its own build, lint, test,
 and dependency-audit job. Changes under that tree enable `verification` without
 enabling the product Rust matrix. Its inherited `rust-toolchain.toml`,
@@ -318,7 +329,7 @@ jobs when their changed-path category is enabled:
 | Gateway-only compile | `rust_compile` | required by `ci-gate`; `cargo check -p labby --no-default-features --features gateway,proxy-testkit --all-targets --locked` after a product-only warm-up |
 | Gateway-only runtime suite | `extended` with `rust_compile` | required by `ci-gate` when routed; four unit partitions and five integration-target shards cover the `gateway,proxy-testkit` suite in parallel; shared embedded harness tests run once in their dedicated target |
 | Extracted crate slices | `rust_features`, or `extended` with `rust_compile` | crate-specific `cargo check` commands for extracted runtime crates |
-| Generated docs freshness | `docs_check` (documentation paths, `rust_api`, the ACP client disposition checker, or `client-requirements.json`) | `just docs-check`; the job also runs `python3 -m unittest scripts/ci/test_acp_client_conformance.py`, which keeps the ACP client dispositions in step with the agent host's tests |
+| Generated docs freshness | `docs_check` (documentation paths, `rust_api`, `.github/workflows/`, the ACP client disposition checker, or `client-requirements.json`) | `just docs-check`; the job also runs `python3 -m unittest scripts/ci/test_acp_client_conformance.py`, which keeps the ACP client dispositions in step with the agent host's tests |
 | Rustdoc | `rust_api` | strict `just rustdoc` build; doctests run in the `doctests` job |
 | Format | `rust_compile` | `cargo fmt --all -- --check` |
 | Lint | `rust_compile` | warm `labby` lib/bins first (which warms normal gateway dependencies), lint extracted workspace all-targets, then run `cargo clippy -p labby --all-features --all-targets --locked -- -D warnings` at unchanged Cargo concurrency |

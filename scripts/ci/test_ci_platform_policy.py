@@ -243,7 +243,7 @@ class ProductRoutingTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(classify("pull_request", [path])["npm"])
         for path in ("README.md", "LICENSE"):
-            for key in ("rust_compile", "rust_test", "web", "release", "workflow"):
+            for key in ("rust_compile", "web", "release", "workflow"):
                 self.assertFalse(classify("pull_request", [path])[key], f"{path} {key}")
         steps = self.jobs["npm-launcher"]["steps"]
         self.assertTrue(any("npm run check --prefix packages/labby-mcp" in step.get("run", "") for step in steps))
