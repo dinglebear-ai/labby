@@ -613,3 +613,15 @@ async fn a_terminal_goes_where_its_chat_goes() {
     let gone = alice.call("subscribe", json!({"channel": T1})).await;
     assert!(gone.get("error").is_some(), "{gone}");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_terminal_is_stopped_before_labby_when_memory_runs_out() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = with_terminal(&host, "alice").await;
+    let own = std::fs::read_to_string("/proc/self/oom_score_adj").unwrap();
+    let more = (own.trim().parse::<i32>().unwrap() + 500).min(1000);
+    let ask = input("echo score=$(cat /proc/self/oom_score_adj)\r");
+    alice.dispatch(T1, 1, ask).await;
+    shows(&mut alice, T1, &format!("score={more}")).await;
+}

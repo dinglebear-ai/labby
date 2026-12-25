@@ -60,6 +60,13 @@ pub(super) fn snapshot_message(channel: &str, snapshot: &Value) -> String {
     notification("channel/snapshot", params)
 }
 
+/// A client's action on its automations or on a run, which waits for the store.
+pub(in crate::host) struct AutomationAction {
+    pub(in crate::host) channel: String,
+    pub(in crate::host) client_seq: i64,
+    pub(in crate::host) action: Value,
+}
+
 impl Core {
     /// A `subscribe` request, with windowed delivery when the client offers it.
     pub(in crate::host) fn subscribe_as(
@@ -160,8 +167,10 @@ impl Core {
                     old.inc == inc && *applied >= old.floor && old.turns.is_none()
                 })
         });
-        let missed =
-            applied.map(|applied| self.ring.since(&HashMap::from([(uri.to_owned(), applied)])));
+        let missed = applied.map(|applied| {
+            let key = super::automations::ring_key(&owner, uri);
+            self.ring.since(&HashMap::from([(key, applied)]))
+        });
         // A replay that nearly fills what may wait would end the connection
         // with the next action.
         let waiting = self.conns.get(&conn)?.windows.waiting();
@@ -240,51 +249,66 @@ impl Core {
         }
     }
 
-    /// A notification from a client. `text` is the message as it came.
+    /// A notification from a client. `text` is the message as it came. Returns
+    /// an action for the automations, which are not changed under this lock.
     pub(in crate::host) fn notified(
         &mut self,
         conn: ConnId,
         method: &str,
         params: &Value,
         text: &str,
-    ) {
+    ) -> Option<AutomationAction> {
         let channel = params["channel"].as_str().unwrap_or_default();
         match method {
-            "unsubscribe" => return self.unsubscribe(conn, channel),
-            "channel/credit" => return self.credited(conn, channel, params),
-            "tcp/reset" => return self.end_tcp(conn, channel),
+            "unsubscribe" => {
+                self.unsubscribe(conn, channel);
+                return None;
+            }
+            "channel/credit" => {
+                self.credited(conn, channel, params);
+                return None;
+            }
+            "tcp/reset" => {
+                self.end_tcp(conn, channel);
+                return None;
+            }
             _ => {}
         }
-        let Some(entry) = self.conns.get_mut(&conn) else {
-            return;
-        };
+        let entry = self.conns.get_mut(&conn)?;
         let held: usize = entry.incoming.values().map(Incoming::held).sum();
         let bytes = size(text);
         let tcp = entry.tunnels.contains_key(channel);
         let Some(incoming) = entry.incoming.get_mut(channel) else {
             return if tcp {
                 self.tcp_sent(conn, channel, bytes, Some((method, params)));
+                None
             } else {
-                self.data(conn, method, params);
+                self.data(conn, method, params)
             };
         };
         if incoming.ignores(method) {
             return self.data(conn, method, params);
         }
-        match incoming.receive(method, params, bytes, MOST_JOINED.saturating_sub(held)) {
+        let later = match incoming.receive(method, params, bytes, MOST_JOINED.saturating_sub(held))
+        {
             Ok(Received::Whole) if tcp => {
-                return self.tcp_sent(conn, channel, bytes, Some((method, params)));
+                self.tcp_sent(conn, channel, bytes, Some((method, params)));
+                return None;
             }
-            Ok(Received::Part) if tcp => return self.tcp_sent(conn, channel, bytes, None),
+            Ok(Received::Part) if tcp => {
+                self.tcp_sent(conn, channel, bytes, None);
+                return None;
+            }
             Ok(Received::Joined(message)) if tcp => {
                 let method = message["method"].as_str().unwrap_or_default();
-                return self.tcp_sent(conn, channel, bytes, Some((method, &message["params"])));
+                self.tcp_sent(conn, channel, bytes, Some((method, &message["params"])));
+                return None;
             }
             Ok(Received::Whole) => self.data(conn, method, params),
-            Ok(Received::Part) => {}
+            Ok(Received::Part) => None,
             Ok(Received::Joined(message)) => {
                 let method = message["method"].as_str().unwrap_or_default();
-                self.data(conn, method, &message["params"]);
+                self.data(conn, method, &message["params"])
             }
             Err(reason) => {
                 let session = self.session_id_for_log(channel);
@@ -295,10 +319,12 @@ impl Core {
                     reason,
                     "dropping an AHP client that broke the rules of windowed delivery"
                 );
-                return self.close(conn);
+                self.drop_client(conn, "broke the rules of windowed delivery");
+                return None;
             }
-        }
+        };
         self.release(conn, channel, bytes);
+        later
     }
 
     /// The host is done with this much of what a client sent on a channel.
@@ -337,13 +363,30 @@ impl Core {
         }
     }
 
-    /// A data message from a client, whole.
-    pub(super) fn data(&mut self, conn: ConnId, method: &str, params: &Value) {
-        if method == "dispatchAction" {
-            let channel = params["channel"].as_str().unwrap_or_default();
-            let client_seq = params["clientSeq"].as_i64().unwrap_or_default();
-            self.dispatch_client(conn, channel, client_seq, &params["action"]);
+    /// A data message from a client, whole. Returns an action for the automations.
+    pub(super) fn data(
+        &mut self,
+        conn: ConnId,
+        method: &str,
+        params: &Value,
+    ) -> Option<AutomationAction> {
+        if method != "dispatchAction" {
+            return None;
         }
+        let channel = params["channel"].as_str().unwrap_or_default();
+        let client_seq = params["clientSeq"].as_i64().unwrap_or_default();
+        if matches!(
+            kind_of(channel),
+            Some(Kind::Automations | Kind::AutomationRun)
+        ) {
+            return Some(AutomationAction {
+                channel: channel.to_owned(),
+                client_seq,
+                action: params["action"].clone(),
+            });
+        }
+        self.dispatch_client(conn, channel, client_seq, &params["action"]);
+        None
     }
 
     /// The text that waits on all windows, in bytes.

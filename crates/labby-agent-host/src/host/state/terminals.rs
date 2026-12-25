@@ -533,12 +533,7 @@ impl Dispatcher {
                 let behind = core.behind(uri, terminal);
                 if behind.is_empty() || Instant::now() >= deadline {
                     for conn in behind {
-                        tracing::warn!(
-                            surface = "agent_host",
-                            action = "connection.overflow",
-                            "dropping an AHP client that does not take a terminal's output"
-                        );
-                        core.close(conn);
+                        core.drop_client(conn, "does not take a terminal's output");
                     }
                     core.commit_internal(
                         uri,

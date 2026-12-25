@@ -342,6 +342,14 @@ impl AuthLayer {
     }
 }
 
+impl AuthLayer {
+    /// Authenticate REQUEST as the layer does, for what outlives the request
+    /// that opened it, such as a WebSocket. `Err` is the refusal.
+    pub async fn authenticate(&self, request: Request<Body>) -> Result<Request<Body>, Response> {
+        authenticate(&self.inner, request).await
+    }
+}
+
 impl Default for AuthLayer {
     fn default() -> Self {
         Self::new()
@@ -1654,6 +1662,7 @@ pub(crate) mod tests {
             azp: "oauth-client-123".to_string(),
             identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
             identity_credential_id: None,
+            grant_family: None,
         };
         let token = state.signing_keys.issue_access_token(&claims).unwrap();
         let layer = AuthLayer::from_state(state);
@@ -1725,6 +1734,7 @@ pub(crate) mod tests {
                     azp: "oauth-client-123".to_string(),
                     identity_issuer: None,
                     identity_credential_id: None,
+                    grant_family: None,
                 })
                 .unwrap()
         };
@@ -1774,6 +1784,7 @@ pub(crate) mod tests {
                 azp: "oauth-client-123".to_string(),
                 identity_issuer: None,
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap();
         let auth_context_app = Router::new()
@@ -1839,6 +1850,7 @@ pub(crate) mod tests {
                 azp: String::new(),
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: Some("machine-client:ambiguous".to_string()),
+                grant_family: None,
             })
             .unwrap();
         let response = echo_app(AuthLayer::from_state(state))
@@ -1892,6 +1904,7 @@ pub(crate) mod tests {
                 azp: "oauth-client-123".to_string(),
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap();
         let bearer_app = principal_link_app(AuthLayer::from_state(state));
@@ -1973,6 +1986,7 @@ pub(crate) mod tests {
                     azp: "oauth-client-123".to_string(),
                     identity_issuer: Some(identity_issuer.to_string()),
                     identity_credential_id: None,
+                    grant_family: None,
                 })
                 .unwrap()
         };
@@ -2027,6 +2041,7 @@ pub(crate) mod tests {
             azp: String::new(),
             identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
             identity_credential_id: None,
+            grant_family: None,
         };
         let token = state.signing_keys.issue_access_token(&claims).unwrap();
         let layer = AuthLayer::from_state(state)
@@ -2067,6 +2082,7 @@ pub(crate) mod tests {
             azp: String::new(),
             identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
             identity_credential_id: None,
+            grant_family: None,
         };
         let token = state.signing_keys.issue_access_token(&claims).unwrap();
         let layer = AuthLayer::from_state(state);
@@ -2197,6 +2213,7 @@ pub(crate) mod tests {
                 azp: "oauth-client-123".to_string(),
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap();
 
@@ -2258,6 +2275,7 @@ pub(crate) mod tests {
                 azp: String::new(),
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap();
         let app = echo_app(
@@ -2304,6 +2322,7 @@ pub(crate) mod tests {
                 azp: "oauth-client-123".to_string(),
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap();
 

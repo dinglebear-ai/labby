@@ -24,7 +24,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::{Account, Accounts, codex, store, valid_label};
+use super::{Account, Accounts, codex, login, refuse_machine_login, store, valid_label};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 use terminal::Terminal;
 
@@ -123,6 +123,7 @@ struct Progress {
 struct Running {
     id: String,
     provider: ProviderKind,
+    trace: Trace,
     /// The account it signs in again.
     account: Option<AccountId>,
     expires_at: jiff::Timestamp,
@@ -152,6 +153,62 @@ impl SignIns {
 enum Target {
     New { id: AccountId, label: String },
     Existing(Account),
+}
+
+impl Target {
+    fn label(&self) -> &str {
+        match self {
+            Self::New { label, .. } => label,
+            Self::Existing(account) => &account.label,
+        }
+    }
+}
+
+/// Names one sign-in in the log: who it is for, never its link or codes.
+#[derive(Clone)]
+struct Trace {
+    id: String,
+    provider: ProviderKind,
+    label: String,
+}
+
+impl Trace {
+    fn step(&self, step: &str) {
+        tracing::info!(
+            surface = "agent_host",
+            sign_in = self.id,
+            provider = self.provider.as_str(),
+            label = self.label,
+            "agent sign-in: {step}"
+        );
+    }
+
+    /// `why` is Labby's own words: the program's can hold a code.
+    fn failed(&self, why: &str) {
+        tracing::warn!(
+            surface = "agent_host",
+            sign_in = self.id,
+            provider = self.provider.as_str(),
+            label = self.label,
+            why,
+            "agent sign-in failed"
+        );
+    }
+}
+
+/// Why a sign-in failed: for the log, and for its owner.
+struct Failure {
+    why: &'static str,
+    told: String,
+}
+
+impl Failure {
+    fn new(why: &'static str, told: impl Into<String>) -> Self {
+        Self {
+            why,
+            told: told.into(),
+        }
+    }
 }
 
 /// Everything a sign-in's task owns. Fields drop in this order, so the
@@ -188,7 +245,26 @@ impl Accounts {
             Target::New { .. } => None,
             Target::Existing(account) => Some(account.id.clone()),
         };
-        let flow = self.start_flow(owner, provider, target).await?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let trace = Trace {
+            id: id.clone(),
+            provider,
+            label: target.label().to_owned(),
+        };
+        trace.step(if account.is_some() {
+            "started again for an account"
+        } else {
+            "started for a new account"
+        });
+        let flow = self
+            .start_flow(owner, provider, target)
+            .await
+            .inspect_err(|error| {
+                trace.failed(match error {
+                    AgentHostError::Provider(_) => "the program did not start",
+                    _ => "its folder could not be made",
+                });
+            })?;
         let (tell, mut progress) = watch::channel(Progress {
             phase: Phase::Starting,
             refused: 0,
@@ -198,14 +274,14 @@ impl Accounts {
         let expires_at = jiff::Timestamp::now()
             .checked_add(jiff::SignedDuration::try_from(SIGN_IN_LIMIT).unwrap_or_default())
             .unwrap_or(jiff::Timestamp::MAX);
-        let task = tokio::spawn(run(flow, tell, typed)).abort_handle();
-        let id = uuid::Uuid::new_v4().to_string();
+        let task = tokio::spawn(run(flow, trace.clone(), tell, typed)).abort_handle();
         let replaced = self.sign_ins.with(|running| {
             running.insert(
                 owner.clone(),
                 Running {
                     id: id.clone(),
                     provider,
+                    trace: trace.clone(),
                     account,
                     expires_at,
                     progress: progress.clone(),
@@ -223,6 +299,7 @@ impl Accounts {
         .map(|now| now.map(|now| now.phase.clone()));
         let failed = match shown {
             Ok(Ok(Phase::Waiting { url, user_code })) => {
+                trace.step("showed its link");
                 return Ok(SignIn {
                     sign_in_id: id,
                     provider,
@@ -234,9 +311,16 @@ impl Accounts {
             }
             Ok(Ok(Phase::Failed(why))) => why,
             Ok(Ok(Phase::Starting | Phase::Done(_)) | Err(_)) => {
-                "the sign-in was stopped before it showed a link".into()
+                "the sign-in was stopped before it showed a link, as when another one is started; start it again".into()
             }
-            Err(_) => format!("{} showed no sign-in link in time", provider.as_str()),
+            Err(_) => {
+                trace.failed("no link in time");
+                format!(
+                    "{} showed no sign-in link within {} seconds; check that Labby's host can reach the internet, then start the sign-in again",
+                    login::name(provider),
+                    LINK_LIMIT.as_secs()
+                )
+            }
         };
         self.cancel_running(owner, Some(&id));
         Err(AgentHostError::Provider(failed))
@@ -252,11 +336,18 @@ impl Accounts {
         sign_in: &str,
         code: Option<SecretValue>,
     ) -> Result<SignInStatus> {
-        let (provider, mut progress, codes) = self.sign_ins.with(|running| {
+        let (provider, trace, mut progress, codes) = self.sign_ins.with(|running| {
             running
                 .get(owner)
                 .filter(|one| one.id == sign_in)
-                .map(|one| (one.provider, one.progress.clone(), one.codes.clone()))
+                .map(|one| {
+                    (
+                        one.provider,
+                        one.trace.clone(),
+                        one.progress.clone(),
+                        one.codes.clone(),
+                    )
+                })
                 .ok_or_else(|| {
                     AgentHostError::NotFound("this sign-in is over; start a new one".into())
                 })
@@ -286,9 +377,10 @@ impl Accounts {
                 // A closed channel is a sign-in that ended; the wait says how.
                 if let Err(TrySendError::Full(_)) = codes.try_send(SecretValue::new(code)) {
                     return Err(AgentHostError::Conflict(
-                        "a code is being checked already".into(),
+                        "a code is being checked already; wait for its answer".into(),
                     ));
                 }
+                trace.step("was given a code");
                 CODE_LIMIT
             }
             None => FINISH_WAIT,
@@ -312,7 +404,10 @@ impl Accounts {
         match now.phase {
             Phase::Done(account) => Ok(SignInStatus::Done { account }),
             Phase::Failed(why) => Err(AgentHostError::Provider(why)),
-            Phase::Starting | Phase::Waiting { .. } => Err(AgentHostError::InvalidRequest(now.why)),
+            Phase::Starting | Phase::Waiting { .. } => {
+                trace.step("was given something that is not the code");
+                Err(AgentHostError::InvalidRequest(now.why))
+            }
         }
     }
 
@@ -339,6 +434,9 @@ impl Accounts {
                 .is_some_and(|one| sign_in.is_none_or(|id| one.id == id));
             found.then(|| running.remove(owner)).flatten()
         });
+        if let Some(one) = stopped.as_ref().filter(|one| !one.task.is_finished()) {
+            one.trace.step("told to stop");
+        }
         drop(stopped);
     }
 
@@ -358,7 +456,7 @@ impl Accounts {
                     .any(|account| account.label == label)
                 {
                     return Err(AgentHostError::Conflict(format!(
-                        "you already have a {} account called `{label}`",
+                        "you already have a {} account called `{label}`; pick another name, or sign in to that one again",
                         provider.as_str()
                     )));
                 }
@@ -367,6 +465,7 @@ impl Accounts {
             }
             SignInFor::Existing(id) => {
                 let account = self.owned(owner, &id).await?.account;
+                refuse_machine_login(&account)?;
                 (account.provider, Target::Existing(account))
             }
         };
@@ -421,36 +520,77 @@ fn not_started(program: &Path, provider: ProviderKind, error: &std::io::Error) -
     let program = program.to_string_lossy();
     AgentHostError::Provider(match error.kind() {
         std::io::ErrorKind::NotFound => format!(
-            "`{program}` is not installed for the user that runs Labby, so it cannot sign in to {}",
-            provider.as_str()
+            "`{program}` is not installed for the user that runs Labby, so it cannot sign in to {}; install it on Labby's host for that user, then try again",
+            login::name(provider)
         ),
-        _ => format!("could not start `{program}`: {error}"),
+        _ => format!("could not start `{program}` on Labby's host: {error}"),
     })
 }
 
 /// Follow one sign-in to its end and say how it went.
 async fn run(
     mut flow: Flow,
+    trace: Trace,
     tell: watch::Sender<Progress>,
     mut codes: mpsc::Receiver<SecretValue>,
 ) {
     let followed = tokio::time::timeout(SIGN_IN_LIMIT, follow(&mut flow, &tell, &mut codes));
     let ended = match followed.await {
         // A task of its own, so that a cancel cannot stop it half way.
-        Ok(Ok(token)) => match tokio::spawn(keep(flow, token)).await {
-            Ok(Ok(account)) => Phase::Done(account),
+        Ok(Ok(token)) => match tokio::spawn(keep_and_log(flow, token, trace.clone())).await {
+            Ok(Ok(account)) => Ok(account),
             Ok(Err(error @ (AgentHostError::Io(_) | AgentHostError::Store(_)))) => {
-                tracing::warn!(kind = error.kind(), %error, "a finished agent sign-in was not stored");
-                Phase::Failed("the account could not be stored".into())
+                tracing::warn!(
+                    surface = "agent_host",
+                    sign_in = trace.id,
+                    kind = error.kind(),
+                    %error,
+                    "a finished agent sign-in was not stored"
+                );
+                Err(Failure::new(
+                    "the login could not be stored",
+                    format!(
+                        "you signed in, but the login could not be stored: {}",
+                        error.with_advice()
+                    ),
+                ))
             }
-            Ok(Err(AgentHostError::Conflict(why) | AgentHostError::NotFound(why))) => {
-                Phase::Failed(why)
+            Ok(Err(AgentHostError::Conflict(told))) => {
+                Err(Failure::new("the account conflicts with another", told))
             }
-            Ok(Err(error)) => Phase::Failed(error.to_string()),
-            Err(_) => Phase::Failed("the account could not be stored".into()),
+            Ok(Err(AgentHostError::NotFound(_))) => Err(Failure::new(
+                "the account was removed meanwhile",
+                "this account was removed while you signed in; add it as a new one",
+            )),
+            Ok(Err(error)) => Err(Failure::new(
+                "the login could not be used",
+                error.with_advice(),
+            )),
+            Err(error) => {
+                tracing::error!(
+                    surface = "agent_host",
+                    sign_in = trace.id,
+                    panicked = error.is_panic(),
+                    "storing a finished agent sign-in ended in a bug"
+                );
+                Err(Failure::new(
+                    "the login could not be stored",
+                    "you signed in, but the login could not be stored because of a bug in Labby; Labby's log says where",
+                ))
+            }
         },
-        Ok(Err(why)) => Phase::Failed(why),
-        Err(_) => Phase::Failed("nobody finished this sign-in within 15 minutes".into()),
+        Ok(Err(failure)) => Err(failure),
+        Err(_) => Err(Failure::new(
+            "nobody finished it in time",
+            "nobody finished this sign-in within 15 minutes; start a new one",
+        )),
+    };
+    let ended = match ended {
+        Ok(account) => Phase::Done(account),
+        Err(Failure { why, told }) => {
+            trace.failed(why);
+            Phase::Failed(told)
+        }
     };
     tell.send_modify(|now| now.phase = ended);
 }
@@ -460,7 +600,14 @@ async fn follow(
     flow: &mut Flow,
     tell: &watch::Sender<Progress>,
     codes: &mut mpsc::Receiver<SecretValue>,
-) -> std::result::Result<Option<SecretValue>, String> {
+) -> std::result::Result<Option<SecretValue>, Failure> {
+    // It takes no more keys once it has stopped.
+    let stopped = |error: String| {
+        Failure::new(
+            "the program took no input",
+            format!("{error}; start it again"),
+        )
+    };
     let mut open = true;
     let mut judge_after: Option<Instant> = None;
     let mut token: Option<(SecretValue, Instant)> = None;
@@ -470,12 +617,15 @@ async fn follow(
             Some(code) = codes.recv() => {
                 if tell.borrow().refused > 0 {
                     // Clear what the refused code left, as a key of its own.
-                    flow.terminal.write(b"\x15").await?;
+                    flow.terminal.write(b"\x15").await.map_err(stopped)?;
                     tokio::time::sleep(PASTE_PAUSE).await;
                 }
-                flow.terminal.write(code.expose().as_bytes()).await?;
+                flow.terminal
+                    .write(code.expose().as_bytes())
+                    .await
+                    .map_err(stopped)?;
                 tokio::time::sleep(PASTE_PAUSE).await;
-                flow.terminal.write(b"\r").await?;
+                flow.terminal.write(b"\r").await.map_err(stopped)?;
                 judge_after = Some(Instant::now() + REDRAW);
             }
             () = tokio::time::sleep(TICK) => {}
@@ -495,7 +645,10 @@ async fn follow(
                 return if signed_in {
                     Ok(None)
                 } else {
-                    Err(last_words(&lines, "Codex"))
+                    Err(Failure::new(
+                        "the program stopped",
+                        last_words(&lines, "Codex"),
+                    ))
                 };
             }
         } else {
@@ -504,10 +657,19 @@ async fn follow(
                 continue;
             }
             if let Some(line) = lines.iter().find(|line| line.contains("OAuth error")) {
-                return Err(format!("Claude refused the sign-in: {}", masked(line)));
+                return Err(Failure::new(
+                    "Claude refused the code",
+                    format!(
+                        "Claude refused the sign-in: {}; start it again and paste the new code",
+                        masked(line).trim_end_matches('.')
+                    ),
+                ));
             }
             if !open {
-                return Err(last_words(&lines, "Claude"));
+                return Err(Failure::new(
+                    "the program stopped",
+                    last_words(&lines, "Claude"),
+                ));
             }
             if judge_after.is_some_and(|after| now >= after) {
                 judge_after = None;
@@ -526,6 +688,15 @@ async fn follow(
             }
         }
     }
+}
+
+/// [`keep`], logged where a cancel cannot stop it either.
+async fn keep_and_log(flow: Flow, token: Option<SecretValue>, trace: Trace) -> Result<Account> {
+    let kept = keep(flow, token).await;
+    if kept.is_ok() {
+        trace.step("finished; the account is signed in");
+    }
+    kept
 }
 
 /// Store what the login yielded.
@@ -553,7 +724,7 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
                 Some(sealed) => store::reseal(connection, &owner, &id, &sealed),
                 None => store::get(connection, &id)?
                     .map(|record| record.account)
-                    .ok_or_else(|| AgentHostError::NotFound(format!("account {id}"))),
+                    .ok_or_else(|| store::no_account(&id)),
             })
             .await;
         if matches!(kept, Err(AgentHostError::NotFound(_))) {
@@ -652,9 +823,19 @@ fn last_words(lines: &[String], name: &str) -> String {
         .collect();
     said.reverse();
     if said.is_empty() {
-        format!("{name}'s sign-in stopped without saying why")
+        format!("{name}'s sign-in stopped without saying why; start it again")
     } else {
-        format!("{name}'s sign-in stopped: {}", said.join(" "))
+        let said = said.join(" ");
+        // The setting is the owner's, and not on by itself.
+        let next = if name == "Codex" && said.to_lowercase().contains("device code") {
+            "; check that device code sign-in is allowed in ChatGPT's security settings, then start it again"
+        } else {
+            "; start it again"
+        };
+        format!(
+            "{name}'s sign-in stopped: {}{next}",
+            said.trim_end_matches('.')
+        )
     }
 }
 

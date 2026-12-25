@@ -269,25 +269,29 @@ impl ClaudeReports {
 /// Ask Codex about the account whose home is `home`. Also says whether Codex
 /// refuses all work for a limit that no window shows. The error is why it is not
 /// known.
-pub(super) async fn codex(program: &Path, home: &Path) -> Result<(Reading, bool), &'static str> {
+pub(super) async fn codex(
+    program: &Path,
+    home: &Path,
+    account: &AccountId,
+) -> Result<(Reading, bool), &'static str> {
     if !home.join(super::codex::LOGIN_FILE).is_file() {
-        return Err("not signed in");
+        return Err("not signed in; sign in to it again, then ask again");
     }
     match ask_codex(program, home).await {
         Ok(Ok(answer)) => Ok(codex_reading(&answer)),
         Ok(Err(error)) => {
             // Its text is the provider's, so only the code is logged.
-            tracing::warn!(code = %error["code"], "codex did not give an account's usage");
+            tracing::warn!(surface = "agent_host", %account, code = %error["code"], "codex did not give an account's usage");
             Err("Codex could not say; check that the account is still signed in")
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err("`codex` is not installed or not on PATH")
+            Err("`codex` is not installed, or not on the PATH of the user Labby runs as")
         }
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
             Err("Codex did not answer in time")
         }
         Err(error) => {
-            tracing::warn!(%error, "could not read an account's usage from codex");
+            tracing::warn!(surface = "agent_host", %account, %error, "could not read an account's usage from codex");
             Err("could not ask Codex")
         }
     }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CircleAlert, Loader2 } from 'lucide-react'
 
+import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { OrbitButton } from '@/components/orbit/orbit-page'
 import { SETTINGS_CONTROL_STYLE, SettingsCard, SettingsRow } from '@/components/settings/SettingsChrome'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -28,15 +29,25 @@ interface Draft {
   switchAtLimit: boolean
 }
 
+/** The button that opens the form for a new pool, or for the pool `id`. */
+const openerId = (id = 'new'): string => `agent-pool-open-${id}`
+
 /** The caller's pools: accounts of one agent, one of which new sessions run under. */
-export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAccount[]; providerNames: Record<AgentProvider, string> }): React.ReactElement {
+export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
+  accounts: AgentAccount[]
+  providerNames: Record<AgentProvider, string>
+  reloadAccounts: () => Promise<void>
+}): React.ReactElement | null {
   const [pools, setPools] = useState<AgentPool[]>()
   const [draft, setDraft] = useState<Draft>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const [removing, setRemoving] = useState<AgentPool>()
   const [loadError, setLoadError] = useState<string>()
   // Only the newest list counts, so a slow older one never undoes a change.
   const latestLoad = useRef(0)
+  // What opened the form, to give the focus back to.
+  const opener = useRef<string>(null)
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
     const turn = ++latestLoad.current
@@ -58,7 +69,14 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
     return () => controller.abort()
   }, [load, accounts])
 
-  const nameOf = (id: string): string => accounts.find((account) => account.id === id)?.label ?? id
+  useEffect(() => {
+    if (draft || busy || !opener.current) return
+    // Not when the person has gone on to something else meanwhile.
+    if (document.activeElement === document.body) document.getElementById(opener.current)?.focus()
+    opener.current = null
+  }, [draft, busy])
+
+  const nameOf = (id: string): string => accounts.find((account) => account.id === id)?.label ?? 'an account that was removed'
   const named = (pool: AgentPool): string => `${providerNames[pool.provider]} pool ${pool.label}`
 
   async function run(work: () => Promise<unknown>): Promise<void> {
@@ -66,22 +84,32 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
     setError(undefined)
     try {
       await work()
-      await load()
     } catch (reason) {
       setError(getErrorMessage(reason, 'That did not work. Try again.'))
-    } finally {
-      setBusy(false)
     }
+    // After a failure too, which can come from a change made elsewhere. The
+    // accounts first: a pool can hold one that this page does not know yet.
+    await reloadAccounts()
+    await load()
+    setBusy(false)
+  }
+
+  function open(next: Draft): void {
+    opener.current = openerId(next.of?.id)
+    setError(undefined)
+    setDraft(next)
   }
 
   const choices = draft ? accounts.filter((account) => account.provider === draft.provider) : []
   // One that was removed while the form is open is no longer there to untick.
   const chosen = draft?.accounts.filter((id) => choices.some((account) => account.id === id)) ?? []
+  // A pool whose accounts are all gone can still get another name.
+  const incomplete = !draft?.label.trim() || (chosen.length === 0 && draft.of?.accounts.length !== 0)
 
   function save(event: React.FormEvent): void {
     event.preventDefault()
     const label = draft?.label.trim()
-    if (busy || !draft || !label || chosen.length === 0) return
+    if (busy || !draft || !label || incomplete) return
     const { of, switchAtLimit } = draft
     // Sent only when changed here, so a rename undoes no change made elsewhere.
     const changed = chosen.join() !== of?.accounts.join()
@@ -96,6 +124,8 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
     if (draft?.of?.id === pool.id) setDraft(undefined)
   }
 
+  if (accounts.length === 0 && !pools?.length) return null
+
   return (
     <SettingsCard title="Pools">
       <p className="hs-card-desc" style={{ paddingBottom: 14 }}>A pool groups accounts of one agent. Pick the pool instead of an account when you start a session, and it runs under the pool’s active account. Sessions that already run keep their account. A pool can also move a chat to its next account when one reaches its limit: edit the pool to turn that on.</p>
@@ -103,26 +133,26 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
         <SettingsRow
           key={pool.id}
           label={pool.label}
-          description={`${providerNames[pool.provider]} · ${pool.accounts.length ? pool.accounts.map(nameOf).join(', ') : 'no accounts left'}${pool.switch_at_limit ? ' · moves chats at a limit' : ''}`}
+          description={`${providerNames[pool.provider]} · ${pool.accounts.length ? pool.accounts.map(nameOf).join(', ') : 'no accounts left'}${pool.switch_at_limit ? ' · moves chats at a limit' : ''}${pool.accounts.length && !pool.active ? ' · pick an account; until then no new session starts with this pool' : ''}`}
           control={
             <>
-              {pool.active ? (
-                <Select value={pool.active} disabled={busy} onValueChange={(active) => void run(() => updateAgentPool(pool.id, { active }))}>
-                  <SelectTrigger aria-label={`Active account of ${named(pool)}`} className="w-[180px]" style={SETTINGS_CONTROL_STYLE}><SelectValue>{nameOf(pool.active)}</SelectValue></SelectTrigger>
+              {pool.accounts.length ? (
+                <Select value={pool.active ?? ''} disabled={busy} onValueChange={(active) => void run(() => updateAgentPool(pool.id, { active }))}>
+                  <SelectTrigger aria-label={`Active account of ${named(pool)}`} className="w-[180px]" style={SETTINGS_CONTROL_STYLE}><SelectValue placeholder="Pick one">{pool.active ? nameOf(pool.active) : null}</SelectValue></SelectTrigger>
                   <SelectContent>
                     {pool.accounts.map((id) => <SelectItem key={id} value={id}>{nameOf(id)}</SelectItem>)}
                   </SelectContent>
                 </Select>
               ) : null}
-              <OrbitButton aria-label={`Edit ${named(pool)}`} disabled={busy} onClick={() => { setError(undefined); setDraft({ of: pool, provider: pool.provider, label: pool.label, accounts: pool.accounts, switchAtLimit: pool.switch_at_limit }) }}>Edit</OrbitButton>
-              <OrbitButton aria-label={`Remove ${named(pool)}`} disabled={busy} onClick={() => void run(() => remove(pool))}>Remove</OrbitButton>
+              <OrbitButton id={openerId(pool.id)} aria-label={`Edit ${named(pool)}`} disabled={busy || draft !== undefined} onClick={() => open({ of: pool, provider: pool.provider, label: pool.label, accounts: pool.accounts, switchAtLimit: pool.switch_at_limit })}>Edit</OrbitButton>
+              <OrbitButton aria-label={`Remove ${named(pool)}`} disabled={busy} onClick={() => setRemoving(pool)}>Remove</OrbitButton>
             </>
           }
         />
       ))}
       {draft ? (
         <form aria-label={draft.of ? 'Edit pool' : 'New pool'} onSubmit={save}>
-          {draft.of ? null : (
+          {draft.of ? <SettingsRow label={`Edit ${named(draft.of)}`} /> : (
             <SettingsRow
               label="Agent"
               htmlFor="agent-pool-provider"
@@ -141,9 +171,9 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
             layout="stacked"
             label="Pool name"
             htmlFor="agent-pool-label"
-            control={<Input id="agent-pool-label" style={SETTINGS_CONTROL_STYLE} value={draft.label} maxLength={64} autoComplete="off" disabled={busy} onChange={(event) => setDraft({ ...draft, label: event.target.value })} />}
+            control={<Input id="agent-pool-label" autoFocus style={SETTINGS_CONTROL_STYLE} value={draft.label} maxLength={64} autoComplete="off" disabled={busy} onChange={(event) => setDraft({ ...draft, label: event.target.value })} />}
           />
-          <SettingsRow layout="stacked" label="Accounts" description={choices.length ? undefined : `You have no ${providerNames[draft.provider]} accounts yet.`}>
+          <SettingsRow layout="stacked" label="Accounts" description={choices.length ? `Chats move on in the order you tick the accounts.${draft.of ? '' : ' The first one is the active one at the start.'}` : `You have no ${providerNames[draft.provider]} accounts yet.`}>
             <div role="group" aria-label="Accounts in the pool">
               {choices.map((account) => {
                 const other = pools?.find((pool) => pool.id !== draft.of?.id && pool.accounts.includes(account.id))
@@ -165,7 +195,7 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
             <SettingsRow
               label="Move chats at a limit"
               htmlFor="agent-pool-switch"
-              description="A chat whose account reaches its limit goes on under another account of the pool that has some left, and says so. New sessions use that account too."
+              description="A chat whose account reaches its limit goes on under another account of the pool that has some left, and says so. New sessions use that account too. Chats never move to the machine’s own login."
               control={<Switch id="agent-pool-switch" checked={draft.switchAtLimit} disabled={busy} onCheckedChange={(switchAtLimit) => setDraft({ ...draft, switchAtLimit })} />}
             />
           ) : null}
@@ -173,15 +203,24 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
             control={
               <>
                 <OrbitButton tone="ghost" disabled={busy} onClick={() => { setDraft(undefined); setError(undefined) }}>Cancel</OrbitButton>
-                <OrbitButton type="submit" tone="primary" disabled={busy || !draft.label.trim() || chosen.length === 0} icon={busy ? <Loader2 className="animate-spin" /> : undefined}>{draft.of ? 'Save pool' : 'Create pool'}</OrbitButton>
+                <OrbitButton type="submit" tone="primary" disabled={busy || incomplete} icon={busy ? <Loader2 className="animate-spin" /> : undefined}>{draft.of ? 'Save pool' : 'Create pool'}</OrbitButton>
               </>
             }
           />
         </form>
-      ) : pools ? (
-        <SettingsRow control={<OrbitButton disabled={busy} onClick={() => { setError(undefined); setDraft({ provider: accounts[0]?.provider ?? 'claude', label: '', accounts: [], switchAtLimit: false }) }}>New pool</OrbitButton>} />
+      ) : pools && accounts.length ? (
+        <SettingsRow control={<OrbitButton id={openerId()} disabled={busy} onClick={() => open({ provider: accounts[0].provider, label: '', accounts: [], switchAtLimit: false })}>New pool</OrbitButton>} />
       ) : null}
       {[loadError, error].map((text, index) => text ? <p key={index} role="alert" className="hs-result"><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" />{text}</p> : null)}
+      <ActionConfirmationDialog
+        open={removing !== undefined}
+        title={`Remove ${removing ? named(removing) : 'this pool'}?`}
+        description="Its accounts stay, and running sessions keep theirs. The pool’s name, order and settings are gone."
+        confirmLabel="Remove pool"
+        busy={busy}
+        onOpenChange={(open) => { if (!open) setRemoving(undefined) }}
+        onConfirm={() => { if (removing) void run(() => remove(removing)).finally(() => setRemoving(undefined)) }}
+      />
     </SettingsCard>
   )
 }

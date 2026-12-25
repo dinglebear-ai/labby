@@ -15,7 +15,7 @@ function windowText(window: AgentUsageWindow): string {
 export function AgentUsageLines({ name, usage }: { name: string; usage: AgentAccountUsage | undefined }): React.ReactElement {
   return (
     <>
-      <p role="status" className="sr-only">{usage ? `Plan use of ${name} is shown.` : ''}</p>
+      <p role="status" className="sr-only">{usage ? (usage.windows.length ? `Plan use of ${name} is shown.` : `Plan use of ${name} is not known.`) : ''}</p>
       {usage ? (
         <ul className="text-xs text-aurora-text-muted" aria-label={`Plan use of ${name}`}>
           {usage.windows.map((window, index) => (

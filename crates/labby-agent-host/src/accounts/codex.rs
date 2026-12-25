@@ -53,7 +53,7 @@ impl CodexLogin {
 }
 
 /// Where Codex keeps its login in a `CODEX_HOME`.
-pub(super) const LOGIN_FILE: &str = "auth.json";
+pub(crate) const LOGIN_FILE: &str = "auth.json";
 /// Homes of sign-ins that are not finished, beside the accounts' own.
 const SIGN_IN_PREFIX: &str = ".sign-in-";
 /// Far longer than a sign-in lasts, so a home this old belongs to none.
@@ -110,6 +110,62 @@ fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
     let id = uuid::Uuid::parse_str(session)
         .map_err(|_| AgentHostError::InvalidRequest("the Codex session id is malformed".into()))?;
     let names = ["jsonl", "jsonl.zst"].map(|kind| format!("-{id}.{kind}"));
+    find(home, |file| {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        names.iter().any(|end| name.ends_with(end))
+    })
+}
+
+/// What a delete would do to the file of a session in a home.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Kept {
+    Missing,
+    /// Nothing there needs it.
+    Free,
+    /// A fork there does: Codex opens none without its original.
+    Needed,
+    /// A later session there cannot be read, so it may be a fork that does.
+    Unclear,
+}
+
+pub(super) fn copy_in(home: &Path, session: &str) -> Result<Kept> {
+    if rollout(home, session)?.is_none() {
+        return Ok(Kept::Missing);
+    }
+    let is_fork = |file: &Path| {
+        is_session(file) && original(file).is_ok_and(|id| id.as_deref() == Some(session))
+    };
+    if find(home, is_fork)?.is_some() {
+        return Ok(Kept::Needed);
+    }
+    let unread =
+        |file: &Path| is_session(file) && original(file).is_err() && !is_before(file, session);
+    Ok(match find(home, unread)? {
+        Some(_) => Kept::Unclear,
+        None => Kept::Free,
+    })
+}
+
+fn is_session(file: &Path) -> bool {
+    is_compressed(file) || file.extension().is_some_and(|kind| kind == "jsonl")
+}
+
+/// Whether `file` is `session`'s own, or of one that began before it and so is
+/// no fork of it. Codex's ids (UUID version 7) go up with time.
+fn is_before(file: &Path, session: &str) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name.trim_end_matches(".zst").trim_end_matches(".jsonl");
+    let id = stem.len().checked_sub(36).and_then(|at| stem.get(at..));
+    let id = id.and_then(|id| uuid::Uuid::parse_str(id).ok());
+    let (Some(id), Ok(session)) = (id, uuid::Uuid::parse_str(session)) else {
+        return false;
+    };
+    let timed = id.get_version_num() == 7 && session.get_version_num() == 7;
+    id == session || (timed && id < session)
+}
+
+/// The first of the session files in `home` that `wanted` takes.
+fn find(home: &Path, wanted: impl Fn(&Path) -> bool) -> Result<Option<PathBuf>> {
     let mut folders = vec![home.join("archived_sessions"), home.join("sessions")];
     while let Some(folder) = folders.pop() {
         let entries = match std::fs::read_dir(&folder) {
@@ -118,10 +174,9 @@ fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
         };
         for entry in entries {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
             if entry.file_type()?.is_dir() {
                 folders.push(entry.path());
-            } else if names.iter().any(|end| name.ends_with(end)) {
+            } else if wanted(&entry.path()) {
                 return Ok(Some(entry.path()));
             }
         }
@@ -213,19 +268,25 @@ pub(super) fn remove_left_behind(root: &Path) {
     }
 }
 
-/// `program` for the account whose home is `home`, told nothing else of
-/// Labby's and with nobody to talk to.
-pub(super) fn command(program: &Path, home: &Path) -> tokio::process::Command {
+/// Codex for the account whose home is `home`.
+pub(super) fn command(codex: &Path, home: &Path) -> tokio::process::Command {
+    let mut command = program(codex, home);
+    command.env(super::CODEX_HOME_ENV, home);
+    command
+}
+
+/// An agent program that runs in `folder`, told nothing else of Labby's and
+/// with nobody to talk to.
+pub(super) fn program(program: &Path, folder: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     command
         // Labby's environment can hold secrets, or a key that changes the answer.
         .env_clear()
         .envs(crate::provider::inherited_env(std::env::vars()))
         .envs(super::network_env())
-        .env(super::CODEX_HOME_ENV, home)
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so it runs in its own home, not wherever Labby runs.
-        .current_dir(home)
+        .current_dir(folder)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -244,28 +305,44 @@ pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
             ),
         );
     }
-    let child = command(program, home)
-        .args(["login", "status"])
-        .stdout(Stdio::null())
-        .status();
+    let mut command = command(program, home);
+    command.args(["login", "status"]);
+    let refused = format!(
+        "Codex reports this login is not valid; sign in again, or run `{}` on Labby's host",
+        login()
+    );
+    signed_in(command, program, &refused).await
+}
+
+/// `(ready, message)` from a `command` of `program` that succeeds when it is
+/// signed in; `refused` is what to say when it is not.
+pub(super) async fn signed_in(
+    mut command: tokio::process::Command,
+    program: &Path,
+    refused: &str,
+) -> (bool, String) {
+    let child = command.stdout(Stdio::null()).status();
+    let program = program.to_string_lossy();
     match tokio::time::timeout(STATUS_TIMEOUT, child).await {
         Ok(Ok(status)) if status.success() => (true, "signed in".into()),
-        Ok(Ok(_)) => (
-            false,
-            format!(
-                "Codex reports this login is not valid; sign in again, or run `{}` on Labby's host",
-                login()
-            ),
-        ),
+        Ok(Ok(_)) => (false, refused.to_owned()),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => (
             false,
             format!(
-                "`{}` is not installed or not on PATH",
-                program.to_string_lossy()
+                "`{program}` is not installed, or not on the PATH of the user Labby runs as; install it there, then check again"
             ),
         ),
-        Ok(Err(_)) => (false, "could not run `codex login status`".into()),
-        Err(_) => (false, "`codex login status` did not answer in time".into()),
+        Ok(Err(error)) => (
+            false,
+            format!(
+                "could not run `{program}` on Labby's host: {}",
+                error.kind()
+            ),
+        ),
+        Err(_) => (
+            false,
+            format!("`{program}` did not answer in time; check again in a moment"),
+        ),
     }
 }
 
@@ -284,7 +361,7 @@ fn private_dir(path: &Path, may_exist: bool) -> Result<()> {
     }
 }
 
-fn shell_quote(value: &str) -> String {
+pub(super) fn shell_quote(value: &str) -> String {
     if !value.is_empty()
         && value
             .chars()

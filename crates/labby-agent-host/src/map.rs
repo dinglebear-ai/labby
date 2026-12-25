@@ -67,6 +67,9 @@ use turns::{ChatMapper, Shown, field, now_ms, text};
 pub const PROMPT_RESULT_METHOD: &str = "_labby/prompt_result";
 /// What the id of a turn begins with that only shows a message.
 pub(crate) const NOTICE_TURN: &str = "notice-";
+/// Set in a [`PROMPT_RESULT_METHOD`] whose error says that the provider does not
+/// take the account's login: the agent's reason, or an empty text.
+pub(crate) const LOGIN_REFUSED: &str = "loginRefused";
 /// The answer to a steering request the mapper sent, delivered the same way.
 pub const STEER_RESULT_METHOD: &str = "_labby/steer_result";
 /// The answer to a settings change the mapper sent, delivered the same way.
@@ -89,6 +92,16 @@ const CAUGHT_UP_TIMEOUT: Duration = Duration::from_secs(10);
 /// counts as over. ACP v1 has no message that says so; v2 does, in
 /// [`AGENT_STATE_METHOD`].
 const QUIET_AFTER: Duration = Duration::from_secs(15);
+
+/// How long an agent may take to end a turn that a client stopped. The next
+/// message waits for that, and one that hangs would never let it go.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Says that [`CANCEL_TIMEOUT`] is over for a turn.
+const CANCEL_OVERDUE_METHOD: &str = "_labby/cancel_overdue";
+
+/// Says that the session of an agent that hangs is closed.
+const HUNG_CLOSED_METHOD: &str = "_labby/hung_closed";
 
 /// How long an unfinished tool call keeps such a turn open without output. A
 /// quiet tool can take long, but one whose end the agent never reports must
@@ -245,6 +258,8 @@ struct Live {
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
     cancelled: Option<String>,
+    /// The agent did not answer that in time, so its session is being closed.
+    hangs: bool,
     /// A turn started before that answer came, or before the agent took the
     /// settings changed ahead of it or went back to an earlier point: its prompt
     /// waits, so the cancelled turn's last output cannot land in it and it runs
@@ -345,7 +360,7 @@ impl Live {
 
     /// Whether a new prompt has to wait for something the agent still does.
     fn holds_prompts(&self) -> bool {
-        self.cancelled.is_some() || self.is_changing() || self.rewinding.is_some()
+        self.cancelled.is_some() || self.hangs || self.is_changing() || self.rewinding.is_some()
     }
 
     /// Whether the host may approve an MCP tool call: the agent's mode is one
@@ -490,6 +505,7 @@ pub struct AcpMapper {
     sessions: Arc<Mutex<HashMap<SessionId, Live>>>,
     config_timeout: Duration,
     rewind_timeout: Duration,
+    cancel_timeout: Duration,
     quiet_after: Duration,
     stuck_after: Duration,
     /// Who waits for the events sent so far, by the id in the event behind
@@ -513,6 +529,7 @@ impl AcpMapper {
             sessions: Arc::default(),
             config_timeout: CONFIG_TIMEOUT,
             rewind_timeout: REWIND_TIMEOUT,
+            cancel_timeout: CANCEL_TIMEOUT,
             waiting: Arc::default(),
             quiet_after: QUIET_AFTER,
             stuck_after: STUCK_AFTER,
@@ -522,6 +539,12 @@ impl AcpMapper {
     #[cfg(test)]
     pub(crate) fn with_rewind_timeout(mut self, limit: Duration) -> Self {
         self.rewind_timeout = limit;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_cancel_timeout(mut self, limit: Duration) -> Self {
+        self.cancel_timeout = limit;
         self
     }
 
@@ -781,7 +804,26 @@ impl AcpMapper {
                     if matches!(error, crate::AgentHostError::Provider(_)) {
                         tag["refused"] = json!(true);
                     }
-                    tag["error"] = json!(error.to_string());
+                    // Asked here, because the text for people leaves out the
+                    // code that says so.
+                    if answer_method == PROMPT_RESULT_METHOD
+                        && let crate::AgentHostError::Provider(said) = &error
+                        && let Some(why) = crate::accounts::login_refused(said)
+                    {
+                        tag[LOGIN_REFUSED] = json!(why);
+                    }
+                    // The host logs an exit.
+                    if !matches!(error, crate::AgentHostError::ProviderExited(_)) {
+                        tracing::warn!(
+                            surface = "agent_host",
+                            %session,
+                            method,
+                            kind = error.kind(),
+                            %error,
+                            "the agent refused a request"
+                        );
+                    }
+                    tag["error"] = json!(error.with_advice());
                 }
             }
             let answer = ProviderEvent::Notification {
@@ -929,21 +971,20 @@ impl AcpMapper {
                 let mut actions = Vec::new();
                 let ended = turn.as_deref();
                 if let Some(turn) = ended
-                    && let Some(chat) = &chat
-                    && field(params, "usage").is_object()
-                {
-                    let stopped = text(params, "stopReason") != Some("end_turn");
-                    dispatcher.record_usage(chat, Some(turn), |record, at| {
-                        record.answered(at, params, stopped);
-                        if let Some(said) = &said {
-                            record.said(at, said);
-                        }
-                    });
-                }
-                if let Some(turn) = ended
                     && let Some(usage) =
                         prompt_usage(dispatcher, chat.as_deref(), turn, params, counted)
                 {
+                    if let Some(chat) = chat.as_deref()
+                        && field(params, "usage").is_object()
+                    {
+                        let stopped = text(params, "stopReason") != Some("end_turn");
+                        dispatcher.record_usage(chat, Some(turn), |record, at| {
+                            record.answered(at, params, stopped);
+                            if let Some(said) = &said {
+                                record.said(at, said);
+                            }
+                        });
+                    }
                     actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
                 }
                 self.with(session, |live| {
@@ -1354,11 +1395,11 @@ impl AcpMapper {
         }
         // The commands also pass through below, for clients that show them all.
         if text(update, "sessionUpdate") == Some("available_commands_update") {
-            let commands = offers::commands(update);
+            let commands = offers::commands(session, update);
             self.with(session, |live| live.commands = commands);
         }
         if text(update, "sessionUpdate") == Some("prompt_suggestions_update") {
-            suggest(dispatcher, session, offers::suggestions(update));
+            suggest(dispatcher, session, offers::suggestions(session, update));
             if update.get("_meta").is_some() || params.get("_meta").is_some() {
                 pass_through(
                     dispatcher,
@@ -2090,18 +2131,88 @@ impl AcpMapper {
         if !due {
             return;
         }
-        let events = self.events.clone();
         let check = ProviderEvent::Notification {
             session_id: session.clone(),
             method: QUIET_METHOD.to_owned(),
             params: json!({"child": child}),
         };
+        self.send_after(after, check);
+    }
+
+    /// Give the mapper `event` later.
+    fn send_after(&self, wait: Duration, event: ProviderEvent) {
+        let events = self.events.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(after).await;
-            if events.send(check).await.is_err() {
+            tokio::time::sleep(wait).await;
+            if events.send(event).await.is_err() {
                 tracing::debug!(surface = "agent_host", "provider event sink closed");
             }
         });
+    }
+
+    /// An agent that did not end the stopped turn `prompt` hangs. Its session is
+    /// closed, and [`Self::hung_closed`] goes on from there: every session's
+    /// events wait behind this one.
+    fn cancel_overdue<P>(&self, context: &MapContext<'_, P>, prompt: Option<&str>)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let hangs = self.with(context.session, |live| {
+            let hangs = live.cancelled.is_some() && live.cancelled.as_deref() == prompt;
+            hangs && !std::mem::replace(&mut live.hangs, true)
+        });
+        if !hangs {
+            return;
+        }
+        let (provider, session) = (context.provider.clone(), context.session.clone());
+        let (events, waited) = (self.events.clone(), self.cancel_timeout);
+        tokio::spawn(async move {
+            let closed = provider.close(&session).await;
+            // One that is not there, or being closed, needs it no more.
+            let failed = closed
+                .err()
+                .filter(|error| !matches!(error, crate::AgentHostError::NotFound(_)));
+            let outcome = if failed.is_none() {
+                "closed its session"
+            } else {
+                "it did not confirm that its session is closed"
+            };
+            tracing::warn!(
+                surface = "agent_host",
+                action = "cancel_overdue",
+                %session,
+                waited_ms = waited.as_millis(),
+                error = failed.as_ref().map(tracing::field::display),
+                outcome,
+                "the agent did not end a stopped turn"
+            );
+            let closed = ProviderEvent::Notification {
+                session_id: session,
+                method: HUNG_CLOSED_METHOD.to_owned(),
+                params: json!({"closed": failed.is_none()}),
+            };
+            if events.send(closed).await.is_err() {
+                tracing::debug!(surface = "agent_host", "provider event sink closed");
+            }
+        });
+    }
+
+    /// The session of an agent that hung is closed: go on as if the agent had
+    /// exited, unless it did meanwhile. The next message starts it again.
+    fn hung_closed(&self, session: &SessionId, closed: bool) {
+        if !self.with(session, |live| live.hangs) {
+            return;
+        }
+        let reason = if closed {
+            "the agent did not stop when it was asked to, so Labby closed it; send a message to start it again"
+        } else {
+            "the agent did not stop when it was asked to and did not let Labby close the chat, so it may still be working on the message that was stopped; if it goes on, start a new session"
+        };
+        let exited = ProviderEvent::Exited {
+            session_id: session.clone(),
+            reason: reason.to_owned(),
+        };
+        self.send_after(Duration::ZERO, exited);
     }
 
     /// End a turn the agent started by itself once it has been quiet, with no
@@ -2258,12 +2369,10 @@ impl AcpMapper {
                     ),
                     // NotFound: the runtime settled it already. Anything else
                     // leaves the cancelled prompt waiting on the agent.
-                    Err(error) => tracing::warn!(
-                        surface = "agent_host",
-                        session = %session,
-                        method = %method,
-                        kind = error.kind(),
-                        "could not answer a request that reached a cancelled turn"
+                    Err(error) => undelivered(
+                        &session,
+                        "the answer to a request of a stopped turn",
+                        &error,
                     ),
                 }
             })
@@ -2609,11 +2718,7 @@ impl AcpMapper {
                     .respond(context.session, id, Ok(answer))
                     .await
                 {
-                    tracing::debug!(
-                        surface = "agent_host",
-                        kind = error.kind(),
-                        "form answer not delivered"
-                    );
+                    undelivered(context.session, "a form's answer", &error);
                 }
             }
             Some(Err(request)) => {
@@ -2671,11 +2776,7 @@ impl AcpMapper {
             .respond(context.session, parked.request_id, Ok(answer))
             .await
         {
-            tracing::debug!(
-                surface = "agent_host",
-                kind = error.kind(),
-                "permission answer not delivered"
-            );
+            undelivered(context.session, "a permission's answer", &error);
         }
         self.ask_next(context, parked.next).await;
     }
@@ -3124,16 +3225,25 @@ where
                 self.publish(context.dispatcher, context.session, actions);
                 self.settle_cursors(context.dispatcher, context.session);
                 self.watch_quiet(context.session, None, self.quiet_after);
-                if let Err(error) = context
+                // First: one that reads nothing more can hold up the next step.
+                let prompt = self.with(context.session, |live| live.cancelled.clone());
+                if let Some(prompt) = prompt {
+                    let overdue = ProviderEvent::Notification {
+                        session_id: context.session.clone(),
+                        method: CANCEL_OVERDUE_METHOD.to_owned(),
+                        params: json!({"turnId": prompt}),
+                    };
+                    self.send_after(self.cancel_timeout, overdue);
+                }
+                let stop = context
                     .provider
-                    .notify(context.session, "session/cancel", json!({}))
-                    .await
-                {
-                    tracing::debug!(
-                        surface = "agent_host",
-                        kind = error.kind(),
-                        "cancel not delivered"
-                    );
+                    .notify(context.session, "session/cancel", json!({}));
+                let stopped = tokio::time::timeout(self.cancel_timeout, stop).await;
+                if let Err(error) = stopped.unwrap_or_else(|_| {
+                    let why = "it takes no messages".to_owned();
+                    Err(crate::AgentHostError::Provider(why))
+                }) {
+                    undelivered(context.session, "a stop", &error);
                 }
                 self.sync_background(context.dispatcher, context.session);
             }
@@ -3245,7 +3355,7 @@ where
         };
         let caught_up = tokio::time::timeout(CAUGHT_UP_TIMEOUT, wait).await.is_ok();
         if !caught_up {
-            tracing::warn!(surface = "agent_host", "agent events are far behind");
+            tracing::warn!(surface = "agent_host", %session, "agent events are far behind");
         }
         waiting().remove(&id);
         caught_up
@@ -3274,6 +3384,13 @@ where
         self.lock()
             .get_mut(session)
             .is_some_and(|live| live.deferred.is_some() || live.mapper().active_turn_id().is_some())
+    }
+
+    fn is_on_turn(&self, session: &SessionId, turn: &str) -> bool {
+        self.lock().get_mut(session).is_some_and(|live| {
+            live.cancelled.as_deref() != Some(turn)
+                && live.mapper().active_origin_id() == Some(turn)
+        })
     }
 
     fn confirmed(&self, session: &SessionId) -> Map<String, Value> {
@@ -3377,9 +3494,21 @@ impl AcpMapper {
         match event {
             ProviderEvent::Notification { method, params, .. } => match method.as_str() {
                 HISTORY_STARTED_METHOD => self.with(session, |live| {
-                    live.root.history = Some(History::new(ChatMapper::new(true)));
-                    live.replaced_cursors = std::mem::take(&mut live.cursors);
+                    let begun = History::new(ChatMapper::new(true));
+                    let cursors = std::mem::take(&mut live.cursors);
+                    if live.root.history.replace(begun).is_none() {
+                        live.replaced_cursors = cursors;
+                    } else {
+                        // Also what the first one said of its subagents.
+                        live.children = live.children.stopped();
+                    }
                 }),
+                CANCEL_OVERDUE_METHOD => {
+                    self.cancel_overdue(context, text(&params, "turnId"));
+                }
+                HUNG_CLOSED_METHOD => {
+                    self.hung_closed(session, field(&params, "closed") == &json!(true));
+                }
                 QUIET_METHOD => self.end_quiet(dispatcher, session, text(&params, "child")),
                 HISTORY_LOADED_METHOD => {
                     let failed = params.get("failed").and_then(Value::as_bool) == Some(true);
@@ -3496,6 +3625,24 @@ impl AcpMapper {
         }
         self.sync_background(dispatcher, session);
     }
+}
+
+/// Log that the agent did not get what a client sent it. One that is not running
+/// needs it no more.
+fn undelivered(session: &SessionId, what: &str, error: &crate::AgentHostError) {
+    use crate::AgentHostError::{NotFound, ProviderExited};
+    if matches!(error, NotFound(_) | ProviderExited(_)) {
+        tracing::debug!(surface = "agent_host", %session, what, %error, "not delivered");
+        return;
+    }
+    tracing::warn!(
+        surface = "agent_host",
+        %session,
+        what,
+        kind = error.kind(),
+        %error,
+        "the agent did not get what a client sent it"
+    );
 }
 
 /// Run `work` on a task of its own and return once it has been polled, which

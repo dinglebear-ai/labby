@@ -1021,7 +1021,11 @@ Labby-issued access JWTs also require a nonempty `azp` authorized-party client
 ID with no leading or trailing whitespace. The verified value is carried in a
 separate request extension and exposed as optional `authorized_client_id` in
 [gateway client observations](../services/GATEWAY.md#inbound-clients). It is
-not derived from the self-declared MCP client name/version. Source:
+not derived from the self-declared MCP client name/version. A token issued with
+a refresh token also has `grant_family`, a random name of that grant which stays
+the same when it is renewed. It is no credential. Open agent host connections
+use it to end with their own grant. Machine, enterprise and older tokens do not
+have it. Source:
 [JWT validation](../../crates/labby-auth/src/jwt.rs) and
 [auth middleware](../../crates/labby-auth/src/middleware.rs).
 
