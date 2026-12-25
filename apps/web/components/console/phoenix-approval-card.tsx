@@ -8,15 +8,19 @@ type Field = { label: string; value: string }
 const MAX_FIELDS = 200
 const MAX_DEPTH = 5
 
-/** What fits in the box on a narrow screen, counting a label as a row. */
-const ROWS = 12
-const ROW_CHARACTERS = 40
+/** What fits in the box on a 320 px wide screen. The space around a field takes half a row. */
+const ROWS = 17
+const FIELD_ROWS = 0.5
+const ROW_CHARACTERS = 30
 
 /** Control, format and unassigned characters, unusual spaces, and others that draw nothing. Line breaks, tabs and plain spaces stay as they are. */
 const HIDDEN = /(?![ \n\t])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu
 
 /** An agent's text with what could hide or reorder a part of it written as its code. */
 const visible = (text: string) => text.replace(HIDDEN, (mark) => `[U+${mark.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]`)
+
+/** The rows a text can take on a narrow screen. Letters outside Latin count as wide ones, such as Chinese. */
+const rowsOf = (text: string) => text.split('\n').reduce((rows, line) => rows + Math.max(1, Math.ceil((line.length + (line.match(/\t/g)?.length ?? 0) * 7 + (line.match(/[^\0-\u02ff]/g)?.length ?? 0)) / ROW_CHARACTERS)), 0)
 
 /** Input by field, with its texts as they are. Input that reads differently once parsed, such as a repeated key or a very large number, stays the text that was sent. */
 function fieldsOf(input: string): Field[] {
@@ -48,7 +52,7 @@ function read(sent: Array<string | undefined>) {
     shown,
     hidden: shown.some(({ label, value }, index) => label !== fields[index].label || value !== fields[index].value),
     characters: fields.reduce((sum, { value }) => sum + value.length, 0),
-    rows: shown.reduce((sum, { value }) => value.split('\n').reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / ROW_CHARACTERS)), sum + 1), 0),
+    rows: shown.reduce((sum, { label, value }) => sum + FIELD_ROWS + rowsOf(label) + rowsOf(value), 0),
   }
 }
 

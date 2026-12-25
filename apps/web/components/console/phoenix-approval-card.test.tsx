@@ -215,6 +215,20 @@ test('a long input scrolls with the keyboard, says so and keeps its place while 
   }
 })
 
+test('a box that a narrow screen fills says that more follows, whatever fills it', async () => {
+  const fields = (value: string, count: number) => ({ toolInput: JSON.stringify(Object.fromEntries(Array.from({ length: count }, (_, index) => [`k${index}`, value]))) })
+  for (const long of [fields('x'.repeat(40), 6), fields('\u65e5'.repeat(300), 1), fields(`${'\t'.repeat(100)}rm`, 1), fields('ls\n'.repeat(16), 1), { toolInput: JSON.stringify({ ['k'.repeat(600)]: 'ls' }) }]) {
+    const card = await show(long)
+    assert.match(card.said(), /Scroll to read all/, long.toolInput.slice(0, 60))
+    await card.close()
+  }
+  for (const short of [fields('ls', 6), fields('ls\n'.repeat(12), 1), fields('x'.repeat(30 * 15), 1)]) {
+    const card = await show(short)
+    assert.doesNotMatch(card.said(), /Scroll/, short.toolInput.slice(0, 60))
+    await card.close()
+  }
+})
+
 test('a message-sized input shows whole', async () => {
   const content = `${'\u202ex'.repeat(1_000_000)}TAILMARK`
   const card = await show({ toolInput: JSON.stringify({ content }) })
