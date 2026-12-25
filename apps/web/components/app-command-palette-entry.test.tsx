@@ -27,7 +27,7 @@ async function setup(load: () => Promise<{ AppCommandPalette: typeof FakePalette
   const { AppCommandPaletteEntry } = await import('./app-command-palette-entry')
   const element = (path: string) => <PathnameContext.Provider value={path}><AppCommandPaletteEntry load={load} /></PathnameContext.Provider>
   const view = await renderClient(element('/gateways/'))
-  const key = async (key: string, modifiers = { ctrlKey: false, metaKey: false }) => {
+  const key = async (key: string, modifiers: { ctrlKey?: boolean; metaKey?: boolean; isComposing?: boolean; keyCode?: number } = {}) => {
     await act(async () => { window.dispatchEvent(new window.KeyboardEvent('keydown', { key, ...modifiers, cancelable: true })) })
   }
   const event = async () => { await act(async () => { window.dispatchEvent(new window.Event(OPEN_COMMAND_PALETTE_EVENT)) }) }
@@ -67,6 +67,16 @@ test('topbar event loads and Escape prevents delayed reopening or focus theft', 
     assert.ok(app.view.container.querySelector('[data-loaded-palette="closed"]'))
     assert.equal(app.window.document.activeElement === input, true)
   } finally { input.remove(); await app.close() }
+})
+test('Escape in a composition leaves the pending palette open', async () => {
+  const app = await setup(() => deferred().promise)
+  try {
+    await app.event()
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) await app.key('Escape', init)
+    assert.match(app.view.container.textContent ?? '', /Loading command palette/)
+    await app.key('Escape')
+    assert.equal(app.view.container.textContent, '')
+  } finally { await app.close() }
 })
 test('failed import exposes a generic retry and retry opens the palette', async () => {
   let calls = 0

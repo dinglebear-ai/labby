@@ -4,6 +4,7 @@ import * as React from 'react'
 import * as SheetPrimitive from '@radix-ui/react-dialog'
 import { XIcon } from 'lucide-react'
 
+import { keepOpenWhileComposing } from '@/lib/composing'
 import { useReturnFocus } from '@/lib/hooks/use-return-focus'
 import { cn } from '@/lib/utils'
 
@@ -50,6 +51,7 @@ function SheetContent({
   children,
   side = 'right',
   onCloseAutoFocus,
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: 'top' | 'right' | 'bottom' | 'left'
@@ -74,6 +76,7 @@ function SheetContent({
         )}
         {...props}
         onCloseAutoFocus={returnFocus.onCloseAutoFocus}
+        onEscapeKeyDown={keepOpenWhileComposing(onEscapeKeyDown)}
       >
         {returnFocus.marker}
         {children}
