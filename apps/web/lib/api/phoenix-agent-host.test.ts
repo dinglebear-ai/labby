@@ -457,6 +457,27 @@ test('what a subagent waits for changes the watched chat but not its messages, a
   host.close()
 })
 
+test('an answer is done once its own chat has it, while another chat waits with the same ids', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await phoenix.read(host.session)
+  const toolCall = { toolCallId: 'c', toolName: 'shell', status: 'pending-confirmation', invocationMessage: 'ls', options: [{ id: 'yes', label: 'Allow', kind: 'approve' }] }
+  for (const name of ['one', 'two']) {
+    const chat = `ahp-chat:/${name}`
+    host.action(host.session, { type: 'session/inputNeededSet', request: { kind: 'toolConfirmation', id: `${name} call`, chat, turnId: 't', toolCall } })
+    host.action(host.session, { type: 'session/inputNeededSet', request: { kind: 'chatInput', id: `${name} question`, chat, request: { id: 'q', message: 'Go on?' } } })
+  }
+  await settle()
+  const { approvals = [], inputs = [] } = phoenix.watched(host.session)!
+  const answers = [phoenix.confirm(host.session, approvals[0], 'yes'), phoenix.answerInput(host.session, 'q', 'accept', undefined, inputs[0].asker)]
+  await settle()
+  for (const id of ['one call', 'one question']) host.action(host.session, { type: 'session/inputNeededRemoved', id })
+  const late = new Promise((resolve) => { setTimeout(() => resolve('it waits for the other chat'), 200) })
+  assert.notEqual(await Promise.race([Promise.all(answers), late]), 'it waits for the other chat')
+  assert.deepEqual([...phoenix.watched(host.session)!.approvals!, ...phoenix.watched(host.session)!.inputs!].map(({ asker }) => asker?.chat), ['ahp-chat:/two', 'ahp-chat:/two'])
+  host.close()
+})
+
 test('a changed setting goes to the agent, and one it refuses goes back with the reason', async () => {
   const host = await scriptedHost(() => ({ config: { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } } }))
   const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
