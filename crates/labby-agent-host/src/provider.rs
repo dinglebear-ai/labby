@@ -58,6 +58,7 @@ mod process;
 pub(crate) use process::inherited_env;
 mod redact;
 mod rpc;
+mod stored;
 mod v2;
 mod writers;
 
@@ -105,6 +106,7 @@ pub(crate) const RATE_LIMITED_METHOD: &str = "_labby/rate_limited";
 pub(crate) const OFFERS_METHOD: &str = "_labby/offers";
 
 use process::{AdapterProcess, Follow, Lease};
+pub use stored::{StoredChat, StoredChatQuery, StoredChats};
 
 /// Shuts an adapter down unless initialisation finished, including when the
 /// starting future is dropped mid-initialize.
@@ -170,7 +172,7 @@ impl Drop for RouteGuard<'_> {
 }
 
 use crate::{
-    AccountId, AccountLaunch, AgentHostError, ForkPoint, McpEndpoint, ProviderEvent,
+    AccountId, AccountLaunch, AgentHostError, ForkPoint, McpEndpoint, OwnerId, ProviderEvent,
     ProviderEventSink, ProviderKind, ProviderRuntime, Result, SessionId, StartSession,
     StartedSession, StoredSession, Turnstile,
 };
@@ -321,6 +323,8 @@ struct ProcessKey {
     account: Option<AccountId>,
     /// Environment the process starts with, sorted.
     env: Vec<(String, String)>,
+    /// It only lists the chats the agent has, see [`stored`].
+    lists: bool,
 }
 
 /// An agent that did not start, and has not since.
@@ -671,7 +675,7 @@ impl AcpProviderRuntime {
     /// started afresh, since the two versions' `initialize` differ. Only one
     /// that turned it down is not asked again.
     async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
-        let v2 = self.config.acp_v2;
+        let v2 = self.config.acp_v2 && !key.lists;
         let mut refused = false;
         if v2 && !lock(&self.v1_only).contains_key(&key.provider) {
             match self.launch(key, ProtocolVersion::V2).await? {
@@ -740,11 +744,14 @@ impl AcpProviderRuntime {
             grace: self.config.shutdown_grace,
         };
         let v2 = version == ProtocolVersion::V2;
-        let initialize = if v2 {
+        let mut initialize = if v2 {
             v2::initialize_params()?
         } else {
             initialize_params()?
         };
+        if key.lists {
+            stored::declare(&mut initialize);
+        }
         let timeout = self.config.initialize_timeout;
         let answer = tokio::time::timeout(
             timeout,
@@ -946,8 +953,14 @@ impl AcpProviderRuntime {
             armed: true,
         };
         let result = if method == "session/load" {
-            self.load(process, &request.session_id, provider_session_id, params)
-                .await?
+            self.load(
+                process,
+                method,
+                &request.session_id,
+                provider_session_id,
+                params,
+            )
+            .await?
         } else {
             let follow = Follow::Resume(provider_session_id.clone());
             process
@@ -959,10 +972,11 @@ impl AcpProviderRuntime {
     }
 
     /// `session/load`: open a session and show its history, which the caller has
-    /// said begins.
+    /// said begins. Or another `method` that shows it.
     async fn load(
         &self,
         process: &AdapterProcess,
+        method: &str,
         session_id: &SessionId,
         provider_session_id: &str,
         params: Map<String, Value>,
@@ -970,9 +984,7 @@ impl AcpProviderRuntime {
         // The reader ends the replay as it reads the answer, between the last
         // replayed update and the first current one.
         let follow = Follow::Replay(session_id.clone(), provider_session_id.to_owned());
-        let result = process
-            .request("session/load", Value::Object(params), follow)
-            .await;
+        let result = process.request(method, Value::Object(params), follow).await;
         if result.is_err() {
             // Also when no answer came, so the replay is never left open.
             // Its partial turns are dropped.
@@ -1017,7 +1029,9 @@ impl AcpProviderRuntime {
         };
         self.history_marker(&request.session_id, HISTORY_STARTED_METHOD, json!({}))
             .await;
-        let loaded = self.load(process, &request.session_id, &id, params).await;
+        let loaded = self
+            .load(process, "session/load", &request.session_id, &id, params)
+            .await;
         let result = match loaded {
             Ok(loaded) => loaded,
             Err(error @ AgentHostError::ProviderExited(_)) => return Err(error),
@@ -1146,6 +1160,28 @@ impl AcpProviderRuntime {
 }
 
 impl ProviderRuntime for AcpProviderRuntime {
+    async fn stored_chats(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        query: StoredChatQuery<'_>,
+    ) -> Result<StoredChats> {
+        self.read_stored_chats(provider, account, query).await
+    }
+
+    async fn replay(
+        &self,
+        session: StoredSession<'_>,
+        id: &SessionId,
+        owner: &OwnerId,
+    ) -> Result<bool> {
+        self.replay_stored(session, id, owner).await
+    }
+
+    async fn unarchive(&self, session: StoredSession<'_>) -> Result<bool> {
+        self.unarchive_stored(session).await
+    }
+
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         let conflict = || {
             AgentHostError::Conflict(format!(
@@ -1657,6 +1693,16 @@ async fn create(
     Ok((id, result))
 }
 
+/// Whether an agent refused a session because it does not know it.
+pub(crate) fn says_unknown(error: &AgentHostError) -> bool {
+    match error {
+        AgentHostError::Provider(error) => is_unknown_session(error),
+        // It said so when it was asked for the session's status.
+        AgentHostError::NotFound(_) => true,
+        _ => false,
+    }
+}
+
 /// Whether an agent's error is ACP's "resource not found".
 pub(crate) fn is_unknown_session(error: &str) -> bool {
     serde_json::from_str::<Value>(error).is_ok_and(|error| error["code"] == -32002)
@@ -1753,6 +1799,7 @@ fn split_account(
             provider,
             account,
             env,
+            lists: false,
         },
         session_env,
     )

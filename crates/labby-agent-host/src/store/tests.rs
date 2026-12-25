@@ -490,3 +490,58 @@ async fn a_damaged_automation_does_not_take_the_others_with_it() {
     assert_eq!(records, [record]);
     assert_eq!(runs, []);
 }
+
+/// Chats added in one go: those the index has already are left out, whoever has
+/// them, and what a session keeps comes with it.
+#[tokio::test]
+async fn adds_many_sessions_once() {
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    store.put_session(&record("s1", "bob", 0)).await.unwrap();
+    let of = |id: &str, agent: &str| SessionRecord {
+        provider_session_id: Some(agent.into()),
+        ..record(id, "alice", 0)
+    };
+    let archived = SessionExtras {
+        archived: true,
+        ..SessionExtras::default()
+    };
+    let added = store
+        .add_sessions(vec![
+            (of("s2", "adapter-1"), SessionExtras::default()),
+            (of("s3", "adapter-3"), archived.clone()),
+            (of("s4", "adapter-3"), SessionExtras::default()),
+            (of("s5", "adapter-5"), SessionExtras::default()),
+        ])
+        .await
+        .unwrap();
+    let wanted = ["s3", "s5"].map(SessionId::new);
+    assert_eq!(added, wanted.iter().cloned().collect());
+    let mut all = store.get_all_extras(wanted.to_vec()).await.into_iter();
+    assert_eq!(all.next().unwrap().unwrap(), archived);
+    assert_eq!(all.next().unwrap().unwrap(), SessionExtras::default());
+}
+
+/// Looking an agent's session up does not read the whole index, also in a file
+/// that an older Labby made.
+#[test]
+fn an_agent_session_is_found_through_an_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    drop(SqliteSessionStore::open_at(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP INDEX agent_sessions_agent").unwrap();
+    drop(SqliteSessionStore::open_at(&path).unwrap());
+    // A plan is made from the schema that the connection read last.
+    let db = Connection::open(&path).unwrap();
+    let plan: String = db
+        .query_row(
+            "EXPLAIN QUERY PLAN SELECT id FROM agent_sessions \
+             WHERE provider = ?1 AND provider_session_id = ?2",
+            ["claude", "a"],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("agent_sessions_agent"), "{plan}");
+}

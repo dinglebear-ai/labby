@@ -6,7 +6,7 @@
 //! Raw ACP payloads cross these seams as JSON so that nothing an adapter sends
 //! is lost before the mapper decides what it becomes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Result;
+use crate::provider::{StoredChatQuery, StoredChats};
 
 macro_rules! string_id {
     ($(#[$meta:meta])* $name:ident) => {
@@ -646,9 +647,58 @@ pub trait ProviderRuntime: Send + Sync {
     ) -> impl Future<Output = Result<bool>> + Send {
         std::future::ready(Ok(false))
     }
+
+    /// Have an agent tell the history of a session that it cannot open now, as
+    /// one in its archive or open elsewhere, as events of the host's session
+    /// `id`. Opens and changes nothing. `false` when the agent cannot do so.
+    fn replay(
+        &self,
+        _session: StoredSession<'_>,
+        _id: &SessionId,
+        _owner: &OwnerId,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
+
+    /// Take a session out of the agent's archive when the agent does not do so
+    /// as it opens one. `false` when there is nothing to try.
+    fn unarchive(&self, _session: StoredSession<'_>) -> impl Future<Output = Result<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
+
+    /// The chats an agent has on this machine under `account`, archived ones
+    /// too, whoever started them. Starts and changes none of them.
+    fn stored_chats(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        query: StoredChatQuery<'_>,
+    ) -> impl Future<Output = Result<StoredChats>> + Send;
 }
 
 impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
+    fn stored_chats(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        query: StoredChatQuery<'_>,
+    ) -> impl Future<Output = Result<StoredChats>> + Send {
+        (**self).stored_chats(provider, account, query)
+    }
+
+    fn replay(
+        &self,
+        session: StoredSession<'_>,
+        id: &SessionId,
+        owner: &OwnerId,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        (**self).replay(session, id, owner)
+    }
+
+    fn unarchive(&self, session: StoredSession<'_>) -> impl Future<Output = Result<bool>> + Send {
+        (**self).unarchive(session)
+    }
+
     fn start(&self, request: StartSession) -> impl Future<Output = Result<StartedSession>> + Send {
         (**self).start(request)
     }
@@ -796,6 +846,28 @@ pub trait SessionStore: Send + Sync {
     ) -> impl Future<Output = Result<SessionExtras>> + Send {
         async { Ok(SessionExtras::default()) }
     }
+
+    /// [`SessionStore::get_extras`] of many sessions, in the order of
+    /// `session_ids`. One that cannot be read does not stop the others.
+    fn get_all_extras(
+        &self,
+        session_ids: Vec<SessionId>,
+    ) -> impl Future<Output = Vec<Result<SessionExtras>>> + Send {
+        async move {
+            let mut all = Vec::with_capacity(session_ids.len());
+            for id in &session_ids {
+                all.push(self.get_extras(id).await);
+            }
+            all
+        }
+    }
+
+    /// Add sessions that agents already have, all or none, but leave out each
+    /// whose agent session the index holds. Returns the ids of those added.
+    fn add_sessions(
+        &self,
+        sessions: Vec<(SessionRecord, SessionExtras)>,
+    ) -> impl Future<Output = Result<HashSet<SessionId>>> + Send;
 }
 
 /// What becomes of a chat whose account has reached its limit.

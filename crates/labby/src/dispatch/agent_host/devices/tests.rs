@@ -276,6 +276,17 @@ async fn an_account_action_goes_to_the_device_with_its_token() {
         .await
         .unwrap();
     assert_eq!((status.as_u16(), &body["kind"]), (422, &json!("odd")));
+    // So does one on the chats it has.
+    let chats = json!({"action": "agent_host.chats.list", "params": {"account_id": "machine-1"}});
+    Mock::given(matchers::path("/v1/agent-host"))
+        .and(matchers::body_json(chats.clone()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"chats": []})))
+        .mount(&server)
+        .await;
+    let listed = fixture
+        .devices
+        .call(&ana, "dev", "agent_host.chats.list", &chats["params"]);
+    assert_eq!(listed.await.unwrap().0.as_u16(), 200);
     let error = fixture
         .devices
         .call(&ana, "dev", "agent_host.devices.list", &json!({}))

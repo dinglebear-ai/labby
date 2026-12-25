@@ -91,17 +91,21 @@ impl Core {
             return;
         }
         let owner = entry.owner.clone();
+        // Without any it need not look for its own among those of all sessions.
+        let had_some = entry.state.changesets.is_some();
         let mut directories = entry.state.working_directories.clone().unwrap_or_default();
         directories.retain(|directory| uri_path(directory).is_some());
-        self.close_changesets(|changeset| {
-            changeset.session == session && !directories.contains(&changeset.directory)
-        });
-        let mut uris: HashMap<String, String> = self
-            .changesets
-            .iter()
-            .filter(|(_, changeset)| changeset.session == session)
-            .map(|(uri, changeset)| (changeset.directory.clone(), uri.clone()))
-            .collect();
+        let mut uris: HashMap<String, String> = HashMap::new();
+        if had_some {
+            self.close_changesets(|changeset| {
+                changeset.session == session && !directories.contains(&changeset.directory)
+            });
+            let own = self.changesets.iter();
+            uris.extend(
+                own.filter(|(_, changeset)| changeset.session == session)
+                    .map(|(uri, changeset)| (changeset.directory.clone(), uri.clone())),
+            );
+        }
         for directory in &directories {
             if uris.contains_key(directory) {
                 continue;

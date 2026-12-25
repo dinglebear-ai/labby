@@ -67,6 +67,13 @@ const V4: &str = "
         UNIQUE(owner, automation, trigger_id, scheduled_for));
 ";
 
+/// Finds the session of an agent's own session id. No version of its own: an
+/// older Labby works with the file as before.
+const AGENT_SESSION_INDEX: &str = "
+    CREATE INDEX IF NOT EXISTS agent_sessions_agent
+        ON agent_sessions(provider_session_id, provider);
+";
+
 /// Create the schema in an empty file, bring an older file forward,
 /// accept a file at the current version, and refuse anything else rather than
 /// guess at it.
@@ -102,6 +109,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
              expected {APPLICATION_ID} and {SCHEMA_VERSION}"
         )));
     }
+    tx.execute_batch(AGENT_SESSION_INDEX)?;
     tx.commit()?;
     Ok(())
 }

@@ -210,7 +210,7 @@ pub(super) struct SessionEntry {
     /// The setting the last start got no answer for, until the agent gives one.
     unanswered: Option<String>,
     pub(super) unsaved: Unsaved,
-    jobs: mpsc::UnboundedSender<Job>,
+    jobs: mpsc::UnboundedSender<Box<Job>>,
 }
 
 /// What the store did not take, to be tried again.
@@ -1239,7 +1239,7 @@ impl Core {
         modified_at: String,
         record: Option<SessionRecord>,
         extras: SessionExtras,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let (jobs, receiver) = mpsc::unbounded_channel();
         let id = SessionId::new(session_id_of(uri).unwrap_or(uri));
         let chat = |chat_uri: String| ChatState {
@@ -1357,7 +1357,7 @@ impl Core {
         active_client: Option<Value>,
         extras: SessionExtras,
         job: Job,
-    ) -> Result<mpsc::UnboundedReceiver<Job>, RpcError> {
+    ) -> Result<mpsc::UnboundedReceiver<Box<Job>>, RpcError> {
         if kind_of(uri) != Some(Kind::Session) {
             return Err(rpc_error(
                 rpc_codes::INVALID_PARAMS,
@@ -1414,7 +1414,7 @@ impl Core {
         active_client: Option<Value>,
         extras: SessionExtras,
         job: Job,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
         let mut state = session_state(
@@ -1454,7 +1454,7 @@ impl Core {
     pub(super) fn hydrate(
         &mut self,
         mut records: Vec<(SessionRecord, SessionExtras)>,
-    ) -> Vec<(String, mpsc::UnboundedReceiver<Job>)> {
+    ) -> Vec<(String, mpsc::UnboundedReceiver<Box<Job>>)> {
         let mut queues = Vec::new();
         let mut owners = HashSet::new();
         self.settle_parents(&mut records);
@@ -1889,6 +1889,11 @@ impl Core {
         let Some(entry) = self.sessions.get_mut(uri) else {
             return;
         };
+        // How claude-agent-acp keeps in the chat's file that it is archived.
+        let title = match entry.state.provider.as_str() {
+            "claude" => title.strip_prefix("[archived] ").unwrap_or(title),
+            _ => title,
+        };
         if entry.state.title == title {
             self.agent_agrees(uri);
             return;
@@ -2073,43 +2078,33 @@ impl Core {
             Some(limit) => usize::try_from(limit).unwrap_or(max).min(max),
             None => max,
         };
-        let mut items: Vec<(String, String, Value)> = self
+        let mut items: Vec<(&str, &String)> = self
             .sessions
             .iter()
             .filter(|(_, s)| s.owner == owner && s.parent.is_none())
-            .map(|(uri, _)| {
-                let summary = self.session_summary(uri);
-                let modified = summary["modifiedAt"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                (modified, uri.clone(), summary)
-            })
+            .map(|(uri, s)| (s.modified_at(), uri))
             .collect();
         // Newest first, then by URI.
-        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        items.sort_unstable_by(|a, b| b.0.cmp(a.0).then_with(|| a.1.cmp(b.1)));
         let start = match cursor {
             None => 0,
             Some(cursor) => {
                 let (modified, uri) = cursor
                     .split_once('|')
                     .ok_or_else(|| rpc_error(rpc_codes::INVALID_PARAMS, "invalid cursor"))?;
-                items
-                    .iter()
-                    .position(|(m, u, _)| {
-                        m.as_str() < modified || (m.as_str() == modified && u.as_str() > uri)
-                    })
-                    .unwrap_or(items.len())
+                items.partition_point(|(m, u)| {
+                    *m > modified || (*m == modified && u.as_str() <= uri)
+                })
             }
         };
         let end = (start + limit).min(items.len());
         let page: Vec<Value> = items[start..end]
             .iter()
-            .map(|(_, _, s)| s.clone())
+            .map(|(_, uri)| self.session_summary(uri))
             .collect();
         let mut result = json!({"items": page});
         if end < items.len() {
-            let (modified, uri, _) = &items[end - 1];
+            let (modified, uri) = items[end - 1];
             result["nextCursor"] = json!(format!("{modified}|{uri}"));
         }
         Ok(result)
@@ -3135,7 +3130,7 @@ impl Core {
             {
                 return;
             }
-            drop(entry.jobs.send(job));
+            drop(entry.jobs.send(Box::new(job)));
         }
     }
 

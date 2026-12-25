@@ -897,7 +897,8 @@ impl Devices {
         }
     }
 
-    /// Hand an account action to the agent host of OWNER's device NAME.
+    /// Hand an action on accounts or stored chats to the agent host of OWNER's
+    /// device NAME.
     pub async fn call(
         &self,
         owner: &OwnerId,
@@ -906,9 +907,11 @@ impl Devices {
         params: &Value,
     ) -> Result<(axum::http::StatusCode, Value), ToolError> {
         // Its own devices and links are not this Labby's to change.
-        if !action.starts_with("agent_host.accounts.") {
+        let taken = ["agent_host.accounts.", "agent_host.chats."];
+        if !taken.iter().any(|group| action.starts_with(group)) {
             return Err(ToolError::InvalidParam {
-                message: "a device takes only the agent_host.accounts actions".into(),
+                message: "a device takes only the agent_host.accounts and agent_host.chats actions"
+                    .into(),
                 param: "action".into(),
             });
         }

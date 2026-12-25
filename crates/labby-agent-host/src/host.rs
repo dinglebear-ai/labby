@@ -40,7 +40,10 @@ use ahp_types::state::Turn;
 
 pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
-pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
+pub use server::{
+    ChatPage, Connection, Connector, Dispatcher, Host, ImportedChat, ListedChat, MAX_CHATS,
+    Skipped, agent_info, default_agents,
+};
 pub use window::Outbound;
 
 pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
@@ -173,6 +176,8 @@ struct NotStarted {
     logged: String,
     /// Another process has the agent's session open.
     held_elsewhere: bool,
+    /// The agent does not know the session, as Codex says of an archived one.
+    unknown: bool,
 }
 
 impl<T: Into<String>> From<T> for NotStarted {
@@ -182,6 +187,7 @@ impl<T: Into<String>> From<T> for NotStarted {
             logged: message.clone(),
             message,
             held_elsewhere: false,
+            unknown: false,
         }
     }
 }
@@ -190,6 +196,7 @@ impl From<crate::AgentHostError> for NotStarted {
     fn from(error: crate::AgentHostError) -> Self {
         Self {
             held_elsewhere: matches!(error, crate::AgentHostError::HeldElsewhere),
+            unknown: crate::provider::says_unknown(&error),
             message: error.with_advice(),
             logged: error.to_string(),
         }
