@@ -57,11 +57,12 @@ const REMOVE_LIMIT: Duration = Duration::from_mins(3);
 const QUESTION_LIMIT: Duration = Duration::from_secs(30);
 /// Longer than a device waits for Claude to take a sign-in code.
 const CALL_LIMIT: Duration = Duration::from_secs(90);
-/// How old an answer gets before `list` asks the device again, and before it
-/// says nothing any more. A device that is away is asked after twice as long
-/// each time, up to the second.
+/// How old an answer gets before `list` asks the device again. One that is away
+/// is asked after twice as long each time, up to the second.
 const ASK_AGAIN: Duration = Duration::from_secs(15);
-const ONLINE_FOR: Duration = Duration::from_secs(60);
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// How long `list` still shows an answer once it is time to ask again.
+const SHOWN_FOR: Duration = Duration::from_secs(60);
 /// After this many failures in a row, chats are refused at once until the next
 /// try is due.
 const AWAY_AFTER: u32 = 3;
@@ -124,6 +125,8 @@ struct Live {
 /// How the device last answered.
 #[derive(Clone, Debug)]
 struct Seen {
+    /// When this was kept. What began before it says nothing newer.
+    at: Instant,
     /// When it is worth asking again.
     again: Instant,
     /// Why it did not answer, and how often in a row.
@@ -138,14 +141,16 @@ impl Seen {
             .map_or(0, |(_, n)| *n);
         let Err(error) = answer else {
             return Self {
+                at,
                 again: at + ASK_AGAIN,
                 away: None,
             };
         };
         let wait = ASK_AGAIN
             .saturating_mul(1 << failures.min(8))
-            .min(ONLINE_FOR);
+            .min(LONGEST_WAIT);
         Self {
+            at,
             // Not all of them at once when the network is back.
             again: at + wait + crate::proxy::oauth::bounded_jitter(wait / 4),
             away: Some((Failure::new(error), failures.saturating_add(1))),
@@ -167,7 +172,7 @@ impl Device {
         }
         if self.state == State::Ready
             && let Some(seen) = &self.live.seen
-            && seen.again + ONLINE_FOR >= Instant::now()
+            && seen.again + SHOWN_FOR >= Instant::now()
         {
             view["online"] = json!(seen.away.is_none());
             if let Some((why, _)) = &seen.away {
@@ -534,6 +539,9 @@ impl Devices {
                     let mut devices = self.lock();
                     if let Some(device) = devices.iter_mut().find(|device| device.is(owner, name)) {
                         let step: String = step.chars().take(32).collect();
+                        if device.live.step.as_ref() == Some(&step) {
+                            return;
+                        }
                         tracing::info!(
                             service = SERVICE,
                             device = name,
@@ -608,26 +616,30 @@ impl Devices {
 
     /// See whether DEVICE answers, for the next `list`.
     async fn look(&self, device: &Device) {
-        let owner = OwnerId::new(&device.owner);
         if let Some(place) = &device.place {
+            let started = Instant::now();
             let answer = self.answers(&device.ssh, place).await;
-            self.saw(&owner, &device.name, answer.as_ref().copied());
+            self.saw(device, started, answer.as_ref().copied());
         }
-        let mut devices = self.lock();
-        if let Some(device) = devices.iter_mut().find(|d| d.is(&owner, &device.name)) {
+        if let Some(device) = device.still_in(&mut self.lock()) {
             device.live.checking = false;
         }
     }
 
-    /// Keep how OWNER's device NAME answered, and log when that changed.
-    fn saw(&self, owner: &OwnerId, name: &str, answer: Result<(), &ToolError>) {
+    /// Keep how DEVICE answered what STARTED then, and log when that changed.
+    fn saw(&self, device: &Device, started: Instant, answer: Result<(), &ToolError>) {
         let mut devices = self.lock();
-        let Some(device) = devices.iter_mut().find(|device| device.is(owner, name)) else {
+        let Some(device) = device.still_in(&mut devices) else {
             return;
         };
-        let was_away = device.live.seen.as_ref().map(|seen| seen.away.is_some());
-        device.live.seen = Some(Seen::new(device.live.seen.as_ref(), answer));
-        let host = &device.ssh;
+        let before = device.live.seen.as_ref();
+        // Tries that overlap are one: they fail together.
+        if before.is_some_and(|seen| started < seen.at) {
+            return;
+        }
+        let was_away = before.map(|seen| seen.away.is_some());
+        device.live.seen = Some(Seen::new(before, answer));
+        let (name, host) = (&device.name, &device.ssh);
         match answer {
             Ok(()) if was_away != Some(false) => {
                 tracing::info!(service = SERVICE, device = name, host, "a device is online");
@@ -638,7 +650,7 @@ impl Devices {
                     device = name,
                     host,
                     kind = error.kind(),
-                    error = error.user_message(),
+                    error = Failure::new(error).message,
                     "a device is away"
                 );
             }
@@ -646,9 +658,19 @@ impl Devices {
         }
     }
 
+    /// Keep how a request to DEVICE went, as far as that says whether the
+    /// machine is there: one that refuses a request is.
+    fn asked<T>(&self, device: &Device, started: Instant, answer: &Result<T, ToolError>) {
+        match answer {
+            Ok(_) => self.saw(device, started, Ok(())),
+            Err(error) if ssh::not_reached(error) => self.saw(device, started, Err(error)),
+            Err(_) => {}
+        }
+    }
+
     fn remove(&self, owner: &OwnerId, name: &str, forget: bool) -> Result<Value, ToolError> {
         let mut devices = self.lock();
-        let device = devices
+        let mut device = devices
             .iter()
             .find(|device| device.is(owner, name))
             .cloned()
@@ -685,8 +707,9 @@ impl Devices {
             shared,
             "removing a device"
         );
-        let mut view = device.view();
-        view["state"] = json!(State::Removing);
+        device.state = State::Removing;
+        device.error = None;
+        let view = device.view();
         if !forget && !shared {
             let (this, owner) = (self.clone(), owner.clone());
             drop(tokio::spawn(async move {
@@ -724,25 +747,32 @@ impl Devices {
 
     /// OWNER's device NAME, once its Labby is there.
     fn ready(&self, owner: &OwnerId, name: &str) -> Result<(Device, Place), ToolError> {
-        let device = self.find(owner, name).ok_or_else(|| unknown(name))?;
+        let mut devices = self.lock();
+        let device = devices
+            .iter_mut()
+            .find(|device| device.is(owner, name))
+            .ok_or_else(|| unknown(name))?;
         match (&device.state, &device.place) {
             (State::Ready, Some(place)) => {
-                if let Some(seen) = &device.live.seen
+                if let Some(seen) = &mut device.live.seen
                     && let Some((why, failures)) = &seen.away
                     && *failures >= AWAY_AFTER
-                    && let Some(wait) = seen.again.checked_duration_since(Instant::now())
                 {
-                    return Err(failed(
-                        &why.kind,
-                        format!(
-                            "{} (failed {failures} times in a row; it is tried again in {} seconds)",
-                            why.message,
-                            wait.as_secs() + 1
-                        ),
-                    ));
+                    let now = Instant::now();
+                    if let Some(wait) = seen.again.checked_duration_since(now) {
+                        return Err(failed(
+                            &why.kind,
+                            format!(
+                                "{} (failed {failures} times in a row; it is tried again in {} seconds)",
+                                why.message,
+                                wait.as_secs() + 1
+                            ),
+                        ));
+                    }
+                    // This one tries it; the others wait for what it finds.
+                    seen.again = now + ASK_AGAIN;
                 }
-                let place = place.clone();
-                Ok((device, place))
+                Ok((device.clone(), place.clone()))
             }
             _ => Err(failed(
                 "device_not_ready",
@@ -778,26 +808,22 @@ impl Devices {
     /// Open the agent host of OWNER's device NAME.
     pub async fn open_socket(&self, owner: &OwnerId, name: &str) -> Result<OpenDevice, ToolError> {
         let (device, place) = self.ready(owner, name)?;
-        let opened = self.open_ready(name, device, &place).await;
-        self.saw(owner, name, opened.as_ref().map(|_| ()));
+        let started = Instant::now();
+        let opened = self.open_ready(&device, &place).await;
+        self.asked(&device, started, &opened);
         opened.inspect_err(|error| {
             tracing::warn!(
                 service = SERVICE,
                 device = name,
                 kind = error.kind(),
-                error = error.user_message(),
+                error = Failure::new(error).message,
                 "a device's agent host did not open"
             );
         })
     }
 
-    async fn open_ready(
-        &self,
-        name: &str,
-        device: Device,
-        place: &Place,
-    ) -> Result<OpenDevice, ToolError> {
-        let host = &device.ssh;
+    async fn open_ready(&self, device: &Device, place: &Place) -> Result<OpenDevice, ToolError> {
+        let (name, host) = (&device.name, &device.ssh);
         let token = self.token(host, place).await?;
         let mut request = format!("ws://127.0.0.1:{}/v1/agent-host", place.port)
             .into_client_request()
@@ -817,12 +843,13 @@ impl Devices {
                 );
                 Ok(OpenDevice {
                     socket,
-                    gone: device.live.gone,
+                    gone: device.live.gone.clone(),
                     ssh: tunnel.ssh,
                 })
             }
             Ok(Err(tungstenite::Error::Http(response))) => Err(refused(name, response.status())),
-            _ => Err(ssh::tunnel_refusal(host, tunnel.ssh).await),
+            Err(_) => Err(too_slow(host, QUESTION_LIMIT)),
+            Ok(Err(_)) => Err(ssh::tunnel_refusal(host, tunnel.ssh).await),
         }
     }
 
@@ -842,19 +869,20 @@ impl Devices {
             });
         }
         let (device, place) = self.ready(owner, name)?;
-        let answer = self.call_ready(name, &device, &place, action, params).await;
-        self.saw(owner, name, answer.as_ref().map(|_| ()));
+        let started = Instant::now();
+        let answer = self.call_ready(&device, &place, action, params).await;
+        self.asked(&device, started, &answer);
         answer
     }
 
     async fn call_ready(
         &self,
-        name: &str,
         device: &Device,
         place: &Place,
         action: &str,
         params: &Value,
     ) -> Result<(axum::http::StatusCode, Value), ToolError> {
+        let name = &device.name;
         let token = self.token(&device.ssh, place).await?;
         let body = json!({ "action": action, "params": params }).to_string();
         let request = axum::http::Request::post("/v1/agent-host")
@@ -864,7 +892,7 @@ impl Devices {
             )
             .header(axum::http::header::CONTENT_TYPE, "application/json")
             .body(Full::new(Bytes::from(body)));
-        let (status, body) = self.http(&device.ssh, place, request).await?;
+        let (status, body) = self.http(&device.ssh, place, request, CALL_LIMIT).await?;
         // Said of this Labby's sign-in there, not of the caller's here.
         if matches!(status.as_u16(), 401 | 403) {
             return Err(refused(name, status));
@@ -876,7 +904,7 @@ impl Devices {
     /// Whether the Labby at PLACE answers through SSH.
     async fn answers(&self, host: &str, place: &Place) -> Result<(), ToolError> {
         let request = axum::http::Request::get("/health").body(Full::default());
-        let (status, _) = self.http(host, place, request).await?;
+        let (status, _) = self.http(host, place, request, QUESTION_LIMIT).await?;
         if status.is_success() {
             Ok(())
         } else {
@@ -889,6 +917,7 @@ impl Devices {
         host: &str,
         place: &Place,
         request: axum::http::Result<axum::http::Request<Full<Bytes>>>,
+        limit: Duration,
     ) -> Result<(axum::http::StatusCode, Bytes), ToolError> {
         let mut request =
             request.map_err(|error| ToolError::internal_message(error.to_string()))?;
@@ -915,14 +944,26 @@ impl Devices {
                 _ = connection => answer.await,
             }
         };
-        match tokio::time::timeout(CALL_LIMIT, asking).await {
+        match tokio::time::timeout(limit, asking).await {
             Ok(Some(answer)) => Ok(answer),
-            _ => Err(ssh::tunnel_refusal(host, tunnel.ssh).await),
+            Err(_) => Err(too_slow(host, limit)),
+            Ok(None) => Err(ssh::tunnel_refusal(host, tunnel.ssh).await),
         }
     }
 }
 
 impl Device {
+    /// This device in DEVICES, unless it was removed since, even if another
+    /// has its name now.
+    fn still_in<'a>(&self, devices: &'a mut [Device]) -> Option<&'a mut Device> {
+        if self.live.gone.is_cancelled() {
+            return None;
+        }
+        devices
+            .iter_mut()
+            .find(|device| device.owner == self.owner && device.name == self.name)
+    }
+
     fn fail(&mut self, error: &ToolError) {
         self.state = State::Failed;
         self.error = Some(Failure::new(error));
@@ -1021,6 +1062,16 @@ fn refused(name: &str, status: axum::http::StatusCode) -> ToolError {
     failed(
         "agent_host_peer_refused",
         format!("the Labby on `{name}` refused (HTTP {})", status.as_u16()),
+    )
+}
+
+fn too_slow(host: &str, limit: Duration) -> ToolError {
+    failed(
+        "device_not_ready",
+        format!(
+            "the Labby on `{host}` did not answer within {} seconds",
+            limit.as_secs()
+        ),
     )
 }
 

@@ -316,12 +316,13 @@ accept an SSH key of the OS user this Labby runs as. The
   must already be in that user's `~/.ssh/known_hosts`, since Labby only
   confirms the key of the machine itself. Do not set
   `ForkAfterAuthentication`, `StdinNull` or `SessionType` for a device.
-- **When it is away.** The page says why. Labby asks it again after 15
-  seconds, then after longer, up to about a minute. After three failures in a
-  row a new connection is refused at once until the next try is due. This
-  Labby's own chats do not depend on it. A connection that is lost closes with
-  code 1012, which tells the client to open it again, or 1008 when the device
-  was removed. Labby's log has each change, each connection and each step of a
+- **When it is away.** The page says why. While the page is open or a chat is
+  opened, Labby tries it again after 15 seconds, then after longer, up to about
+  a minute. After three failures in a row a new connection is refused at once
+  until the next try is due. This Labby's own chats do not depend on it. A
+  connection that is lost closes with code 1012, which tells the client to open
+  it again, or 1008 when the device was removed; a close by the device's own
+  Labby is passed on as it is. Labby's log has each change, each connection and each step of a
   setup.
 - **Open connections.** Removing a device closes them. Signing out here, or
   losing `lab:admin`, does not: as with this host's own socket, an open one
