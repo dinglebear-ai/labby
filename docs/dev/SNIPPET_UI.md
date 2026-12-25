@@ -18,6 +18,8 @@ The interface uses Aurora controls and responsive wrapping. History lists use bu
 
 Escape, Cancel, the close button and an outside click ask before they discard a changed draft in the builder or the edit dialog, including step text that is not in the plan yet. A save in progress is waited for: the dialog stays open and takes no edits until the result arrives.
 
+The Code Mode page keeps its script, snippet name and search choices while you visit other pages. They stay in the tab's memory, for the signed-in person, and are never written to browser storage. The browser asks before it closes or reloads a tab with an unsaved script or search choice. Under the development-only auth bypass there is no signed-in person, so only that question applies.
+
 Browser mock previews serve an isolated, task-owned copy of the static export. Later production builds cannot replace the served mock assets. The intentional build-skew test publishes a fresh snapshot into that preview directory. Compilation phases remain sequential because Next.js builds share `.next` and `out`.
 
 ## Named workflows and execution review

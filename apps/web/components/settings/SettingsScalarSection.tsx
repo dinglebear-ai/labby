@@ -7,7 +7,9 @@ import type { SettingsFieldSpec, SettingsState, SettingsUpdateEntry } from '@/li
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setupApi, SetupApiError } from '@/lib/api/setup-client'
+import { readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { buildDirtyEntriesByBackend, collectFieldInputErrors, valueAsInputString } from '@/lib/settings/schema'
+import { collectUnsavedEdits, restoreUnsavedEdits, type UnsavedEdits } from '@/lib/settings/unsaved-edits'
 import { SettingsCard, SettingsRowStrip } from './SettingsChrome'
 import { SettingsScalarField } from './SettingsScalarField'
 
@@ -37,16 +39,27 @@ export function SettingsScalarSection({
     () => Object.fromEntries((fieldKeys ? fieldKeys.split('\u0000') : []).map((key) => [key, state.values[key] ?? null])),
     [fieldKeys, state.values],
   )
-  const [values, setValues] = useState<Record<string, unknown>>(initialValues)
-  const [changedKeys, setChangedKeys] = useState<Set<string>>(new Set())
+  const draftKey = `settings:${section}`
+  const [restored] = useState(() => restoreUnsavedEdits(readKeptDraft<UnsavedEdits>(draftKey), fields, state))
+  const [values, setValues] = useState<Record<string, unknown>>({ ...initialValues, ...restored.values })
+  const [changedKeys, setChangedKeys] = useState<Set<string>>(new Set(Object.keys(restored.values)))
   const [confirmed, setConfirmed] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [errors, setErrors] = useState<Record<string, string>>(restored.warnings)
   const savingRef = useRef(false)
   // Fields edited since the running save was sent: its answer must not replace that text.
   const editedWhileSavingRef = useRef(new Set<string>())
+  const loaded = useRef({ initialValues, sources: state.sources })
+  const unsavedEdits = useMemo(
+    () => collectUnsavedEdits(fields, changedKeys, values, initialValues),
+    [fields, changedKeys, values, initialValues],
+  )
+  useKeptDraft(draftKey, unsavedEdits)
 
   useEffect(() => {
+    // Only an answer that came after the page opened replaces what it shows: restored edits stay.
+    if (loaded.current.initialValues === initialValues && loaded.current.sources === state.sources) return
+    loaded.current = { initialValues, sources: state.sources }
     // The save itself can lock a field: a variable in .env overrides its config.toml setting.
     const kept = [...editedWhileSavingRef.current].filter((key) => !state.sources[key]?.overridden_by_env)
     editedWhileSavingRef.current = new Set()
@@ -105,7 +118,11 @@ export function SettingsScalarSection({
   }
 
   return (
-    <SettingsCard title={title} description={description}>
+    <SettingsCard
+      title={title}
+      description={description}
+      action={<span aria-live="polite" className="text-[11px] text-aurora-text-muted">{changedKeys.size > 0 ? 'Unsaved changes' : null}</span>}
+    >
       {fields.map((field) => (
         <SettingsScalarField
           key={field.key}
