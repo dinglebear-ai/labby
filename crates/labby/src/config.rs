@@ -3866,12 +3866,8 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
 
     #[test]
     fn the_machines_login_is_open_to_nobody_until_told() {
-        assert!(
-            parse_normalized_config("")
-                .agent_host
-                .machine_login_owners
-                .is_empty()
-        );
+        let unset = parse_normalized_config("").agent_host;
+        assert_eq!(unset.machine_login_owners, Vec::<String>::new());
         let cfg = parse_normalized_config(
             "[agent_host]\nmachine_login_owners = [\"someone\"]\n[agent_host.happier]\ncommand = \"happier\"\n",
         );

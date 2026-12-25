@@ -1011,13 +1011,7 @@ mod tests {
         assert!(!refused.to_string().contains(NOT_A_REAL_TOKEN));
         let refused = add(json!({ "machine_login": "yes" })).await.unwrap_err();
         assert_eq!(refused.kind(), "invalid_param");
-        assert!(
-            context
-                .accounts
-                .list(&context.owner, None)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        let listed = context.accounts.list(&context.owner, None).await;
+        assert_eq!(listed.unwrap(), Vec::new());
     }
 }
