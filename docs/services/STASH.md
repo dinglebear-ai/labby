@@ -417,3 +417,21 @@ of another principal's object or grant use the same non-enumerating `not_found`
 shape. Authentication failures occur before service dispatch. Every error keeps
 the shared agent error envelope and HTTP mapping; raw paths, identity material,
 filenames, authorization values, and file content are excluded from logs.
+
+Each HTTP download request that reaches the handler writes one terminal
+`action=stash.download` event:
+
+| Outcome | `result` | `kind` | `byte_count` |
+|---|---|---|---|
+| every declared byte was handed to the HTTP layer (0 for an empty file) | `success` | none | file size |
+| `HEAD` request | `success` | none | 0 |
+| client left, or the response was dropped, before the last byte was handed over | `error` | `cancelled` | bytes handed over |
+| idle or total deadline passed | `error` | `timeout` | bytes handed over |
+| stored blob is shorter or longer than its declared size | `error` | `integrity_error` | bytes accepted before the mismatch |
+| request refused before streaming | `error` | the returned error kind | none |
+
+`success` means Labby handed the declared `Content-Length` bytes to its HTTP
+layer. It does not confirm receipt: the last bytes can still be in HTTP or
+socket buffers when a connection breaks, and a file small enough to fit in those
+buffers is recorded as `success` even if the client left while it was being
+sent. Downloads always return the whole file; `Range` headers are ignored.
