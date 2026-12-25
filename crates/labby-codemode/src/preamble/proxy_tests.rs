@@ -177,9 +177,7 @@ fn generate_js_proxy_snake_cases_hyphenated_namespace_keys() {
     // The raw name is only an alias of the snake-cased object, for
     // agents that copy the configured upstream name verbatim.
     assert!(
-        js.contains(
-            "if (!Object.prototype.hasOwnProperty.call(codemode, \"arcane-mcp\")) codemode[\"arcane-mcp\"] = codemode[\"arcane_mcp\"];"
-        ),
+        js.contains("__codemodeRawAlias(codemode, \"arcane-mcp\", \"arcane_mcp\");"),
         "raw hyphenated key must alias the snake-cased object: {js}"
     );
     assert!(
@@ -210,4 +208,96 @@ fn generate_js_proxy_rejects_final_proxy_collisions_across_raw_namespaces() {
 
     let js = proxy(&[hyphenated, dotted]).unwrap();
     assert!(!js.contains("::ping"));
+}
+
+/// Run `script` after the generated proxy and parse `globalThis.result`.
+fn eval_proxy(tools: &[CatalogDescriptor], script: &str) -> serde_json::Value {
+    let js = proxy(tools).expect("proxy");
+    let script = format!(
+        "globalThis.callTool = (id) => id;\n{js}\nglobalThis.result = JSON.stringify({script});"
+    );
+    let runtime = crate::js::Runtime::new(crate::js::Config::default()).expect("runtime");
+    runtime
+        .context()
+        .with(|cx| cx.eval::<(), _>(script))
+        .expect("script");
+    let result: String = runtime
+        .context()
+        .with(|cx| cx.globals().get("result"))
+        .expect("result");
+    serde_json::from_str(&result).expect("json")
+}
+
+/// Names that also exist on `Object.prototype`.
+const INHERITED_NAMES: [&str; 6] = [
+    "__proto__",
+    "constructor",
+    "prototype",
+    "hasOwnProperty",
+    "toString",
+    "__defineGetter__",
+];
+
+#[test]
+fn namespaces_named_like_object_members_stay_ordinary_properties() {
+    for raw in INHERITED_NAMES {
+        let raw_json = serde_json::to_string(raw).unwrap();
+        let snake_json = serde_json::to_string(&namespace_segment(raw)).unwrap();
+        let value = eval_proxy(
+            &[descriptor(raw, "ping"), descriptor("control", "ping")],
+            &format!(
+                "{{\n\
+                   prototypeKept: Object.getPrototypeOf(codemode) === Object.prototype,\n\
+                   own: Object.prototype.hasOwnProperty.call(codemode, {raw_json}),\n\
+                   raw: codemode[{raw_json}].ping(),\n\
+                   helper: codemode[{snake_json}].ping(),\n\
+                   control: codemode.control.ping(),\n\
+                   leaked: 'ping' in codemode,\n\
+                 }}"
+            ),
+        );
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "prototypeKept": true,
+                "own": true,
+                "raw": format!("{raw}::ping"),
+                "helper": format!("{raw}::ping"),
+                "control": "control::ping",
+                "leaked": false,
+            }),
+            "namespace {raw}"
+        );
+    }
+}
+
+#[test]
+fn tools_named_like_object_members_stay_ordinary_properties() {
+    for raw in INHERITED_NAMES {
+        let raw_json = serde_json::to_string(raw).unwrap();
+        let snake_json = serde_json::to_string(&tool_name_to_snake(raw)).unwrap();
+        let value = eval_proxy(
+            &[descriptor("demo", raw), descriptor("demo", "get-item")],
+            &format!(
+                "{{\n\
+                   prototypeKept: Object.getPrototypeOf(codemode.demo) === Object.prototype,\n\
+                   own: Object.prototype.hasOwnProperty.call(codemode.demo, {raw_json}),\n\
+                   raw: codemode.demo[{raw_json}](),\n\
+                   helper: codemode.demo[{snake_json}](),\n\
+                   control: codemode.demo['get-item'](),\n\
+                 }}"
+            ),
+        );
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "prototypeKept": true,
+                "own": true,
+                "raw": format!("demo::{raw}"),
+                "helper": format!("demo::{raw}"),
+                "control": "demo::get-item",
+            }),
+            "tool {raw}"
+        );
+    }
 }

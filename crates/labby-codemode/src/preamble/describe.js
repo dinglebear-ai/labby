@@ -13,7 +13,7 @@ codemode.describe = async function(target) {
   }
   if (exact.length > 1) {
     var uniqueExact = [];
-    var seenExact = {};
+    var seenExact = Object.create(null);
     for (var e = 0; e < exact.length; e++) {
       if (!seenExact[exact[e].id]) {
         seenExact[exact[e].id] = true;
