@@ -1,7 +1,7 @@
 ---
 title: "Labby Gateway Runtime"
 created: "2026-07-30"
-updated: "2026-07-30"
+updated: "2026-12-25"
 ---
 
 # Labby Gateway Runtime
@@ -47,13 +47,18 @@ Provisioning runs as root. Root actions are limited to:
 - installing Go: `/usr/local/go` is deleted and replaced, and `go` and `gofmt` are
   linked into `/usr/local/bin`. The plan prints this step as `[labby]` together
   with Rust;
-- installing the Tailscale client, removing leftover Tailscale state files with
-  it, and the optional join;
+- installing the Tailscale client, which adds Tailscale's apt repository, removing
+  leftover Tailscale state files with it, and the optional join;
 - cache cleanup: all downloaded apt packages and package lists of the host, and
   the `labby` user's npm download cache;
 - the optional Android package step;
 - writing `/etc/systemd/system/labby.service`, and enabling and restarting the
-  service.
+  service. `LABBY_HOST_WATCHDOG=1` adds the watchdog units described under
+  [System Service](#system-service). Two checks before the restart can change an
+  existing configuration: with OAuth active, a missing token encryption key is
+  [generated](OAUTH.md#credential-encryption-key-lifecycle); with the Microsandbox
+  runner, a changeable image name is replaced by its digest, and an image that the
+  `labby` user does not have yet is pulled by that digest.
 
 User-space actions run as `labby` and install Node v24.x, `uv` (Python itself is
 the Ubuntu `python3` package), Rust, `claude`, `codex`, `gemini`, mise, chezmoi,
@@ -79,7 +84,8 @@ orders the steps. A step stops when a hash does not match.
 | Node, `uv`, Go | The whole archive | Nothing further |
 | Rust | The `rustup-init` program | The pinned toolchain version, which `rustup-init` downloads from its upstream |
 | `claude`, `codex`, `gemini` | The main npm package of each | The npm registry, for the packages these depend on, including the platform packages of `claude` and `codex`, and for any install script they run as `labby` |
-| mise, chezmoi, crgx | The installer script | The tool itself, which the script downloads from its upstream |
+| mise | The installer script, which holds the hash of the tool's archive and checks it | Nothing further |
+| chezmoi, crgx | The installer script | The tool itself, which the script downloads from its upstream |
 | Tailscale | The installer script, which runs as root | Tailscale's apt repository and its signing key, which the script adds to the host, for the pinned client version |
 
 A step is skipped when its commands are already there (for Node, when they are
