@@ -27,6 +27,28 @@ pub fn interactive_allowed() -> bool {
         && std::io::stderr().is_terminal()
 }
 
+/// The person declined a confirmation. Callers ask before they send or change
+/// anything, so the failure says that nothing happened.
+pub(crate) fn cancelled_by_user(what: &str) -> ToolError {
+    use labby_runtime::agent_error::{
+        AgentErrorOrigin, AgentRecoveryAction, AgentRecoveryAdvice, AgentSameArgumentsRetry,
+        AgentSideEffectRisk,
+    };
+    ToolError::contract(
+        "cancelled",
+        format!("You cancelled {what}. Nothing was changed."),
+        serde_json::Map::new(),
+        Some(AgentErrorOrigin::Policy),
+        Some(AgentRecoveryAdvice {
+            action: AgentRecoveryAction::DoNotRetry,
+            same_arguments: AgentSameArgumentsRetry::Never,
+            guidance: "Run the command again only if you still want it.".to_string(),
+            retry_after_ms: None,
+        }),
+        Some(AgentSideEffectRisk::NoneExpected),
+    )
+}
+
 /// Mask secret-shaped words in one stdio command or argument.
 ///
 /// The canonical scrub joins words with single spaces, so text it finds nothing
@@ -277,7 +299,7 @@ where
                 action,
                 "destructive action aborted by user"
             );
-            anyhow::bail!("aborted by user");
+            return Err(cancelled_by_user(&format!("`{action}`")).into());
         }
     }
     run_action_command(service, action, params, format, dispatch).await
@@ -336,6 +358,20 @@ mod tests {
         assert!(logs.contains("\"service\":\"unifi\""));
         assert!(logs.contains("\"action\":\"sites.list\""));
         assert!(logs.contains("\"elapsed_ms\""));
+    }
+
+    #[test]
+    fn a_declined_confirmation_reports_a_cancellation_without_side_effects() {
+        let error = cancelled_by_user("`gateway.remove`").to_agent_value();
+        assert_eq!(error["kind"], "cancelled");
+        assert_eq!(
+            error["message"],
+            "You cancelled `gateway.remove`. Nothing was changed."
+        );
+        assert_eq!(error["origin"], "policy");
+        assert_eq!(error["side_effects"], "none_expected");
+        assert_eq!(error["recovery"]["action"], "do_not_retry");
+        assert_eq!(error["recovery"]["same_arguments"], "never");
     }
 
     #[test]

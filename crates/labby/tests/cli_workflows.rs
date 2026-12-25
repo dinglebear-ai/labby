@@ -545,6 +545,87 @@ async fn server_removal_waits_for_confirmation_and_previews_without_dispatch() {
     }
 }
 
+/// On a terminal the removal asks, and only a yes sends it. A no is reported as
+/// the person's own cancellation, not as a failure with unknown effects.
+#[cfg(all(feature = "gateway", target_os = "linux"))]
+#[tokio::test]
+async fn declining_the_server_removal_prompt_is_a_cancellation() {
+    const TERMINAL: &str = r#"
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+seen = b""
+answered = False
+while True:
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    seen += chunk
+    if not answered and b"Continue?" in seen:
+        os.write(fd, sys.argv[1].encode())
+        answered = True
+sys.stdout.buffer.write(seen)
+sys.stdout.flush()
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) if answered else 99)
+"#;
+    let home = tempfile::tempdir().unwrap();
+    let gateway = daemon().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/gateway"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"removed":true})))
+        .mount(&gateway)
+        .await;
+    let answer = async |keys: &str| {
+        let mut terminal = Command::new("python3");
+        terminal
+            .args(["-c", TERMINAL, keys, env!("CARGO_BIN_EXE_labby")])
+            .args(["--server", &gateway.uri(), "server", "remove", "docs"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("TERM", "xterm")
+            .env("HOME", home.path())
+            .env("LABBY_HOME", home.path().join(".labby"))
+            .env("XDG_CONFIG_HOME", home.path())
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(30), terminal.output())
+            .await
+            .expect("the prompt must accept the answer")
+            .unwrap();
+        let removals = gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == "/v1/gateway")
+            .count();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            removals,
+        )
+    };
+
+    for keys in ["n", "\r"] {
+        let (code, screen, removals) = answer(keys).await;
+        assert_eq!((code, removals), (Some(1), 0), "{screen}");
+        for expected in [
+            "Error [cancelled]: You cancelled `gateway.remove`. Nothing was changed.",
+            "No operation side effects are expected.",
+            "Run the command again only if you still want it.",
+        ] {
+            assert!(screen.contains(expected), "{screen}");
+        }
+    }
+    let (code, screen, removals) = answer("y").await;
+    assert_eq!((code, removals), (Some(0), 1), "{screen}");
+}
+
 #[cfg(feature = "gateway")]
 #[test]
 fn duration_flags_use_explicit_units_and_preserve_backend_units() {
