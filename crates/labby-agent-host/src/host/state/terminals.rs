@@ -259,7 +259,7 @@ impl Core {
             };
             for conn in terminal.subs {
                 if let Some(conn) = self.conns.get_mut(&conn) {
-                    conn.subs.remove(&uri);
+                    conn.forget(&uri);
                 }
             }
             owners.insert(terminal.owner);
@@ -481,13 +481,16 @@ impl Core {
     }
 
     /// The clients that have yet to take much of what was sent to them.
-    fn behind(&self, terminal: &TerminalEntry) -> Vec<ConnId> {
+    fn behind(&self, uri: &str, terminal: &TerminalEntry) -> Vec<ConnId> {
         let is_behind = |conn: &ConnId| {
-            let sender = self.conns.get(conn).and_then(|conn| conn.tx.as_ref());
-            sender.is_some_and(|tx| {
+            let Some(entry) = self.conns.get(conn) else {
+                return false;
+            };
+            let queue_is_long = entry.tx.as_ref().is_some_and(|tx| {
                 let most = MAX_BEHIND.min(tx.max_capacity() / 2);
                 tx.max_capacity() - tx.capacity() > most
-            })
+            });
+            queue_is_long || entry.windows.waits(uri)
         };
         terminal.subs.iter().copied().filter(is_behind).collect()
     }
@@ -527,15 +530,10 @@ impl Dispatcher {
                 let Some(terminal) = core.terminals.get(uri).filter(|t| t.inc == inc) else {
                     return;
                 };
-                let behind = core.behind(terminal);
+                let behind = core.behind(uri, terminal);
                 if behind.is_empty() || Instant::now() >= deadline {
                     for conn in behind {
-                        tracing::warn!(
-                            surface = "agent_host",
-                            action = "connection.overflow",
-                            "dropping an AHP client that does not take a terminal's output"
-                        );
-                        core.close(conn);
+                        core.drop_client(conn, "does not take a terminal's output");
                     }
                     core.commit_internal(
                         uri,

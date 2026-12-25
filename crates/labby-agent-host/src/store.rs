@@ -16,6 +16,7 @@
 //! `installation::secure_file::create_private_dir`), since this crate does
 //! not depend on the product crate.
 
+mod automations;
 mod schema;
 
 use std::collections::HashSet;
@@ -94,7 +95,7 @@ impl SqliteSessionStore {
             work(&connection)
         })
         .await
-        .map_err(|error| std::io::Error::other(format!("session store worker failed: {error}")))?
+        .map_err(|_| std::io::Error::other("session store worker failed"))?
     }
 }
 
@@ -142,15 +143,32 @@ impl SessionStore for SqliteSessionStore {
     /// Newest activity first (`updated_at`), ties broken by id.
     async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
         let owner = owner.as_str().to_owned();
-        self.run(move |db| {
-            let mut query = db.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM agent_sessions WHERE owner = ?1 \
-                 ORDER BY updated_at DESC, id"
-            ))?;
-            let rows = query.query_map([owner], raw_row)?;
-            rows.map(|row| row?.into_record()).collect()
-        })
-        .await
+        let rows: Vec<RawRecord> = self
+            .run(move |db| {
+                let mut query = db.prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM agent_sessions WHERE owner = ?1 \
+                     ORDER BY updated_at DESC, id"
+                ))?;
+                let rows = query.query_map([owner], raw_row)?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let session = row.id.clone();
+            match row.into_record() {
+                Ok(record) => records.push(record),
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    action = "restore",
+                    %session,
+                    kind = error.kind(),
+                    %error,
+                    "left out a session whose row in the index is damaged"
+                ),
+            }
+        }
+        Ok(records)
     }
 
     async fn find_by_provider_session(
@@ -192,7 +210,7 @@ impl SessionStore for SqliteSessionStore {
             tracing::warn!(
                 surface = "agent_host",
                 session = id,
-                "no key to seal with, so a restart loses this session's MCP servers, instructions, settings, offered choices, archive state and cut off replies; open the index with a sealer to keep them"
+                "no key to seal with, so a restart loses this session's MCP servers, instructions, settings, offered choices, archive state, annotations and cut off replies; open the index with a sealer to keep them"
             );
         }
         let sealed = match &self.sealer {
@@ -237,7 +255,14 @@ impl SessionStore for SqliteSessionStore {
             return Ok(SessionExtras::default());
         };
         let plain = sealer.open(aad.as_bytes(), &sealed)?;
-        Ok(serde_json::from_str(plain.expose())?)
+        serde_json::from_str(plain.expose()).map_err(|error| {
+            // Its own text quotes the value, which can be a secret.
+            AgentHostError::Io(std::io::Error::other(format!(
+                "what Labby kept for the session cannot be read: {:?} error at column {}",
+                error.classify(),
+                error.column()
+            )))
+        })
     }
 }
 

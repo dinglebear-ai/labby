@@ -151,8 +151,11 @@ pub(super) enum Follow {
     Nothing,
     /// For `session/new` and `session/fork`: route the answer's `sessionId` to this host session.
     Register(SessionId, OwnerId),
-    /// For `session/load`: tell this host session that its replay is over.
-    Replay(SessionId),
+    /// For `session/load` of the agent session of this id: tell this host
+    /// session that its replay is over.
+    Replay(SessionId, String),
+    /// For `session/resume` of the agent session of this id.
+    Resume(String),
     /// Tell this host session the answer as a notification of this name, in
     /// order with what the agent sends next.
     Tell(SessionId, &'static str),
@@ -160,6 +163,10 @@ pub(super) enum Follow {
     /// agent answers with the message it took it as.
     Prompt(SessionId, String),
 }
+
+/// How many of its last lines say why an agent did not start: the very last one
+/// can be no more than a version.
+const LAST_WORDS: usize = 5;
 
 /// Where an adapter session's messages go.
 #[derive(Debug, Clone)]
@@ -185,6 +192,11 @@ struct Routing {
     routes: HashMap<String, Route>,
     /// Open agent requests, keyed by [`rpc::request_key`].
     inbound: HashMap<String, InboundRequest>,
+    /// The last lines it wrote to stderr before that, for why it did not start.
+    last_words: Vec<String>,
+    /// It was asked for a session, with its MCP servers and instructions, so what
+    /// it says can hold those and parts of a chat.
+    had_session: bool,
 }
 
 /// A running adapter.
@@ -199,6 +211,8 @@ pub(super) struct AdapterProcess {
     exit: watch::Receiver<Option<String>>,
     /// Asks the watcher, which owns the child, to kill it.
     kill: Arc<Notify>,
+    /// How long it gets to exit by itself when its last lease ends.
+    grace: Duration,
     next_id: AtomicU64,
     pending: Arc<Mutex<Pending>>,
     routing: Arc<Mutex<Routing>>,
@@ -245,14 +259,21 @@ impl Lease {
 impl Drop for Lease {
     /// The last lease on a process with no sessions stops it, also when the
     /// operation that held it was cancelled; the exit watcher cleans up and
-    /// the pool replaces the dead process on next use.
+    /// the pool replaces the dead process on next use. It gets the usual time
+    /// to finish: it may be writing a login it just refreshed.
     fn drop(&mut self) {
         let mut leases = lock(&self.0.leases);
         *leases = leases.saturating_sub(1);
         if *leases == 0 && self.0.session_count() == 0 {
             // Dead from here on, so no later lease can be handed out on it.
             self.0.alive.store(false, Ordering::Release);
-            self.0.kill.notify_one();
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    let process = Arc::clone(&self.0);
+                    drop(runtime.spawn(async move { process.shutdown(process.grace).await }));
+                }
+                Err(_) => self.0.kill.notify_one(),
+            }
         }
     }
 }
@@ -263,6 +284,7 @@ impl AdapterProcess {
         provider: ProviderKind,
         spec: &LaunchSpec,
         env: &[(String, String)],
+        grace: Duration,
         events: ProviderEventSink,
     ) -> Result<Arc<Self>> {
         // Codex reads `.codex/config.toml` in its working folder as project
@@ -309,6 +331,7 @@ impl AdapterProcess {
                 spec.command
             ))
         })?;
+        crate::stop_before_labby(child.id());
         let stdin = child.stdin.take();
         let stdout = child
             .stdout
@@ -327,6 +350,7 @@ impl AdapterProcess {
             stdin: Mutex::new(stdin.map(|stdin| spawn_writer(stdin, Arc::clone(&kill)))),
             exit,
             kill: Arc::clone(&kill),
+            grace,
             next_id: AtomicU64::new(1),
             pending: Arc::default(),
             routing: Arc::default(),
@@ -335,7 +359,7 @@ impl AdapterProcess {
             leases: Mutex::new(0),
             v2: Mutex::default(),
         });
-        tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
+        let errors = tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
         let (drained, stdout_done) = oneshot::channel();
         tokio::spawn(read_stdout(
             stdout,
@@ -347,7 +371,7 @@ impl AdapterProcess {
             child,
             kill,
             exited,
-            stdout_done,
+            async move { drop(tokio::join!(stdout_done, errors)) },
             Arc::clone(&process),
             events.clone(),
         ));
@@ -426,6 +450,9 @@ impl AdapterProcess {
         params: Value,
         follow: Follow,
     ) -> Result<(Result<Value>, Turnstile)> {
+        if method.starts_with("session/") {
+            lock(&self.routing).had_session = true;
+        }
         let stdio = self.advertises("/mcpCapabilities/stdio");
         let (method, params, asked) = match lock(&self.v2).as_mut() {
             Some(v2) => v2.request(method, params, stdio)?,
@@ -625,11 +652,13 @@ impl AdapterProcess {
         true
     }
 
-    /// Whether a host session's history is still being replayed.
+    /// Whether a host session's history is still being replayed. One that its
+    /// caller gave up on is not.
     fn is_replaying(&self, session_id: &SessionId) -> bool {
-        lock(&self.pending)
-            .values()
-            .any(|pending| matches!(&pending.follow, Follow::Replay(id) if id == session_id))
+        lock(&self.pending).values().any(|pending| {
+            matches!(&pending.follow, Follow::Replay(id, _) if id == session_id)
+                && !pending.reply.is_closed()
+        })
     }
 
     /// Hold the process open while an operation is in flight; see
@@ -749,6 +778,17 @@ impl AdapterProcess {
         let _exited = self.wait_exit(grace).await;
     }
 
+    /// How it ended, and the last it said, when it never got to a session.
+    pub(super) fn why_not_started(&self) -> Option<String> {
+        let exit = self.exit.borrow().clone()?;
+        let said = lock(&self.routing).last_words.join(" / ");
+        Some(if said.is_empty() {
+            exit
+        } else {
+            format!("{exit}; it said: {said}")
+        })
+    }
+
     /// Wait up to `limit` for the adapter to exit; `true` once it has.
     async fn wait_exit(&self, limit: Duration) -> bool {
         let mut exit = self.exit.clone();
@@ -792,7 +832,7 @@ async fn watch_exit(
     mut child: Child,
     kill: Arc<Notify>,
     exited: watch::Sender<Option<String>>,
-    stdout_done: oneshot::Receiver<()>,
+    output_done: impl Future<Output = ()>,
     process: Arc<AdapterProcess>,
     events: ProviderEventSink,
 ) {
@@ -812,7 +852,7 @@ async fn watch_exit(
     };
     // Let the reader deliver what the adapter wrote before it exited; a tool
     // holding stdout open only delays this by the bound.
-    let _drained = tokio::time::timeout(STDOUT_DRAIN, stdout_done).await;
+    let _drained = tokio::time::timeout(STDOUT_DRAIN, output_done).await;
     process.alive.store(false, Ordering::Release);
     // Fail every waiting host request; dropping the senders does that.
     lock(&process.pending).clear();
@@ -1036,6 +1076,15 @@ async fn read_stdout(
                             process.register(&created, session_id.clone(), owner.clone());
                         }
                     }
+                    if let Some(PendingRequest {
+                        reply,
+                        follow: Follow::Replay(_, opened) | Follow::Resume(opened),
+                        ..
+                    }) = &pending
+                        && reply.is_closed()
+                    {
+                        abandoned = Some(opened.clone());
+                    }
                     (pending, abandoned)
                 };
                 let Some(pending) = pending else {
@@ -1052,17 +1101,22 @@ async fn read_stdout(
                     (Asked::Setup(asked), Ok(result)) => v2::setup(asked.as_deref(), result),
                     _ => None,
                 };
-                if let Follow::Replay(session_id) = &pending.follow {
-                    let params = match &outcome {
-                        Ok(_) => json!({}),
-                        Err(_) => json!({"failed": true}),
+                if let Follow::Replay(session_id, _) = &pending.follow {
+                    let (method, params) = match &outcome {
+                        // The caller gave up on this one. What came of it until
+                        // now is not part of a later load of the same session.
+                        _ if pending.reply.is_closed() => (HISTORY_STARTED_METHOD, json!({})),
+                        Ok(_) => (HISTORY_LOADED_METHOD, json!({})),
+                        Err(_) => (HISTORY_LOADED_METHOD, json!({"failed": true})),
                     };
                     let over = ProviderEvent::Notification {
                         session_id: session_id.clone(),
-                        method: HISTORY_LOADED_METHOD.to_owned(),
+                        method: method.to_owned(),
                         params,
                     };
-                    send(&events, over).await;
+                    if method == HISTORY_LOADED_METHOD || process.is_replaying(session_id) {
+                        send(&events, over).await;
+                    }
                 }
                 if let (Follow::Prompt(session_id, turn), Asked::Prompt(_), Ok(result)) =
                     (&pending.follow, &pending.asked, &outcome)
@@ -1074,6 +1128,18 @@ async fn read_stdout(
                         params: json!({"messageId": message, "turnId": turn}),
                     };
                     send(&events, taken).await;
+                }
+                if let (Follow::Prompt(session_id, _), Err(error)) = (&pending.follow, &outcome)
+                    && (error.pointer("/data/rateLimit").is_some()
+                        || crate::accounts::refused_at_limit(&json!({"error": error})))
+                {
+                    let limit = error.pointer("/data/rateLimit");
+                    let limited = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: super::RATE_LIMITED_METHOD.to_owned(),
+                        params: json!({"error": {"code": error["code"], "data": {"rateLimit": limit}}}),
+                    };
+                    send(&events, limited).await;
                 }
                 // Not when another owner's session has joined it meanwhile.
                 if let (Follow::Tell(session_id, method), Ok(result)) = (&pending.follow, &outcome)
@@ -1323,6 +1389,15 @@ async fn read_stderr(
             continue;
         }
         let (line, truncated) = redact_line(&text);
+        {
+            let mut routing = lock(&process.routing);
+            if !routing.had_session {
+                routing.last_words.push(line.clone());
+                if routing.last_words.len() > LAST_WORDS {
+                    routing.last_words.remove(0);
+                }
+            }
+        }
         broadcast(
             &process,
             &events,
@@ -1396,12 +1471,25 @@ async fn broadcast(
     method: &str,
     params: Value,
 ) {
-    let targets = {
+    let (targets, had_session) = {
         let pending = lock(&process.pending);
-        single_owner_targets(&pending, &lock(&process.routing))
+        let routing = lock(&process.routing);
+        (
+            single_owner_targets(&pending, &routing),
+            routing.had_session,
+        )
     };
     if targets.is_empty() {
-        tracing::info!(method, %params, "adapter notice with no session to receive it");
+        // Before its first session this is why an agent does not start. Later
+        // it can be part of a chat, which is no matter for the log.
+        let line = params["line"].as_str().filter(|_| !had_session);
+        tracing::info!(
+            provider = process.provider.as_str(),
+            method,
+            bytes = params.to_string().len(),
+            line,
+            "adapter notice with no session to receive it"
+        );
     }
     for session_id in targets {
         send(

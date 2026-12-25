@@ -96,6 +96,11 @@ struct Adapter {
     down: Arc<std::sync::atomic::AtomicBool>,
     /// What the agent still sends while it is closed, or fails to start.
     last_words: Arc<Mutex<Option<(crate::ProviderEventSink, ProviderEvent)>>>,
+    /// Holds a close until released, as an agent that hangs does.
+    held_close: Arc<tokio::sync::Notify>,
+    holding_close: Arc<std::sync::atomic::AtomicBool>,
+    /// Never takes a `session/cancel`.
+    holding_cancel: Arc<std::sync::atomic::AtomicBool>,
     /// Never lets go of an answer to the agent.
     holding_answers: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -189,6 +194,8 @@ impl ProviderRuntime for Adapter {
             provider_session_id: format!("acp-{}", request.session_id),
             result: result.unwrap_or(Value::Null),
             reopens: true,
+            takes_directories: true,
+            mcp_servers: Vec::new(),
         })
     }
     async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {
@@ -242,6 +249,13 @@ impl ProviderRuntime for Adapter {
     }
     async fn notify(&self, _: &SessionId, method: &str, params: Value) -> Result<()> {
         self.record(method, params);
+        if method == "session/cancel"
+            && self
+                .holding_cancel
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
     async fn respond(
@@ -260,12 +274,21 @@ impl ProviderRuntime for Adapter {
         {
             std::future::pending::<()>().await;
         }
-        Ok(())
+        match self.answers.lock().unwrap().get("respond") {
+            Some(refused) => Err(crate::AgentHostError::Provider(refused.to_string())),
+            None => Ok(()),
+        }
     }
     async fn close(&self, _: &SessionId) -> Result<()> {
         self.record("close", Value::Null);
         self.say_last_words().await;
-        Ok(())
+        if self.holding_close.load(std::sync::atomic::Ordering::SeqCst) {
+            self.held_close.notified().await;
+        }
+        match self.answers.lock().unwrap().get("close") {
+            Some(why) => Err(crate::AgentHostError::Provider(why.to_string())),
+            None => Ok(()),
+        }
     }
 }
 
@@ -308,7 +331,12 @@ impl Fixture {
 
     /// [`Self::new`], with the adapter's session result.
     async fn started_with(result: Value) -> Self {
-        let mut fixture = Self::build(Store::default()).await;
+        Self::build(Store::default()).await.start(result).await
+    }
+
+    /// Give the host its session, with the adapter's session result.
+    async fn start(self, result: Value) -> Self {
+        let mut fixture = self;
         fixture.adapter.answer("start", result);
         let created = fixture
             .call(
@@ -378,9 +406,13 @@ impl Fixture {
     }
 
     async fn build(store: Store) -> Self {
+        Self::build_with(store, super::CANCEL_TIMEOUT).await
+    }
+
+    async fn build_with(store: Store, cancel_timeout: Duration) -> Self {
         let (tx, events) = mpsc::channel(64);
         let adapter = Adapter::default();
-        let mapper = AcpMapper::new(tx);
+        let mapper = AcpMapper::new(tx).with_cancel_timeout(cancel_timeout);
         let host = Host::new(
             Limits::default(),
             store.clone(),
@@ -585,7 +617,8 @@ async fn a_turn_streams_text_reasoning_tools_and_usage() {
     let mut f = Fixture::new().await;
     f.adapter.answer(
         "session/prompt",
-        json!({"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5, "totalTokens": 17}}),
+        json!({"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5, "totalTokens": 17},
+            "_meta": {"quota": {"model_usage": [{"model": "gpt", "token_count": {"totalTokens": 17}}]}}}),
     );
     f.start_turn("t1").await;
     assert_eq!(
@@ -608,7 +641,9 @@ async fn a_turn_streams_text_reasoning_tools_and_usage() {
     .await;
     f.update(json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}))
         .await;
+    assert!(Mapper::<Adapter>::is_working(&f.mapper, &f.session));
     f.feed_answer(PROMPT_RESULT_METHOD).await;
+    assert!(!Mapper::<Adapter>::is_working(&f.mapper, &f.session));
 
     let chat = f.chat_state();
     assert!(chat.active_turn.is_none());
@@ -628,6 +663,7 @@ async fn a_turn_streams_text_reasoning_tools_and_usage() {
     );
     let usage = serde_json::to_value(turn.usage.as_ref().unwrap()).unwrap();
     assert_eq!(usage["inputTokens"], 12);
+    assert_eq!(usage["model"], "gpt");
     assert_eq!(usage["_meta"]["context"]["used"], 100);
 }
 
@@ -718,9 +754,16 @@ async fn a_form_question_is_asked_again_until_its_answers_fit() {
         "answers": {"color": color},
     }))
     .await;
+    // Refused, so the question is still open.
+    let none = json!({"state": "submitted", "value": {"kind": "number", "value": 0}});
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": id, "response": "accept",
+        "answers": {"color": color, "count": none},
+    }))
+    .await;
     f.eventually(|f| request(f)["id"] != id).await;
     let again = request(&f);
-    assert_eq!(again["message"], "The question count needs an answer.");
+    assert_eq!(again["message"], "Please fix: count must be at least 1.");
     assert_eq!(again["answers"]["color"]["state"], "draft");
     let count = json!({"state": "submitted", "value": {"kind": "number", "value": 3}});
     f.dispatch(json!({
@@ -1547,13 +1590,13 @@ fn messages_become_prompts_with_their_attachments() {
             {"type": "embeddedResource", "label": "shot", "data": "aGk=", "contentType": "image/png"},
         ],
     });
-    let blocks = super::prompt::to_acp_prompt(&message).unwrap();
+    let blocks = super::prompt::to_acp_prompt(&message, &Default::default()).unwrap();
     assert_eq!(
         blocks[1],
         json!({"type": "resource_link", "uri": "file:///tmp/notes.md", "name": "notes"})
     );
     assert_eq!(blocks[2]["type"], "image");
-    assert!(super::prompt::to_acp_prompt(&json!({"text": ""})).is_err());
+    assert!(super::prompt::to_acp_prompt(&json!({"text": ""}), &Default::default()).is_err());
 }
 
 #[tokio::test]
@@ -1725,6 +1768,27 @@ async fn a_steered_prompts_usage_keeps_the_new_turns_context() {
     let usage = serde_json::to_value(chat.turns[1].usage.as_ref().unwrap()).unwrap();
     assert_eq!(usage["inputTokens"], 12);
     assert_eq!(usage["_meta"]["context"]["used"], 100);
+}
+
+/// codex-acp counts tokens without the model, which only the answer names.
+#[tokio::test]
+async fn the_answer_names_the_model_of_tokens_counted_without_one() {
+    let mut f = Fixture::new().await;
+    f.adapter.answer(
+        "session/prompt",
+        json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": [{"model": "gpt"}]}}}),
+    );
+    f.start_turn("t1").await;
+    f.update(
+        json!({"sessionUpdate": "token_usage", "usage": {"inputTokens": 11, "outputTokens": 7}}),
+    )
+    .await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let usage = serde_json::to_value(f.chat_state().turns[0].usage.as_ref().unwrap()).unwrap();
+    assert_eq!(usage["model"], "gpt");
+    assert_eq!(usage["inputTokens"], 11, "counted once");
+    assert_eq!(usage["_meta"]["tokenUsage"][0]["model"], "gpt");
+    assert!(usage["_meta"].get("acp").is_none());
 }
 
 #[tokio::test]
@@ -2973,6 +3037,7 @@ async fn one_change_of_two_settings_keeps_both() {
     f.dispatch(turn("t1")).await;
     f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
         .await;
+    assert!(Mapper::<Adapter>::is_working(&f.mapper, &f.session));
     f.adapter
         .answer("session/set_config_option", options("big", "high"));
     f.adapter.release_config();
@@ -3511,6 +3576,212 @@ async fn a_subagent_works_in_a_read_only_chat_of_its_own() {
         json!([{"type": "subagent", "resource": chat.resource, "title": "Investigator", "description": "Looks"}])
     );
     assert!(background(&f).is_empty(), "it stopped inside the turn");
+}
+
+/// As claude-agent-acp and codex-acp do: they hide the call that starts it.
+#[tokio::test]
+async fn a_subagent_whose_tool_call_is_hidden_is_linked_to_the_message_that_started_it() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    let state = json!({"state": "running"});
+    announce(
+        &f,
+        "sub-1",
+        json!({"title": "Investigator", "state": state}),
+    )
+    .await;
+    f.update(told("toolu_1", "Find the bug.")).await;
+    from_child(&f, "sub-1", told("toolu_1", "Find the bug.")).await;
+    // A later message to it started nothing.
+    f.update(told("toolu_2", "Look again.")).await;
+
+    let chat = worker(&f);
+    let origin = json!({"kind": "tool", "chat": f.chat, "toolCallId": "toolu_1"});
+    assert_eq!(serde_json::to_value(&chat).unwrap()["origin"], origin);
+    let session = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap();
+    let listed = session.chats.iter().find(|c| c.resource == chat.resource);
+    assert_eq!(serde_json::to_value(listed).unwrap()["origin"], origin);
+    let own = f.chat_state().active_turn.unwrap();
+    let own = serde_json::to_value(&own.response_parts).unwrap();
+    assert_eq!(own.as_array().unwrap().len(), 1, "{own}");
+    let call = &own[0]["toolCall"];
+    assert_eq!(call["toolCallId"], "toolu_1");
+    assert_eq!(call["status"], "completed");
+    assert_eq!(call["content"][0]["resource"], json!(chat.resource));
+    assert!(call["toolInput"].to_string().contains("Find the bug."));
+}
+
+/// As claude-agent-acp does once it asked whether the call may run.
+#[tokio::test]
+async fn a_shown_call_that_never_names_its_subagent_is_linked_to_it() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "toolu_1", "title": "Dig",
+        "status": "pending", "rawInput": {"prompt": "Find the bug."},
+    }))
+    .await;
+    announce(&f, "sub-1", json!({"title": "Investigator"})).await;
+    f.update(told("toolu_1", "Find the bug.")).await;
+    let call = |f: &Fixture| {
+        let turn = f.chat_state().active_turn.unwrap();
+        let parts = serde_json::to_value(&turn.response_parts).unwrap();
+        assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
+        parts[0]["toolCall"].clone()
+    };
+    assert_ne!(call(&f)["status"], "completed", "it still runs");
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Found it."}}],
+    }))
+    .await;
+
+    let chat = worker(&f);
+    let origin = json!({"kind": "tool", "chat": f.chat, "toolCallId": "toolu_1"});
+    assert_eq!(serde_json::to_value(&chat).unwrap()["origin"], origin);
+    let call = call(&f);
+    assert_eq!(call["status"], "completed");
+    assert_eq!(call["content"][0]["text"], "Found it.");
+    assert_eq!(call["content"][1]["resource"], json!(chat.resource));
+}
+
+/// Every part of the session's own chat, and the origin of its one worker.
+fn parts_and_origin(f: &Fixture) -> (String, Value) {
+    let state = f.chat_state();
+    let done = state.turns.iter().map(|turn| json!(turn.response_parts));
+    let open = state.active_turn.iter().map(|t| json!(t.response_parts));
+    let parts: Vec<Value> = done.chain(open).collect();
+    let origin = serde_json::to_value(worker(f)).unwrap()["origin"].clone();
+    (json!(parts).to_string(), origin)
+}
+
+#[tokio::test]
+async fn a_later_message_after_a_restart_did_not_start_the_subagent() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    announce(&f, "sub-1", json!({"title": "Dig"})).await;
+    f.update(told("toolu_1", "Find.")).await;
+    let (_, origin) = parts_and_origin(&f);
+    assert_eq!(origin["toolCallId"], "toolu_1");
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.host.dispatcher(), &f.session);
+    announce(&f, "sub-1", json!({"title": "Dig"})).await;
+    f.update(told("toolu_2", "And again.")).await;
+    let (parts, after) = parts_and_origin(&f);
+    assert_eq!(after, origin);
+    assert!(!parts.contains("toolu_2"), "{parts}");
+}
+
+#[tokio::test]
+async fn a_replay_shows_the_call_that_started_a_subagent_and_no_other() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "hi")).await;
+    announce(&f, "sub-1", json!({"title": "Dig"})).await;
+    f.update(told("toolu_1", "Find.")).await;
+    f.update(told("toolu_2", "More.")).await;
+    announce(&f, "sub-1", json!({"state": {"state": "idle"}})).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let (parts, origin) = parts_and_origin(&f);
+    assert_eq!(origin["toolCallId"], "toolu_1");
+    assert!(parts.contains("toolu_1"), "{parts}");
+    assert!(!parts.contains("toolu_2"), "{parts}");
+}
+
+/// AHP wants the origin and the call's result to agree.
+#[tokio::test]
+async fn a_subagent_has_no_origin_when_its_call_cannot_show_the_link() {
+    // The client stopped the turn, and the agent has not answered yet.
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    announce(&f, "sub-1", json!({"title": "Dig"})).await;
+    f.update(told("toolu_1", "Find.")).await;
+    let (parts, origin) = parts_and_origin(&f);
+    assert!(origin.is_null(), "{origin}");
+    assert!(!parts.contains("toolu_1"), "{parts}");
+
+    // The call is over, in the open turn and then in one before.
+    for ended in [false, true] {
+        let mut f = Fixture::new().await;
+        f.adapter.hold_prompts();
+        f.start_turn("t1").await;
+        let status = if ended { "in_progress" } else { "completed" };
+        f.update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "toolu_1", "title": "Dig", "status": status,
+        }))
+        .await;
+        if ended {
+            f.adapter.release_prompt();
+            f.feed_answer(PROMPT_RESULT_METHOD).await;
+        }
+        announce(&f, "sub-1", json!({"title": "Dig"})).await;
+        f.update(told("toolu_1", "Find.")).await;
+        let (parts, origin) = parts_and_origin(&f);
+        assert!(origin.is_null(), "{origin}");
+        assert_eq!(parts.matches("toolu_1").count(), 1, "{parts}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_to_a_subagent_hides_nothing_its_call_shows() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    for (call, child) in [("toolu_1", "sub-1"), ("toolu_2", "sub-2")] {
+        let mut shown = json!({
+            "sessionUpdate": "tool_call", "toolCallId": call, "title": "Dig", "status": "in_progress",
+        });
+        if call == "toolu_1" {
+            shown["content"] =
+                json!([{"type": "content", "content": {"type": "text", "text": "The task"}}]);
+        }
+        f.update(shown).await;
+        announce(&f, child, json!({"title": "Dig"})).await;
+        let mut message = told(call, "Find.");
+        message["recipientSessionId"] = json!(child);
+        f.update(message).await;
+    }
+    let text = |f: &Fixture| json!(f.chat_state().active_turn.unwrap().response_parts).to_string();
+    assert!(text(&f).contains("The task"), "{}", text(&f));
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "toolu_2", "status": "failed",
+        "rawOutput": "It broke because X",
+    }))
+    .await;
+    let parts = json!(f.chat_state().active_turn.unwrap().response_parts);
+    assert_eq!(
+        parts[1]["toolCall"]["error"]["message"], "It broke because X",
+        "{parts}"
+    );
+}
+
+#[tokio::test]
+async fn the_context_reported_after_a_replay_stays_until_a_turn_reports_its_own() {
+    let mut f = Fixture::new().await;
+    let shown = |f: &Fixture| super::meta_of(&f.host.dispatcher(), &f.session, super::CONTEXT_KEY);
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "hi")).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    f.update(json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}))
+        .await;
+    // Another message that passes through does not take it away.
+    f.update(json!({"sessionUpdate": "something_new"})).await;
+    assert_eq!(shown(&f), Some(json!({"used": 100, "size": 1000})));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({"sessionUpdate": "usage_update", "used": 200, "size": 1000}))
+        .await;
+    assert_eq!(shown(&f), None);
 }
 
 #[tokio::test]
@@ -4441,4 +4712,134 @@ async fn a_link_asked_for_during_the_replay_is_offered_after_it() {
         .await;
     f.eventually(|f| f.adapter.calls("respond").len() == 1)
         .await;
+}
+
+#[tokio::test]
+async fn comments_on_files_reach_the_agent_with_a_message_that_names_them() {
+    let mut f = Fixture::new().await;
+    let notes = "ahp-annotations:/s1";
+    for (id, range) in [
+        (
+            "n1",
+            json!({"start": {"line": 4, "character": 0}, "end": {"line": 5, "character": 2}}),
+        ),
+        ("n2", Value::Null),
+    ] {
+        let mut note = json!({
+            "id": id,
+            "origin": {"session": "ahp-session:/s1"},
+            "resource": format!("file:///tmp/work/{id}.rs"),
+            "resolved": false,
+            "entries": [{"id": "e", "text": "why?\nsay"}, {"id": "f", "text": {"markdown": "*so*"}}],
+        });
+        if !range.is_null() {
+            note["range"] = range;
+        }
+        f.dispatch_on(
+            notes,
+            json!({"type": "annotations/set", "annotation": note}),
+        )
+        .await;
+    }
+    let resolve = json!({"type": "annotations/updated", "annotationId": "n2", "resolved": true});
+    f.dispatch_on(notes, resolve).await;
+    let turn = |id: &str, attachment: Value| {
+        json!({"type": "chat/turnStarted", "turnId": id, "startedAt": "2026-12-19T00:00:00Z",
+            "message": {"text": "see", "origin": {"kind": "user"}, "attachments": [attachment]}})
+    };
+    let one = "file:///tmp/work/n1.rs, line 5 column 1 to line 6 column 3\n- why?\n  say\n- *so*";
+    let two = "file:///tmp/work/n2.rs (resolved)\n- why?\n  say\n- *so*";
+    let all = json!({"type": "annotations", "label": "2 comments", "resource": notes});
+    f.dispatch(turn("t1", all)).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    let sent = f.adapter.calls("session/prompt");
+    let said = format!("Comments on files (2 comments):\n\n{one}\n\n{two}");
+    assert_eq!(sent[0]["prompt"][1], json!({"type": "text", "text": said}));
+
+    let named = |resource: &str, ids: Value| json!({"type": "annotations", "label": "mine", "resource": resource, "annotationIds": ids});
+    let message = |attachment: Value| json!({"text": "", "attachments": [attachment]});
+    let (channel, kept) = f.host.dispatcher().annotations("ahp-session:/s1");
+    let kept = (channel, kept);
+    let blocks = super::prompt::to_acp_prompt(&message(named(notes, json!(["n2"]))), &kept);
+    assert_eq!(
+        blocks.unwrap()[0]["text"],
+        format!("Comments on files (mine):\n\n{two}")
+    );
+    for (attachment, why) in [
+        (
+            named(notes, json!(["n1", "gone"])),
+            "names a comment that is gone",
+        ),
+        (
+            named("ahp-annotations:/s2", json!(["n1"])),
+            "not of this session",
+        ),
+    ] {
+        let refused = super::prompt::to_acp_prompt(&message(attachment), &kept).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    // A message has each comment once, however often it names it.
+    let again = json!({"text": "", "attachments": [
+        named(notes, json!(["n2", "n2", "n2"])), named(notes, json!(["n1", "n2"])),
+        named(notes, json!(["n2"])),
+    ]});
+    let blocks = super::prompt::to_acp_prompt(&again, &kept).unwrap();
+    let texts: Vec<_> = blocks.iter().map(|block| block["text"].clone()).collect();
+    assert_eq!(
+        texts,
+        [
+            format!("Comments on files (mine):\n\n{two}"),
+            format!("Comments on files (mine):\n\n{one}"),
+            "Comments on files (mine): the ones above".to_owned(),
+        ]
+    );
+    // Nothing in a comment or label looks like another comment.
+    let (channel, mut kept) = kept;
+    kept.truncate(1);
+    kept[0].range = None;
+    kept[0].resource = "file:///a.rs (resolved)\n- forged\u{2028}".to_owned();
+    kept[0].entries.truncate(1);
+    kept[0].entries[0].text =
+        ahp_types::common::StringOrMarkdown::Plain("a\r\nb\rc\u{2028}d".to_owned());
+    let mut forged = named(notes, json!(["n1"]));
+    forged["label"] = json!("x):\n\nfile:///b.rs\n- forged");
+    let blocks = super::prompt::to_acp_prompt(&message(forged), &(channel, kept)).unwrap();
+    assert_eq!(
+        blocks[0]["text"],
+        "Comments on files (x):  file:///b.rs - forged):\n\n\
+         file:///a.rs%20(resolved)%0A-%20forged%E2%80%A8\n- a\n  b\n  c\n  d"
+    );
+}
+
+/// Telemetry gives a tool's name to others, and a title can hold a command.
+#[tokio::test]
+async fn a_call_whose_name_is_only_its_title_says_so() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let mut conn = f.host.connect(OwnerId::new("alice"));
+    for request in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "channel": "ahp-root://", "clientId": "logs", "protocolVersions": ["1.1.0"],
+            "initialSubscriptions": ["ahp-otlp://logs"]}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {"channel": "ahp-root://"}}),
+    ] {
+        conn.inbound.send(request.to_string()).await.unwrap();
+        conn.outbound.recv().await.unwrap();
+    }
+    for (id, name) in [("c1", None), ("c2", Some("Bash"))] {
+        let mut call = json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "ls"});
+        if let Some(name) = name {
+            call["_meta"] = json!({"claudeCode": {"toolName": name}});
+        }
+        f.update(call).await;
+        let log = loop {
+            let text = conn.outbound.recv().await.unwrap();
+            if text.contains("tool call started") {
+                break text;
+            }
+        };
+        assert_eq!(log.contains("tool.name"), name.is_some(), "{log}");
+        assert!(!log.contains("\"ls\""), "{log}");
+    }
 }
