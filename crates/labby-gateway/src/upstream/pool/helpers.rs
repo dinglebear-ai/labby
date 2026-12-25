@@ -358,8 +358,12 @@ pub(super) fn max_transport_response_bytes() -> usize {
 /// that carries reauthorization recovery guidance). Keep the two classifiers'
 /// auth heuristics aligned when either changes; the relationship is documented
 /// in `docs/dev/ERRORS.md`.
-pub(super) fn classify_upstream_error(error: &str) -> &'static str {
-    let lower = error.to_ascii_lowercase();
+///
+/// A command that is not installed is a `connection_error` whatever its name:
+/// the text that reports it is left out, so a server called `oauth-proxy` or
+/// `token-server` does not read as an authentication failure.
+pub(crate) fn classify_upstream_error(error: &str) -> &'static str {
+    let lower = without_missing_command_reports(&error.to_ascii_lowercase());
     if lower.contains("auth required")
         || lower.contains("unauthorized")
         || lower.contains("forbidden")
@@ -384,6 +388,64 @@ pub(super) fn classify_upstream_error(error: &str) -> &'static str {
     } else {
         "connection_error"
     }
+}
+
+/// Drop what says that an executable could not be found, and keep the rest: a
+/// child's stderr can report both a missing helper and a rejected credential.
+fn without_missing_command_reports(lower: &str) -> String {
+    let missing_file = names_missing_file(lower);
+    lower
+        .lines()
+        .map(|line| {
+            // The gateway's own wording, `resolve_stdio_program`; a path may
+            // hold spaces, so everything after it belongs to the executable.
+            if let Some((before, _)) = line.split_once("sandboxed stdio executable ") {
+                return before;
+            }
+            if reports_missing_command(line, missing_file) {
+                ""
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn names_missing_file(lower: &str) -> bool {
+    lower.contains("no such file or directory") || lower.contains("enoent")
+}
+
+/// Whether a shell, `env`, `execvp`, Node or uv says here that a command does
+/// not exist. `missing_file` tells whether any line of the error names a
+/// missing file, because uv puts that cause on the line after the command.
+fn reports_missing_command(line: &str, missing_file: bool) -> bool {
+    let line = line.trim();
+    if line.contains(": command not found") || line.starts_with("zsh: command not found: ") {
+        return true;
+    }
+    if missing_file && line.contains("failed to spawn") {
+        return true;
+    }
+    let mut segments = line.split(": ");
+    let program = segments.next().unwrap_or_default();
+    // dash names the script and the line number: `run: 3: name: not found`.
+    let numbered = segments
+        .next()
+        .is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+    let file = program.rsplit('/').next().unwrap_or_default();
+    let shell = numbered
+        || file.ends_with(".sh")
+        || matches!(file, "sh" | "ash" | "bash" | "dash" | "ksh" | "zsh");
+    if line.ends_with(": not found") {
+        return shell;
+    }
+    names_missing_file(line)
+        && (shell
+            || file == "env"
+            || ["execvp ", "spawn ", "failed to run `"]
+                .iter()
+                .any(|launch| line.contains(launch)))
 }
 
 pub(super) fn auth_error_should_backoff_aggressively(kind: &str) -> bool {
@@ -698,6 +760,72 @@ mod tests {
             ),
             "response_too_large"
         );
+    }
+
+    #[test]
+    fn a_command_that_is_not_installed_is_never_an_authentication_failure() {
+        for name in ["oauth-proxy", "token-server", "bearer-mcp", "dns-timeout"] {
+            for error in [
+                format!("sandboxed stdio executable {name} was not found on PATH"),
+                format!("resolve sandboxed stdio executable /opt/my {name} tools/run"),
+                format!(
+                    "resolve sandboxed stdio executable /opt/{name}: No such file or directory (os error 2)"
+                ),
+                format!("upstream stderr:\nsh: 1: {name}: not found"),
+                format!("upstream stderr:\nsh: 1: exec: {name}: not found"),
+                format!("upstream stderr:\n/opt/run: 3: {name}: not found"),
+                format!("connection closed\nbash: line 1: {name}: command not found"),
+                format!("bash: line 1: /opt/{name}: No such file or directory"),
+                format!("zsh: command not found: {name}"),
+                format!("/usr/bin/env: \u{2018}{name}\u{2019}: No such file or directory"),
+                format!("bwrap: execvp {name}: No such file or directory"),
+                format!("Error: spawn {name} ENOENT"),
+                format!(
+                    "error: Failed to spawn: `{name}`\n  Caused by: No such file or directory (os error 2)"
+                ),
+                format!("failed to run `{name}`: No such file or directory (os error 2)"),
+            ] {
+                let kind = classify_upstream_error(&error);
+                assert_eq!(kind, "connection_error", "{error}");
+                assert!(!auth_error_should_backoff_aggressively(kind));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_real_shell_reporting_a_missing_command_is_a_connection_error() {
+        let output = std::process::Command::new("sh")
+            .args(["-c", "labby-test-missing-oauth-token"])
+            .output()
+            .expect("run sh");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("labby-test-missing-oauth-token"));
+        assert_eq!(classify_upstream_error(&stderr), "connection_error");
+    }
+
+    #[test]
+    fn authentication_failures_keep_their_kind() {
+        for (error, kind) in [
+            ("401 Unauthorized", "auth_failed"),
+            ("oauth_required: no stored credentials", "auth_failed"),
+            ("OAuth token not found", "auth_failed"),
+            ("resource not found: bearer token rejected", "auth_required"),
+            ("error: api key not found", "auth_required"),
+            ("oauth refresh: token: not found", "auth_failed"),
+            ("Failed to spawn session: 401 Unauthorized", "auth_failed"),
+            (
+                "upstream stderr:\nsh: 1: token-helper: not found\nHTTP 403 Forbidden",
+                "auth_failed",
+            ),
+            (
+                "HTTP 401 Unauthorized: sandboxed stdio executable x was not found on PATH",
+                "auth_failed",
+            ),
+        ] {
+            assert_eq!(classify_upstream_error(error), kind, "{error}");
+        }
+        assert_eq!(classify_upstream_error(""), "connection_error");
     }
 
     /// `config_value` fallback is used when the env var isn't set. Doesn't

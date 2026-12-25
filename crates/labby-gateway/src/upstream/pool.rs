@@ -208,7 +208,7 @@ pub use helpers::{
     upstream_destructive_from_annotations, upstream_discovery_concurrency,
 };
 pub(crate) use helpers::{
-    cached_upstream_tool, install_max_response_bytes_default,
+    cached_upstream_tool, classify_upstream_error, install_max_response_bytes_default,
     install_upstream_discovery_concurrency_default, published_max_response_bytes_default,
     published_upstream_discovery_concurrency_default, upstream_discovery_timeout,
 };

@@ -1,7 +1,7 @@
 ---
 title: "Error Contract"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-25"
 ---
 
 # Error Contract
@@ -192,6 +192,10 @@ Two classifiers look at raw upstream transport failures, on purpose:
   `timeout` / `response_too_large` / `dns_error` / `connection_refused` /
   `connection_error`. The response-limit kind is transport-neutral: HTTP/TCP
   and Unix-socket upstreams must preserve the same stable classification.
+  A stdio command that is not installed is a `connection_error` whatever its
+  name, so `oauth-proxy` or `token-server` does not get the longer
+  authentication retry wait. The gateway's server warnings take their `code`
+  from this classifier, except where they carry a dependency hint.
 - `upstream_failure_kind` (`crates/labby/src/mcp/call_tool_upstream.rs`) runs
   on the live MCP call path and emits the model-facing kind.
   `oauth_needs_reauth` is a **deliberate refinement of `auth_failed`** there:
