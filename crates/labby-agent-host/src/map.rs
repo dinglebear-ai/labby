@@ -3056,6 +3056,16 @@ where
     async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
         let (dispatcher, session) = (context.dispatcher, context.session);
         let uri = dispatcher.session_uri(session);
+        if let ProviderEvent::Notification { method, params, .. } = &event
+            && method == CAUGHT_UP_METHOD
+            && let Some(id) = text(params, "id")
+        {
+            let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(waiting) = waiting.remove(id) {
+                // One that waits no more needs no answer.
+                let _late = waiting.send(());
+            }
+        }
         if dispatcher.has_session(&uri) {
             self.take_event(&context, event).await;
         }
@@ -3104,17 +3114,8 @@ impl AcpMapper {
                     self.send_rewind(context.provider, dispatcher, session)
                         .await;
                 }
-                CAUGHT_UP_METHOD => {
-                    let waiting = text(&params, "id").and_then(|id| {
-                        let mut waiting =
-                            self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-                        waiting.remove(id)
-                    });
-                    if let Some(waiting) = waiting {
-                        // One that waits no more needs no answer.
-                        let _late = waiting.send(());
-                    }
-                }
+                // Answered already, whether or not the session is still there.
+                CAUGHT_UP_METHOD => {}
                 REWIND_DUE_METHOD => {
                     self.send_rewind(context.provider, dispatcher, session)
                         .await

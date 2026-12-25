@@ -718,6 +718,30 @@ async fn a_client_that_applied_nothing_gets_a_snapshot() {
     while raw(&mut again).await.is_some() {}
 }
 
+/// The number of sessions is not kept for replay.
+#[tokio::test]
+async fn a_window_on_the_root_starts_over_when_the_number_of_sessions_changed() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let root = "ahp-root://";
+    // So that nothing comes in frames.
+    let wide = (65_536, 65_536);
+    let mut window = Window::open(&mut alice, root, wide).await;
+    let snapshot = window.next(&mut alice).await;
+    let applied = snapshot["params"]["snapshot"]["fromSeq"].clone();
+    ready_session(&mut alice, "ahp-session:/s1").await;
+    drop(alice);
+    let items =
+        json!([{"channel": root, "flowControl": offer(wide), "lastAppliedServerSeq": applied}]);
+    let (mut again, answer) = reconnect(&host, "alice", "c1", json!([root]), items).await;
+    let kept = &answer["result"]["windows"]["items"][0];
+    assert_eq!(kept["recovery"], "snapshot", "{answer}");
+    let snapshot = Window::new(root, wide).next(&mut again).await;
+    let state = &snapshot["params"]["snapshot"]["state"];
+    assert_eq!(state["activeSessions"], 1, "{snapshot}");
+}
+
 #[tokio::test]
 async fn a_replay_that_leaves_no_room_becomes_a_snapshot() {
     let (host, ..) = host(Limits {

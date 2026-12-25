@@ -297,7 +297,7 @@ impl Core {
     }
 
     /// Close the terminals held by a client that nobody has watched for
-    /// [`Limits::idle_timeout`](super::Limits::idle_timeout). One that a chat
+    /// [`Limits::terminal_timeout`](super::Limits::terminal_timeout). One that a chat
     /// holds stays as long as the chat.
     pub(in crate::host) fn close_unwatched_terminals(&mut self) {
         for terminal in self.terminals.values_mut() {
@@ -305,7 +305,7 @@ impl Core {
                 terminal.watched = Instant::now();
             }
         }
-        let timeout = self.limits.idle_timeout;
+        let timeout = self.limits.terminal_timeout;
         self.close_terminals(|_, terminal| {
             matches!(terminal.state.claim, TerminalClaim::Client(_))
                 && terminal.watched.elapsed() >= timeout
@@ -421,10 +421,12 @@ impl Core {
         self.commit_internal(uri, action(exited));
     }
 
-    /// The root state as `owner` sees it, with the owner's terminals.
+    /// The root state as `owner` sees it, with the owner's terminals and
+    /// number of sessions.
     pub(super) fn root_for(&self, owner: &OwnerId) -> RootState {
         let terminals = self.terminals_of(owner);
         let mut root = self.root.clone();
+        root.active_sessions = Some(self.session_count(owner));
         if !terminals.is_empty() {
             root.terminals = Some(terminals);
         }
@@ -453,22 +455,18 @@ impl Core {
     fn publish_terminals(&mut self, owner: &OwnerId) {
         self.seq += 1;
         self.terminals_changed.insert(owner.clone(), self.seq);
-        let root = ahp_types::common::ROOT_RESOURCE_URI;
-        let envelope = json!({
-            "channel": root,
-            "action": {"type": "root/terminalsChanged", "terminals": self.terminals_of(owner)},
-            "serverSeq": self.seq,
-        });
-        let message = notification("action", envelope);
-        let watching: Vec<ConnId> = self
-            .root_subs
-            .iter()
-            .filter(|conn| self.conns.get(conn).is_some_and(|c| &c.owner == owner))
-            .copied()
-            .collect();
-        for conn in watching {
-            self.send_on(conn, root, message.clone(), None);
-        }
+        let message = notification(
+            "action",
+            json!({
+                "channel": ahp_types::common::ROOT_RESOURCE_URI,
+                "action": {
+                    "type": "root/terminalsChanged",
+                    "terminals": self.terminals_of(owner),
+                },
+                "serverSeq": self.seq,
+            }),
+        );
+        self.send_root(owner, &message);
     }
 
     /// Whether `uri` has changed after `floor` in a way the replay ring does

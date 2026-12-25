@@ -17,7 +17,9 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use notify::event::{CreateKind, ModifyKind, RenameMode};
-use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{
+    Config, Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher as _,
+};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, oneshot};
 
@@ -29,6 +31,10 @@ use crate::host::state::{ConnId, RpcError};
 
 /// How long changes are gathered before they are sent.
 const BATCH: Duration = Duration::from_millis(100);
+
+/// How often a watch looks by itself. The OS does not tell it when a directory
+/// above the watched one is moved or a link to it changes.
+const CHECK: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 10_000 });
 
 /// Most files in one batch, and most bytes of their paths. With more, the watched root is reported as
 /// updated instead, which tells the client to look again.
@@ -49,6 +55,8 @@ enum Change {
     Moved,
     Updated,
     Deleted,
+    /// It came and went. macOS can say so of a file that is there.
+    Passed,
 }
 
 /// Changes not sent yet, by path below the root.
@@ -65,8 +73,10 @@ struct Pending {
     /// The watched directory was deleted. Another one may be there now, and
     /// even have its inode.
     gone: bool,
-    /// The OS dropped events, so new directories may not be watched yet.
+    /// The watcher may have missed a directory, so a new one is needed.
     watch_again: bool,
+    /// What it could not watch, if it said so.
+    error: Option<notify::Error>,
     /// Some changes were lost or were too many.
     look_again: bool,
 }
@@ -89,9 +99,12 @@ impl Pending {
             }
             Entry::Occupied(mut entry) => match (*entry.get(), change) {
                 (Change::Added | Change::Moved, Change::Updated) => {}
-                // It came and went: nobody saw it.
-                (Change::Added, Change::Deleted) => {
-                    entry.remove();
+                (Change::Added | Change::Passed, Change::Deleted) => {
+                    entry.insert(Change::Passed);
+                }
+                (Change::Passed, Change::Updated) => {}
+                (Change::Passed, _) => {
+                    entry.insert(Change::Added);
                 }
                 (Change::Deleted, Change::Added | Change::Moved) => {
                     entry.insert(Change::Updated);
@@ -109,6 +122,27 @@ impl Pending {
         self.left.clear();
         self.look_again = true;
     }
+
+    fn unwatched(&mut self) {
+        self.lost();
+        self.watch_again = true;
+    }
+
+    /// Leave nothing but that the watched directory went.
+    fn forget(&mut self) {
+        *self = Self {
+            gone: self.gone,
+            ..Self::default()
+        };
+    }
+}
+
+/// The OS's watcher, unless none could be made.
+#[derive(Default)]
+struct Eye {
+    watcher: Option<RecommendedWatcher>,
+    /// It does not see everything, so the client is told to look now and then.
+    blind: bool,
 }
 
 /// Whether a pattern is for `path` or for a directory it is in.
@@ -199,7 +233,11 @@ impl Watched {
                         | EventKind::Access(_) => continue,
                         EventKind::Modify(ModifyKind::Name(
                             RenameMode::Any | RenameMode::Other,
-                        )) if path.symlink_metadata().is_err() => Change::Deleted,
+                        )) => match path.symlink_metadata() {
+                            Err(_) => Change::Deleted,
+                            Ok(_) if self.only.is_none() => Change::Moved,
+                            Ok(_) => Change::Updated,
+                        },
                         _ => Change::Updated,
                     };
                     // The watched directory itself went: `take` looks.
@@ -230,17 +268,37 @@ impl Watched {
                 }
             }
             // The OS dropped events, or the watcher failed at some of them.
-            Ok(_) => {
-                pending.lost();
-                pending.watch_again = true;
+            Ok(_) => pending.unwatched(),
+            Err(error) => {
+                pending.unwatched();
+                pending.error = Some(error);
             }
-            Err(_) => pending.lost(),
         }
         let some =
             !(pending.changes.is_empty() && pending.fresh.is_empty() && pending.left.is_empty());
         if wake || some || pending.look_again {
             self.ready.notify_one();
         }
+    }
+
+    /// A new watcher, and whether it could watch everything.
+    fn watcher(self: &Arc<Self>) -> notify::Result<(RecommendedWatcher, notify::Result<()>)> {
+        let sink = Arc::clone(self);
+        // Links are not followed: they can lead out of the session's folder.
+        // Without `CORE` it would also hear of each file that is opened.
+        let config = Config::default()
+            .with_follow_symlinks(false)
+            .with_event_kinds(EventKindMask::CORE);
+        let mut watcher = RecommendedWatcher::new(move |event| sink.handle(event), config)?;
+        let mut watching = watcher.watch(&self.real, self.mode());
+        let mut pending = self.pending();
+        if let Some(error) = pending.error.take() {
+            // It goes on with the rest when it cannot watch a directory below.
+            pending.forget();
+            watching = watching.and(Err(error));
+        }
+        drop(pending);
+        Ok((watcher, watching))
     }
 
     const fn mode(&self) -> RecursiveMode {
@@ -251,9 +309,56 @@ impl Watched {
         }
     }
 
-    /// Whether the watched directory is still where it was.
+    /// Whether the path the client asked for still leads to the watched
+    /// directory, or to the watched file in it.
     fn in_place(&self) -> bool {
-        ambient_id(&self.real).is_ok_and(|id| id == self.id)
+        let leads_here = match (std::fs::canonicalize(&self.asked), &self.only) {
+            (Ok(found), None) => found == self.real,
+            (Ok(found), Some(only)) => found == self.real.join(only),
+            // A watched file may be away for a while.
+            (Err(error), Some(_)) => {
+                error.kind() == std::io::ErrorKind::NotFound
+                    && self.asked.parent().is_some_and(Path::exists)
+            }
+            (Err(_), None) => false,
+        };
+        leads_here && ambient_id(&self.real).is_ok_and(|id| id == self.id)
+    }
+
+    /// Whether `path`, as `reported` gives it, is there now. `None` if the OS
+    /// does not say.
+    fn exists(&self, path: &Path) -> Option<bool> {
+        let path = match &self.only {
+            Some(only) => Path::new(only),
+            None => path,
+        };
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Some(true);
+        };
+        let found = self.open(parent).and_then(|dir| dir.symlink_metadata(name));
+        match found {
+            Ok(_) => Some(true),
+            Err(error) => {
+                let gone = matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) || error.raw_os_error()
+                    == Some(rustix::io::Errno::LOOP.raw_os_error());
+                gone.then_some(false)
+            }
+        }
+    }
+
+    /// What to say of `path`, now that the dust has settled.
+    fn settled(&self, path: &Path, change: Change) -> Option<&'static str> {
+        Some(match (change, self.exists(path)) {
+            (Change::Passed | Change::Deleted, Some(true)) => "updated",
+            // Nobody saw it.
+            (Change::Passed, _) | (Change::Added, Some(false)) => return None,
+            (Change::Moved | Change::Updated, Some(false)) | (Change::Deleted, _) => "deleted",
+            (Change::Added | Change::Moved, _) => "added",
+            (Change::Updated, _) => "updated",
+        })
     }
 
     /// Open a directory below the root, through no link and nothing closed.
@@ -273,8 +378,8 @@ impl Watched {
         let mut look: Vec<PathBuf> = std::mem::take(&mut pending.fresh).into_iter().collect();
         let mut seen = 0;
         while let Some(at) = look.pop() {
-            // One that is a file, gone again or unreadable has nothing to add.
             let entries = self.open(&at).and_then(|dir| dir.entries());
+            // One that is a file or gone again has nothing to add.
             for entry in entries.into_iter().flatten().flatten() {
                 let below = at.join(entry.file_name());
                 let path = self.real.join(&below);
@@ -301,43 +406,53 @@ impl Watched {
     }
 
     /// The changes to send now, in AHP's form, and whether they are the last.
-    fn take(&self, watcher: &mut RecommendedWatcher) -> (Vec<Value>, bool) {
+    /// `check` when it is time to look without a reason.
+    fn take(self: &Arc<Self>, eye: &mut Eye, check: bool) -> (Vec<Value>, bool) {
         let mut pending = std::mem::take(&mut *self.pending());
         let one = |kind| vec![json!({"uri": file_uri(&self.asked), "type": kind})];
+        if let Some(watcher) = &mut eye.watcher
+            && !pending.fresh.is_empty()
+        {
+            // Its answer comes once it watches the new directories.
+            drop(watcher.configure(Config::default()));
+        }
         if pending.gone || !self.in_place() {
             // It would go on to report files that are elsewhere now.
             return (one("deleted"), true);
-        }
-        if pending.watch_again && cfg!(target_os = "linux") {
-            // Adds the directories inside that are not watched yet. What fails
-            // here failed for the OS before: the client looks again anyway.
-            drop(watcher.watch(&self.real, self.mode()));
         }
         if !pending.left.is_empty() {
             pending.lost();
         }
         self.look_into(&mut pending);
+        if pending.watch_again || (check && eye.blind) {
+            eye.watcher = None;
+            // What the old one still said can be of files elsewhere.
+            self.pending().forget();
+            eye.blind = match self.watcher() {
+                Ok((watcher, watching)) => {
+                    eye.watcher = Some(watcher);
+                    watching.is_err()
+                }
+                Err(_) => true,
+            };
+            if !self.in_place() {
+                return (one("deleted"), true);
+            }
+            pending.look_again = true;
+        }
         if pending.look_again {
             return (one("updated"), false);
         }
-        let changes = pending
-            .changes
-            .into_iter()
-            .map(|(path, change)| {
-                let path = if path == Path::new("") {
-                    self.asked.clone()
-                } else {
-                    self.asked.join(path)
-                };
-                let kind = match change {
-                    Change::Added | Change::Moved => "added",
-                    Change::Updated => "updated",
-                    Change::Deleted => "deleted",
-                };
-                json!({"uri": file_uri(&path), "type": kind})
-            })
-            .collect();
-        (changes, false)
+        let changes = pending.changes.iter().filter_map(|(path, change)| {
+            let kind = self.settled(path, *change)?;
+            let path = if path == Path::new("") {
+                self.asked.clone()
+            } else {
+                self.asked.join(path)
+            };
+            Some(json!({"uri": file_uri(&path), "type": kind}))
+        });
+        (changes.collect(), false)
     }
 }
 
@@ -392,6 +507,7 @@ pub(super) fn create(
     let fail = |error: std::io::Error| failed(&error, &p.uri);
     // As the disk spells it, which on macOS may not be how the client does.
     let found = std::fs::canonicalize(&place.path).map_err(fail)?;
+    let target = found.clone();
     let (real, only) = match (found.parent(), found.file_name()) {
         (Some(parent), Some(name)) if !place.is_dir() => (parent.to_owned(), Some(name.to_owned())),
         _ => (found, None),
@@ -405,7 +521,7 @@ pub(super) fn create(
     let id = id_of(&root.dir_metadata().map_err(fail)?);
     let recursive = p.recursive == Some(true);
     let watched = Arc::new(Watched {
-        real: real.clone(),
+        real,
         id,
         closed: fence.closed(),
         recursive: recursive && only.is_none(),
@@ -420,19 +536,14 @@ pub(super) fn create(
         pending: Mutex::default(),
         ready: Notify::new(),
     });
-    let sink = Arc::clone(&watched);
-    // Links are not followed: they can lead out of the session's folder.
-    let config = Config::default().with_follow_symlinks(false);
-    let mut watcher = RecommendedWatcher::new(move |event| sink.handle(event), config)
+    let (watcher, watching) = watched
+        .watcher()
         .map_err(|error| not_watched(&error, &p.uri))?;
-    let mut tries = 0;
-    while let Err(error) = watcher.watch(&real, watched.mode()) {
-        // A directory inside can go away while it is being added.
-        tries += 1;
-        if tries == 3 || !is_missing(&error) || !watched.in_place() {
-            return Err(not_watched(&error, &p.uri));
-        }
-    }
+    watching.map_err(|error| not_watched(&error, &p.uri))?;
+    let eye = Eye {
+        watcher: Some(watcher),
+        blind: false,
+    };
     if !watched.in_place() {
         return Err(fail(std::io::ErrorKind::NotFound.into()));
     }
@@ -447,23 +558,9 @@ pub(super) fn create(
     let (stop, stopped) = oneshot::channel();
     dispatcher
         .lock()
-        .add_watch(conn, uri.clone(), place.grant, state, stop)?;
-    tokio::spawn(run(
-        dispatcher.clone(),
-        uri.clone(),
-        watched,
-        watcher,
-        stopped,
-    ));
+        .add_watch(conn, uri.clone(), (place.grant, target), state, stop)?;
+    tokio::spawn(run(dispatcher.clone(), uri.clone(), watched, eye, stopped));
     Ok(json!({"channel": uri}))
-}
-
-fn is_missing(error: &notify::Error) -> bool {
-    match &error.kind {
-        notify::ErrorKind::PathNotFound => true,
-        notify::ErrorKind::Io(error) => error.kind() == std::io::ErrorKind::NotFound,
-        _ => false,
-    }
 }
 
 fn not_watched(error: &notify::Error, uri: &str) -> RpcError {
@@ -489,20 +586,25 @@ async fn run(
     dispatcher: Dispatcher,
     uri: String,
     watched: Arc<Watched>,
-    mut watcher: RecommendedWatcher,
+    mut eye: Eye,
     mut stopped: oneshot::Receiver<()>,
 ) {
     let send = async {
+        let mut checks = tokio::time::interval_at(tokio::time::Instant::now() + CHECK, CHECK);
+        checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            watched.ready.notified().await;
+            let check = tokio::select! {
+                () = watched.ready.notified() => false,
+                _ = checks.tick() => true,
+            };
             tokio::time::sleep(BATCH).await;
             while dispatcher.lock().watch_is_behind(&uri) {
                 tokio::time::sleep(BATCH).await;
             }
             let look = Arc::clone(&watched);
             let taken = tokio::task::spawn_blocking(move || {
-                let taken = look.take(&mut watcher);
-                (watcher, taken)
+                let taken = look.take(&mut eye, check);
+                (eye, taken)
             });
             let taken = taken.await;
             let mut core = dispatcher.lock();
@@ -510,7 +612,7 @@ async fn run(
                 core.end_watch(&uri);
                 break;
             };
-            watcher = back;
+            eye = back;
             if !changes.is_empty() && !core.watch_changed(&uri, &changes) {
                 break;
             }
@@ -523,5 +625,131 @@ async fn run(
     tokio::select! {
         () = send => {}
         _ = &mut stopped => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use notify::event::{DataChange, Flag, RemoveKind};
+
+    use super::*;
+
+    fn watched(real: &Path) -> Arc<Watched> {
+        let real = real.canonicalize().unwrap();
+        Arc::new(Watched {
+            id: ambient_id(&real).unwrap(),
+            asked: real.clone(),
+            real,
+            closed: Closed::default(),
+            recursive: true,
+            only: None,
+            private: None,
+            includes: None,
+            excludes: None,
+            pending: Mutex::default(),
+            ready: Notify::new(),
+        })
+    }
+
+    fn say(watched: &Watched, kind: EventKind, path: &str) {
+        let path = watched.real.join(path);
+        watched.handle(Ok(Event::new(kind).add_path(path)));
+    }
+
+    fn kinds(watched: &Arc<Watched>, eye: &mut Eye) -> Vec<String> {
+        let (changes, _) = watched.take(eye, false);
+        let kinds = changes.iter().map(|change| change["type"].as_str());
+        kinds.map(|kind| kind.unwrap().to_owned()).collect()
+    }
+
+    /// macOS merges what happened to a file, so only the disk tells the end.
+    #[test]
+    fn merged_events_are_settled_by_what_is_on_disk() {
+        let top = tempfile::tempdir().unwrap();
+        std::fs::write(top.path().join("there"), "").unwrap();
+        let created = EventKind::Create(CreateKind::File);
+        let removed = EventKind::Remove(RemoveKind::File);
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Any));
+        let written = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+        let watched = watched(top.path());
+        for (events, path, expected) in [
+            (&[created, removed][..], "there", Some("updated")),
+            (&[created, removed, written], "there", Some("updated")),
+            (&[created, removed], "gone", None),
+            (&[removed, written], "there", Some("updated")),
+            (&[removed, written], "gone", Some("deleted")),
+            (&[written], "gone", Some("deleted")),
+            (&[renamed], "there", Some("added")),
+            (&[renamed, written], "there", Some("added")),
+            (&[renamed], "gone", Some("deleted")),
+        ] {
+            for kind in events {
+                say(&watched, *kind, path);
+            }
+            let heard = kinds(&watched, &mut Eye::default());
+            assert_eq!(heard, Vec::from_iter(expected), "{events:?} {path}");
+        }
+    }
+
+    /// Whether events of `watched` arrive for a file made in `folder`.
+    fn sees(watched: &Arc<Watched>, eye: &mut Eye, folder: &str) -> bool {
+        std::fs::write(watched.real.join(folder).join("seen"), "").unwrap();
+        (0..40).any(|_| {
+            std::thread::sleep(Duration::from_millis(25));
+            !kinds(watched, eye).is_empty()
+        })
+    }
+
+    #[test]
+    fn lost_events_or_a_failed_watch_make_the_watcher_anew() {
+        let top = tempfile::tempdir().unwrap();
+        std::fs::create_dir(top.path().join("in")).unwrap();
+        let watched = watched(top.path());
+        for event in [
+            Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)),
+            Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)),
+        ] {
+            // One that watches nothing, as after such a failure.
+            let mut eye = Eye {
+                watcher: Some(RecommendedWatcher::new(|_| {}, Config::default()).unwrap()),
+                blind: false,
+            };
+            watched.handle(event);
+            assert_eq!(kinds(&watched, &mut eye), ["updated"]);
+            assert!(!eye.blind);
+            assert!(sees(&watched, &mut eye, "in"));
+            std::fs::remove_file(top.path().join("in/seen")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_watch_that_does_not_see_all_keeps_saying_so() {
+        let top = tempfile::tempdir().unwrap();
+        let watched = watched(top.path());
+        let mut eye = Eye {
+            watcher: None,
+            blind: true,
+        };
+        assert_eq!(watched.take(&mut eye, false).0.len(), 0);
+        assert_eq!(watched.take(&mut eye, true).0[0]["type"], "updated");
+        // It worked this time.
+        assert!(!eye.blind);
+        assert_eq!(watched.take(&mut eye, true).0.len(), 0);
+    }
+
+    #[test]
+    fn a_link_in_place_of_a_new_folder_is_not_looked_through() {
+        let top = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(top.path().join("in")).unwrap();
+        std::fs::create_dir_all(top.path().join("out/sub")).unwrap();
+        std::fs::write(top.path().join("out/sub/secret"), "").unwrap();
+        std::os::unix::fs::symlink("../out", top.path().join("in/new")).unwrap();
+        let watched = watched(&top.path().join("in"));
+        for path in ["new", "new/sub"] {
+            say(&watched, EventKind::Create(CreateKind::Folder), path);
+        }
+        let (changes, _) = watched.take(&mut Eye::default(), false);
+        let told: Vec<_> = changes.iter().map(|change| &change["uri"]).collect();
+        assert_eq!(told, [&json!(file_uri(&watched.real.join("new")))]);
     }
 }

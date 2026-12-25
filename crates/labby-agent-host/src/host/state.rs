@@ -75,12 +75,15 @@ pub(super) type ConnId = u64;
 pub(super) struct RpcError {
     pub(super) code: i32,
     pub(super) message: String,
+    /// The details AHP defines for this code, if any.
+    pub(super) data: Option<Value>,
 }
 
 pub(super) fn rpc_error(code: i32, message: impl Into<String>) -> RpcError {
     RpcError {
         code,
         message: message.into(),
+        data: None,
     }
 }
 
@@ -147,8 +150,8 @@ pub(super) struct SessionEntry {
     /// That history is being read, or about to be. Reading is no change to the
     /// session, so it keeps the time of its last one.
     pub(super) reading: bool,
-    /// The settings to go back to once that history is read: those from before,
-    /// with what clients changed since.
+    /// Set while an agent runs only to read it: the settings to go back to
+    /// then, those from before with what clients changed since.
     pub(super) kept_settings: Option<Map<String, Value>>,
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
@@ -308,6 +311,8 @@ pub(super) struct Core {
     terminals: HashMap<String, TerminalEntry>,
     /// The serverSeq of the last change to each owner's list of terminals.
     terminals_changed: HashMap<OwnerId, u64>,
+    /// The serverSeq of the last change to each owner's number of sessions.
+    sessions_changed: HashMap<OwnerId, u64>,
     /// Every shell's follower holds a clone of the sender until its shell has
     /// stopped. `None` once the host opens no more terminals.
     shells: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -361,8 +366,8 @@ impl Core {
             touch: 0,
             root: RootState {
                 agents,
-                // Not published: a count over every owner's sessions would
-                // tell each owner about sessions it cannot see.
+                // Each owner gets a count of its own from `root_for`: one over
+                // every owner's sessions would tell of sessions it cannot see.
                 active_sessions: None,
                 terminals: None,
                 config: None,
@@ -376,6 +381,7 @@ impl Core {
             changesets: HashMap::new(),
             terminals: HashMap::new(),
             terminals_changed: HashMap::new(),
+            sessions_changed: HashMap::new(),
             shells: Some(mpsc::channel(1)),
             ring,
             clients: HashMap::new(),
@@ -792,12 +798,21 @@ impl Core {
                     record.subs.insert(uri.clone(), *info);
                 }
             }
-            let actions: Vec<Value> = self
+            let mut actions: Vec<Value> = self
                 .ring
                 .since(&floors)
                 .iter()
                 .filter_map(|text| serde_json::from_str(text).ok())
                 .collect();
+            let root = floors.get(ahp_types::common::ROOT_RESOURCE_URI);
+            if let Some(changed) = self.sessions_changed.get(&key.0)
+                && root.is_some_and(|floor| changed > floor)
+            {
+                // The ring is every owner's, so it does not hold this one's
+                // count. The last one replaces those before it.
+                let at = actions.partition_point(|a| a["serverSeq"].as_u64() < Some(*changed));
+                actions.insert(at, self.session_count_envelope(&key.0, *changed));
+            }
             json!({"type": "replay", "actions": actions, "missing": missing})
         } else {
             let ordinary = |uri: &&String| {
@@ -1242,7 +1257,7 @@ impl Core {
         }
         let receiver = self.insert_session(
             uri,
-            owner,
+            owner.clone(),
             provider,
             state,
             created_at,
@@ -1250,6 +1265,7 @@ impl Core {
             None,
             extras,
         );
+        self.publish_session_count(&owner);
         self.sync_changesets(uri, false);
         self.enqueue(uri, job);
         Ok(receiver)
@@ -1262,6 +1278,7 @@ impl Core {
         mut records: Vec<(SessionRecord, SessionExtras)>,
     ) -> Vec<(String, mpsc::UnboundedReceiver<Job>)> {
         let mut queues = Vec::new();
+        let mut owners = HashSet::new();
         self.settle_parents(&mut records);
         // A session comes before its other chats.
         records.sort_by_key(|(_, extras)| extras.parent.is_some());
@@ -1308,6 +1325,7 @@ impl Core {
             }
             let owner = record.owner.clone();
             let provider = record.provider;
+            owners.insert(owner.clone());
             let jobs = self.insert_session(
                 &uri,
                 owner,
@@ -1352,6 +1370,9 @@ impl Core {
         }
         let restored: Vec<String> = queues.iter().map(|(uri, _)| uri.clone()).collect();
         self.list_restored(&restored);
+        for owner in owners {
+            self.publish_session_count(&owner);
+        }
         queues
     }
 
@@ -1530,6 +1551,10 @@ impl Core {
                 rpc_codes::INVALID_REQUEST,
                 "session is not ready",
             ));
+        }
+        if self.sessions[uri].deleting {
+            // One that fails must not say that the other has ended.
+            return Err(chats::being_deleted());
         }
         let mut entries = self.children(uri);
         let starts = |uri: &String| self.sessions[uri].record.is_none();
@@ -1752,6 +1777,9 @@ impl Core {
                 if let Some(c) = self.conns.get_mut(&conn) {
                     c.forget(&dispatchable::annotations_uri(uri));
                 }
+            }
+            if entry.parent.is_none() {
+                self.publish_session_count(&entry.owner);
             }
         }
         self.release_watches(None);
@@ -2600,17 +2628,56 @@ impl Core {
         else {
             return;
         };
-        let message = notification(method, params);
-        let targets: Vec<ConnId> = self
+        self.send_root(&owner, &notification(method, params));
+    }
+
+    /// Send a message to an owner's clients that follow the root channel.
+    fn send_root(&mut self, owner: &OwnerId, message: &str) {
+        let watching: Vec<ConnId> = self
             .root_subs
             .iter()
             .copied()
-            .filter(|conn| self.conns.get(conn).is_some_and(|c| c.owner == owner))
+            .filter(|conn| self.conns.get(conn).is_some_and(|c| &c.owner == owner))
             .collect();
-        for conn in targets {
+        for conn in watching {
             let root = ahp_types::common::ROOT_RESOURCE_URI;
-            self.send_on(conn, root, message.clone(), None);
+            self.send_on(conn, root, message.to_owned(), None);
         }
+    }
+
+    /// How many sessions `owner` has here, as `listSessions` lists them.
+    fn session_count(&self, owner: &OwnerId) -> i64 {
+        let sessions = self.sessions.values();
+        let count = sessions
+            .filter(|s| &s.owner == owner && s.parent.is_none())
+            .count();
+        i64::try_from(count).unwrap_or(i64::MAX)
+    }
+
+    fn session_count_envelope(&self, owner: &OwnerId, seq: u64) -> Value {
+        json!({
+            "channel": ahp_types::common::ROOT_RESOURCE_URI,
+            "action": {
+                "type": "root/activeSessionsChanged",
+                "activeSessions": self.session_count(owner),
+            },
+            "serverSeq": seq,
+        })
+    }
+
+    /// Whether `uri` is the root and shows another number of sessions since
+    /// `floor`. The replay ring does not hold that.
+    fn missed_session_count(&self, owner: &OwnerId, uri: &str, floor: u64) -> bool {
+        let changed = self.sessions_changed.get(owner);
+        kind_of(uri) == Some(Kind::Root) && changed.is_some_and(|changed| *changed > floor)
+    }
+
+    /// Send an owner's clients their number of sessions.
+    fn publish_session_count(&mut self, owner: &OwnerId) {
+        self.seq += 1;
+        self.sessions_changed.insert(owner.clone(), self.seq);
+        let envelope = self.session_count_envelope(owner, self.seq);
+        self.send_root(owner, &notification("action", envelope));
     }
 
     /// Remove a client from a session's active clients, failing the tool
@@ -2764,8 +2831,12 @@ impl Core {
             entry.unread = false;
             entry.reopens = reopens;
             entry.last_activity = Instant::now();
-            if record.is_some() {
-                entry.record = record;
+            if let Some(mut record) = record {
+                // It can have changed while the agent started.
+                if let Some(now) = &entry.record {
+                    record.updated_at = record.updated_at.max(now.updated_at);
+                }
+                entry.record = Some(record);
             }
             if entry.renamed.is_some() {
                 // It waited for an agent to run.
@@ -3140,7 +3211,12 @@ impl Core {
         };
         entry.attached = false;
         entry.exits += 1;
-        self.end_work(uri, None, "providerExited", reason);
+        if entry.kept_settings.is_some() {
+            // It only read the history. What was sent meanwhile is for the next.
+            self.end_own_work(uri);
+        } else {
+            self.end_work(uri, None, "providerExited", reason);
+        }
         self.settle_archive(uri);
     }
 

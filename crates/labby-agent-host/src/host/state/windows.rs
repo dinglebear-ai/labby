@@ -150,6 +150,7 @@ impl Core {
                 && self.ring.covers(*applied)
                 && !self.missed_terminals(&owner, uri, *applied)
                 && !self.missed_changeset(uri, *applied)
+                && !self.missed_session_count(&owner, uri, *applied)
                 // Pages are not kept for replay.
                 && old.is_some_and(|old| {
                     old.inc == inc && *applied >= old.floor && old.turns.is_none()
