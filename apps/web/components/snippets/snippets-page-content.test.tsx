@@ -1400,3 +1400,29 @@ test('choosing the source editor during a guided edit starts from the saved sour
   })
   assert.equal(saved, body(code))
 })
+
+test('a builder draft does not carry over to another signed-in user', async () => {
+  const { loadBrowserSession } = await import('@/lib/auth/session-store')
+  let user = 'first'
+  const view = await remediationPage((async (url, init) => {
+    if (String(url).includes('/auth/session')) return jsonResponse({ authenticated: true, user: { sub: user }, expires_at: 9999999999, csrf_token: 'csrf' })
+    const { action } = JSON.parse(String(init?.body))
+    return jsonResponse(action === 'snippets.list' ? { snippets: [] } : { receipts: [] })
+  }) as typeof fetch)
+  const signIn = async (sub: string) => { user = sub; await act(async () => { await loadBrowserSession() }) }
+  const step = () => document.querySelector('[aria-current="step"]')?.textContent
+  const field = (id: string) => document.body.querySelector<HTMLInputElement>(`#${id}`)!.value
+  try {
+    await signIn('first')
+    await press('New snippet')
+    await press('Use this pattern')
+    await setField('snippet-name', 'first-draft')
+    await setField('snippet-description', 'Words of the first user')
+    await signIn('second')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    await press('New snippet')
+    assert.equal(step(), '1Choose a pattern')
+    await press('Use this pattern')
+    assert.deepEqual([field('snippet-name'), field('snippet-description')], ['', ''])
+  } finally { await view.unmount() }
+})
