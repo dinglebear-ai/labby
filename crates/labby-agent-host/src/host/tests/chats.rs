@@ -1324,3 +1324,33 @@ async fn a_chat_made_from_a_moved_one_approves_no_other_server() {
     let dispatcher = rig.host.dispatcher();
     assert!(!dispatcher.approves_mcp_server(&agent, "browser"));
 }
+
+#[tokio::test]
+async fn a_new_chat_with_a_message_takes_its_session_out_of_the_archive() {
+    let mut rig = rig(Limits::default()).await;
+    let alice = &mut rig.alice;
+    alice
+        .dispatch(
+            S1,
+            1,
+            json!({"type": "session/isArchivedChanged", "isArchived": true}),
+        )
+        .await;
+    alice
+        .wait(|m| m["params"]["origin"]["clientSeq"] == 1)
+        .await;
+    let dispatcher = rig.host.dispatcher();
+    let archived = || dispatcher.lock().sessions[S1].extras.archived;
+    assert!(archived());
+    created(alice, S1, "ahp-chat:/two", json!({})).await;
+    assert!(archived(), "an empty chat is no message");
+    let message = json!({"initialMessage": {"text": "hi", "origin": {"kind": "user"}}});
+    created(alice, S1, "ahp-chat:/three", message).await;
+    alice
+        .wait(|m| {
+            m["params"]["action"]["type"] == "session/isArchivedChanged"
+                && m["params"]["action"]["isArchived"] == false
+        })
+        .await;
+    assert!(!archived());
+}
