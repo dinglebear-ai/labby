@@ -718,6 +718,7 @@ mod tests {
         for reason in [
             AccessSetupReason::Missing,
             AccessSetupReason::Uninitialized,
+            AccessSetupReason::MigrationRequired { found: 8 },
             AccessSetupReason::ProofPending,
         ] {
             let error = crate::dispatch::file_stash::map_principal_resolution(
