@@ -356,6 +356,36 @@ struct ClientRecord {
 
 type ClientKey = (OwnerId, String);
 
+/// How long after its start failed an agent can still write to a copy: Claude's
+/// does as it stops, about two seconds later.
+const STOPPING_SECONDS: i64 = 30;
+
+/// A copy or a new session that an agent makes for the session `uri`. Its id,
+/// and so whose it is, is not known until the start is over, and never if that
+/// fails: a copy can be there all the same.
+#[derive(Debug, Clone)]
+pub(super) struct Unnamed {
+    pub(super) uri: String,
+    pub(super) provider: ProviderKind,
+    pub(super) owner: OwnerId,
+    pub(super) since: jiff::Timestamp,
+    /// When the start failed.
+    pub(super) until: Option<jiff::Timestamp>,
+}
+
+impl Unnamed {
+    /// Whether a chat last used `at` can be this one. Agents can tell the time
+    /// in seconds, or not at all.
+    pub(super) fn can_be(&self, at: Option<jiff::Timestamp>) -> bool {
+        at.is_none_or(|at| {
+            let until = self
+                .until
+                .is_none_or(|until| at.as_second() <= until.as_second() + STOPPING_SECONDS);
+            until && at.as_second() >= self.since.as_second()
+        })
+    }
+}
+
 /// The host's state. Guarded by one mutex in the server; nothing here waits.
 pub(super) struct Core {
     pub(super) limits: Limits,
@@ -408,9 +438,8 @@ pub(super) struct Core {
     last_offer: u64,
     /// Agents that cannot call the tools of clients, as their last start showed.
     no_client_tools: HashSet<ProviderKind>,
-    /// Sessions whose agent is making a copy or a new session, with their owner
-    /// and since when. Its id, and so whose it is, is not known until then.
-    pub(super) unnamed: HashMap<String, (ProviderKind, OwnerId, jiff::Timestamp)>,
+    /// Agent sessions being made, and copies whose start failed.
+    pub(super) unnamed: Vec<Unnamed>,
     /// Labby is stopping, which ends every agent.
     ending: bool,
     /// Adapters being stopped; they keep their running slot until stopped.
@@ -498,7 +527,7 @@ impl Core {
             copying: HashSet::new(),
             last_offer: 0,
             no_client_tools: HashSet::new(),
-            unnamed: HashMap::new(),
+            unnamed: Vec::new(),
             ending: false,
             stopping: 0,
             own_server: None,
@@ -3829,17 +3858,17 @@ impl Core {
             .is_some_and(|chat| chat.turns.is_empty())
     }
 
-    /// Since when an agent has been making a session for anyone but `owner`.
-    pub(super) fn unnamed_since(
+    /// The sessions without a known id that an agent makes, or made in vain,
+    /// for anyone but `owner`.
+    pub(super) fn unnamed_of_others(
         &self,
         owner: &OwnerId,
         provider: ProviderKind,
-    ) -> Option<jiff::Timestamp> {
-        let others = self.unnamed.values();
-        others
-            .filter(|(agent, by, _)| *agent == provider && by != owner)
-            .map(|(_, _, since)| *since)
-            .min()
+    ) -> Vec<Unnamed> {
+        let all = self.unnamed.iter();
+        all.filter(|one| one.provider == provider && one.owner != *owner)
+            .cloned()
+            .collect()
     }
 
     /// The agent has opened the session, so looking at it may as well.

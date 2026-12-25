@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use super::{Host, Inner, run_session};
+use super::{Host, Inner, Unnamed, run_session};
 use crate::host::{Mapper, dispatchable};
 use crate::provider::{StoredChat, StoredChatQuery};
 use crate::{
@@ -63,7 +63,8 @@ pub enum Skipped {
     NoFolder,
     /// Its session is being removed from Labby.
     Leaving,
-    /// The agent is making a session for someone else, and this could be it.
+    /// The agent makes a session for someone else, or failed to when this chat
+    /// was last used, and this could be it.
     Busy,
 }
 
@@ -98,7 +99,7 @@ impl ImportedChat {
                 "this chat is just being removed from Labby; try again in a moment".to_owned()
             }
             Skipped::Busy => {
-                "the agent is just starting another session, so Labby cannot tell yet whose chat this is; try again in a moment".to_owned()
+                "the agent was starting a session for someone else, and this chat could be that one; try again in a moment".to_owned()
             }
         };
         Self {
@@ -140,19 +141,11 @@ where
             .stored_chats(provider, &account, query)
             .await?;
         // Before the index is read: a session that has its id since is there.
-        let unnamed = inner.dispatcher.lock().unnamed_since(owner, provider);
+        let unnamed = inner.dispatcher.lock().unnamed_of_others(owner, provider);
         let mut chats = Vec::with_capacity(stored.chats.len());
         for chat in stored.chats {
             let session = match held(inner, owner, provider, &chat.id).await? {
-                // It could be that one. Agents can tell the time in seconds.
-                Held::Free
-                    if unnamed.is_some_and(|since| {
-                        chat.updated_at
-                            .is_none_or(|at| at.as_second() >= since.as_second())
-                    }) =>
-                {
-                    continue;
-                }
+                Held::Free if unnamed.iter().any(|one| one.can_be(chat.updated_at)) => continue,
                 Held::Free | Held::Leaving => None,
                 Held::Own(session) => Some(session),
                 Held::Other => continue,
@@ -282,15 +275,17 @@ where
         stored.chats.iter().map(|chat| chat.id.clone()).collect();
     let mut sessions = Vec::new();
     let mut no_folder = std::collections::HashSet::new();
-    let busy;
+    let mut busy = std::collections::HashSet::new();
     {
         // Claimed under the lock that a client's own resume checks, so the two
         // cannot both take a chat.
         let mut core = inner.dispatcher.lock();
-        busy = core.unnamed_since(owner, provider).is_some();
+        let unnamed = core.unnamed_of_others(owner, provider);
         for chat in stored.chats {
-            if busy {
-                break;
+            let could_be = |one: &Unnamed| one.until.is_none() || one.can_be(chat.updated_at);
+            if unnamed.iter().any(could_be) {
+                busy.insert(chat.id);
+                continue;
             }
             let key = (provider, chat.id.clone());
             if !chat.folder.is_absolute() {
@@ -348,9 +343,7 @@ where
                     ImportedChat::skipped(id, Skipped::AlreadyHere, Some(session))
                 }
                 Held::Leaving => ImportedChat::skipped(id, Skipped::Leaving, None),
-                Held::Free if busy && known.contains(&id) => {
-                    ImportedChat::skipped(id, Skipped::Busy, None)
-                }
+                Held::Free if busy.contains(&id) => ImportedChat::skipped(id, Skipped::Busy, None),
                 // Such as one that a client was just resuming, in vain.
                 Held::Free if known.contains(&id) => {
                     return Err(AgentHostError::Conflict(
