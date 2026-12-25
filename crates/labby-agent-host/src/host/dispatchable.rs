@@ -25,6 +25,7 @@ const AUTOMATION_RUN_PREFIX: &str = "ahp-automation-run:/";
 
 /// The channel of an owner's automations.
 pub(super) const AUTOMATIONS_URI: &str = "ahp-automations://";
+const TERMINAL_PREFIX: &str = "ahp-terminal:/";
 
 /// Client-dispatchable action types on the channels this host serves.
 const CLIENT_DISPATCHABLE: &[&str] = &[
@@ -65,6 +66,11 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "automation/updateRequested",
     "automation/removed",
     "automationRun/cancelRequested",
+    "terminal/input",
+    "terminal/resized",
+    "terminal/claimed",
+    "terminal/titleChanged",
+    "terminal/cleared",
 ];
 
 /// The kind of channel a URI names.
@@ -75,6 +81,7 @@ pub(super) enum Kind {
     Chat,
     Automations,
     AutomationRun,
+    Terminal,
 }
 
 impl Kind {
@@ -85,6 +92,7 @@ impl Kind {
             Self::Chat => "chat",
             Self::Automations => "automation",
             Self::AutomationRun => "automation run",
+            Self::Terminal => "terminal",
         }
     }
 }
@@ -104,6 +112,8 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         .is_some_and(valid_id)
     {
         Some(Kind::AutomationRun)
+    } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Terminal)
     } else {
         None
     }
@@ -207,6 +217,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Automations)
     } else if action_type.starts_with("automationRun/") {
         Some(Kind::AutomationRun)
+    } else if action_type.starts_with("terminal/") {
+        Some(Kind::Terminal)
     } else {
         None
     }
@@ -273,6 +285,8 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
         Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
         // `server/automations.rs` checks these.
         Kind::Automations | Kind::AutomationRun => None,
+        // The host checks the rest against its clients and the shell.
+        Kind::Terminal => None,
     }
 }
 
@@ -598,7 +612,8 @@ mod tests {
         assert_eq!(kind_of("ahp-chat:/abc"), Some(Kind::Chat));
         assert_eq!(kind_of("ahp-session:/"), None);
         assert_eq!(kind_of("ahp-session:/a b"), None);
-        assert_eq!(kind_of("ahp-terminal:/x"), None);
+        assert_eq!(kind_of("ahp-terminal:/x"), Some(Kind::Terminal));
+        assert_eq!(kind_of("ahp-canvas:/x"), None);
         assert_eq!(session_id_of("ahp-session:/abc"), Some("abc"));
     }
 

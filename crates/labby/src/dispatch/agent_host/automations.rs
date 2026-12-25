@@ -44,7 +44,7 @@ impl AdministratorGate {
 
     /// `Err` when a lookup failed.
     async fn check(&self, owner: &OwnerId) -> Result<Admission, &'static str> {
-        const REFUSED: &str = "automations run only for a configured Labby administrator, or for the static token while Labby accepts it";
+        const REFUSED: &str = "automations run only for a configured Labby administrator, or for the static token while Labby accepts it. An administrator whose last sign-in has expired has to sign in again";
         if owner.as_str() == STATIC_BEARER {
             return Ok(if self.static_token {
                 Admission::Yes
@@ -136,13 +136,19 @@ mod tests {
         let access = Arc::new(AccessRuntime::initialize(path).await);
         let directory = secure_tempdir();
         let state = auth(&directory, &["owner@corp.example"]).await;
+        let now = jiff::Timestamp::now().as_second();
         for (subject, email) in [
             ("owner-subject", "owner@corp.example"),
             ("guest", "guest@corp.example"),
         ] {
             state
                 .store
-                .upsert_verified_inbound_identity("https://accounts.google.com", subject, email, 1)
+                .upsert_verified_inbound_identity(
+                    "https://accounts.google.com",
+                    subject,
+                    email,
+                    now,
+                )
                 .await
                 .unwrap();
         }
@@ -154,6 +160,13 @@ mod tests {
         assert!(!admits("owner@corp.example").await);
         assert!(admits(STATIC_BEARER).await);
 
+        // While accounts cannot be read, nobody is let through or turned away.
+        let state = auth(&directory, &["owner@corp.example"]).await;
+        let locked = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
+        let gate = AdministratorGate::new(Arc::new(locked), Some(state), false);
+        let answer = gate.admits(&OwnerId::new("owner-subject")).await;
+        assert!(matches!(answer, Admission::Unknown(_)), "{answer:?}");
+
         // The operator took the address out of the administrators.
         let state = auth(&directory, &["other@corp.example"]).await;
         let gate = AdministratorGate::new(Arc::clone(&access), Some(state), false);
@@ -161,12 +174,5 @@ mod tests {
             let answer = gate.admits(&OwnerId::new(owner)).await;
             assert!(matches!(answer, Admission::No(_)), "{owner}: {answer:?}");
         }
-
-        // While accounts cannot be read, nobody is let through or turned away.
-        let state = auth(&directory, &["owner@corp.example"]).await;
-        let locked = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
-        let gate = AdministratorGate::new(Arc::new(locked), Some(state), false);
-        let answer = gate.admits(&OwnerId::new("owner-subject")).await;
-        assert!(matches!(answer, Admission::Unknown(_)), "{answer:?}");
     }
 }

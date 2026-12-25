@@ -73,20 +73,18 @@ impl Rig {
 
     /// The only automation of `owner`, once `done` holds of it.
     async fn entry(&self, owner: &str, done: impl Fn(&Value) -> bool) -> Value {
-        for _ in 0..200 {
-            if let [entry] = &self.entries(owner).await[..]
+        let mut tries = 0;
+        loop {
+            let entries = self.entries(owner).await;
+            if let [entry] = &entries[..]
                 && done(entry)
             {
                 return entry.clone();
             }
+            tries += 1;
+            assert!(tries < 200, "never came: {entries:?}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let runs = &self.entries(owner).await[0]["runs"];
-        panic!(
-            "never came: {} runs, first {}",
-            runs.as_array().unwrap().len(),
-            runs[0]
-        );
     }
 
     fn starts(&self) -> usize {
@@ -140,10 +138,9 @@ async fn refusal(client: &mut Client, seq: i64) -> String {
     let answer = client
         .wait(|m| m["params"]["origin"]["clientSeq"] == seq)
         .await;
-    answer["params"]["rejectionReason"]
-        .as_str()
-        .unwrap_or_else(|| panic!("accepted: {answer}"))
-        .to_owned()
+    let reason = answer["params"]["rejectionReason"].as_str();
+    assert!(reason.is_some(), "accepted: {answer}");
+    reason.unwrap().to_owned()
 }
 
 fn next_of(entry: &Value) -> Timestamp {
@@ -342,7 +339,11 @@ async fn triggers_leave_room_for_people_and_every_run_waits_its_turn() {
 
     // More requests than could ever run at once are refused, not piled up.
     let params = |n: i32| json!({"channel": CATALOGUE, "automation": "ahp-automation:/a0", "requestId": n.to_string()});
-    let answer = alice.call("runAutomation", params(1)).await;
+    for n in 0..4 {
+        let answer = alice.call("runAutomation", params(n)).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+    }
+    let answer = alice.call("runAutomation", params(4)).await;
     assert_eq!(answer["error"]["code"], -32011, "{answer}");
 }
 
@@ -361,6 +362,7 @@ async fn frequent_runs_stay_below_the_creation_limit() {
     let at = next_of(&rig.entries("alice").await[0]);
     rig.host.tick_automations(at).await;
     rig.host.tick_automations(at).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(rig.starts(), 2);
     // A person can still start one.
     ready_session(&mut alice, "ahp-session:/s1").await;

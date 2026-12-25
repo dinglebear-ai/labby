@@ -374,7 +374,8 @@ mod tests {
             "0,*/20 * * * *",
             "  0\t0  * * *  ",
         ] {
-            Cron::parse(good, "UTC").unwrap_or_else(|why| panic!("{good}: {why}"));
+            let parsed = Cron::parse(good, "UTC").map(drop);
+            assert_eq!(parsed, Ok(()), "{good}");
         }
         for bad in [
             "",

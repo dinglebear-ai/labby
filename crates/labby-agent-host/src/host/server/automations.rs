@@ -33,14 +33,14 @@ pub(super) struct Automations {
     changes: tokio::sync::Mutex<()>,
 }
 
-fn error_info(error_type: &str, message: impl Into<String>) -> ErrorInfo {
-    ErrorInfo {
+fn error_info(error_type: &str, message: impl Into<String>) -> Box<ErrorInfo> {
+    Box::new(ErrorInfo {
         error_type: error_type.to_owned(),
         message: message.into(),
         stack: None,
         meta: None,
         extra: serde_json::Map::default(),
-    }
+    })
 }
 
 fn new_run(
@@ -88,7 +88,7 @@ fn ended(run: &RunRecord, end: RunEnd) -> Option<RunRecord> {
             created_at,
             started_at,
             completed_at,
-            error,
+            error: *error,
         }),
         RunEnd::Cancelled => AutomationRunLifecycle::Cancelled(AutomationCancelledRunLifecycle {
             created_at,

@@ -24,7 +24,7 @@ use crate::host::dispatchable::AUTOMATIONS_URI;
 #[derive(Debug)]
 pub(in crate::host) enum RunEnd {
     Completed(Option<UsageInfo>),
-    Failed(ErrorInfo),
+    Failed(Box<ErrorInfo>),
     Cancelled,
 }
 
@@ -583,7 +583,9 @@ impl Core {
             return;
         }
         let end = match action {
-            StateAction::SessionCreationFailed(failed) => RunEnd::Failed(failed.error.clone()),
+            StateAction::SessionCreationFailed(failed) => {
+                RunEnd::Failed(Box::new(failed.error.clone()))
+            }
             // A subagent's chat does not end it.
             _ if self.default_chat(&session).as_deref() != Some(channel) => return,
             // Its prompt goes on in the next turn.
@@ -594,7 +596,7 @@ impl Core {
                 RunEnd::Completed(usage)
             }
             StateAction::ChatTurnCancelled(_) => RunEnd::Cancelled,
-            StateAction::ChatError(failed) => RunEnd::Failed(failed.part.error.clone()),
+            StateAction::ChatError(failed) => RunEnd::Failed(Box::new(failed.part.error.clone())),
             // Someone took its message out before the turn began.
             StateAction::ChatPendingMessageRemoved(_)
                 if source == Source::Client
