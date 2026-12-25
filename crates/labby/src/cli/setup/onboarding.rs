@@ -188,9 +188,9 @@ fn refuse_oauth_from_environment() -> Result<()> {
     if crate::config::env_key_set_outside_dotenv("LABBY_AUTH_MODE")
         && std::env::var("LABBY_AUTH_MODE").is_ok_and(|mode| mode == "oauth")
     {
-        bail!(
-            "LABBY_AUTH_MODE=oauth is set in the environment, so this Labby signs people in and its owner is set up in the Labby web UI; nothing was changed. For a token-only server, remove that variable and run setup again"
-        );
+        return Err(refused_before_writing(
+            "LABBY_AUTH_MODE=oauth is set in the environment, so this Labby signs people in and its owner is set up in the Labby web UI; nothing was changed. For a token-only server, remove that variable and run setup again".into(),
+        ));
     }
     Ok(())
 }
@@ -201,16 +201,25 @@ fn refuse_another_accounts_root(root: &Path) -> Result<()> {
     if let Ok(metadata) = std::fs::metadata(root) {
         use std::os::unix::fs::MetadataExt as _;
         if metadata.uid() != nix::unistd::geteuid().as_raw() {
-            bail!(
+            return Err(refused_before_writing(format!(
                 "{} belongs to another account (user id {}); nothing was changed. Run setup as that account, with the same LABBY_HOME",
                 root.display(),
                 metadata.uid()
-            );
+            )));
         }
     }
     #[cfg(not(unix))]
     let _ = root;
     Ok(())
+}
+
+/// Typed, so the command line does not call the side effects unknown.
+fn refused_before_writing(message: String) -> anyhow::Error {
+    crate::dispatch::error::ToolError::Sdk {
+        sdk_kind: "validation_failed".into(),
+        message,
+    }
+    .into()
 }
 
 pub(super) async fn apply_plan_file(path: &Path, format: OutputFormat) -> Result<ExitCode> {
