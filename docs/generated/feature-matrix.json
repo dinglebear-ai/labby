@@ -163,7 +163,8 @@
       "crate_name": "labby",
       "feature": "systemd",
       "dependencies": [
-        "dep:sd-notify"
+        "dep:sd-notify",
+        "dep:listenfd"
       ],
       "included_in_default": false,
       "included_in_all": true,
