@@ -24,6 +24,7 @@ Dependency direction is `product adapters -> shared dispatch/gateway composition
 | `pool.rs` | Pool state, connection wrappers, `InProcessConnector`/`InProcessRegistration` types, builders, module declarations, and re-exports. Also owns shared admission permits, OAuth publication guards, recovery counters, and connection-generation helpers; capability-specific operations live in `pool/` child modules as additional `impl UpstreamPool` blocks. |
 | `types.rs` | `UpstreamEntry`, `UpstreamTool`, `UpstreamHealth` types and the `CIRCUIT_BREAKER_THRESHOLD` / `REPROBE_INTERVAL` constants. |
 | `auth.rs`, `http_client.rs`, `process_guard.rs`, `transport.rs` | Bearer/websocket auth, body-capped HTTP client, process-group guard, and transport modules. `transport/websocket.rs` owns WebSocket I/O; `transport/unix_socket.rs` builds the reqwest client that connects to a Unix socket. |
+| `http_client/response_budget.rs` | Memory admission for HTTP response bodies and SSE streams: the call and connection-upkeep totals, the per-upstream shares, and the headroom that lets one response at a time finish when the rest is taken. Limits are in [Response Size Cap](../services/UPSTREAM.md#response-size-cap). |
 
 ### `pool/` child modules
 

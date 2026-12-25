@@ -7,15 +7,21 @@
 //! what the others need. Connection upkeep (connect, heartbeat, catalog
 //! listings) draws on a total of its own: call traffic, however heavy, cannot
 //! make a healthy upstream look disconnected.
+//!
+//! Responses grow while they hold what they already reserved, so a full limit
+//! could leave them all waiting for each other. Each limit therefore keeps
+//! some headroom that only one response at a time may use: large answers that
+//! arrive together finish one after another.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use reqwest::header::HeaderValue;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 
 use super::CappedResponseBodyError;
+use crate::MCP_RELAY_CANCELLATION_REQUEST_METHOD;
 
 const MIB: usize = 1024 * 1024;
 pub(super) const RESPONSE_BUDGET_QUANTUM: usize = 1024;
@@ -24,21 +30,38 @@ pub(super) const AGGREGATE_RESPONSE_BUDGET_BYTES: usize = 80 * MIB;
 /// One upstream's share of that total: two responses at the default 24 MiB
 /// transport ceiling, leaving room for one from any other upstream.
 const CALL_SHARE_BYTES: usize = 56 * MIB;
-/// Process-wide total for connection upkeep, and one upstream's share of it.
+/// Part of the total and of each share that one response at a time may use to
+/// finish: more than the default 10 MiB limit of an ordinary answer.
+const CALL_HEADROOM_BYTES: usize = 16 * MIB;
+/// The same three limits for connection upkeep.
 const CONTROL_BUDGET_BYTES: usize = 48 * MIB;
 const CONTROL_SHARE_BYTES: usize = 24 * MIB;
+const CONTROL_HEADROOM_BYTES: usize = 8 * MIB;
 /// Bound the wait so a full budget cannot stall a caller without a deadline.
 pub(super) const RESPONSE_BUDGET_WAIT: Duration = Duration::from_secs(1);
 
-static CALL_BUDGET: LazyLock<ClassBudget> =
-    LazyLock::new(|| ClassBudget::new(AGGREGATE_RESPONSE_BUDGET_BYTES, CALL_SHARE_BYTES));
-static CONTROL_BUDGET: LazyLock<ClassBudget> =
-    LazyLock::new(|| ClassBudget::new(CONTROL_BUDGET_BYTES, CONTROL_SHARE_BYTES));
+static CALL_BUDGET: LazyLock<ClassBudget> = LazyLock::new(|| {
+    ClassBudget::new(
+        AGGREGATE_RESPONSE_BUDGET_BYTES,
+        CALL_SHARE_BYTES,
+        CALL_HEADROOM_BYTES,
+    )
+});
+static CONTROL_BUDGET: LazyLock<ClassBudget> = LazyLock::new(|| {
+    ClassBudget::new(
+        CONTROL_BUDGET_BYTES,
+        CONTROL_SHARE_BYTES,
+        CONTROL_HEADROOM_BYTES,
+    )
+});
 
 /// Which total a response draws on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ResponseClass {
     Call,
+    /// A stream without an end. It draws on the call total, but never on the
+    /// headroom that a response gives back by finishing.
+    Subscription,
     Control,
 }
 
@@ -57,6 +80,14 @@ impl ResponseClass {
                 | b"prompts/list"
                 | b"skills/list",
             ) => Self::Control,
+            // Cancelling frees what a call holds, so it cannot wait for calls.
+            Some(method)
+                if method == MCP_RELAY_CANCELLATION_REQUEST_METHOD.as_bytes()
+                    || method.starts_with(b"notifications/") =>
+            {
+                Self::Control
+            }
+            Some(b"subscriptions/listen" | b"events/stream") => Self::Subscription,
             _ => Self::Call,
         }
     }
@@ -66,20 +97,109 @@ fn permits_for(bytes: usize) -> usize {
     bytes.div_ceil(RESPONSE_BUDGET_QUANTUM).max(1)
 }
 
+/// A number of permits, part of which only one response at a time may use.
+struct Limit {
+    pool: Arc<Semaphore>,
+    pool_permits: usize,
+    headroom_permits: usize,
+    /// The turn to use the headroom.
+    finisher: Arc<Semaphore>,
+}
+
+impl Limit {
+    fn new(permits: usize, headroom_permits: usize) -> Self {
+        let pool_permits = permits - headroom_permits;
+        Self {
+            pool: Arc::new(Semaphore::new(pool_permits)),
+            pool_permits,
+            headroom_permits,
+            finisher: Arc::new(Semaphore::new(1)),
+        }
+    }
+}
+
+/// What one response holds of a [`Limit`], released when dropped.
+#[derive(Default)]
+struct Held {
+    pooled: Option<OwnedSemaphorePermit>,
+    finisher: Option<OwnedSemaphorePermit>,
+}
+
+impl Held {
+    fn pooled(&self) -> usize {
+        self.pooled
+            .as_ref()
+            .map_or(0, OwnedSemaphorePermit::num_permits)
+    }
+
+    fn add(&mut self, permits: OwnedSemaphorePermit) {
+        match &mut self.pooled {
+            Some(pooled) => pooled.merge(permits),
+            None => self.pooled = Some(permits),
+        }
+    }
+
+    /// Cover REQUIRED permits of LIMIT, or all of it when that is less. The
+    /// headroom is used only while the pool is full, and given back as soon as
+    /// the pool has room again.
+    async fn grow_to(
+        &mut self,
+        limit: &Limit,
+        required: usize,
+        may_finish: bool,
+    ) -> Result<(), AcquireError> {
+        let required = required.min(limit.pool_permits + limit.headroom_permits);
+        let missing = required.saturating_sub(self.pooled());
+        if missing > 0 {
+            match Arc::clone(&limit.pool).try_acquire_many_owned(as_permits(missing)) {
+                Ok(permits) => self.add(permits),
+                Err(_) if self.finisher.is_some() => {
+                    return self.finish(limit, missing).await;
+                }
+                Err(_) => tokio::select! {
+                    biased;
+                    permits = Arc::clone(&limit.pool).acquire_many_owned(as_permits(missing)) => {
+                        self.add(permits?);
+                    }
+                    turn = Arc::clone(&limit.finisher).acquire_owned(), if may_finish => {
+                        self.finisher = Some(turn?);
+                        return self.finish(limit, missing).await;
+                    }
+                },
+            }
+        }
+        self.finisher = None;
+        Ok(())
+    }
+
+    /// With the turn held, wait only for what the headroom does not cover.
+    async fn finish(&mut self, limit: &Limit, missing: usize) -> Result<(), AcquireError> {
+        let uncovered = missing.saturating_sub(limit.headroom_permits);
+        if uncovered > 0 {
+            let permits = Arc::clone(&limit.pool).acquire_many_owned(as_permits(uncovered));
+            self.add(permits.await?);
+        }
+        Ok(())
+    }
+}
+
+fn as_permits(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
 /// One class's total and the live shares of the upstreams drawing on it.
 struct ClassBudget {
-    total: Arc<Semaphore>,
-    total_permits: usize,
+    total: Arc<Limit>,
     share_permits: usize,
-    shares: Mutex<HashMap<String, Weak<Share>>>,
+    shares: Mutex<HashMap<String, Weak<Limit>>>,
 }
 
 impl ClassBudget {
-    fn new(total_bytes: usize, share_bytes: usize) -> Self {
-        let total_permits = permits_for(total_bytes);
+    /// HEADROOM_BYTES are part of the total and of each share.
+    fn new(total_bytes: usize, share_bytes: usize, headroom_bytes: usize) -> Self {
+        let total = Limit::new(permits_for(total_bytes), permits_for(headroom_bytes));
         Self {
-            total: Arc::new(Semaphore::new(total_permits)),
-            total_permits,
+            total: Arc::new(total),
             share_permits: permits_for(share_bytes),
             shares: Mutex::default(),
         }
@@ -89,11 +209,12 @@ impl ClassBudget {
     /// share of its own. A share always fits one response of MAX_BYTES, so an
     /// operator-raised response limit stays usable.
     fn client(&self, upstream: Option<&str>, max_bytes: usize) -> ClientBudget {
+        let headroom = self.total.headroom_permits;
         let permits = self
             .share_permits
             .max(permits_for(max_bytes))
-            .min(self.total_permits);
-        let new_share = || Arc::new(Share::new(permits));
+            .min(self.total.pool_permits + headroom);
+        let new_share = || Arc::new(Limit::new(permits, headroom));
         let share = match upstream {
             None => new_share(),
             Some(upstream) => {
@@ -116,24 +237,10 @@ impl ClassBudget {
     }
 }
 
-struct Share {
-    semaphore: Arc<Semaphore>,
-    permits: usize,
-}
-
-impl Share {
-    fn new(permits: usize) -> Self {
-        Self {
-            semaphore: Arc::new(Semaphore::new(permits)),
-            permits,
-        }
-    }
-}
-
 #[derive(Clone)]
 struct ClientBudget {
-    total: Arc<Semaphore>,
-    share: Arc<Share>,
+    total: Arc<Limit>,
+    share: Arc<Limit>,
 }
 
 /// The budgets one HTTP client reserves its responses from.
@@ -145,25 +252,33 @@ pub(super) struct ResponseBudgets {
 
 impl ResponseBudgets {
     pub(super) fn unnamed(max_bytes: usize) -> Self {
-        Self {
-            call: CALL_BUDGET.client(None, max_bytes),
-            control: CONTROL_BUDGET.client(None, max_bytes),
-        }
+        Self::new(None, max_bytes)
     }
 
     pub(super) fn for_upstream(upstream: &str, max_bytes: usize) -> Self {
+        Self::new(Some(upstream), max_bytes)
+    }
+
+    fn new(upstream: Option<&str>, max_bytes: usize) -> Self {
         Self {
-            call: CALL_BUDGET.client(Some(upstream), max_bytes),
-            control: CONTROL_BUDGET.client(Some(upstream), max_bytes),
+            call: CALL_BUDGET.client(upstream, max_bytes),
+            control: CONTROL_BUDGET.client(upstream, max_bytes),
         }
     }
 
-    /// Every response of the client draws on TOTAL, with no smaller share.
+    /// Every response of the client draws on TOTAL, with no smaller share and
+    /// no headroom.
     #[cfg(test)]
     pub(super) fn fixed_for_tests(total: Arc<Semaphore>) -> Self {
+        let all = permits_for(AGGREGATE_RESPONSE_BUDGET_BYTES);
         let budget = ClientBudget {
-            total,
-            share: Arc::new(Share::new(permits_for(AGGREGATE_RESPONSE_BUDGET_BYTES))),
+            total: Arc::new(Limit {
+                pool: total,
+                pool_permits: all,
+                headroom_permits: 0,
+                finisher: Arc::new(Semaphore::new(0)),
+            }),
+            share: Arc::new(Limit::new(all, 0)),
         };
         Self {
             call: budget.clone(),
@@ -173,13 +288,11 @@ impl ResponseBudgets {
 
     /// An empty reservation for one response of CLASS.
     pub(super) fn reservation(&self, class: ResponseClass) -> ResponseReservation {
-        ResponseReservation {
-            budget: match class {
-                ResponseClass::Call => self.call.clone(),
-                ResponseClass::Control => self.control.clone(),
-            },
-            held: None,
-        }
+        let budget = match class {
+            ResponseClass::Call | ResponseClass::Subscription => &self.call,
+            ResponseClass::Control => &self.control,
+        };
+        ResponseReservation::new(budget.clone(), class != ResponseClass::Subscription)
     }
 }
 
@@ -187,62 +300,71 @@ impl ResponseBudgets {
 /// released together when dropped.
 pub(super) struct ResponseReservation {
     budget: ClientBudget,
-    held: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+    may_finish: bool,
+    required: usize,
+    share: Held,
+    total: Held,
 }
 
 impl ResponseReservation {
+    fn new(budget: ClientBudget, may_finish: bool) -> Self {
+        Self {
+            budget,
+            may_finish,
+            required: 0,
+            share: Held::default(),
+            total: Held::default(),
+        }
+    }
+
     /// Hold at least BYTES, waiting a bounded time for the missing part. The
     /// share is taken first: an upstream over its share waits for its own
     /// responses and never queues ahead of another upstream for the total.
+    /// After an error the response cannot go on, and must drop this.
     pub(super) async fn grow_to(&mut self, bytes: usize) -> Result<(), CappedResponseBodyError> {
-        let held = self
-            .held
-            .as_ref()
-            .map_or(0, |(share, _)| share.num_permits());
-        let required = permits_for(bytes).min(self.budget.share.permits);
-        let Some(missing) = required.checked_sub(held).filter(|missing| *missing > 0) else {
-            return Ok(());
-        };
-        let missing = u32::try_from(missing).unwrap_or(u32::MAX);
-        let acquire = async {
-            let share = Arc::clone(&self.budget.share.semaphore)
-                .acquire_many_owned(missing)
+        self.required = self.required.max(permits_for(bytes));
+        let (budget, required, may_finish) = (&self.budget, self.required, self.may_finish);
+        tokio::time::timeout(RESPONSE_BUDGET_WAIT, async {
+            self.share
+                .grow_to(&budget.share, required, may_finish)
                 .await?;
-            let total = Arc::clone(&self.budget.total)
-                .acquire_many_owned(missing)
-                .await?;
-            Ok::<_, tokio::sync::AcquireError>((share, total))
-        };
-        let (share, total) = tokio::time::timeout(RESPONSE_BUDGET_WAIT, acquire)
-            .await
-            .map_err(|_| CappedResponseBodyError::BudgetExhausted)?
-            .map_err(|_| CappedResponseBodyError::BudgetClosed)?;
-        match &mut self.held {
-            Some((held_share, held_total)) => {
-                held_share.merge(share);
-                held_total.merge(total);
-            }
-            None => self.held = Some((share, total)),
-        }
-        Ok(())
+            self.total
+                .grow_to(&budget.total, required, may_finish)
+                .await
+        })
+        .await
+        .map_err(|_| CappedResponseBodyError::BudgetExhausted)?
+        .map_err(|_: AcquireError| CappedResponseBodyError::BudgetClosed)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use super::*;
 
     const HALF: usize = 512 * 1024;
 
     fn class() -> ClassBudget {
         // A total of three responses of 1 MiB, of which one upstream gets two.
-        ClassBudget::new(3 * MIB, 2 * MIB)
+        ClassBudget::new(3 * MIB, 2 * MIB, MIB)
     }
 
     fn reservation(budget: &ClientBudget) -> ResponseReservation {
-        ResponseReservation {
-            budget: budget.clone(),
-            held: None,
+        ResponseReservation::new(budget.clone(), true)
+    }
+
+    fn free(limit: &Limit) -> (usize, usize) {
+        (
+            limit.pool.available_permits(),
+            limit.finisher.available_permits(),
+        )
+    }
+
+    fn assert_nothing_held(class: &ClassBudget, client: &ClientBudget) {
+        for limit in [&class.total, &client.share] {
+            assert_eq!(free(limit), (limit.pool_permits, 1));
         }
     }
 
@@ -291,16 +413,17 @@ mod tests {
         for bytes in [0, 1, HALF, HALF, 100, MIB] {
             first.grow_to(bytes).await.unwrap();
         }
-        assert_eq!(class.total.available_permits(), 2 * 1024);
+        assert_eq!(free(&class.total), (1024, 1));
+        assert_eq!(free(&client.share), (0, 1));
 
         // The total is what runs out here: the share taken first goes back.
-        let hog = Arc::clone(&class.total).acquire_many_owned(2 * 1024);
-        let hog = hog.await.unwrap();
+        let mut hog = reservation(&class.client(None, MIB));
+        hog.grow_to(2 * MIB).await.unwrap();
+        assert_eq!(free(&class.total), (0, 0));
         assert!(reservation(&client).grow_to(HALF).await.is_err());
-        assert_eq!(client.share.semaphore.available_permits(), 1024);
+        assert_eq!(free(&client.share), (0, 1));
         drop((hog, first));
-        assert_eq!(class.total.available_permits(), 3 * 1024);
-        assert_eq!(client.share.semaphore.available_permits(), 2 * 1024);
+        assert_nothing_held(&class, &client);
     }
 
     #[tokio::test(start_paused = true)]
@@ -309,8 +432,130 @@ mod tests {
         for max_bytes in [3 * MIB, 5 * MIB] {
             let mut response = reservation(&class.client(None, max_bytes));
             response.grow_to(max_bytes).await.unwrap();
-            assert_eq!(class.total.available_permits(), 0);
+            assert_eq!(free(&class.total), (0, 0));
         }
+    }
+
+    /// Eight answers of 10 MiB from each upstream grow side by side, a chunk
+    /// at a time. Returns how many completed and the most bytes held at once.
+    async fn grow_together(upstreams: usize) -> (usize, usize) {
+        let held = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let class = ClassBudget::new(
+            AGGREGATE_RESPONSE_BUDGET_BYTES,
+            CALL_SHARE_BYTES,
+            CALL_HEADROOM_BYTES,
+        );
+        let mut answers = tokio::task::JoinSet::new();
+        for upstream in 0..upstreams {
+            let client = class.client(Some(&upstream.to_string()), 24 * MIB);
+            for _ in 0..8 {
+                let (held, peak) = (Arc::clone(&held), Arc::clone(&peak));
+                let mut answer = reservation(&client);
+                answers.spawn(async move {
+                    const CHUNK: usize = 64 * 1024;
+                    for received in (CHUNK..=10 * MIB).step_by(CHUNK) {
+                        if answer.grow_to(received).await.is_err() {
+                            held.fetch_sub(received - CHUNK, Ordering::SeqCst);
+                            return false;
+                        }
+                        let now = held.fetch_add(CHUNK, Ordering::SeqCst) + CHUNK;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        tokio::task::yield_now().await;
+                    }
+                    held.fetch_sub(10 * MIB, Ordering::SeqCst);
+                    true
+                });
+            }
+        }
+        let completed = answers.join_all().await.into_iter().filter(|ok| *ok);
+        let completed = completed.count();
+        assert_eq!(free(&class.total), (class.total.pool_permits, 1));
+        (completed, peak.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answers_larger_together_than_a_limit_finish_in_turn() {
+        for (upstreams, limit) in [
+            (1, CALL_SHARE_BYTES),
+            (2, AGGREGATE_RESPONSE_BUDGET_BYTES),
+            (5, AGGREGATE_RESPONSE_BUDGET_BYTES),
+        ] {
+            let started = tokio::time::Instant::now();
+            let (completed, peak) = grow_together(upstreams).await;
+            assert_eq!(completed, upstreams * 8, "{upstreams} upstreams");
+            assert!(started.elapsed().is_zero(), "nothing waited for a timeout");
+            assert!(peak <= limit, "{upstreams} upstreams held {peak}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_turn_to_finish_passes_on_when_it_is_no_longer_needed() {
+        let class = class();
+        let client = class.client(None, MIB);
+        let mut first = reservation(&client);
+        first.grow_to(MIB).await.unwrap();
+        let mut second = reservation(&client);
+        second.grow_to(HALF).await.unwrap();
+        assert_eq!(free(&client.share), (0, 0), "second uses the headroom");
+
+        // The pool has room again, so the next chunk moves second into it.
+        drop(first);
+        second.grow_to(1).await.unwrap();
+        assert_eq!(free(&client.share), (512, 1));
+        drop(second);
+        assert_nothing_held(&class, &client);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_response_past_the_headroom_waits_for_the_pool() {
+        let class = class();
+        let client = class.client(None, 2 * MIB);
+        let mut first = reservation(&client);
+        first.grow_to(HALF).await.unwrap();
+        let mut second = reservation(&client);
+        second.grow_to(MIB + HALF).await.unwrap();
+        // The headroom and the rest of the pool are used up.
+        let mut growing = Box::pin(second.grow_to(2 * MIB));
+        assert!(futures::poll!(&mut growing).is_pending());
+        drop(first);
+        growing.await.unwrap();
+        drop(second);
+        assert_nothing_held(&class, &client);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_wait_gives_everything_back() {
+        let class = class();
+        let client = class.client(None, 2 * MIB);
+        let mut full = reservation(&client);
+        full.grow_to(2 * MIB).await.unwrap();
+        for held in [0, 1] {
+            let mut waiting = reservation(&client);
+            let mut growing = Box::pin(waiting.grow_to(MIB));
+            assert!(futures::poll!(&mut growing).is_pending(), "{held}");
+            drop(growing);
+            drop(waiting);
+        }
+        let timed_out = reservation(&client).grow_to(1).await;
+        assert!(timed_out.is_err());
+        drop(full);
+        assert_nothing_held(&class, &client);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_endless_stream_never_takes_the_turn_to_finish() {
+        let budgets = ResponseBudgets {
+            call: class().client(None, MIB),
+            control: class().client(None, MIB),
+        };
+        let mut call = budgets.reservation(ResponseClass::Call);
+        call.grow_to(MIB).await.unwrap();
+        let mut stream = budgets.reservation(ResponseClass::Subscription);
+        assert!(stream.grow_to(1).await.is_err());
+        assert_eq!(free(&budgets.call.share), (0, 1));
+        let mut next = budgets.reservation(ResponseClass::Call);
+        next.grow_to(MIB).await.expect("a call can still finish");
     }
 
     #[test]
@@ -339,13 +584,19 @@ mod tests {
     }
 
     #[test]
-    fn only_connection_upkeep_is_control_traffic() {
+    fn connection_upkeep_and_cancellation_are_control_traffic() {
         for (method, class) in [
             ("tools/list", ResponseClass::Control),
             ("initialize", ResponseClass::Control),
+            ("notifications/cancelled", ResponseClass::Control),
+            (
+                MCP_RELAY_CANCELLATION_REQUEST_METHOD,
+                ResponseClass::Control,
+            ),
             ("tools/call", ResponseClass::Call),
             ("resources/read", ResponseClass::Call),
-            ("subscriptions/listen", ResponseClass::Call),
+            ("subscriptions/listen", ResponseClass::Subscription),
+            ("events/stream", ResponseClass::Subscription),
         ] {
             let header = HeaderValue::from_static(method);
             assert_eq!(ResponseClass::for_method(Some(&header)), class, "{method}");
