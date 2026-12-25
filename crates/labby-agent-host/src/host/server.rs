@@ -1055,6 +1055,8 @@ where
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
+                let read_only = resume_only_reads(inner, raw).await?;
+                return create_session(inner, conn, raw, read_only).map(|()| Value::Null);
             }
             ready_command(inner, conn, method, raw)
         }
@@ -1094,7 +1096,6 @@ where
                 .lock()
                 .subscribe_as(conn, &p, view_turns(raw))
         }
-        "createSession" => create_session(inner, conn, raw).map(|()| Value::Null),
         "disposeSession" => inner
             .dispatcher
             .lock()
@@ -1219,6 +1220,7 @@ fn create_session<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
     raw: &Value,
+    read_only: bool,
 ) -> Result<(), RpcError>
 where
     S: SessionStore + 'static,
@@ -1232,6 +1234,7 @@ where
         fork,
         mut extras,
     } = client_acp(p.meta.as_ref())?;
+    extras.read_only = read_only;
     let source = match fork {
         Some((uri, cursor)) => {
             let session = SessionId::new(session_id_of(&uri).unwrap_or(&uri));
@@ -1263,6 +1266,14 @@ where
             }
             let lacks = inner.dispatcher.lock().lacks_client_tools(provider);
             if let Some(why) = dispatchable::client_offer_refusal(None, &client, lacks) {
+                return Err(rpc_error(rpc_codes::INVALID_PARAMS, why));
+            }
+            let copies_reader = source
+                .as_ref()
+                .is_some_and(|source| source.extras.read_only);
+            if (read_only || copies_reader)
+                && let Some(why) = dispatchable::reader_refusal(&client)
+            {
                 return Err(rpc_error(rpc_codes::INVALID_PARAMS, why));
             }
             Some(serde_json::to_value(client).unwrap_or_default())
@@ -1762,6 +1773,32 @@ where
     let held = core.shown_in(&dispatchable::session_uri(record.id.as_str()));
     let own = core.owner_of(conn).as_ref() == Some(&record.owner);
     Err(resume_refused(id, &held, own))
+}
+
+/// Whether the agent session a client goes on with only read before. It still
+/// holds what others wrote, so it changes nothing under a new session either.
+async fn resume_only_reads<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    raw: &Value,
+) -> Result<bool, RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let Some(id) = raw.pointer("/_meta/acp/sessionId").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    inner.store.only_reads(id).await.map_err(|error| {
+        rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            format!(
+                "Labby could not read whether agent session {id} may only read: {}",
+                error.with_advice()
+            ),
+        )
+    })
 }
 
 /// Refuse resuming agent session ID, which HELD already has. Another owner
