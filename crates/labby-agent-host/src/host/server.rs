@@ -2457,6 +2457,14 @@ where
         record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
     {
         let failed = |error: crate::AgentHostError| {
+            tracing::warn!(
+                surface = "agent_host",
+                session = uri,
+                account = record.account.as_ref().map(AccountId::as_str),
+                kind = error.kind(),
+                %error,
+                "a session was not deleted from its agent"
+            );
             rpc_error(
                 rpc_codes::INTERNAL_ERROR,
                 format!(
@@ -2477,6 +2485,20 @@ where
                     && !crate::accounts::is_machine_login(gone) =>
             {
                 None
+            }
+            (Err(error @ crate::AgentHostError::NotFound(_)), Some(gone)) => {
+                let provider = record.provider.as_str();
+                let mut refused = failed(error);
+                refused.message = if crate::accounts::is_machine_login(gone) {
+                    format!(
+                        "the chat is not deleted: its account, this machine's own {provider} login, was removed from Labby; add that login again under Settings, Agent accounts, or with `labby auth account add {provider} NAME --machine-login`, in the folder it had, and delete the chat then, or dispose it without _meta.acp.delete to remove it here only"
+                    )
+                } else {
+                    format!(
+                        "the chat is not deleted: its {provider} account was removed from Labby, and {provider} keeps the chat; dispose it without _meta.acp.delete to remove it here only"
+                    )
+                };
+                return Err(refused);
             }
             (Err(error), _) => return Err(failed(error)),
         };
