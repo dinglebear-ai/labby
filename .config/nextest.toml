@@ -51,7 +51,8 @@ threads-required = 'num-test-threads'
 # deadlines. The target shards still execute on separate CI runners in parallel.
 [[profile.ci.overrides]]
 filter = '''package(labby) & (
-    binary(=agent_session_messaging)
+    binary(=agent_host_conformance)
+    | binary(=agent_session_messaging)
     | binary(=browser_runtime_e2e)
     | binary(=cli_mcp)
     | binary(=codemode_qualification)
@@ -84,6 +85,11 @@ filter = '''package(labby) & (
     | binary(=webmcp_browser_qualification)
 )'''
 threads-required = 'num-test-threads'
+
+# A passing run still lists what the agent host cannot do yet, by name.
+[[profile.ci.overrides]]
+filter = 'package(labby) & test(=labby_is_a_conforming_agent_host)'
+success-output = 'final'
 
 # These three process-inventory controls hit their unchanged 3s deadlines when
 # embedded copies ran alongside other subprocess tests on macOS. Reserve slots

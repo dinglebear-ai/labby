@@ -157,6 +157,10 @@ labby-model = { path = "../labby-model" }
 verify-core = { path = "../../tools/verification/crates/verify-core", version = "=0.1.0" }
 ed25519-dalek.workspace = true
 jsonschema = { version = "0.37.4", default-features = false }
+# The official client that the agent host conformance test drives Labby with.
+ahp.workspace = true
+ahp-types.workspace = true
+ahp-ws = { version = "=1.1.0", default-features = false }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }
 labby-auth = { path = "../labby-auth", features = ["http-axum", "upstream-oauth-rmcp"] }

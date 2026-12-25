@@ -2,7 +2,9 @@
 //! that was cut off as finished, without the words the agent had not written
 //! down: when Labby stopped, and with some agents also when the person did.
 
-use ahp_types::state::{ChatState, Message, MessageKind, ResponsePart, Turn, TurnState};
+use ahp_types::state::{
+    ChatState, Message, MessageKind, ResponsePart, ToolCallState, Turn, TurnState,
+};
 use serde_json::{Value, json};
 
 use super::{Core, HOST_STOPPED, StateAction};
@@ -14,8 +16,7 @@ use crate::{KeptReply, ProviderKind};
 const LOST: &str = "Labby stopped before this reply was finished, and its last words are lost";
 /// Most bytes kept of the text of a session's replies.
 const MAX_WORDS: usize = 256 * 1024;
-/// What a reply says that a killed Labby had not noted the end of, when the
-/// agent has text of it.
+/// What a reply says that may have finished without Labby noting it.
 const MAY_BE_WHOLE: &str = "Labby stopped before it noted that this reply was finished. It may be whole, or cut off here: ask the agent before you have it done again.";
 /// How much of a message's end tells whether a replayed reply answers it, in
 /// characters.
@@ -64,6 +65,16 @@ fn is_last(part: &ResponsePart) -> bool {
         part,
         Markdown(_) | Error(_) | Reasoning(_) | SystemNotification(_)
     )
+}
+
+/// Whether `part` is a tool call that did its work.
+fn is_done(part: &ResponsePart) -> bool {
+    match part {
+        ResponsePart::ToolCall(part) => {
+            matches!(&part.tool_call, ToolCallState::Completed(call) if call.success)
+        }
+        _ => false,
+    }
 }
 
 fn text_of(part: &ResponsePart) -> Option<&str> {
@@ -122,7 +133,14 @@ fn restore(turn: &mut Turn, kept: &KeptReply, sure: bool) -> Option<bool> {
     if !alike && !(sure && (killed || text.is_none())) {
         return None;
     }
-    let ended = killed && text.is_some();
+    // It went on after Labby noted what there was of it.
+    let more = text.is_some_and(|text| {
+        let text = text.trim();
+        let whole = |word: &String| word.contains(text) || text.ends_with(word.trim());
+        !kept.words.iter().any(whole) && !kept.above.iter().any(|end| text.ends_with(end))
+    });
+    let done = end.is_some_and(|at| is_done(&parts[at])) && text.is_none();
+    let text = text.is_some();
     let last = parts.split_off(last);
     let (mut written, mut other): (Vec<_>, Vec<_>) = last
         .into_iter()
@@ -148,9 +166,9 @@ fn restore(turn: &mut Turn, kept: &KeptReply, sure: bool) -> Option<bool> {
     parts.append(&mut written);
     if kept.stopped {
         turn.state = TurnState::Cancelled;
-    } else if ended {
-        // Labby may have been killed, or its disk full, just as it finished.
-        // Going on with it could do its work twice.
+    } else if more || (killed && text) || (done && !lacked) {
+        // It may have finished just as Labby stopped. Going on with it could do
+        // its work twice.
         parts.extend(part_of(
             json!({"kind": "systemNotification", "content": MAY_BE_WHOLE}),
         ));

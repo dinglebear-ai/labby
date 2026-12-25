@@ -1363,6 +1363,65 @@ async fn a_watch_ends_when_its_folder_is_deleted_and_made_again() {
 }
 
 #[tokio::test]
+async fn a_watch_on_a_window_merges_changes_until_there_is_credit() {
+    let mut desk = Desk::new().await;
+    let work = desk.uri("work");
+    let made = desk
+        .ok(
+            "createResourceWatch",
+            json!({"channel": "ahp-root://", "uri": work}),
+        )
+        .await;
+    let channel = made["channel"].as_str().unwrap().to_owned();
+    let offer = json!({"receive": {"windowBytes": 1024, "maxFrameBytes": 1024}});
+    desk.alice
+        .call(
+            "subscribe",
+            json!({"channel": channel, "flowControl": offer}),
+        )
+        .await;
+    // Until the snapshot is out, changes are held back and merged.
+    for n in 0..30 {
+        desk.write(&format!("work/{n}"), "1");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(desk.host.dispatcher().lock().waiting_on_windows(), 0);
+    let mut texts = Vec::new();
+    let mut joined = String::new();
+    let mut consumed = 0;
+    while !texts
+        .iter()
+        .any(|text: &String| text.contains("resourceWatch/changed"))
+    {
+        let text = desk.alice.conn.outbound.recv().await.unwrap();
+        let message: Value = serde_json::from_str(&text).unwrap();
+        if message["params"]["channel"] != *channel {
+            continue;
+        }
+        consumed += crate::host::window::size(&text);
+        assert!(
+            crate::host::window::size(&text) <= 1024,
+            "too large: {text}"
+        );
+        if message["method"] == "channel/frame" {
+            joined.push_str(message["params"]["data"].as_str().unwrap());
+            if message["params"]["final"] == true {
+                texts.push(std::mem::take(&mut joined));
+            }
+        } else {
+            texts.push(text);
+        }
+        let credit = json!({"channel": channel, "consumedBytes": consumed});
+        desk.alice
+            .send(json!({"jsonrpc": "2.0", "method": "channel/credit", "params": credit}))
+            .await;
+    }
+    let changes: Value = serde_json::from_str(texts.last().unwrap()).unwrap();
+    let items = &changes["params"]["action"]["changes"]["items"];
+    assert_eq!(items.as_array().unwrap().len(), 30, "{items}");
+}
+
+#[tokio::test]
 async fn a_watch_does_not_follow_a_folder_that_is_moved_out() {
     let mut desk = Desk::new().await;
     for folder in ["work/a/gone", "work/a/live"] {

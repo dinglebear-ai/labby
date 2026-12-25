@@ -428,13 +428,22 @@ impl Watched {
             eye.watcher = None;
             // What the old one still said can be of files elsewhere.
             self.pending().forget();
-            eye.blind = match self.watcher() {
-                Ok((watcher, watching)) => {
-                    eye.watcher = Some(watcher);
-                    watching.is_err()
-                }
-                Err(_) => true,
-            };
+            let watching = self.watcher().and_then(|(watcher, watching)| {
+                eye.watcher = Some(watcher);
+                watching
+            });
+            // Once: it is tried again at every check.
+            if let Err(error) = &watching
+                && !eye.blind
+            {
+                tracing::warn!(
+                    surface = "agent_host",
+                    action = "watch",
+                    %error,
+                    "a file watch stopped seeing changes; Labby looks for them itself until it works again"
+                );
+            }
+            eye.blind = watching.is_err();
             if !self.in_place() {
                 return (one("deleted"), true);
             }
@@ -577,7 +586,10 @@ fn not_watched(error: &notify::Error, uri: &str) -> RpcError {
             rpc_codes::INTERNAL_ERROR,
             "this machine allows no more file watches; watch a smaller folder",
         ),
-        _ => rpc_error(rpc_codes::INTERNAL_ERROR, format!("could not watch: {uri}")),
+        _ => rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            format!("could not watch {uri}: {error}"),
+        ),
     }
 }
 
@@ -633,6 +645,25 @@ mod tests {
     use notify::event::{DataChange, Flag, RemoveKind};
 
     use super::*;
+
+    #[test]
+    fn a_watch_that_fails_says_why() {
+        let error = notify::Error::generic("inotify is not there");
+        let answer = not_watched(&error, "file:///tmp/work");
+        assert!(
+            answer.message.contains("inotify is not there"),
+            "{}",
+            answer.message
+        );
+        assert!(
+            answer.message.contains("file:///tmp/work"),
+            "{}",
+            answer.message
+        );
+        let error = std::io::Error::from_raw_os_error(5);
+        let answer = failed(&error, "file:///tmp/work");
+        assert!(answer.message.contains("os error 5"), "{}", answer.message);
+    }
 
     fn watched(real: &Path) -> Arc<Watched> {
         let real = real.canonicalize().unwrap();

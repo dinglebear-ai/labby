@@ -1,0 +1,353 @@
+//! Labby's agent host against the Agent Host Protocol, version 1.1.0.
+//!
+//! The official client talks to a real `labby serve` over a real WebSocket,
+//! and Labby to scripted agents. [`ROSTER`] names every request, client
+//! action, notification and channel of the protocol with the cases each one
+//! has to pass. A case that Labby cannot pass yet is a known gap: it stands in
+//! `agent_host_conformance/known-gaps.json` with the words its failure has to
+//! contain. The test fails when
+//!
+//! - a case fails that is no known gap, or for another reason than the gap's;
+//! - a known gap passes, so its line has to go;
+//! - a case of the roster did not run, or one ran that the roster lacks.
+//!
+//! Labby starts once, and at most ten agent sessions a minute, so cases share
+//! sessions. Nothing waits for a fixed time.
+
+#![cfg(all(feature = "gateway", unix))]
+
+#[path = "support/lib.rs"]
+mod support;
+
+#[path = "agent_host_conformance/agents.rs"]
+mod agents;
+#[path = "agent_host_conformance/peer.rs"]
+mod peer;
+#[path = "agent_host_conformance/sessions.rs"]
+mod sessions;
+#[path = "agent_host_conformance/surfaces.rs"]
+mod surfaces;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::sync::{Mutex, PoisonError};
+
+use peer::{Check, Host};
+use support::LiveLabbyBuilder;
+
+const KNOWN_GAPS: &str = include_str!("agent_host_conformance/known-gaps.json");
+
+/// Every request, action, notification and channel of AHP 1.1.0, from
+/// `CommandMap`, `IS_CLIENT_DISPATCHABLE`, the notification maps and the
+/// channel specifications of its `v1.1.0` tag, and the cases of each. `ok` is
+/// the good case. `refused` is there wherever the protocol lets a host refuse.
+#[rustfmt::skip]
+const ROSTER: &[(&str, &[&str])] = &[
+    // The 32 requests a client can send.
+    ("request/initialize", &["ok", "refused", "refused-lists-versions", "refused-closes"]),
+    ("request/ping", &["ok"]),
+    ("request/reconnect", &["ok", "ok-snapshot", "refused"]),
+    ("request/subscribe", &["ok", "refused"]),
+    ("request/createSession", &["ok", "refused", "refused-provider"]),
+    ("request/disposeSession", &["ok", "refused"]),
+    ("request/createChat", &["ok", "ok-side-chat", "refused", "refused-duplicate"]),
+    ("request/createTcpConnection", &["ok", "refused"]),
+    ("request/moveChat", &["ok", "ok-new-session", "refused"]),
+    ("request/disposeChat", &["ok", "refused"]),
+    ("request/createTerminal", &["ok", "refused"]),
+    ("request/disposeTerminal", &["ok", "refused"]),
+    ("request/createResourceWatch", &["ok", "refused"]),
+    ("request/listSessions", &["ok", "refused"]),
+    ("request/resourceRead", &["ok", "refused"]),
+    ("request/resourceWrite", &["ok", "refused"]),
+    ("request/resourceList", &["ok", "refused"]),
+    ("request/resourceCopy", &["ok", "refused"]),
+    ("request/resourceDelete", &["ok", "refused"]),
+    ("request/resourceMove", &["ok", "refused"]),
+    ("request/resourceResolve", &["ok", "refused"]),
+    ("request/resourceMkdir", &["ok", "refused"]),
+    ("request/resourceRequest", &["ok", "refused"]),
+    ("request/fetchTurns", &["ok", "refused"]),
+    ("request/authenticate", &["ok", "refused"]),
+    ("request/resolveSessionConfig", &["ok", "refused"]),
+    ("request/sessionConfigCompletions", &["ok", "refused"]),
+    ("request/completions", &["ok", "refused"]),
+    ("request/invokeChangesetOperation", &["ok", "refused"]),
+    ("request/listAutomationTriggerDefinitions", &["ok", "refused"]),
+    ("request/runAutomation", &["ok", "refused"]),
+    ("request/fetchAutomationRuns", &["ok", "refused"]),
+    // The 48 actions a client can dispatch.
+    ("action/root/configChanged", &["ok", "refused"]),
+    ("action/session/titleChanged", &["ok"]),
+    ("action/session/activeClientSet", &["ok", "refused", "ok-without-tools"]),
+    ("action/session/activeClientRemoved", &["ok", "refused", "ok-without-tools"]),
+    ("action/session/workingDirectorySet", &["ok", "reaches-agent", "refused"]),
+    ("action/session/workingDirectoryRemoved", &["ok", "refused"]),
+    ("action/session/workingDirectoryReplaced", &["ok", "reaches-agent", "refused"]),
+    ("action/session/customizationToggled", &["ok"]),
+    ("action/session/mcpServerStartRequested", &["ok"]),
+    ("action/session/mcpServerStopRequested", &["ok"]),
+    ("action/session/mcpServerBackgroundRequested", &["ok"]),
+    ("action/session/isReadChanged", &["ok"]),
+    ("action/session/isArchivedChanged", &["ok"]),
+    ("action/session/configChanged", &["ok", "refused"]),
+    ("action/chat/turnStarted", &["ok", "refused", "refused-busy"]),
+    ("action/chat/toolCallConfirmed", &["ok", "ok-denied", "refused"]),
+    ("action/chat/toolCallComplete", &["ok", "refused"]),
+    ("action/chat/toolCallResultConfirmed", &["ok", "refused"]),
+    ("action/chat/toolCallContentChanged", &["ok", "refused"]),
+    ("action/chat/turnCancelled", &["ok", "refused"]),
+    ("action/chat/turnResume", &["ok", "refused"]),
+    ("action/chat/workingDirectorySet", &["ok", "refused"]),
+    ("action/chat/workingDirectoryRemoved", &["ok"]),
+    ("action/chat/pendingMessageSet", &["ok", "ok-waits"]),
+    ("action/chat/pendingMessageRemoved", &["ok", "refused"]),
+    ("action/chat/queuedMessagesReordered", &["ok"]),
+    ("action/chat/draftChanged", &["ok"]),
+    ("action/chat/isReadChanged", &["ok"]),
+    ("action/chat/isArchivedChanged", &["ok"]),
+    ("action/chat/configChanged", &["ok", "refused"]),
+    ("action/chat/inputAnswerChanged", &["ok", "refused", "refused-invalid"]),
+    ("action/chat/inputCompleted", &["ok", "refused", "refused-incomplete"]),
+    ("action/chat/truncated", &["ok", "ok-copy", "ok-anew", "refused"]),
+    ("action/terminal/input", &["ok"]),
+    ("action/terminal/resized", &["ok"]),
+    ("action/terminal/claimed", &["ok", "refused"]),
+    ("action/terminal/titleChanged", &["ok"]),
+    ("action/terminal/cleared", &["ok"]),
+    ("action/changeset/filesReviewChanged", &["ok"]),
+    ("action/annotations/set", &["ok"]),
+    ("action/annotations/updated", &["ok"]),
+    ("action/annotations/removed", &["ok"]),
+    ("action/annotations/entrySet", &["ok"]),
+    ("action/annotations/entryRemoved", &["ok"]),
+    ("action/automation/createRequested", &["ok"]),
+    ("action/automation/updateRequested", &["ok"]),
+    ("action/automation/removed", &["ok"]),
+    ("action/automationRun/cancelRequested", &["ok"]),
+    // The 7 notifications a client can send.
+    ("client-notification/unsubscribe", &[]),
+    ("client-notification/dispatchAction", &[]),
+    ("client-notification/channel/frame", &[]),
+    ("client-notification/channel/credit", &[]),
+    ("client-notification/tcp/data", &[]),
+    ("client-notification/tcp/eof", &[]),
+    ("client-notification/tcp/reset", &[]),
+    // The 15 notifications a host can send.
+    ("notification/action", &[]),
+    ("notification/root/sessionAdded", &[]),
+    ("notification/root/sessionRemoved", &[]),
+    ("notification/root/sessionSummaryChanged", &[]),
+    ("notification/root/progress", &[]),
+    ("notification/auth/required", &[]),
+    ("notification/otlp/exportLogs", &[]),
+    ("notification/otlp/exportTraces", &[]),
+    ("notification/otlp/exportMetrics", &[]),
+    ("notification/channel/frame", &[]),
+    ("notification/channel/credit", &[]),
+    ("notification/channel/snapshot", &[]),
+    ("notification/tcp/data", &[]),
+    ("notification/tcp/eof", &[]),
+    ("notification/tcp/reset", &[]),
+    // The 12 kinds of channel.
+    ("channel/root", &[]),
+    ("channel/root/counts-sessions", &[]),
+    ("channel/session", &[]),
+    ("channel/session/tells-an-early-client-its-settings", &[]),
+    ("channel/chat", &[]),
+    ("channel/annotations", &[]),
+    ("channel/automations", &[]),
+    ("channel/automation-run", &[]),
+    ("channel/canvas", &[]),
+    ("channel/terminal", &[]),
+    ("channel/tcp", &[]),
+    ("channel/changeset", &[]),
+    ("channel/resource-watch", &[]),
+    ("channel/otlp", &[]),
+    // Rules that belong to no single message.
+    ("connection/request-before-initialize", &[]),
+    ("connection/unknown-method", &[]),
+    ("connection/invalid-params", &[]),
+    ("action/unknown-channel-is-ignored", &[]),
+    ("action/server-only-is-rejected", &[]),
+    ("action/wrong-channel-is-rejected", &[]),
+];
+
+fn roster() -> BTreeSet<String> {
+    ROSTER
+        .iter()
+        .flat_map(|(subject, cases)| {
+            let named = cases.iter().map(move |case| format!("{subject}/{case}"));
+            named.chain(cases.is_empty().then(|| (*subject).to_owned()))
+        })
+        .collect()
+}
+
+/// What became of each case.
+#[derive(Default)]
+struct Report(Mutex<BTreeMap<String, Check>>);
+
+impl Report {
+    async fn check(&self, name: &str, case: impl Future<Output = Check>) {
+        self.take(name, case).await;
+    }
+
+    /// [`Self::check`] for a case whose outcome a later one needs.
+    async fn take<T>(&self, name: &str, case: impl Future<Output = Check<T>>) -> Option<T> {
+        let (outcome, value) = match case.await {
+            Ok(value) => (Ok(()), Some(value)),
+            Err(why) => (Err(why), None),
+        };
+        let mut done = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let earlier = done.insert(name.to_owned(), outcome);
+        assert!(earlier.is_none(), "{name} ran twice");
+        value
+    }
+}
+
+/// Everything that has to be put right before the test can pass.
+fn verdict(
+    roster: &BTreeSet<String>,
+    gaps: &BTreeMap<String, String>,
+    done: &BTreeMap<String, Check>,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for name in roster {
+        match (done.get(name), gaps.get(name)) {
+            (None, _) => wrong.push(format!("{name} did not run")),
+            (Some(Ok(())), None) => {}
+            (Some(Ok(())), Some(_)) => {
+                wrong.push(format!("{name} passes now: take it out of known-gaps.json"));
+            }
+            (Some(Err(why)), Some(gap)) if !gap.is_empty() && why.contains(gap.as_str()) => {}
+            (Some(Err(why)), Some(gap)) => wrong.push(format!(
+                "{name} is a known gap, but not for this reason: {why}\n    expected: {gap}"
+            )),
+            (Some(Err(why)), None) => wrong.push(format!("{name} failed: {why}")),
+        }
+    }
+    let strangers = done.keys().chain(gaps.keys());
+    for name in strangers.filter(|name| !roster.contains(*name)) {
+        wrong.push(format!("{name} is not in the roster"));
+    }
+    wrong
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn labby_is_a_conforming_agent_host() {
+    let files = tempfile::tempdir().expect("a folder for the test");
+    let root = files.path().canonicalize().expect("a real folder");
+    let folder = |name: &str| {
+        let folder = root.join(name);
+        std::fs::create_dir(&folder).expect("a folder for the test");
+        folder
+    };
+    let (work, transcripts, scripts) = (folder("work"), folder("transcripts"), folder("agents"));
+    surfaces::prepare(&work).expect("the files the cases use");
+    let config = agents::config(&scripts, &transcripts).expect("Labby's config");
+
+    let token = format!("conformance-{}", uuid::Uuid::new_v4());
+    let labby = LiveLabbyBuilder::new()
+        .config(config)
+        .env("LABBY_MCP_HTTP_TOKEN", &token)
+        .start()
+        .await
+        .expect("start Labby");
+    let base = labby.connection().base_url.replacen("http", "ws", 1);
+    let host = &Host {
+        url: format!("{base}/v1/agent-host"),
+        token,
+        work,
+        transcripts,
+    };
+    let report = &Report::default();
+    let ((), lifecycle, talking, asking, holding, recovering, contributing, terminals, optional) = tokio::join!(
+        sessions::connections(host, report),
+        sessions::lifecycle(host, report),
+        sessions::talking(host, report),
+        sessions::asking(host, report),
+        sessions::holding(host, report),
+        sessions::recovering(host, report),
+        sessions::contributing(host, report),
+        surfaces::terminals(host, report),
+        surfaces::optional(host, report),
+    );
+    let cleanup = labby.finish().await;
+
+    let gaps: BTreeMap<String, String> =
+        serde_json::from_str(KNOWN_GAPS).expect("known-gaps.json maps a case to its reason");
+    let done = report.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut wrong = verdict(&roster(), &gaps, &done);
+    // A connection that broke the protocol, or a group that could not go on.
+    for (group, ended) in [
+        ("lifecycle", lifecycle),
+        ("talking", talking),
+        ("asking", asking),
+        ("holding", holding),
+        ("recovering", recovering),
+        ("contributing", contributing),
+        ("terminals", terminals),
+        ("optional", optional),
+    ] {
+        if let Err(why) = ended {
+            wrong.push(format!("the {group} cases: {why}"));
+        }
+    }
+    let passed = done.values().filter(|outcome| outcome.is_ok()).count();
+    println!("{passed} of {} cases pass. Known gaps:", done.len());
+    for (name, why) in &gaps {
+        println!("  GAP {name}: {why}");
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
+}
+
+/// The names above are those of this version. A new one adds some.
+#[test]
+fn the_roster_is_of_the_version_in_use() {
+    assert_eq!(ahp_types::PROTOCOL_VERSION, "1.1.0");
+    let count = |prefix: &str| {
+        let named = ROSTER
+            .iter()
+            .filter(|(subject, _)| subject.starts_with(prefix));
+        named.count()
+    };
+    assert_eq!(count("request/"), 32);
+    assert_eq!(count("action/"), 48 + 3);
+    assert_eq!(count("client-notification/"), 7);
+    assert_eq!(count("notification/"), 15);
+    assert_eq!(count("channel/"), 12 + 2);
+}
+
+#[test]
+fn only_an_expected_failure_is_a_known_gap() {
+    let named = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+    let judge = |gap: Option<&str>, done: Option<Check>| {
+        let gaps = gap.map(|gap| ("a".to_owned(), gap.to_owned()));
+        let done = done.map(|done| ("a".to_owned(), done));
+        verdict(
+            &named(&["a"]),
+            &gaps.into_iter().collect(),
+            &done.into_iter().collect(),
+        )
+    };
+    let failed = || Some(Err("no such thing".to_owned()));
+    let nothing: [&str; 0] = [];
+    assert_eq!(judge(None, Some(Ok(()))), nothing);
+    assert_eq!(judge(Some("no such"), failed()), nothing);
+    for (gap, done, says) in [
+        (None, failed(), "a failed: no such thing"),
+        (Some("no such"), Some(Ok(())), "passes now"),
+        (Some("other"), failed(), "not for this reason"),
+        (Some(""), failed(), "not for this reason"),
+        (None, None, "did not run"),
+        (Some("no such"), None, "did not run"),
+    ] {
+        let wrong = judge(gap, done);
+        assert!(wrong.len() == 1 && wrong[0].contains(says), "{wrong:?}");
+    }
+    let stranger = BTreeMap::from([("b".to_owned(), "gone".to_owned())]);
+    let done = BTreeMap::from([("a".to_owned(), Ok(()))]);
+    let wrong = verdict(&named(&["a"]), &stranger, &done);
+    assert_eq!(wrong, ["b is not in the roster"]);
+}

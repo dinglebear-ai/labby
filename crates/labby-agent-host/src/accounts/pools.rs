@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
 
-use super::{AccountUsage, Accounts, store, valid_label};
+use super::{AccountUsage, Accounts, machine, store, valid_label};
 use crate::{AccountId, AgentHostError, LimitReached, OwnerId, ProviderKind, Result};
 
 /// How long an account is left alone that refused a turn at a limit its usage
@@ -73,8 +73,9 @@ pub struct Pool {
     pub label: String,
     /// Its accounts, in the owner's order. An account is in one pool at most.
     pub accounts: Vec<AccountId>,
-    /// The account new sessions run under. `None` when the pool is empty,
-    /// because its accounts were removed.
+    /// The account new sessions run under. `None` when that one was removed and
+    /// no other is left but perhaps the machine's own login, which its owner
+    /// has to pick.
     pub active: Option<AccountId>,
     /// Whether a chat whose account reaches its limit moves to another account
     /// of the pool, which becomes the active one. Off until its owner turns it
@@ -286,6 +287,11 @@ impl Accounts {
         others.sort_by_key(|id| pool.active.as_ref() != Some(*id));
         let mut next = None;
         for id in others {
+            // Picked by its owner only: a move would be made for them.
+            if machine::is(id) {
+                passed(id, "chats do not move to the machine's own login");
+                continue;
+            }
             if !self.check(owner, id).await.is_ok_and(|health| health.ready) {
                 passed(id, "its login cannot be used or checked");
                 continue;
@@ -349,7 +355,10 @@ impl Accounts {
         let (owner, id) = (owner.clone(), requested.clone());
         self.blocking(move |connection| match owned(connection, &owner, &id) {
             Ok(pool) => pool.active.ok_or_else(|| {
-                AgentHostError::NotFound(format!("an account in pool `{}`; add one", pool.label))
+                AgentHostError::NotFound(format!(
+                    "an active account in pool `{}`; pick or add one",
+                    pool.label
+                ))
             }),
             Err(AgentHostError::NotFound(_)) => Ok(id),
             Err(error) => Err(error),
@@ -399,7 +408,8 @@ fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Poo
     let active = accounts
         .iter()
         .find(|account| account.as_str() == active)
-        .or(accounts.first())
+        // The machine's own login takes over only when its owner picks it.
+        .or(accounts.iter().find(|account| !machine::is(account)))
         .cloned();
     Ok(Pool {
         id: id.clone(),

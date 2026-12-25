@@ -13,8 +13,17 @@ async fn recent_closed_credential_peer_reports_failure_but_expiry_is_neutral() {
     close_global_transport_for_tests(&pool, "alpha").await;
     move_connection_to_subject_cache_with_tools(&pool, "alpha", "alice", vec![test_tool("search")])
         .await;
+    pool.subject_connections
+        .write()
+        .await
+        .get_mut(&("alpha".into(), "alice".into()))
+        .unwrap()
+        ._connection
+        .runtime
+        .server_name = Some("labby".into());
     let closed = pool.cached_subject_summary(&config, Some("alice")).await;
     assert!(!closed.connected);
+    assert_eq!(closed.server_name.as_deref(), Some("labby"));
     assert_eq!(
         closed.last_error.as_deref(),
         Some("Upstream transport closed unexpectedly")

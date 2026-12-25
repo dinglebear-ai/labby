@@ -55,6 +55,8 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
   const [label, setLabel] = useState('')
   // A Claude token, or Codex's command to run on the host, instead of the sign-in.
   const [byHand, setByHand] = useState(false)
+  // The login the gateway's machine already has, instead of a new one.
+  const [onMachine, setOnMachine] = useState(false)
   const [signIn, setSignIn] = useState<{ start: AgentSignIn; name: string; accountId?: string }>()
   const [hasToken, setHasToken] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -128,15 +130,16 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
       return
     }
     if (adding || !name) return
-    if (!byHand) return startSignIn({ provider, label: name }, `${PROVIDER_NAMES[provider]} ${name}`)
-    if (provider === 'claude' && !secret) return
+    if (!byHand && !onMachine) return startSignIn({ provider, label: name }, `${PROVIDER_NAMES[provider]} ${name}`)
+    if (byHand && provider === 'claude' && !secret) return
     setAdding(true)
     setAddError(undefined)
     setLoginCommand(undefined)
     setCopied(undefined)
     try {
       const added = await addAgentAccount(
-        provider === 'claude' ? { provider, label: name, token: secret } : { provider, label: name },
+        onMachine ? { provider, label: name, machine_login: true }
+          : provider === 'claude' ? { provider, label: name, token: secret } : { provider, label: name },
       )
       if (token.current) token.current.value = ''
       setHasToken(false)
@@ -206,7 +209,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
             <SettingsRow
               key={account.id}
               label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null}</>}
-              description={`${PROVIDER_NAMES[account.provider]} · added ${new Date(account.created_at).toLocaleDateString()}`}
+              description={`${PROVIDER_NAMES[account.provider]}${account.machine_login ? ' · the machine’s own login' : ''} · added ${new Date(account.created_at).toLocaleDateString()}`}
               meta={<>
                 <AgentUsageLines name={named(account)} usage={usage[account.id]} />
                 {notice ? <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
@@ -225,11 +228,13 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
                       return { ok: health.ready, text: health.message }
                     })}
                   >Check</OrbitButton>
-                  <OrbitButton
-                    aria-label={`Sign in to ${named(account)} again`}
-                    disabled={busy !== undefined || adding || signIn !== undefined}
-                    onClick={() => void startSignIn({ account_id: account.id }, named(account))}
-                  >Sign in again</OrbitButton>
+                  {account.machine_login ? null : (
+                    <OrbitButton
+                      aria-label={`Sign in to ${named(account)} again`}
+                      disabled={busy !== undefined || adding || signIn !== undefined}
+                      onClick={() => void startSignIn({ account_id: account.id }, named(account))}
+                    >Sign in again</OrbitButton>
+                  )}
                   {account.is_default ? null : (
                     <OrbitButton
                       aria-label={`Make ${named(account)} the default`}
@@ -296,7 +301,9 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
             description="Your name for this login, such as personal or work."
             control={<Input id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} />}
           />
-          {!byHand ? null : provider === 'claude' ? (
+          {onMachine ? (
+            <SettingsRow label="Sign-in" description={`Sessions use the ${PROVIDER_NAMES[provider]} login and folder the gateway’s machine already has. The machine’s owner has to allow you first.`} />
+          ) : !byHand ? null : provider === 'claude' ? (
             <SettingsRow
               layout="stacked"
               label="Token"
@@ -310,11 +317,16 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
           <SettingsRow
             control={
               <>
-                <OrbitButton tone="ghost" disabled={adding} onClick={() => { setByHand(!byHand); setHasToken(false); setAddError(undefined) }}>
-                  {byHand ? 'Sign in instead' : provider === 'claude' ? 'Paste a token instead' : 'Sign in on the host instead'}
+                <OrbitButton tone="ghost" disabled={adding} onClick={() => { setByHand(!byHand && !onMachine); setOnMachine(false); setHasToken(false); setAddError(undefined) }}>
+                  {byHand || onMachine ? 'Sign in instead' : provider === 'claude' ? 'Paste a token instead' : 'Sign in on the host instead'}
                 </OrbitButton>
-                {byHand ? (
-                  <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim() || (provider === 'claude' && !hasToken)} icon={adding ? <Loader2 className="animate-spin" /> : <Plus aria-hidden="true" />}>
+                {onMachine ? null : (
+                  <OrbitButton tone="ghost" disabled={adding} onClick={() => { setOnMachine(true); setByHand(false); setHasToken(false); setAddError(undefined) }}>
+                    Use the machine’s login
+                  </OrbitButton>
+                )}
+                {byHand || onMachine ? (
+                  <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim() || (byHand && provider === 'claude' && !hasToken)} icon={adding ? <Loader2 className="animate-spin" /> : <Plus aria-hidden="true" />}>
                     Add account
                   </OrbitButton>
                 ) : (
@@ -346,7 +358,9 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
       <ActionConfirmationDialog
         open={removing !== undefined}
         title={`Remove ${removing ? named(removing) : 'this account'}?`}
-        description={removing?.provider === 'codex'
+        description={removing?.machine_login
+          ? 'Sessions that use it can no longer start. The machine itself stays signed in.'
+          : removing?.provider === 'codex'
           ? 'Labby deletes this Codex login. Sessions that use it can no longer start.'
           : 'Labby deletes the stored token. Sessions that use it can no longer start. The token itself stays valid at Anthropic.'}
         confirmLabel="Remove account"

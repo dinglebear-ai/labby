@@ -292,6 +292,22 @@ for inflated timeouts.
 
 If tests were not run, say so explicitly.
 
+## Agent host conformance
+
+`crates/labby/tests/agent_host_conformance.rs` runs the official AHP client
+against a real `labby serve` with scripted agents. Its roster names every
+request, client action, notification and channel of the protocol version in use.
+What Labby cannot do yet is a line in `agent_host_conformance/known-gaps.json`:
+the case and words its failure has to contain. The test fails when a gap starts
+to pass, so the change that closes a gap also takes out its line.
+
+```bash
+cargo nextest run -p labby --all-features --test agent_host_conformance \
+  -E 'not test(live_labby::)'
+```
+
+CI runs it in a `labby-int-*` shard and prints the gaps that are left.
+
 ## Command Guidance
 
 Common commands:
