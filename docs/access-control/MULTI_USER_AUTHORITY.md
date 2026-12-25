@@ -200,6 +200,11 @@ cursors, confirmations, Stash handles, credentials, and retained Code Mode resul
 safe boundary. Long operations define safe boundaries explicitly
 and stop before acquiring new external effects after revocation.
 
+A lease covers starting work. After a Gateway action has run, its outcome is
+disclosed on a fresh decision for the same Principal, action, and resource, not
+on the old lease: an expired lease or an unrelated epoch change withholds
+nothing, and a lost right withholds the outcome as `authority_changed`.
+
 ## Command authority
 
 Labby AccessStore is the sole command authority for the installation's

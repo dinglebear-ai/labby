@@ -220,7 +220,7 @@ async fn upstreams(
         .ok_or_else(|| ToolError::internal_message("gateway manager not wired"))?;
     authority.validate_before_external_effect().await?;
     let configs = manager.oauth_upstream_configs().await;
-    authority.validate_before_external_effect().await?;
+    authority.confirm_current_authority().await?;
     Ok(Json(
         configs
             .into_iter()

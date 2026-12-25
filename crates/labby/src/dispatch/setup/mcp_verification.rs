@@ -279,7 +279,7 @@ pub(crate) async fn call(
             "The tool response exceeds the 16 KiB first-use verification limit",
         ));
     }
-    authority.validate_before_external_effect().await?;
+    authority.confirm_current_authority().await?;
     if manager.current_pool_publication_generation() != generation {
         return Err(invalid(
             "The gateway runtime changed during the tool check. Review it and retry.",

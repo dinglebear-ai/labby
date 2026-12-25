@@ -151,8 +151,10 @@ Supported code may emit additional stable kinds, including:
   unreachable; retry after it recovers), `protocol_error` (a dependency
   returned bytes Labby cannot interpret as the expected contract; inspect
   before retrying), `authority_changed` (membership, policy, or credentials
-  moved under a running call; effects may already have happened, so confirm
-  current authority and check partial work before starting a fresh run);
+  moved under a running call and the caller no longer holds the authority it
+  started with; effects may already have happened, so confirm current authority
+  and check partial work before starting a fresh run. A call that merely runs
+  long, or runs while others change policy, returns its own result or error);
 - concurrency/state: `rate_limited`, `queue_saturated`, `budget_exceeded`,
   `quota_exceeded`, `restart_required`, `stale_suggestion`,
   `merge_write_conflict`;
