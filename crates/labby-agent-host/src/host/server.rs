@@ -472,6 +472,9 @@ where
     /// under `root`, made on first use and kept for its restarts. Without it
     /// such a session is refused. Set once; a later call is ignored.
     pub fn set_session_workspaces(&self, root: PathBuf) {
+        if let Some(state) = root.parent() {
+            super::moving::undo_half_taken(state);
+        }
         drop(self.inner.workspaces.set(root));
     }
 

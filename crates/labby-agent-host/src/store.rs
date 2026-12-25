@@ -101,25 +101,30 @@ impl SqliteSessionStore {
 
 impl SessionStore for SqliteSessionStore {
     async fn put_session(&self, record: &SessionRecord) -> Result<()> {
-        let record = record.clone();
-        let directories = serde_json::to_string(&record.working_directories)?;
-        let created = timestamp_ns(record.created_at)?;
-        let updated = timestamp_ns(record.updated_at)?;
+        self.put_sessions(std::slice::from_ref(record)).await
+    }
+
+    async fn put_sessions(&self, records: &[SessionRecord]) -> Result<()> {
+        let records = records.to_vec();
         self.run(move |db| {
-            db.execute(
-                &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
-                params![
-                    record.id.as_str(),
-                    record.owner.as_str(),
-                    record.provider.as_str(),
-                    record.account.as_ref().map(AccountId::as_str),
-                    record.provider_session_id,
-                    directories,
-                    record.title,
-                    created,
-                    updated,
-                ],
-            )?;
+            let all = db.unchecked_transaction()?;
+            for record in &records {
+                all.execute(
+                    &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+                    params![
+                        record.id.as_str(),
+                        record.owner.as_str(),
+                        record.provider.as_str(),
+                        record.account.as_ref().map(AccountId::as_str),
+                        record.provider_session_id,
+                        serde_json::to_string(&record.working_directories)?,
+                        record.title,
+                        timestamp_ns(record.created_at)?,
+                        timestamp_ns(record.updated_at)?,
+                    ],
+                )?;
+            }
+            all.commit()?;
             Ok(())
         })
         .await

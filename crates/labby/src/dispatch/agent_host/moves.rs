@@ -124,7 +124,7 @@ async fn carry(
         }
         return Err(unfinished(&error));
     }
-    let finish = json!({"move": id, "agentSession": offer["manifest"]["agentSession"]});
+    let finish = json!({"move": id, "agentSession": offer["manifest"]["chats"][0]["agentSession"]});
     to.ask(uri, "finish", finish)
         .await
         .map_err(|error| unfinished(&error))?;
@@ -412,8 +412,8 @@ mod tests {
     fn plain(step: &str) -> Option<Result<Value, i64>> {
         Some(Ok(match step {
             "offer" => json!({
-                "manifest": {"move": "m", "agentSession": "a", "files": [{"size": 0}]},
-                "extras": {}, "skipped": 0,
+                "manifest": {"move": "m", "chats": [{"agentSession": "a"}], "files": [{"size": 0}]},
+                "extras": [{}], "skipped": 0,
             }),
             "read" => json!({"data": ""}),
             "receive" => json!({"workingDirectories": ["file:///x"]}),

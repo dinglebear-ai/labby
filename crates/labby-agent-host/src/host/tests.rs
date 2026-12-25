@@ -236,7 +236,12 @@ impl ProviderRuntime for Provider {
             return Err(crate::AgentHostError::HeldElsewhere);
         }
         // A resumed agent session keeps its id, as the adapters do.
-        let new = format!("acp-{}", request.session_id);
+        let new = if self.1.history.lock().unwrap().is_some() {
+            // With files of its own, under an id as they have.
+            request.session_id.to_string()
+        } else {
+            format!("acp-{}", request.session_id)
+        };
         let own = request.fork.as_ref();
         let own = own.is_some_and(|fork| fork.provider_session_id == new);
         Ok(StartedSession {

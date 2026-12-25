@@ -768,6 +768,20 @@ pub trait SessionStore: Send + Sync {
     /// Insert or replace a session record.
     fn put_session(&self, record: &SessionRecord) -> impl Future<Output = Result<()>> + Send;
 
+    /// Insert or replace the records of one session's chats. A store that can
+    /// stop between two must keep all or none.
+    fn put_sessions(&self, records: &[SessionRecord]) -> impl Future<Output = Result<()>> + Send
+    where
+        Self: Sized,
+    {
+        async move {
+            for record in records {
+                self.put_session(record).await?;
+            }
+            Ok(())
+        }
+    }
+
     /// Read one session.
     fn get_session(
         &self,

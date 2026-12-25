@@ -46,6 +46,9 @@ pub(super) enum Place {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Entry {
+    /// Which of the session's chats it is of.
+    #[serde(default)]
+    pub(super) chat: usize,
     pub(super) place: Place,
     /// With `/` between its parts, on every system.
     pub(super) name: String,
@@ -252,30 +255,32 @@ pub(super) fn inside(name: &str) -> Outcome<PathBuf> {
     }
 }
 
-/// Everything that moves, the transcript first and the rest by name, with where
-/// each file is now, and how many links and other special files stay behind.
+/// Everything that moves: for each chat its transcript first and the rest by
+/// name, with where each file is now, and how many links and other special
+/// files stay behind. A chat is given as its transcript and private folder.
 pub(super) fn list(
-    transcript: &Transcript,
-    workspace: Option<&Path>,
+    chats: &[(Option<Transcript>, Option<PathBuf>)],
 ) -> Outcome<(Vec<Entry>, Vec<PathBuf>, usize)> {
-    let mut files = vec![(Place::Transcript, transcript.main.clone(), String::new())];
+    let mut files = Vec::new();
     let mut skipped = 0;
-    walk(
-        &transcript.beside,
-        "",
-        Place::Beside,
-        0,
-        &mut files,
-        &mut skipped,
-    )?;
-    if let Some(workspace) = workspace {
-        walk(workspace, "", Place::Workspace, 0, &mut files, &mut skipped)?;
+    for (chat, (transcript, workspace)) in chats.iter().enumerate() {
+        let mut own = Vec::new();
+        if let Some(there) = transcript {
+            own.push((Place::Transcript, there.main.clone(), String::new()));
+            walk(&there.beside, "", Place::Beside, 0, &mut own, &mut skipped)?;
+        }
+        if let Some(workspace) = workspace {
+            walk(workspace, "", Place::Workspace, 0, &mut own, &mut skipped)?;
+        }
+        let first = usize::from(transcript.is_some());
+        own[first..].sort_by(|a, b| (a.0 as u8, &a.2).cmp(&(b.0 as u8, &b.2)));
+        files.extend(own.into_iter().map(|file| (chat, file)));
+        within_limits(files.len(), 0)?;
     }
-    files[1..].sort_by(|a, b| (a.0 as u8, &a.2).cmp(&(b.0 as u8, &b.2)));
     let mut total = 0;
     let mut entries = Vec::with_capacity(files.len());
     let mut paths = Vec::with_capacity(files.len());
-    for (place, path, mut name) in files {
+    for (chat, (place, path, mut name)) in files {
         if place == Place::Transcript {
             name = path
                 .file_name()
@@ -289,6 +294,7 @@ pub(super) fn list(
         within_limits(0, total)?;
         let (size, sha256) = digest(&path).map_err(failed)?;
         entries.push(Entry {
+            chat,
             place,
             name,
             size,
@@ -469,8 +475,8 @@ pub(super) fn take_away(from: &Transcript, kept: &Transcript) -> Outcome<()> {
     take_rest(from, kept)
 }
 
-/// The part of [`take_away`] after the transcript, which may be done already.
-pub(super) fn take_rest(from: &Transcript, kept: &Transcript) -> Outcome<()> {
+/// The part of [`take_away`] after the transcript.
+fn take_rest(from: &Transcript, kept: &Transcript) -> Outcome<()> {
     let failed = |error: io::Error| said("could not take the history away from the agent", &error);
     if exists(&from.beside)? && !exists(&kept.beside)? {
         std::fs::rename(&from.beside, &kept.beside).map_err(failed)?;

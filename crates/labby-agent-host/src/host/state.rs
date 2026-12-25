@@ -4124,7 +4124,26 @@ impl Core {
         Ok(())
     }
 
-    /// Why a session cannot leave this host now, if it cannot: its agent works
+    /// The entries that run the chats of the session at `uri`, its own first,
+    /// or why they cannot leave this host together now.
+    pub(super) fn chats_to_move(&self, uri: &str) -> Result<Vec<String>, String> {
+        let entry = self.sessions.get(uri).ok_or("the session is gone")?;
+        if entry.parent.is_some() {
+            return Err("it is a chat of another session, and moves with that".to_owned());
+        }
+        let mut chats = self.children(uri);
+        chats.sort_unstable();
+        chats.insert(0, uri.to_owned());
+        for uri in &chats {
+            if self.sessions[uri].state.lifecycle == SessionLifecycle::Creating {
+                return Err("one of its chats is still starting".to_owned());
+            }
+            self.at_rest(uri)?;
+        }
+        Ok(chats)
+    }
+
+    /// Why an entry cannot leave this host now, if it cannot: its agent works
     /// on something, or is about to.
     pub(super) fn at_rest(&self, uri: &str) -> Result<(), String> {
         let entry = self.sessions.get(uri).ok_or("the session is gone")?;
@@ -4133,11 +4152,6 @@ impl Core {
         }
         if entry.deleting || entry.moving || entry.reopening > 0 {
             return Err("it is being changed or deleted".to_owned());
-        }
-        // Each other chat is an agent session of its own.
-        let one = entry.parent.is_none() && !entry.extras.first_closed;
-        if !one || !self.children(uri).is_empty() {
-            return Err("it has several chats, and only a session with one can move".to_owned());
         }
         for chat in &entry.state.chats {
             let Some(chat) = self.chats.get(&chat.resource) else {

@@ -421,9 +421,9 @@ async fn calls_approved_there_are_asked_about_here() {
     let (mut here, _) = den.session().await;
     let mut there = mac.client().await;
     let mut offer = step(&mut here, "offer", json!({})).await.unwrap();
-    let mut extras: SessionExtras = serde_json::from_value(offer["extras"].clone()).unwrap();
+    let mut extras: SessionExtras = serde_json::from_value(offer["extras"][0].clone()).unwrap();
     extras.approve_mcp_servers = Some(vec!["labby".to_owned()]);
-    offer["extras"] = serde_json::to_value(&extras).unwrap();
+    offer["extras"][0] = serde_json::to_value(&extras).unwrap();
     receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
     let kept = mac.store.1.lock().unwrap()[&SessionId::new("m1")].clone();
     extras.approve_mcp_servers = None;
@@ -521,7 +521,7 @@ async fn names_from_the_other_side_stay_in_their_folder() {
     }
     for id in ["../../x", "", "40DAA2CF-304C-4639-9DC3-37DE02C7E6B4"] {
         let mut bad = offer.clone();
-        bad["manifest"]["agentSession"] = json!(id);
+        bad["manifest"]["chats"][0]["agentSession"] = json!(id);
         bad["manifest"]["files"][0]["name"] = json!(format!("{id}.jsonl"));
         receive(&mut there, &bad, &mac.uri_of())
             .await
@@ -544,7 +544,7 @@ async fn a_session_that_cannot_arrive_is_refused_before_it_leaves() {
     // Without a name: the same path, which only the first machine has once it
     // is gone here.
     let mut gone = offer.clone();
-    gone["manifest"]["folders"][0] = json!({"path": missing_path(&mac), "home": null});
+    gone["manifest"]["chats"][0]["folders"][0] = json!({"path": missing_path(&mac), "home": null});
     let params = json!({"manifest": gone["manifest"], "extras": gone["extras"]});
     step(&mut there, "receive", params).await.unwrap_err();
     // The agent there has a session of this id.
@@ -617,22 +617,298 @@ async fn somebody_else_cannot_finish_or_cancel_a_move() {
     step(&mut there, "finish", id).await.unwrap();
 }
 
+/// Add a chat to the session. Returns the URI of the entry that runs it.
+async fn add_chat(machine: &Machine, client: &mut Client, chat: &str, more: Value) -> String {
+    let mut params = json!({"channel": URI, "chat": chat});
+    params
+        .as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    let before = machine.host.dispatcher().lock().children(URI);
+    let added = client.call("createChat", params).await;
+    assert!(added.get("error").is_none(), "{added}");
+    let after = machine.host.dispatcher().lock().children(URI);
+    after.into_iter().find(|uri| !before.contains(uri)).unwrap()
+}
+
+fn id_of(uri: &str) -> SessionId {
+    SessionId::new(super::super::dispatchable::session_id_of(uri).unwrap())
+}
+
+impl Machine {
+    /// Where Claude keeps the chat that the entry at `uri` runs, in the
+    /// project folder.
+    fn transcript_of(&self, uri: &str) -> PathBuf {
+        let name = format!("{}.jsonl", id_of(uri).as_str());
+        self.transcript().with_file_name(name)
+    }
+
+    /// The chats' URIs as clients see them.
+    async fn chats(&self, client: &mut Client) -> Vec<String> {
+        let snapshot = client.call("subscribe", json!({"channel": URI})).await;
+        let chats = snapshot["result"]["snapshot"]["state"]["chats"].clone();
+        let chats = chats.as_array().unwrap().iter();
+        chats
+            .map(|chat| chat["resource"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn is_whole(&self, others: &[&str]) -> bool {
+        self.has_agent_session()
+            && self.knows()
+            && others.iter().all(|uri| {
+                self.transcript_of(uri).exists()
+                    && self.store.0.lock().unwrap().contains_key(&id_of(uri))
+            })
+    }
+
+    fn is_empty(&self) -> bool {
+        let folder = self.transcript().parent().unwrap().to_owned();
+        let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        self.store.0.lock().unwrap().is_empty()
+            && !files
+                .map(|file| file.file_name().into_string().unwrap())
+                .any(|name| name.ends_with(".jsonl"))
+    }
+}
+
+/// A session with a second chat that has a history and a third without a
+/// message.
+async fn several(machine: &Machine) -> (Client, String, String) {
+    let (mut client, _) = machine.session().await;
+    let two = add_chat(
+        machine,
+        &mut client,
+        "ahp-chat:/two",
+        json!({"title": "Two"}),
+    )
+    .await;
+    std::fs::write(machine.transcript_of(&two), "two\n").unwrap();
+    machine.store.had_a_message(id_of(&two).as_str());
+    let entry = |uri: &str, unprompted| {
+        let core = machine.host.dispatcher();
+        core.lock().sessions.get_mut(uri).unwrap().extras.unprompted = unprompted;
+    };
+    entry(&two, false);
+    let three = add_chat(machine, &mut client, "ahp-chat:/three", json!({})).await;
+    entry(&three, true);
+    (client, two, three)
+}
+
 #[tokio::test]
-async fn a_session_with_several_chats_stays() {
+async fn a_session_takes_all_its_chats_along_and_back() {
     let (den, mac) = (Machine::new(), Machine::new());
-    let (mut here, _) = den.session().await;
+    let (mut here, two, three) = several(&den).await;
     let mut there = mac.client().await;
-    let second = json!({"channel": URI, "chat": "ahp-chat:/two"});
+    let chats = den.chats(&mut here).await;
+    assert_eq!(chats.len(), 3);
+
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    assert!(den.is_empty() && mac.is_empty(), "given up, not taken yet");
+    step(&mut there, "finish", id).await.unwrap();
+    assert!(mac.is_whole(&[&two]));
+    assert_eq!(std::fs::read(mac.transcript_of(&two)).unwrap(), b"two\n");
+    assert_eq!(mac.chats(&mut there).await, chats);
+    let record = mac.store.0.lock().unwrap()[&id_of(&two)].clone();
+    assert_eq!(record.title.as_deref(), Some("Two"));
+    assert_eq!(record.working_directories, [mac.project()]);
+
+    // Each goes on with its own agent session.
+    for (at, chat) in [(1, "ahp-chat:/two"), (2, "ahp-chat:/three")] {
+        there.call("subscribe", json!({"channel": chat})).await;
+        there.dispatch(chat, at, turn("t1")).await;
+    }
+    for uri in [&two, &three] {
+        let id = id_of(uri);
+        let start = format!(
+            "start {id} {} Some(\"{id}\") default",
+            mac.project().display()
+        );
+        until(|| mac.provider.calls().contains(&start)).await;
+    }
+
+    until(|| mac.host.dispatcher().lock().chats_to_move(URI).is_ok()).await;
+    std::fs::write(mac.transcript_of(&three), "three\n").unwrap();
+    let id = copy(&mut there, &mut here, &den.uri_of()).await;
+    step(&mut there, "commit", id.clone()).await.unwrap();
+    step(&mut here, "finish", id).await.unwrap();
+    assert!(den.is_whole(&[&two, &three]) && mac.is_empty());
+    let left = std::fs::read_dir(den.transcript().parent().unwrap()).unwrap();
+    let left: Vec<_> = left
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("moved"))
+        .collect();
+    assert!(left.is_empty(), "an old copy stays: {left:?}");
+}
+
+#[tokio::test]
+async fn all_chats_stay_when_one_cannot_go() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, two, _) = several(&den).await;
+    let mut there = mac.client().await;
+    let why = |answer: Answer| answer.unwrap_err();
+
     // One that is added on the way would be left behind.
     let id = copy(&mut here, &mut there, &mac.uri_of()).await;
-    let added = den.client().await.call("createChat", second).await;
-    assert!(added.get("error").is_none(), "{added}");
-    let why = step(&mut here, "commit", id.clone()).await.unwrap_err();
-    assert!(why.contains("several chats"), "{why}");
+    let mut other = den.client().await;
+    let four = add_chat(&den, &mut other, "ahp-chat:/four", json!({})).await;
+    let said = why(step(&mut here, "commit", id.clone()).await);
+    assert!(said.contains("its chats changed"), "{said}");
     step(&mut there, "cancel", id).await.unwrap();
-    assert!(den.knows() && den.has_agent_session());
-    let why = step(&mut here, "offer", json!({})).await.unwrap_err();
-    assert!(why.contains("several chats"), "{why}");
+    assert!(den.is_whole(&[&two]) && mac.is_empty());
+    assert!(
+        mac.store.1.lock().unwrap().is_empty(),
+        "settings stay behind"
+    );
+    std::fs::write(den.transcript_of(&four), "four\n").unwrap();
+
+    // Another program goes on with the second.
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    std::fs::write(den.transcript_of(&two), "two\nmore\n").unwrap();
+    let said = why(step(&mut here, "commit", id.clone()).await);
+    assert!(said.contains("changed while"), "{said}");
+    step(&mut there, "cancel", id).await.unwrap();
+    assert!(den.is_whole(&[&two, &four]) && mac.is_empty());
+
+    // A message to the second.
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    here.call("subscribe", json!({"channel": "ahp-chat:/two"}))
+        .await;
+    here.dispatch("ahp-chat:/two", 2, turn("t1")).await;
+    here.call("ping", json!({"channel": "ahp-root://"})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let start = format!("start {} ", id_of(&two));
+    let starts = || {
+        let calls = den.provider.calls();
+        calls.iter().filter(|call| call.starts_with(&start)).count()
+    };
+    assert_eq!(starts(), 1, "nothing starts the agent while it is held");
+    let said = why(step(&mut here, "commit", id.clone()).await);
+    assert!(said.contains("used meanwhile"), "{said}");
+    assert!(den.is_whole(&[&two, &four]));
+    until(|| starts() == 2).await;
+    assert!(!den.root.path().join("state/moved/6d31.json").exists());
+
+    // The other machine has the second already.
+    step(&mut there, "cancel", id).await.unwrap();
+    until(|| den.host.dispatcher().lock().chats_to_move(URI).is_ok()).await;
+    std::fs::create_dir_all(mac.transcript().parent().unwrap()).unwrap();
+    std::fs::write(mac.transcript_of(&two), "theirs").unwrap();
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let said = why(receive(&mut there, &offer, &mac.uri_of()).await);
+    assert!(said.contains("already has the session"), "{said}");
+
+    // A chat does not go alone.
+    let said = why(step_of(&two, &mut here, "offer", json!({})).await);
+    assert!(
+        said.contains("not found") || said.contains("another session"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn a_history_taken_halfway_is_given_back_at_the_next_start() {
+    let den = Machine::new();
+    let mut held = several(&den).await;
+    let (two, mac) = (held.1.clone(), Machine::new());
+    let mut there = mac.client().await;
+    let id = copy(&mut held.0, &mut there, &mac.uri_of()).await;
+    let rows = den.store.0.lock().unwrap().clone();
+    step(&mut held.0, "commit", id).await.unwrap();
+    drop(held);
+    // As if Labby had stopped before it had the second one and could say so.
+    let note = den.root.path().join("state/moved/6d31.json");
+    let mut left: Value = serde_json::from_slice(&std::fs::read(&note).unwrap()).unwrap();
+    assert_eq!(left["taken"], true);
+    left["taken"] = json!(false);
+    std::fs::write(&note, left.to_string()).unwrap();
+    let kept = format!("labby-moved-{}", id_of(&two).as_str().replace('-', ""));
+    let kept = den.transcript().with_file_name(kept);
+    std::fs::rename(kept, den.transcript_of(&two)).unwrap();
+    let store = Store::default();
+    *store.0.lock().unwrap() = rows;
+
+    let den = Machine::over(den.root, store, Provider::default());
+    assert!(den.is_whole(&[&two]) && !note.exists());
+}
+
+#[tokio::test]
+async fn chats_of_someone_else_do_not_come_along() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, two, _) = several(&den).await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let change = |change: &dyn Fn(&mut Value)| {
+        let mut offer = offer.clone();
+        change(&mut offer);
+        offer
+    };
+    let bad = [
+        change(&|offer| offer["extras"][1]["parent"] = json!("ahp-session:/other")),
+        change(&|offer| offer["extras"][0]["parent"] = json!(URI)),
+        change(&|offer| offer["manifest"]["chats"][1] = offer["manifest"]["chats"][0].clone()),
+        change(&|offer| offer["manifest"]["chats"][0]["session"] = json!("m2")),
+        change(&|offer| drop(offer["extras"].as_array_mut().unwrap().pop())),
+        change(&|offer| offer["manifest"]["chats"] = json!([])),
+        change(&|offer| offer["manifest"]["files"][0]["chat"] = json!(9)),
+        change(&|offer| offer["manifest"]["files"][0]["chat"] = json!(1)),
+    ];
+    for (at, bad) in bad.iter().enumerate() {
+        let answer = receive(&mut there, bad, &mac.uri_of()).await;
+        assert!(answer.is_err(), "{at}");
+    }
+    assert_eq!(waiting(&mac), 0);
+    // Eve has a session under the second chat's id.
+    let mut eve = mac.client_of("eve").await;
+    let theirs = json!({
+        "channel": two, "provider": "claude", "workingDirectories": [mac.uri_of()],
+    });
+    eve.call("createSession", theirs).await;
+    let why = receive(&mut there, &offer, &mac.uri_of())
+        .await
+        .unwrap_err();
+    assert!(why.contains("already has"), "{why}");
+}
+
+#[tokio::test]
+async fn chats_in_the_folder_labby_made_keep_it() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, mut there) = (den.client().await, mac.client().await);
+    let created = json!({"channel": URI, "provider": "claude"});
+    here.call("createSession", created).await;
+    until(|| den.starts() == 1 && step_is_idle(&den)).await;
+    let two = add_chat(&den, &mut here, "ahp-chat:/two", json!({})).await;
+    let own = |machine: &Machine| machine.root.path().join("state/workspaces/6d31");
+    std::fs::write(own(&den).join("work"), "x").unwrap();
+    // The first chat never had a message; its folder has the second's work.
+    let folder: String = std::fs::canonicalize(own(&den))
+        .unwrap()
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let history = den.root.path().join("agent/projects").join(folder);
+    std::fs::create_dir_all(&history).unwrap();
+    let name = format!("{}.jsonl", id_of(&two).as_str());
+    let id = {
+        // Nothing to move yet.
+        let why = step(&mut here, "offer", json!({})).await.unwrap_err();
+        assert!(why.contains("no id") || why.contains("no message"), "{why}");
+        name
+    };
+    std::fs::write(history.join(id), "two\n").unwrap();
+    let dispatcher = den.host.dispatcher();
+    let mut core = dispatcher.lock();
+    let first = core.sessions.get_mut(URI).unwrap().record.as_mut().unwrap();
+    first.provider_session_id = Some(AGENT.to_owned());
+    drop(core);
+    let id = copy_own(&mut here, &mut there).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    step(&mut there, "finish", id).await.unwrap();
+    assert!(own(&mac).join("work").is_file() && !own(&den).exists());
+    let record = mac.store.0.lock().unwrap()[&id_of(&two)].clone();
+    assert_eq!(record.working_directories, [own(&mac)]);
 }
 
 #[tokio::test]
@@ -694,7 +970,7 @@ async fn a_session_without_a_project_takes_its_own_folder_along() {
 async fn copy_own(from: &mut Client, to: &mut Client) -> Value {
     let offer = step(from, "offer", json!({})).await.unwrap();
     let id = offer["manifest"]["move"].clone();
-    assert_eq!(offer["manifest"]["folders"], json!([]));
+    assert_eq!(offer["manifest"]["chats"][0]["folders"], json!([]));
     let params = json!({"manifest": offer["manifest"], "extras": offer["extras"]});
     step(to, "receive", params).await.unwrap();
     copy_files(from, to, &offer).await;
@@ -919,6 +1195,8 @@ async fn too_much_is_refused_and_what_a_restart_left_is_cleared() {
     let mac = mac.restarted();
     assert_eq!(waiting(&mac), 1);
     let mut there = mac.client().await;
+    let mut offer = offer.clone();
+    offer["manifest"]["chats"][0]["session"] = json!("m2");
     let params = json!({
         "manifest": offer["manifest"], "extras": offer["extras"],
         "workingDirectories": [mac.uri_of()],
