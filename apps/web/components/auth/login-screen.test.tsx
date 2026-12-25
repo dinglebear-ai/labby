@@ -270,3 +270,31 @@ test('says that the server is unreachable when a setup link cannot be checked', 
     await view.unmount()
   }
 })
+
+test('announces a sign-in failure when the screen has no token field', async () => {
+  let view = await renderSignIn({
+    url: setupLink,
+    loginAvailable: true,
+    bearerLoginAvailable: false,
+    fetch: async () => new Response('', { status: 403 }),
+  })
+  try {
+    await waitFor(() =>
+      assert.deepEqual(alertTexts(), ['This local setup link expired or could not be verified. Run setup again.']),
+    )
+  } finally {
+    await view.unmount()
+  }
+
+  // A refused session check withdraws the token form together with its message slot.
+  view = await renderSignIn({ fetch: accepted(() => new Response('', { status: 403 })) })
+  try {
+    await submitToken('operator-token')
+    await waitFor(() =>
+      assert.deepEqual(alertTexts(), ['Labby accepted the exchange but did not create a browser session.']),
+    )
+    assert.equal(document.querySelector('#labby-bearer-token'), null)
+  } finally {
+    await view.unmount()
+  }
+})

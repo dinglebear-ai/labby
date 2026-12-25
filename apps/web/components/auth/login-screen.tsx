@@ -52,6 +52,10 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
         ? 'Local setup opens this page with a secure sign-in link. For manual operator access, enter your gateway bearer token.'
         : 'Sign in to access your Labby workspace.'
 
+  const bearerMessage = bearerError
+    ? <p id="labby-bearer-error" role="alert" className="mt-2 text-xs text-aurora-warn">{bearerError}</p>
+    : null
+
   async function submitBearer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (submitting) return
@@ -112,12 +116,12 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
               aria-describedby={bearerError ? 'labby-bearer-error' : undefined}
               className="mt-2 h-11 w-full rounded-aurora-2 border border-aurora-border bg-aurora-raised px-3 font-mono text-sm text-aurora-text-primary outline-none transition focus:border-aurora-accent focus:ring-2 focus:ring-aurora-accent/20"
             />
-            {bearerError ? <p id="labby-bearer-error" role="alert" className="mt-2 text-xs text-aurora-warn">{bearerError}</p> : null}
+            {bearerMessage}
             <Button className="mt-3 w-full" size="lg" disabled={submitting || token.trim().length === 0} type="submit">
               {submitting ? 'Signing in…' : 'Continue'}
             </Button>
           </form>
-        ) : null}
+        ) : errorMessage ? null : bearerMessage}
 
         {bearerAvailable && loginAvailable ? (
           <div className="my-4 flex items-center gap-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-aurora-text-muted">
