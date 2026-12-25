@@ -27,6 +27,7 @@ const AUTOMATION_RUN_PREFIX: &str = "ahp-automation-run:/";
 pub(super) const AUTOMATIONS_URI: &str = "ahp-automations://";
 const WATCH_PREFIX: &str = "ahp-resource-watch:/";
 const TERMINAL_PREFIX: &str = "ahp-terminal:/";
+const CHANGESET_PREFIX: &str = "ahp-changeset:/";
 
 /// Client-dispatchable action types on the channels this host serves.
 const CLIENT_DISPATCHABLE: &[&str] = &[
@@ -72,6 +73,7 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "terminal/claimed",
     "terminal/titleChanged",
     "terminal/cleared",
+    "changeset/filesReviewChanged",
 ];
 
 /// The kind of channel a URI names.
@@ -85,6 +87,7 @@ pub(super) enum Kind {
     /// A file watch, which only the host sends actions on.
     Watch,
     Terminal,
+    Changeset,
 }
 
 impl Kind {
@@ -97,6 +100,7 @@ impl Kind {
             Self::AutomationRun => "automation run",
             Self::Watch => "resource watch",
             Self::Terminal => "terminal",
+            Self::Changeset => "changeset",
         }
     }
 }
@@ -120,6 +124,8 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Watch)
     } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
         Some(Kind::Terminal)
+    } else if uri.strip_prefix(CHANGESET_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Changeset)
     } else {
         None
     }
@@ -157,11 +163,21 @@ pub(super) fn new_watch_uri() -> String {
     format!("{WATCH_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
+/// A fresh changeset URI.
+pub(super) fn new_changeset_uri() -> String {
+    changeset_uri(&uuid::Uuid::new_v4().to_string())
+}
+
+/// The changeset URI with this id.
+pub(super) fn changeset_uri(id: &str) -> String {
+    format!("{CHANGESET_PREFIX}{id}")
+}
+
 /// A local path as a `file://` URI, percent-encoding what a URI path cannot
 /// carry as is.
 pub(crate) fn file_uri(path: &std::path::Path) -> String {
     let mut uri = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
+    for &byte in path.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {
             uri.push(char::from(byte));
         } else {
@@ -231,6 +247,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::AutomationRun)
     } else if action_type.starts_with("terminal/") {
         Some(Kind::Terminal)
+    } else if action_type.starts_with("changeset/") {
+        Some(Kind::Changeset)
     } else {
         None
     }
@@ -297,6 +315,8 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
         Kind::Watch => None,
         // The host checks the rest against its clients and the shell.
         Kind::Terminal => None,
+        // Marking files as reviewed needs nothing, and unknown ones are ignored.
+        Kind::Changeset => None,
     }
 }
 
@@ -655,6 +675,14 @@ mod tests {
         assert_eq!(uri_path("file://remote/srv"), None);
         assert_eq!(uri_path("relative"), None);
         assert_eq!(uri_path("file:///bad%zz"), None);
+        #[cfg(unix)]
+        {
+            // Names that are not text stay apart, and name no other file.
+            use std::os::unix::ffi::OsStrExt as _;
+            let uri = |name| file_uri(std::ffi::OsStr::from_bytes(name).as_ref());
+            assert_eq!(uri(b"/x\xfe"), "file:///x%FE");
+            assert_eq!(uri_path(&uri(b"/x\xff")), None);
+        }
     }
 
     #[test]
