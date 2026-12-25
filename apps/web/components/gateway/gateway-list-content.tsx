@@ -53,7 +53,8 @@ import { gatewayBatchActions } from './gateway-batch-actions'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 
-const DEFAULT_GATEWAY_LENS: GatewayPrimaryLens = 'enabled'
+// The lens behind the "All" chip, so the first view shows every server that chip counts.
+const DEFAULT_GATEWAY_LENS: GatewayPrimaryLens = 'configured'
 const DEFAULT_DENSITY: 'comfortable' | 'condensed' = 'comfortable'
 const BULK_RELOAD_CONCURRENCY = 4
 const IMPORT_SKIP_LABELS = {
@@ -775,6 +776,8 @@ export function GatewayListView({
   const chipLens: Record<ServerStatusChip, GatewayPrimaryLens> = { all: 'configured', connected: 'healthy', degraded: 'attention', offline: 'disconnected' }
   const activeChip = (Object.keys(chipLens) as ServerStatusChip[]).find((chip) => chipLens[chip] === gatewayFilters.primaryLens) ?? 'all'
   const degradedCount = summary.serverStates.filter((state) => state.state === 'needs attention').length
+  // "Reload all" acts on the visible servers that run; a disabled one has nothing to reload.
+  const reloadableGateways = filteredGateways.filter((gateway) => gateway.enabled ?? true)
   const downloadSnapshot = () => {
     const blob = new Blob([JSON.stringify(filteredGateways, null, 2)], { type: 'application/json' })
     const href = URL.createObjectURL(blob)
@@ -804,7 +807,7 @@ export function GatewayListView({
             actions={
               <>
                 <OrbitButton icon={<ScanSearch />} disabled={isDiscoveringConfigs || isImportingConfigs} onClick={onDiscoverConfigs}>Scan configs</OrbitButton>
-                <OrbitButton icon={<RefreshCw />} aria-label="Reload visible servers" disabled={isReloadingVisible || filteredGateways.length === 0} onClick={() => onReloadVisible(filteredGateways)}>Reload all</OrbitButton>
+                <OrbitButton icon={<RefreshCw />} aria-label="Reload visible servers" disabled={isReloadingVisible || reloadableGateways.length === 0} onClick={() => onReloadVisible(reloadableGateways)}>Reload all</OrbitButton>
                 <OrbitButton tone="primary" icon={<Plus />} onClick={onCreate}>Add server</OrbitButton>
               </>
             }
