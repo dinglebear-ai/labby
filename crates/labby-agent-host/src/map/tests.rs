@@ -29,6 +29,8 @@ struct Store(
     Arc<Mutex<BTreeMap<SessionId, SessionExtras>>>,
     /// Whether the extras cannot be written.
     Arc<std::sync::atomic::AtomicBool>,
+    /// How often they were.
+    Arc<std::sync::atomic::AtomicUsize>,
 );
 
 impl SessionStore for Store {
@@ -55,6 +57,7 @@ impl SessionStore for Store {
             return Err(std::io::Error::other("full").into());
         }
         self.1.lock().unwrap().insert(id.clone(), extras.clone());
+        self.3.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
     async fn get_extras(&self, id: &SessionId) -> Result<SessionExtras> {

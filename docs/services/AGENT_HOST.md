@@ -603,10 +603,17 @@ chat of a session:
 - A message is written down before it goes to its agent, and struck off right
   after. Only a kill in the instant between shows one as not sent that the agent
   has. A steering message is struck off when the agent says it has it, although
-  the chat shows it until its turn starts.
+  the chat shows it until its turn starts. If its turn never does, as when the
+  agent stops or a client stops the turn before, the next turn that a client
+  starts says that the agent also got it, and it does not go out again.
+- An [automation](#automations)'s run that goes on in the session sends only its
+  own message. What a person left there waits on, also after a client stopped a
+  turn, and does not hold up the run.
 - The message that an agent is started for is written down first. What changes
   while it starts is written down once it has, and a kill before that loses the
   change. A Labby that is stopped waits up to 5 seconds for it.
+- A draft is written down about a second after it changed, so a kill can lose
+  the last words of it.
 - The message of an [automation](#automations)'s run is not kept, as such a run
   has failed.
 - A chat that a client wrote in keeps its URI, so a client that reconnects finds
@@ -959,7 +966,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnStarted` | `session/prompt`; its answer ends the turn (`chat/turnComplete`, `chat/turnCancelled` or `chat/error`) and its token counts become `chat/usage` |
 | `chat/turnCancelled` | `session/cancel`; what the agent still sends for that turn is dropped, and a turn started meanwhile sends its prompt once the cancelled one settles |
 | `chat/turnResume` | `session/prompt` again with the turn's message, after the host reattached the agent |
-| `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one |
+| `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one. One that the agent has and whose turn never came [does not go out again](#messages-that-wait) |
 | `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over, and as a call of its own when the call was refused or has ended. One about a client's tool that was refused gets the same answer again. See [Answers to a permission question](#answers-to-a-permission-question) |
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |

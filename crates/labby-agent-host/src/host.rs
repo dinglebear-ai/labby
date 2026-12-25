@@ -107,6 +107,9 @@ enum Job {
     /// Write the session's extras beside the index. Who waits hears whether
     /// that worked.
     PersistExtras(Option<tokio::sync::oneshot::Sender<bool>>),
+    /// A client goes on with its draft: write the extras in a moment, not for
+    /// each letter.
+    PersistDraft,
     /// Note that the agent was sent the message of this run.
     Asked(String),
     /// Tell the agent whether the session is archived, if it is stopped.

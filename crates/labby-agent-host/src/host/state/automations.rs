@@ -339,7 +339,8 @@ impl Core {
             || entry.deleting
             || entry.rewinding
             || chat.state.active_turn.is_some()
-            || queued.is_some()
+            // What a person left there does not hold up the next event.
+            || (queued.is_some() && !chat.held)
         {
             return Conversation::Busy;
         }
@@ -673,10 +674,6 @@ impl Core {
             return;
         };
         self.queue_for_run(run, uri, message);
-        // Stopping the turn before did not stop the conversation.
-        if let Some(entry) = self.chats.get_mut(&chat) {
-            entry.held = false;
-        }
         self.consume_queued(&chat);
     }
 
@@ -736,6 +733,12 @@ impl Core {
         self.run_ended(session, RunEnd::Cancelled);
     }
 
+    /// The message of the run that a session waits for.
+    pub(super) fn queued_for_run(&self, session: &str) -> Option<&str> {
+        let waits = self.automations.waiting.get(session)?;
+        Some(&waits.message)
+    }
+
     /// Whether the message of the run a session waits for has had no turn yet.
     pub(super) fn is_queued(&self, session: &str) -> bool {
         let waits = self.automations.waiting.get(session);
@@ -792,7 +795,8 @@ impl Core {
             StateAction::ChatTurnStarted(_) => {
                 let chat = self.chats.get(channel);
                 // The agent gets this along with the run's message.
-                let steered = chat.is_some_and(|chat| chat.state.steering_message.is_some());
+                let steered =
+                    chat.is_some_and(|chat| chat.state.steering_message.is_some() && !chat.held);
                 if let Some(waits) = self.automations.waiting.get_mut(&session) {
                     waits.joined |= steered;
                 }
@@ -890,6 +894,25 @@ impl Core {
             run,
         };
         self.automations.runs.insert(uri.to_owned(), entry);
+    }
+
+    /// A run of a session's conversation sends it `text`.
+    pub(in crate::host) fn continue_run_for_test(&mut self, uri: &str, text: &str) {
+        let now = jiff::Timestamp::now();
+        let state = json!({"resource": "ahp-automation-run:/r", "automation": "ahp-automation:/a",
+            "origin": {"kind": "trigger", "triggerId": "w"},
+            "lifecycle": {"status": "running", "createdAt": now, "startedAt": now},
+            "sessions": [uri], "artifacts": []});
+        let run = RunRecord {
+            owner: self.sessions[uri].owner.clone(),
+            request_id: None,
+            state: serde_json::from_value(state).unwrap(),
+            event: None,
+            answered: None,
+        };
+        let message = json!({"text": text, "origin": {"kind": "automation"}});
+        let message = serde_json::from_value(message).unwrap();
+        self.continue_run_session(&run, uri, &message);
     }
 
     pub(in crate::host) fn catalogue_for_test(&mut self, owner: &str) -> AutomationState {

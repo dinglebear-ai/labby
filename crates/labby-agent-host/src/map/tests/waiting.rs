@@ -291,10 +291,12 @@ async fn waiting_messages_take_no_more_than_so_much_together() {
         f.dispatch(pending("queued", id, &long)).await;
     }
     // One in place of another, and a short one beside them, still fit.
-    f.dispatch(pending("queued", "q2", "short")).await;
+    let edited = "b".repeat(3 << 20);
+    f.dispatch(pending("queued", "q2", &edited)).await;
     f.dispatch(pending("queued", "q4", "last")).await;
     f.eventually(|f| queued(f).iter().any(|(id, _)| id == "q4"))
         .await;
+    assert!(queued(&f)[1].1.starts_with('b'));
     let ids: Vec<_> = queued(&f).into_iter().map(|(id, _)| id).collect();
     assert_eq!(ids, ["q1", "q2", "q4"]);
 }
@@ -306,4 +308,237 @@ async fn a_closed_chat_leaves_nothing_that_waited() {
     let gone = f.call("disposeChat", json!({"channel": f.chat})).await;
     assert!(gone.get("error").is_none(), "{gone}");
     f.eventually(|f| !stored(f).contains("half a")).await;
+}
+
+/// A running tool, so that a steering message has to wait for its place in the
+/// chat.
+async fn uses_a_tool(f: &Fixture) {
+    f.update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run",
+        "kind": "execute", "status": "in_progress"}),
+    )
+    .await;
+}
+
+/// The host hears of it as it does from a running agent.
+async fn exits(f: &mut Fixture) {
+    let (tx, events) = mpsc::channel(1);
+    tx.send(exited(f)).await.unwrap();
+    f.host.run_provider_events(events);
+    f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+}
+
+/// The agent can have a steering message whose turn never starts. The next
+/// message must not take it to the agent once more.
+#[tokio::test]
+async fn a_steering_message_that_the_agent_took_goes_out_once() {
+    for end in ["exit", "resume", "stop", "late"] {
+        let mut f = Fixture::new().await;
+        f.adapter
+            .answer("_session/steering", json!({"outcome": "injected"}));
+        f.adapter
+            .answer("session/prompt", json!({"stopReason": "end_turn"}));
+        f.adapter.hold_prompts();
+        f.adapter.hold_steering();
+        f.start_turn("t1").await;
+        if end != "late" {
+            uses_a_tool(&f).await;
+        }
+        f.dispatch(pending("steering", "p1", "stop at 3")).await;
+        f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+            .await;
+        if end == "late" {
+            answered(&mut f).await;
+        }
+        f.adapter.release_steering();
+        f.feed_answer(STEER_RESULT_METHOD).await;
+        match end {
+            "exit" | "resume" => exits(&mut f).await,
+            "stop" => {
+                let stop = json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1});
+                f.dispatch(stop).await;
+                f.eventually(|f| !f.adapter.calls("session/cancel").is_empty())
+                    .await;
+                answered(&mut f).await;
+            }
+            _ => {}
+        }
+        if end == "resume" {
+            f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+                .await;
+        } else {
+            f.dispatch(says("t2", "go on")).await;
+        }
+        f.eventually(|f| prompts(f).len() == 2).await;
+        f.eventually(|f| f.chat_state().steering_message.is_none())
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let sent = f.adapter.calls("_session/steering");
+        assert_eq!(sent.len(), 1, "{end}: {sent:?}");
+        // Its text stays in the chat.
+        let turn = f.chat_state().active_turn.unwrap();
+        let parts = serde_json::to_string(&turn.response_parts).unwrap();
+        assert!(parts.contains("stop at 3"), "{end}: {parts}");
+    }
+}
+
+/// What a person left waiting is not for a run that goes on in the session.
+#[tokio::test]
+async fn a_run_in_a_restored_session_sends_only_its_own_message() {
+    let f = busy().await;
+    f.host.dispatcher().end_sessions().await;
+    let mut f = restarted(&f).await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.host
+        .dispatcher()
+        .continue_run_for_test(SESSION, "the event");
+    f.eventually(|f| prompts(f).len() == 1).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(prompts(&f), ["the event"]);
+    assert_eq!(f.adapter.calls("_session/steering").len(), 0);
+    let waiting = [message("q1", "first"), message("q2", "second")];
+    assert_eq!(queued(&f), waiting);
+    assert_eq!(f.chat_state().steering_message.unwrap().id, "p1");
+    // A person who goes on takes them along.
+    f.adapter.hold_prompts();
+    f.dispatch(says("t2", "go on")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
+}
+
+/// The agent can get what steered a turn when the message of the next one
+/// already waits behind it.
+#[tokio::test]
+async fn a_steering_message_does_not_pass_for_the_message_behind_it() {
+    let f = on_its_way().await;
+    let dispatcher = f.host.dispatcher();
+    dispatcher.prompted(SESSION);
+    dispatcher.message_sent(SESSION, "t0");
+    f.eventually(|f| stored(f).contains("and that")).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let f = restarted(&f).await;
+    assert_eq!(ended(&f, "t1").1, "providerUnavailable");
+}
+
+/// Everything that waits is written with it, which can be megabytes.
+#[tokio::test]
+async fn a_draft_is_not_written_for_each_letter() {
+    let mut f = Fixture::restored().await;
+    let written = |f: &Fixture| f.store.3.load(std::sync::atomic::Ordering::Relaxed);
+    let typed = |n: usize| {
+        json!({"type": "chat/draftChanged",
+            "draft": {"text": "a".repeat(n), "origin": {"kind": "user"}}})
+    };
+    let before = written(&f);
+    for n in 1..=20 {
+        f.dispatch(typed(n)).await;
+        f.eventually(|f| {
+            f.chat_state()
+                .draft
+                .is_some_and(|draft| draft.text.len() == n)
+        })
+        .await;
+    }
+    f.eventually(|f| stored(f).contains(&"a".repeat(20))).await;
+    let writes = written(&f) - before;
+    assert!(writes <= 3, "{writes}");
+    // Labby does not stop before the last words are written, also with no agent.
+    f.dispatch(typed(21)).await;
+    f.eventually(|f| {
+        f.chat_state()
+            .draft
+            .is_some_and(|draft| draft.text.len() == 21)
+    })
+    .await;
+    f.host.dispatcher().end_sessions().await;
+    assert!(stored(&f).contains(&"a".repeat(21)));
+}
+
+/// A message that a client took back before it went out stays away.
+#[tokio::test]
+async fn a_message_stopped_before_it_went_out_does_not_come_back() {
+    let mut f = on_its_way().await;
+    f.eventually(|f| stored(f).contains("do it")).await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| !stored(f).contains("do it")).await;
+    assert_eq!(restarted(&f).await.chat_state().turns, []);
+}
+
+/// The agent has what it says by itself.
+#[tokio::test]
+async fn the_agents_own_turn_is_not_one_that_was_not_sent() {
+    let mut f = Fixture::new().await;
+    f.update(text_chunk("agent_message_chunk", "By the way"))
+        .await;
+    assert!(f.chat_state().active_turn.is_some());
+    f.dispatch(pending("queued", "q1", "first")).await;
+    f.eventually(|f| stored(f).contains("first")).await;
+    assert_eq!(restarted(&f).await.chat_state().turns, []);
+}
+
+/// A subagent's chat goes with its agent, and says nothing of the session's.
+#[tokio::test]
+async fn what_a_subagent_does_leaves_what_waits_alone() {
+    let f = on_its_way().await;
+    let running = json!({"title": "Look", "state": {"state": "running"}});
+    announce(&f, "sub-1", running).await;
+    from_child(&f, "sub-1", super::says("found it")).await;
+    announce(&f, "sub-1", json!({"state": {"state": "idle"}})).await;
+    assert_eq!(worker(&f).turns.len(), 1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let f = restarted(&f).await;
+    assert_eq!(ended(&f, "t1").1, "providerUnavailable");
+    assert_eq!(queued(&f), [message("q1", "and that")]);
+}
+
+/// Only the turn that shows is Labby's own, and a client is told so.
+#[tokio::test]
+async fn an_unsent_message_does_not_pass_for_the_history() {
+    let f = on_its_way().await;
+    f.host.dispatcher().end_sessions().await;
+    let mut f = restarted(&f).await;
+    f.pump();
+    f.watch().await;
+    let told = |f: &Fixture| f.acp_meta()["error"] == "the agent gave no earlier messages";
+    f.eventually(told).await;
+}
+
+/// It does not count as one of the messages that the agent tells again.
+#[tokio::test]
+async fn an_unsent_message_leaves_the_words_of_an_equal_one_in_place() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t0").await;
+    f.update(text_chunk("agent_message_chunk", "hello, wor"))
+        .await;
+    f.host.dispatcher().end_sessions().await;
+    let mut f = restarted(&f).await;
+    let hold = std::sync::atomic::Ordering::SeqCst;
+    f.adapter.holding_start.store(true, hold);
+    f.dispatch(says("t1", "hi")).await;
+    f.eventually(|f| !f.adapter.calls("start").is_empty()).await;
+
+    let f = restarted(&f).await;
+    replay_hi(&f).await;
+    let turns = serde_json::to_value(f.chat_state().turns).unwrap();
+    assert_eq!(turns.as_array().unwrap().len(), 2, "{turns}");
+    let words = turns[0]["responseParts"].to_string();
+    assert!(words.contains("hello, wor"), "{turns}");
+    assert_eq!(ended(&f, "t1").1, "providerUnavailable");
+    // Nor is there a reply of it to look for.
+    let replies = |f: &Fixture| f.store.1.lock().unwrap()[&f.session].replies.clone();
+    f.eventually(|f| !replies(f).iter().any(|kept| kept.turn_id == "t1"))
+        .await;
+}
+
+/// The last change is written, also when no agent runs.
+#[tokio::test]
+async fn labby_does_not_stop_before_a_change_is_written() {
+    let f = Fixture::restored().await;
+    f.answer_in_chat(&pending("queued", "q1", "first"));
+    f.host.dispatcher().end_sessions().await;
+    assert!(stored(&f).contains("first"));
 }

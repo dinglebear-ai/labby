@@ -187,6 +187,8 @@ pub(super) struct SessionEntry {
     pub(super) extras_unsaved: bool,
     /// A [`Job::PersistExtras`] waits that will keep what they are by then.
     extras_queued: bool,
+    /// The draft changed, and is written soon.
+    draft_unsaved: bool,
     /// The copies of clients' plugins, by customization id.
     plugins: HashMap<String, std::path::PathBuf>,
     /// The number of the last offer of each plugin that is a new version, or may
@@ -283,8 +285,8 @@ struct ChatEntry {
     /// For a subagent's chat, whether the agent lets a client stop its turn.
     cancellable: bool,
     /// A client stopped its last turn, or Labby stopped with messages queued in
-    /// it. What is queued then waits until a client goes on, whatever else ends
-    /// a turn here.
+    /// it. What waits then does so until a client goes on, whatever else starts
+    /// or ends a turn here.
     held: bool,
     /// The steering messages that the agent took and the chat still shows.
     taken: Vec<String>,
@@ -1372,6 +1374,7 @@ impl Core {
                 record,
                 extras,
                 extras_queued: false,
+                draft_unsaved: false,
                 extras_unread: false,
                 extras_unsaved: false,
                 plugins: HashMap::new(),
@@ -2759,7 +2762,6 @@ impl Core {
 
     /// The agent keeps the session from its first message on.
     pub(super) fn prompted(&mut self, uri: &str) {
-        self.message_sent(uri);
         if let Some(entry) = self.sessions.get_mut(uri)
             && std::mem::take(&mut entry.extras.unprompted)
         {
@@ -2776,6 +2778,7 @@ impl Core {
     pub(super) fn extras_to_keep(&mut self, uri: &str) -> Option<SessionExtras> {
         let entry = self.sessions.get_mut(uri)?;
         entry.extras_queued = false;
+        entry.draft_unsaved = false;
         entry.record.is_some().then(|| entry.extras.clone())
     }
 
@@ -3179,10 +3182,11 @@ impl Core {
                 }
                 let held = match (action, source) {
                     (StateAction::ChatTurnCancelled(_), Source::Client) => Some(true),
-                    // The host starts a turn for what a client queued.
-                    (StateAction::ChatTurnStarted(_), Source::Client | Source::Host)
-                    | (
-                        StateAction::ChatTurnResume(_) | StateAction::ChatPendingMessageSet(_),
+                    // Not the turn of a run, which the host starts.
+                    (
+                        StateAction::ChatTurnStarted(_)
+                        | StateAction::ChatTurnResume(_)
+                        | StateAction::ChatPendingMessageSet(_),
                         Source::Client,
                     ) => Some(false),
                     _ => None,
@@ -3210,9 +3214,6 @@ impl Core {
                         self.default_chat(&session).as_deref() == Some(channel)
                             && self.is_queued(&session)
                     });
-                if run_waits && let Some(chat) = self.chats.get_mut(channel) {
-                    chat.held = false;
-                }
                 if consume || run_waits {
                     self.consume_queued(channel);
                 }
@@ -3396,7 +3397,8 @@ impl Core {
         }
     }
 
-    /// Start a turn for the first queued message when the chat is idle.
+    /// Start a turn for the first queued message when the chat is idle. While
+    /// what a person queued is held, only the message of a run goes out.
     pub(super) fn consume_queued(&mut self, chat_uri: &str) {
         let Some(chat) = self.chats.get(chat_uri) else {
             return;
@@ -3405,15 +3407,17 @@ impl Core {
             .sessions
             .get(&chat.session)
             .is_some_and(|s| s.state.lifecycle == SessionLifecycle::Ready);
-        if chat.state.active_turn.is_some() || chat.held || !ready {
+        if chat.state.active_turn.is_some() || !ready {
             return;
         }
+        let run = self.queued_for_run(&chat.session);
         let Some(message) = chat
             .state
             .queued_messages
             .iter()
             .flatten()
-            .find(|m| effective_kind(m) == ahp_types::state::PendingMessageKind::Queued)
+            .filter(|m| effective_kind(m) == ahp_types::state::PendingMessageKind::Queued)
+            .find(|m| !chat.held || run == Some(m.id.as_str()))
             .cloned()
         else {
             return;
@@ -4300,6 +4304,7 @@ impl Core {
             entry.attached
                 || entry.extras_unsaved
                 || entry.extras_queued
+                || entry.draft_unsaved
                 || !entry.extras.replies.is_empty()
         };
         let sessions: Vec<String> = sessions.into_iter().filter(kept).collect();

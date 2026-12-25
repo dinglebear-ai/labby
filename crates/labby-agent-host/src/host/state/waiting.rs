@@ -50,6 +50,7 @@ impl Core {
         state.queued_messages = (!kept.pending.is_empty()).then(|| kept.pending.clone());
         state.steering_message.clone_from(&kept.steering);
         state.draft.clone_from(&kept.draft);
+        // Steering messages are among them.
         shown.held = state.queued_messages.is_some();
         if let Some(turn) = &mut kept.started {
             if turn.response_parts.is_empty() {
@@ -123,11 +124,27 @@ impl Core {
                 shown.taken.retain(|id| *id != set.id);
             }
             StateAction::ChatPendingMessageRemoved(_)
-            | StateAction::ChatQueuedMessagesReordered(_)
-            | StateAction::ChatDraftChanged(_) => {}
+            | StateAction::ChatQueuedMessagesReordered(_) => {}
+            StateAction::ChatDraftChanged(_) => {
+                let extras = &mut entry.extras;
+                extras.waiting.draft.clone_from(&shown.state.draft);
+                extras.chat = Some(chat.to_owned());
+                if !std::mem::replace(&mut entry.draft_unsaved, true) {
+                    self.enqueue(&uri, Job::PersistDraft);
+                }
+                return;
+            }
             _ => return,
         }
         self.write_waiting(&uri, chat);
+    }
+
+    /// The draft has changed for long enough: write down how far it is.
+    pub(in crate::host) fn write_draft(&mut self, uri: &str) {
+        let unsaved = |entry: &super::SessionEntry| entry.draft_unsaved;
+        if self.sessions.get(uri).is_some_and(unsaved) {
+            self.enqueue(uri, Job::PersistExtras(None));
+        }
     }
 
     fn write_waiting(&mut self, uri: &str, chat: &str) {
@@ -153,13 +170,25 @@ impl Core {
         self.enqueue(uri, Job::PersistExtras(None));
     }
 
-    /// The message of the session's newest turn goes to its agent now.
-    pub(super) fn message_sent(&mut self, uri: &str) {
+    /// The message of the turn `turn_id` goes to the session's agent now.
+    pub(in crate::host) fn message_sent(&mut self, uri: &str, turn_id: &str) {
         if let Some(entry) = self.sessions.get_mut(uri)
-            && entry.extras.waiting.started.take().is_some()
+            // A client can have started the next one by now.
+            && let started = &mut entry.extras.waiting.started
+            && started.take_if(|turn| turn.id == turn_id).is_some()
         {
             self.enqueue(uri, Job::PersistExtras(None));
         }
+    }
+
+    /// The steering message for the turn that just started in `chat`, and whether
+    /// the agent has it already, because the turn that it was to open never did
+    /// start. None while it waits for a client to go on.
+    pub(in crate::host) fn waiting_steer(&self, chat: &str) -> Option<(PendingMessage, bool)> {
+        let shown = self.chats.get(chat).filter(|shown| !shown.held)?;
+        let steering = shown.state.steering_message.clone()?;
+        let taken = shown.taken.contains(&steering.id);
+        Some((steering, taken))
     }
 
     /// The agent has the steering message `id`, which the chat can show as

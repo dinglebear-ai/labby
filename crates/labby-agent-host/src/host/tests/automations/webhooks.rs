@@ -738,6 +738,50 @@ async fn a_turn_that_a_person_stops_lets_the_run_behind_it_go_on() {
     assert_eq!(said[1..], ["hold", "the event"]);
 }
 
+/// What a person queued and then held back by stopping a turn neither stops the
+/// next event nor goes out with it.
+#[tokio::test]
+async fn an_event_goes_past_what_a_person_left_waiting() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    let mut definition = hooked("say it");
+    let calls = json!({"answered": {"tool": "roam::chat_post",
+        "arguments": {"text": {"$answer": true}}}});
+    definition["triggers"][0]["config"]["calls"] = calls;
+    create(&mut alice, 1, A, definition).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let session = entry["runs"][0]["primarySession"].clone();
+    let state = alice.call("subscribe", json!({"channel": session})).await;
+    let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+    let chat = chat.as_str().unwrap().to_owned();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let person = |text: &str| json!({"text": text, "origin": {"kind": "user"}});
+    let turn = json!({"type": "chat/turnStarted", "turnId": "mine",
+        "startedAt": "2026-01-01T00:00:00Z", "message": person("hold")});
+    alice.dispatch(&chat, 2, turn).await;
+    for (seq, id, kind) in [(3, "q1", "queued"), (4, "s1", "steering")] {
+        let waits = json!({"type": "chat/pendingMessageSet", "kind": kind, "id": id,
+            "message": person("later")});
+        alice.dispatch(&chat, seq, waits).await;
+    }
+    let stop = json!({"type": "chat/turnCancelled", "turnId": "mine", "duration": 1});
+    alice.dispatch(&chat, 5, stop).await;
+    alice.wait(|m| action_of(m, "chat/turnCancelled")).await;
+
+    rig.deliver(&to, &event("2", "x")).await;
+    rig.entry("alice", runs(2, "completed")).await;
+    let said = said(&mut alice, &session).await;
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(!said.iter().any(|text| text == "later"), "{said:?}");
+    let state = alice.call("subscribe", json!({"channel": chat})).await;
+    let left = &state["result"]["snapshot"]["state"]["queuedMessages"];
+    assert_eq!(left.as_array().unwrap().len(), 2, "{state}");
+    // The agent did not get that along with it, so its answer is for the sender.
+    assert_eq!(made(&rig, 2).await.len(), 2);
+}
+
 /// What waits when Labby stops starts after it, and is not lost with it.
 #[tokio::test]
 async fn an_event_that_waits_does_not_start_while_labby_stops() {

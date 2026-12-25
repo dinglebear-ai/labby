@@ -757,6 +757,7 @@ impl AcpMapper {
     {
         self.with(context.session, |live| live.shown = true);
         let uri = context.dispatcher.session_uri(context.session);
+        context.dispatcher.message_sent(&uri, turn_id);
         context.dispatcher.prompted(&uri);
         self.spawn_request(
             context.provider,
@@ -1204,13 +1205,14 @@ impl AcpMapper {
         let running = self.with(context.session, |live| {
             live.mapper().active_origin_id().is_some()
         });
-        let steering = context
-            .dispatcher
-            .chat_state(chat)
-            .and_then(|state| state.steering_message);
-        if let (true, Some(steering)) = (running, steering) {
-            let message = serde_json::to_value(&steering.message).unwrap_or_default();
-            self.steer(context, chat, &steering.id, &message).await;
+        let steering = context.dispatcher.waiting_steer(chat);
+        if let (true, Some((steer, taken))) = (running, steering) {
+            let message = serde_json::to_value(&steer.message).unwrap_or_default();
+            if taken {
+                steer_taken(context.dispatcher, chat, Some(&steer.id), &message);
+            } else {
+                self.steer(context, chat, &steer.id, &message).await;
+            }
         }
     }
 

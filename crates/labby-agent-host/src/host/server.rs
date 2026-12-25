@@ -208,9 +208,19 @@ impl Dispatcher {
         self.lock().is_renaming(uri)
     }
 
+    #[cfg(test)]
+    pub(crate) fn continue_run_for_test(&self, uri: &str, text: &str) {
+        self.lock().continue_run_for_test(uri, text);
+    }
+
     /// The session's agent is sent a message.
     pub(crate) fn prompted(&self, uri: &str) {
         self.lock().prompted(uri);
+    }
+
+    /// The message of the turn `turn_id` goes to the session's agent.
+    pub(crate) fn message_sent(&self, uri: &str, turn_id: &str) {
+        self.lock().message_sent(uri, turn_id);
     }
 
     /// The comments clients left on files in the session that shows what the
@@ -227,6 +237,15 @@ impl Dispatcher {
     /// The agent no longer has the prompt with the session's instructions.
     pub(crate) fn instructions_due(&self, uri: &str) {
         self.lock().instructions_due(uri);
+    }
+
+    /// The steering message for the turn that just started in `chat`, and whether
+    /// the agent has it already.
+    pub(crate) fn waiting_steer(
+        &self,
+        chat: &str,
+    ) -> Option<(ahp_types::state::PendingMessage, bool)> {
+        self.lock().waiting_steer(chat)
     }
 
     /// The agent has the steering message `id` that `chat` still shows.
@@ -1681,6 +1700,9 @@ where
 /// How long a resume waits for a session disposed just before it to go.
 const DISPOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long what a client types is gathered before it is written down.
+const DRAFT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Refuse to resume an agent session that a host session already runs. The
 /// index holds every owner's sessions, so another owner's is refused as not
 /// found, and the caller's own is to be opened, not copied. An agent session
@@ -2187,6 +2209,15 @@ async fn run_session<S, P, A, M>(
                     // The client may have gone.
                     let _gone = kept.send(written);
                 }
+            }
+            Job::PersistDraft => {
+                let (weak, uri) = (weak.clone(), uri.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(DRAFT_WAIT).await;
+                    if let Some(inner) = weak.upgrade() {
+                        inner.dispatcher.lock().write_draft(&uri);
+                    }
+                });
             }
             Job::EndHold => inner.dispatcher.lock().end_hold(&uri),
             Job::Detach => {
