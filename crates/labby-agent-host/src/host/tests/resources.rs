@@ -1476,3 +1476,46 @@ async fn a_new_folder_labby_cannot_read_does_not_hide_the_rest() {
     desk.write("work/new/f", "");
     desk.changes(&channel, ("new/f", "added")).await;
 }
+
+#[tokio::test]
+async fn a_watch_lasts_while_any_session_has_its_folder() {
+    // Which session it is made through is down to chance.
+    for _ in 0..8 {
+        let mut desk = Desk::new().await;
+        let twin = "ahp-session:/twin";
+        desk.session(twin, &["work"]).await;
+        let work = desk.uri("work");
+        let channel = desk.watch(json!({"uri": work, "recursive": true})).await;
+        // One that starts later counts too, also with a folder above.
+        desk.session("ahp-session:/top", &[""]).await;
+        for session in [SESSION, twin] {
+            desk.alice
+                .call("disposeSession", json!({"channel": session}))
+                .await;
+            let file = format!("after-{}", session.rsplit('/').next().unwrap());
+            desk.write(&format!("work/{file}"), "");
+            desk.changes(&channel, (&file, "added")).await;
+        }
+        desk.alice
+            .call("disposeSession", json!({"channel": "ahp-session:/top"}))
+            .await;
+        desk.no_watches().await;
+    }
+}
+
+/// A folder that only looks like it is in another session's one.
+#[tokio::test]
+async fn a_watch_does_not_last_for_a_session_that_only_has_a_link_to_its_folder() {
+    let mut desk = Desk::new().await;
+    symlink("../outside", desk.top.join("work/link")).unwrap();
+    let linked = "ahp-session:/linked";
+    desk.session(linked, &["work/link"]).await;
+    let uri = desk.uri("work/link");
+    desk.watch(json!({"uri": uri})).await;
+    desk.alice
+        .call("disposeSession", json!({"channel": linked}))
+        .await;
+    desk.no_watches().await;
+    let uri = desk.uri("work/link/secret");
+    desk.all_denied(&uri).await;
+}

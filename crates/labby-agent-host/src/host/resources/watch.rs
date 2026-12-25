@@ -507,6 +507,7 @@ pub(super) fn create(
     let fail = |error: std::io::Error| failed(&error, &p.uri);
     // As the disk spells it, which on macOS may not be how the client does.
     let found = std::fs::canonicalize(&place.path).map_err(fail)?;
+    let target = found.clone();
     let (real, only) = match (found.parent(), found.file_name()) {
         (Some(parent), Some(name)) if !place.is_dir() => (parent.to_owned(), Some(name.to_owned())),
         _ => (found, None),
@@ -557,7 +558,7 @@ pub(super) fn create(
     let (stop, stopped) = oneshot::channel();
     dispatcher
         .lock()
-        .add_watch(conn, uri.clone(), place.grant, state, stop)?;
+        .add_watch(conn, uri.clone(), (place.grant, target), state, stop)?;
     tokio::spawn(run(dispatcher.clone(), uri.clone(), watched, eye, stopped));
     Ok(json!({"channel": uri}))
 }

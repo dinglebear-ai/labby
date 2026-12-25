@@ -274,7 +274,8 @@ What a client may reach:
 - **The folders of its owner's current sessions**: their `workingDirectories`,
   and the private folder of a session with none, once its agent has started.
   Everything else is `PermissionDenied`, whether it exists or not. When a session
-  is disposed, its folders go with it, watches included.
+  is disposed, its folders go with it, watches included, unless another of the
+  owner's sessions has them too.
 - **No way out.** A path with `..` is refused, and so is a link that leads out
   of the folder it is in, also when it is swapped in while a request runs. An
   absolute link is refused even when it leads back into the folder. The link
