@@ -521,24 +521,24 @@ async fn peer_upgrade(
         }));
     }
     let links = links.map_err(ApiError::new)?;
-    let (request, sign_in) = links.request(&upstream).await.map_err(ApiError::new)?;
+    let (request, link) = links.request(&upstream).await.map_err(ApiError::new)?;
     let peer = peers::open_peer(&upstream, request)
         .await
         .map_err(ApiError::new)?;
     Ok(upgrade.on_upgrade(move |socket| async move {
         let ended = async {
-            let there = async {
-                match &sign_in {
-                    Some(sign_in) => sign_in.ended().await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                () = there => {
-                    (close_code::POLICY, "the sign-in to the linked Labby ended")
-                }
+            let (code, reason) = tokio::select! {
+                reason = link.ended() => (close_code::POLICY, reason),
                 close = signed_in.ended() => close,
-            }
+            };
+            tracing::info!(
+                surface = "api",
+                service = accounts::SERVICE,
+                upstream,
+                reason,
+                "closing a linked Labby's agent host"
+            );
+            (code, reason)
         };
         let opened = std::time::Instant::now();
         tracing::info!(
