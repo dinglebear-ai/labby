@@ -18,8 +18,8 @@ test.afterEach(() => {
   __setBrowserSessionStateForTests({ status: 'unauthenticated' })
 })
 
-/** The whole console frame around a settings page that holds an unsaved edit. */
-async function renderShell(t: TestContext) {
+/** The whole console frame around a page; a settings page that holds an unsaved edit unless told otherwise. */
+async function renderShell(t: TestContext, path = '/settings/surfaces', page: React.ReactNode = null, capabilities = ['scope.read']) {
   globalThis.fetch = (async () => new Response(JSON.stringify({ kind: 'forbidden', message: 'not in this test' }), { status: 403, headers: { 'content-type': 'application/json' } })) as typeof fetch
   __setBrowserSessionStateForTests({
     status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf',
@@ -27,7 +27,7 @@ async function renderShell(t: TestContext) {
       schemaVersion: 1, compatibilityGeneration: 1, principalId: 'principal-1', organizationId: 'org-1',
       activeOwner: { kind: 'team', id: 'team-a' }, activeTeamId: 'team-a',
       teams: [{ id: 'team-a', role: 'member', membershipEpoch: 1, policyEpoch: 1 }], projects: [],
-      capabilities: ['scope.read'], generation: 3,
+      capabilities, generation: 3,
     },
   })
   const [{ ConsoleShell }, { renderClient }] = await Promise.all([
@@ -41,12 +41,12 @@ async function renderShell(t: TestContext) {
     <AppRouterContext.Provider value={router as never}>
       <PathnameContext.Provider value={pathname}>
         <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
-          <ConsoleShell><input aria-label="Allowed hosts" /></ConsoleShell>
+          <ConsoleShell><input aria-label="Allowed hosts" />{page}</ConsoleShell>
         </SWRConfig>
       </PathnameContext.Provider>
     </AppRouterContext.Provider>
   )
-  const view = await renderClient(at('/settings/surfaces'))
+  const view = await renderClient(at(path))
   t.after(() => view.unmount())
   const field = view.container.querySelector<HTMLInputElement>('input[aria-label="Allowed hosts"]')
   assert.ok(field)
@@ -110,4 +110,45 @@ test('an open menu closes when a shell key takes the operator to another page', 
   await shell.press(',', { metaKey: true })
   await shell.goTo('/settings')
   assert.equal(button.getAttribute('aria-expanded'), 'false')
+})
+
+test('the first tab stop skips the chrome and moves focus to the page', async (t) => {
+  const { view } = await renderShell(t)
+  const skip = view.container.querySelector<HTMLAnchorElement>('a[href], button, input, [tabindex="0"]')
+  assert.equal(skip?.textContent, 'Skip to content')
+  const main = view.container.querySelector<HTMLElement>('main')!
+  assert.equal(skip.getAttribute('href'), `#${main.id}`)
+  assert.equal(main.tabIndex, -1, 'the page itself is no extra tab stop')
+  main.scrollTop = 400
+  const click = new window.MouseEvent('click', { bubbles: true, cancelable: true })
+  await act(async () => { skip.focus(); skip.dispatchEvent(click as never) })
+  assert.equal(document.activeElement === main, true)
+  assert.equal(click.defaultPrevented, true, 'the address and history stay as they were')
+})
+
+test('Escape on a selected table row closes the inspector, lets the row go and stays on the page', async (t) => {
+  const { OrbitTable } = await import('@/components/orbit/orbit-page.tsx')
+  const { view, pushed, press } = await renderShell(t, '/gateways', (
+    <OrbitTable columns={[{ id: 'name', label: 'Name', width: '1fr', render: (row: string) => row }]} rows={['alpha', 'beta']} rowKey={(row) => row} rowLabel={(row) => `Open ${row}`} rowHref={(row) => `/gateways/${row}`} />
+  ))
+  const link = view.container.querySelector<HTMLElement>('[data-orbit-row="alpha"] a')!
+  await click(link)
+  assert.ok(view.container.querySelector('[data-orbit-inspector]'))
+  assert.equal(view.container.querySelectorAll('[aria-selected="true"]').length, 1)
+  await press('Escape')
+  assert.equal(view.container.querySelector('[data-orbit-inspector]'), null)
+  assert.equal(view.container.querySelectorAll('[aria-selected="true"]').length, 0)
+  assert.deepEqual(pushed, [])
+  assert.equal(document.activeElement === link, true)
+})
+
+test('a closed sheet over a map offers no page to skip to', async (t) => {
+  const matchMedia = window.matchMedia
+  t.after(() => { window.matchMedia = matchMedia })
+  window.matchMedia = ((query: string) => ({ matches: query.includes('min-width'), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as never
+  const { view, goTo } = await renderShell(t, '/settings/surfaces', null, ['platform.manage'])
+  const count = (selector: string) => view.container.querySelectorAll(selector).length
+  assert.deepEqual([count('main'), count('a[href="#console-main"]')], [1, 1])
+  await goTo('/usage')
+  assert.deepEqual([count('main'), count('a[href="#console-main"]')], [0, 0])
 })

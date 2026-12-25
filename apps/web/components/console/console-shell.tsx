@@ -7,7 +7,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import { ConsoleShellProvider, useConsoleShell } from '@/components/console/console-shell-context'
 import { ConsoleTopbar } from '@/components/console/console-topbar'
 import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
-import { OrbitSheet } from '@/components/console/orbit-sheet'
+import { OrbitSheet, SHEET_MAIN_ID } from '@/components/console/orbit-sheet'
 import { consoleSpaces, isNavItemActive, mapHrefForSpace, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
 import Link from 'next/link'
 import { useStashSupported } from '@/components/console/use-stash-supported'
@@ -168,6 +168,20 @@ function ConsoleShellFrame({
       data-screen-label="Gateway Console"
       data-phoenix-docked={phoenixDocked ? 'left' : undefined}
     >
+      {/* First tab stop: past the chrome and the sheet header to the page. A closed sheet has no page to skip to. */}
+      {sheetOpen ? (
+        <a
+          href={`#${SHEET_MAIN_ID}`}
+          className="sr-only focus:not-sr-only focus:absolute focus:left-6 focus:top-6 focus:z-[calc(var(--z-popover)+2)] focus:rounded-aurora-1 focus:border focus:border-aurora-border-strong focus:bg-aurora-panel-strong focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-aurora-text-primary focus:outline-2 focus:outline-offset-2 focus:outline-aurora-accent-primary"
+          onClick={(event) => {
+            // Move focus only: a fragment would stay in the address and in the history.
+            event.preventDefault()
+            document.getElementById(SHEET_MAIN_ID)?.focus()
+          }}
+        >
+          Skip to content
+        </a>
+      ) : null}
       <OrbitBackdrop />
       {mapKind ? <MapHost kind={mapKind} activity={pathname === '/usage' || pathname.startsWith('/usage/')} /> : null}
       {mapKind && !sheetOpen && !phoenixDocked && sheetSpace ? (
