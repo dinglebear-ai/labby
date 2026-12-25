@@ -17,7 +17,9 @@ it leaves it, so the host can stop idle adapters. A dropped connection is reopen
 with a new client id and fresh snapshots, not AHP reconnect replay, and a turn
 being sent when it drops fails.
 
-An agent's question can only be declined there so far. A link that the agent asks
+The operator answers an agent's question there: picks from its choices, or types an
+answer where the agent allows one, or declines. When an answer misses something the
+agent requires, the host asks again and says what, with the answers kept. A link that the agent asks
 to have opened shows its whole address and site, and the operator opens it and
 says so, or declines. Phoenix does not open one that is no web address or that
 has a name or password in it.
@@ -49,9 +51,7 @@ Phoenix never hides why it cannot run. The panel shows one of these reasons:
 | The WebSocket was refused while ordinary requests work | Let the proxy in front of Labby pass WebSocket connections |
 | The host did not answer within 15 seconds | Check that it can start in the Labby server's logs |
 
-Phoenix cannot start code reviews, read account diagnostics, show MCP Apps inline,
-or answer an agent's question with text. A question waits until the operator
-declines it or stops the turn.
+Phoenix cannot start code reviews, read account diagnostics or show MCP Apps inline.
 
 ## Conversation invariants
 
