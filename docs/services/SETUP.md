@@ -266,7 +266,17 @@ selected port. Existing configuration keeps its recorded port, and explicit
 port choices remain authoritative.
 Server authentication topology is selected independently from the OAuth provider: `--auth bearer` uses only the generated static credential, `--auth oauth` uses OAuth without a static bearer, and `--auth both` uses OAuth plus a generated static bearer break-glass credential. OAuth then selects exactly one inbound provider with `--oauth google|authelia`; Google and Authelia are alternatives, not simultaneous providers. Provider configuration requires credentials, a bootstrap admin email, and a public URL. Existing invocations that pass `--oauth google|authelia` without `--auth` retain the historical OAuth + bearer behavior for compatibility. Switching a server back to bearer-only setup clears the inactive OAuth provider, bootstrap-admin, and provider client credential entries from the protected `.env`.
 Client setup saves the selected gateway URL and uses browser OAuth or a bearer
-token.
+token. It saves the connection only after the browser sign-in succeeds, so a
+failed attempt leaves the previous settings unchanged.
+
+A saved `LABBY_MCP_HTTP_TOKEN` belongs to one server. Client setup takes a bearer
+token from the caller's environment or the prompt, and reuses the one saved in
+`.env` only for the server it was saved for. One `.env` cannot hold both a local
+server's token and a different token for another gateway: client setup refuses to
+replace a local server's token, configuration-only server setup refuses a file
+that connects to another server, and `labby serve` does not save a generated
+token there. Use a separate `LABBY_HOME` for each. A managed native installation
+instead moves the local connection to the installed server.
 
 For a fresh bearer-only server, explicit setup creates the durable first owner
 for its static credential. It preserves an existing owner and refuses a blocked

@@ -753,21 +753,23 @@ async fn run_server(
         .context("verify upstream OAuth subject-resolution wiring")?;
 
     // First-run self-bootstrap: when no MCP token is configured, OAuth is not
-    // active, AND the bind is loopback, generate a token + minimal ~/.labby/.env
-    // so the local server can start. Guided configuration belongs to `labby setup`.
+    // active, AND the bind is loopback, save a generated token in ~/.labby/.env
+    // so the local server starts authenticated, also when that file already
+    // exists without one. Guided configuration belongs to `labby setup`.
     //
     // Loopback gate (HIGH-1): we deliberately do NOT auto-bootstrap on a
     // non-loopback bind. An explicit `--host 0.0.0.0` with no auth must still
     // hit the lab-319g safety gate below and bail — silently minting a token
     // would turn a misconfiguration into a publicly reachable server.
     //
-    // The generated token is made authoritative in-process immediately
+    // The saved token is authoritative in-process immediately
     // (`bearer_token = Some(token)`), so the running server always
-    // authenticates with the token it just wrote even if the env reload fails.
-    // We THEN reload the file via dotenvy so downstream LABBY_MCP_HTTP_TOKEN
-    // readers also see it. dotenvy owns its
-    // own set_var, keeping this crate unsafe-free (the workspace forbids
-    // unsafe_code) and not overriding already-set vars.
+    // authenticates with the token in that file even if exporting it fails.
+    // We THEN export a generated one via dotenvy so downstream
+    // LABBY_MCP_HTTP_TOKEN readers also see it. dotenvy owns its own set_var,
+    // keeping this crate unsafe-free (the workspace forbids unsafe_code). A
+    // token that cannot be saved stops startup: the server would otherwise run
+    // without authentication.
     if !peer_auth_enabled
         && crate::dispatch::setup::should_bootstrap(
             bearer_token.is_some(),
@@ -775,22 +777,32 @@ async fn run_server(
         )
         && (is_loopback_host(&host) || matches!(transport, Transport::UnixSocket))
     {
-        match crate::dispatch::setup::bootstrap() {
-            Ok(crate::dispatch::setup::BootstrapOutcome::Created { env_path, token }) => {
-                bearer_token = Some(token.clone());
-                if let Err(error) = dotenvy::from_path(&env_path) {
+        let own = crate::dispatch::setup::saved_token::ServerAddress {
+            host: Some(host.clone()),
+            port: matches!(transport, Transport::Http).then_some(port),
+            public_url: auth_config.public_url.as_ref().map(ToString::to_string),
+        };
+        match crate::dispatch::setup::bootstrap(&own).context(
+            "refusing to start without authentication: no bearer token could be saved; \
+                 set LABBY_MCP_HTTP_TOKEN in this server's environment or repair the file",
+        )? {
+            crate::dispatch::setup::BootstrapOutcome::Created { env_path, token } => {
+                if let Err(error) = dotenvy::from_read_override(
+                    format!("LABBY_MCP_HTTP_TOKEN={token}\n").as_bytes(),
+                ) {
                     capability_health.record_degraded(
                         crate::runtime_health::BOOTSTRAP_ENV_RELOAD_DEGRADED,
-                        format!("generated environment file could not be reloaded: {error}"),
+                        format!("generated bearer token could not be exported: {error}"),
                     );
                     tracing::error!(
                         surface = "cli",
                         service = "serve",
                         error = %error,
-                        "failed to reload generated ~/.labby/.env into process env; \
+                        "failed to export the generated token into the process env; \
                          in-process token is authoritative, downstream env readers may not see it"
                     );
                 }
+                bearer_token = Some(token);
                 tracing::info!(
                     surface = "cli",
                     service = "serve",
@@ -814,15 +826,21 @@ async fn run_server(
                     env_path.display()
                 );
             }
-            Ok(crate::dispatch::setup::BootstrapOutcome::AlreadyPresent { .. }) => {}
-            Err(error) => {
-                capability_health.record_degraded(
-                    crate::runtime_health::BOOTSTRAP_DEGRADED,
-                    format!(
-                        "first-run bootstrap could not prepare the local environment; setup may require manual configuration: {error}"
-                    ),
+            // An empty LABBY_MCP_HTTP_TOKEN in the environment hid this token.
+            crate::dispatch::setup::BootstrapOutcome::AlreadyPresent { env_path, token } => {
+                bearer_token = Some(token);
+                tracing::info!(
+                    surface = "cli",
+                    service = "serve",
+                    env_path = %env_path.display(),
+                    "using the saved LABBY_MCP_HTTP_TOKEN; the environment has none"
                 );
-                tracing::warn!(surface = "cli", service = "serve", error = %error, "first-run bootstrap skipped; capability health will report the degraded setup state");
+            }
+            crate::dispatch::setup::BootstrapOutcome::Declined { reason } => {
+                anyhow::bail!(
+                    "refusing to start without authentication: {reason}. \
+                     Alternatively, set LABBY_MCP_HTTP_TOKEN in this server's environment"
+                );
             }
         }
     }
