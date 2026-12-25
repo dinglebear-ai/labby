@@ -330,7 +330,11 @@ are rejected. The runtime reserves exactly the declared bytes transactionally,
 checks the incremental byte count while reading, and compares the final persisted
 byte count exactly to `Content-Length` before publication. Upload and download
 idle and total deadlines default to 30 seconds and 10 minutes, respectively.
-Pending reservations expire after 30 minutes. A
+Pending reservations expire after 30 minutes. An upload that fails does not wait
+for that: it releases its name and quota before the error is returned, or leaves
+them to the next janitor pass if the metadata writer stays unavailable. Finishing
+or releasing an admitted upload waits at least five seconds for that writer
+before it gives up as `busy`. A
 bounded janitor processes at most 100 expired items per pass with exponential
 backoff capped at five minutes; the cap cannot be shorter than the normal
 janitor interval. Permit or queue saturation returns a retryable
@@ -358,7 +362,9 @@ Only `committed` rows with a verified regular blob are readable. Restart recover
 reconciles pending publication state before readiness: it completes or rolls back
 pending rows, releases orphaned reservations, and fails closed on ambiguous state.
 After readiness, a cancellation-aware background scrub checks committed blobs and
-removes unreferenced temp/blob files in bounded batches. Reads independently verify
+removes unreferenced temp/blob files in bounded batches. A missing, resized, or
+unreadable blob, an unremovable file, or an entry Labby did not create is logged
+by its ID or name and skipped; it does not stop the pass. Reads independently verify
 the selected blob before opening it, so a database/blob mismatch remains an
 `integrity_error`, never an empty or missing file, while the scrub is in progress.
 
