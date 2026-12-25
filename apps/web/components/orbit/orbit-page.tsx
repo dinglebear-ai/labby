@@ -192,9 +192,10 @@ export function OrbitTable<Row>({
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null)
   const links = React.useRef(new Map<string, HTMLAnchorElement>())
   const passThrough = React.useRef(false)
-  // Another surface closed or replaced the inspector: drop the row highlight.
-  const inspectorOpen = Boolean(shell?.inspector)
-  React.useEffect(() => { if (!inspectorOpen) setSelectedKey(null) }, [inspectorOpen])
+  const shown = React.useRef<React.ReactNode>(null)
+  // Another surface (Escape, a second table, a map) closed or replaced the inspector: let the row go.
+  const inspector = shell?.inspector ?? null
+  React.useEffect(() => { if (!inspector || inspector !== shown.current) setSelectedKey(null) }, [inspector])
 
   const openRow = (row: Row) => {
     const link = links.current.get(rowKey(row))
@@ -207,7 +208,7 @@ export function OrbitTable<Row>({
     const key = rowKey(row)
     const close = () => { setSelectedKey(null); shell?.setInspector(null) }
     setSelectedKey(key)
-    shell?.setInspector(typeof inspect === 'function'
+    shown.current = typeof inspect === 'function'
       ? inspect(row, close)
       : <OrbitInspector
           key={key}
@@ -218,14 +219,16 @@ export function OrbitTable<Row>({
           secondary={rowHref ? { label: 'Copy link', run: () => void navigator.clipboard?.writeText(new URL(rowHref(row), window.location.href).toString()) } : undefined}
           primary={{ label: 'Open', run: () => openRow(row) }}
           onClose={close}
-        />)
+        />
+    shell?.setInspector(shown.current)
   }
-  const step = (from: Row, delta: number) => {
+  const step = (from: Row, delta: 1 | -1, element: HTMLElement) => {
     const index = rows.findIndex((candidate) => rowKey(candidate) === rowKey(from))
     const next = rows[index + delta]
     if (!next) return
     selectRow(next)
-    document.querySelector<HTMLElement>(`[data-orbit-row="${CSS.escape(rowKey(next))}"]`)?.focus()
+    const target = links.current.get(rowKey(next)) ?? (delta > 0 ? element.nextElementSibling : element.previousElementSibling)
+    if (target instanceof HTMLElement) target.focus()
   }
   return (
     <section className="orbit-card orbit-table-wrap">
@@ -242,9 +245,11 @@ export function OrbitTable<Row>({
             role="row"
             className="orbit-tr"
             data-orbit-row={rowKey(row)}
-            tabIndex={onOpen || selecting ? 0 : undefined}
-            aria-label={rowLabel?.(row)}
-            aria-pressed={selecting ? selectedKey === rowKey(row) : undefined}
+            // One tab stop per row. A linked row's stop is its link, which also carries the name;
+            // the row itself only takes the focus of a click beside the link.
+            tabIndex={onOpen || selecting ? (rowHref ? -1 : 0) : undefined}
+            aria-label={rowHref ? undefined : rowLabel?.(row)}
+            aria-selected={selecting ? selectedKey === rowKey(row) : undefined}
             style={{ gridTemplateColumns: template }}
             onClick={(event) => {
               if ((event.target as HTMLElement).closest('button, a:not(.orbit-tr-link), input, [role="menuitem"]')) return
@@ -256,30 +261,39 @@ export function OrbitTable<Row>({
               openRow(row)
             }}
             onKeyDown={(event) => {
-              if (event.target !== event.currentTarget) return
+              const onLink = selecting && event.target === links.current.get(rowKey(row))
+              if (event.target !== event.currentTarget && !onLink) return
+              const modified = event.metaKey || event.ctrlKey || event.altKey
               if (event.key === 'Enter') {
+                // The browser opens a link in a new tab or window.
+                if (onLink && (modified || event.shiftKey)) return
+                event.preventDefault()
                 if (selecting && selectedKey !== rowKey(row)) selectRow(row)
                 else openRow(row)
               }
-              if (selecting && (event.key === 'j' || event.key === 'ArrowDown')) { event.preventDefault(); step(row, 1) }
-              if (selecting && (event.key === 'k' || event.key === 'ArrowUp')) { event.preventDefault(); step(row, -1) }
+              if (modified) return // Ctrl/⌘+J is the shell's.
+              if (selecting && (event.key === 'j' || event.key === 'ArrowDown')) { event.preventDefault(); step(row, 1, event.currentTarget) }
+              if (selecting && (event.key === 'k' || event.key === 'ArrowUp')) { event.preventDefault(); step(row, -1, event.currentTarget) }
             }}
           >
-            {rowHref ? (
-              <Link
-                href={rowHref(row)}
-                ref={(element) => { if (element) links.current.set(rowKey(row), element); else links.current.delete(rowKey(row)) }}
-                className="orbit-tr-link"
-                aria-label={rowLabel?.(row) ?? 'Open'}
-                onClick={(event) => {
-                  // A plain click selects; double-click, Enter and modified clicks open.
-                  if (passThrough.current) { passThrough.current = false; return }
-                  if (selecting && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) event.preventDefault()
-                }}
-              />
-            ) : null}
-            {columns.map((column) => (
-              <span key={column.id} role="cell" className="orbit-td" style={column.align === 'end' ? { textAlign: 'right' } : undefined}>{column.render(row)}</span>
+            {columns.map((column, index) => (
+              <span key={column.id} role="cell" className="orbit-td" style={column.align === 'end' ? { textAlign: 'right' } : undefined}>
+                {/* A row may hold only cells, so the link sits in the first one and is stretched over the row. */}
+                {index === 0 && rowHref ? (
+                  <Link
+                    href={rowHref(row)}
+                    ref={(element) => { if (element) links.current.set(rowKey(row), element); else links.current.delete(rowKey(row)) }}
+                    className="orbit-tr-link"
+                    aria-label={rowLabel?.(row) ?? 'Open'}
+                    onClick={(event) => {
+                      // A plain click selects; double-click, Enter and modified clicks open.
+                      if (passThrough.current) { passThrough.current = false; return }
+                      if (selecting && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) event.preventDefault()
+                    }}
+                  />
+                ) : null}
+                {column.render(row)}
+              </span>
             ))}
             <span role="cell" className="orbit-td orbit-td-trail">
               {trailing ? trailing(row) : onOpen || rowHref ? <ArrowRight size={14} className="orbit-row-open" aria-hidden="true" /> : null}

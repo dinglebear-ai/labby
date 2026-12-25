@@ -16,6 +16,9 @@ export const INSPECTOR_CLEARANCE = '384px'
 
 export const PHOENIX_DOCKED_LEFT = '484px'
 
+/** The `main` landmark, where the shell's skip link lands. */
+export const SHEET_MAIN_ID = 'console-main'
+
 /**
  * The glass sheet every page renders in. Its header carries the space, the
  * space's page pills and the AppHeader crumb/action slots; the body is the
@@ -86,7 +89,7 @@ export function OrbitSheet({
           <X size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
       </header>
-      <main data-main-scroll="1" className="orbit-sheet-body">
+      <main id={SHEET_MAIN_ID} tabIndex={-1} data-main-scroll="1" className="orbit-sheet-body outline-none">
         {/* The prototype raises degraded capabilities only where they matter: Servers, Browsers and Doctor. */}
         {/^\/(gateways|browsers|settings\/doctor)\b/.test(pathname) ? <CapabilityHealthBanner /> : null}
         {children}
