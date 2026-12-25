@@ -3,12 +3,13 @@
 // subscriptions, the reducers that apply each action and dispatch. This file
 // only keeps one connection, mirrors the root, session and chat channels, and
 // answers the calls Phoenix's panel makes.
-import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
+import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type CompletionItemKind, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
 import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
 import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
 import { performServiceAction } from './service-action-client.ts'
 import { PhoenixApiError, type PhoenixAttachment, type PhoenixModel, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
 import { agentSettings, changeableSettings, reasonText, type PhoenixSetting, type PhoenixSettingValue, type PhoenixSettings } from './phoenix-agent-settings.ts'
+import { phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
 import { projectAgentHostChat, type AgentHostChat, type PhoenixAnswers, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
@@ -504,6 +505,14 @@ export class PhoenixAgentHost {
     return { session_id: sessionId, status: 'interrupting', turn_id: active?.id }
   }
 
+  /** What the host offers for a message being typed, with the cursor at `offset`. */
+  async completions(sessionId: string, text: string, offset: number): Promise<PhoenixCompletion[]> {
+    const client = await this.connection()
+    const channel = this.mirror.getSession(sessionId)?.defaultChat ?? sessionId
+    const { items } = await client.request('completions', { channel, kind: 'userMessage' as CompletionItemKind, text, offset })
+    return phoenixCompletions(items, offset)
+  }
+
   async rename(sessionId: string, title: string): Promise<PhoenixSessionSummary> {
     await this.subscribe(sessionId)
     const client = await this.connection()
@@ -589,7 +598,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'send' | 'steer' | 'interrupt' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
 
 let shared: { identity: string; host: PhoenixAgentHost } | undefined
 let testHost: PhoenixHost | undefined
