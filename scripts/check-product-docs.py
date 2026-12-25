@@ -366,15 +366,113 @@ def validate_install_config_deployment_contracts(failures: list[str]) -> None:
         )
 
 
-def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
-    """Reject single-line Labby examples that use flags absent from Clap help."""
+def generated_cli_help() -> dict[tuple[str, ...], str]:
+    """Map every public command path to its generated Clap help."""
     help_text = (ROOT / "docs/generated/cli-help.md").read_text(encoding="utf-8")
     sections = list(re.finditer(r"(?m)^## `(?P<command>labby(?: [^`]+)?)`\n", help_text))
+    ends = [section.start() for section in sections[1:]] + [len(help_text)]
+    return {
+        tuple(section.group("command").split()): help_text[section.end() : end]
+        for section, end in zip(sections, ends)
+    }
+
+
+def cli_argument_error(arguments: list[str], commands: dict[tuple[str, ...], str]) -> str | None:
+    """Name the first argument that the generated help does not list, if any."""
+    command = ("labby",)
+    expects_value = operand_seen = False
+    for argument in arguments:
+        if expects_value:
+            expects_value = False
+        elif argument == "--":
+            return None
+        elif argument.startswith("-") and argument != "-":
+            spelling, has_value, _ = argument.partition("=")
+            options = {
+                name: bool(value)
+                for *names, value in re.findall(
+                    r"(?m)^[ \t]+(?:(-\w), )?(--[a-z0-9][a-z0-9-]*)(?:\.\.\.)?( <)?", commands[command]
+                )
+                for name in names
+                if name
+            }
+            if spelling not in options:
+                return f"{spelling} is not accepted by {' '.join(command)}"
+            expects_value = options[spelling] and not has_value
+        elif not operand_seen and (*command, argument) in commands:
+            command = (*command, argument)
+        elif re.search(r"(?m)^Arguments:$", commands[command]):
+            operand_seen = True
+        else:
+            return f"{argument} is not a command or operand of {' '.join(command)}"
+    return None
+
+
+def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
+    """Collect `labby ...` arguments from shell fences and inline code, by line."""
+    found: list[tuple[int, list[str]]] = []
+
+    def collect(line: int, source: str) -> None:
+        lexer = shlex.shlex(source, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            tokens = [*lexer, ";"]
+        except ValueError:
+            tokens = [*source.split(), ";"]
+        start = 0
+        for index, token in enumerate(tokens):
+            if token and set(token) <= set("();<>|&"):
+                if tokens[start:index][:1] == ["labby"]:
+                    found.append((line, tokens[start + 1 : index]))
+                start = index + 1
+
+    def blank(match: re.Match[str]) -> str:
+        return "\n" * match.group().count("\n")
+
+    fence = re.compile(r"(?ms)^[ \t]*```(?P<language>[^\n]*)\n(?P<body>.*?)^[ \t]*```[ \t]*$")
+    for match in fence.finditer(text):
+        if match["language"].strip() not in {"bash", "sh", "shell", "console"}:
+            continue
+        line = text.count("\n", 0, match.start("body")) + 1
+        for command in re.findall(r"(?:[^\n]*\\\n)*[^\n]*\n", match["body"]):
+            collect(line, command.replace("\\\n", " ").strip().removeprefix("$ "))
+            line += command.count("\n")
+    prose = fence.sub(blank, text)
+    for match in re.finditer(r"`(labby [^`]+)`", prose):
+        source = re.sub(r"<[^<>]+>", "VALUE", match[1])
+        if re.match(r"labby [A-Z]", source):  # `labby RESOURCE ACTION` describes the grammar.
+            continue
+        choice = re.search(r"\S+(?:\|\S+)+", source)
+        for word in choice[0].split("|") if choice else [""]:
+            line = prose.count("\n", 0, match.start()) + 1
+            collect(line, source.replace(choice[0], word) if choice else source)
+    return found
+
+
+def validate_documented_cli_commands(failures: list[str]) -> None:
+    """Check the CLI and upstream references against the generated Clap help."""
+    commands = generated_cli_help()
+    cli_reference = "docs/surfaces/CLI.md"
+    for name in ("docs/services/UPSTREAM.md", cli_reference):
+        for line, arguments in documented_cli_invocations((ROOT / name).read_text(encoding="utf-8")):
+            if error := cli_argument_error(arguments, commands):
+                failures.append(f"{name}:{line}: {error}")
+
+    groups = service_names_from_table(
+        (ROOT / cli_reference).read_text(encoding="utf-8"), "Resource groups"
+    )
+    public = {path[1] for path in commands if len(path) == 2}
+    for group in sorted(groups - public):
+        failures.append(f"{cli_reference}: resource groups list unknown command {group}")
+    for group in sorted(public - groups):
+        failures.append(f"{cli_reference}: resource groups omit labby {group}")
+
+
+def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
+    """Reject single-line Labby examples that use flags absent from Clap help."""
     commands: dict[tuple[str, ...], set[str]] = {}
-    for index, section in enumerate(sections):
-        end = sections[index + 1].start() if index + 1 < len(sections) else len(help_text)
-        body = help_text[section.end() : end]
-        commands[tuple(section.group("command").split())] = set(
+    for command_path, body in generated_cli_help().items():
+        commands[command_path] = set(
             re.findall(
                 r"(?m)^[ \t]+(?:-[A-Za-z0-9], )?(--[a-z0-9][a-z0-9-]*)(?:\.\.\.)?(?:\s|$)",
                 body,
@@ -438,6 +536,7 @@ def main() -> int:
     validate_auth_bypass_guidance(failures)
     validate_install_config_deployment_contracts(failures)
     validate_shipped_skill_cli_examples(failures)
+    validate_documented_cli_commands(failures)
 
     if failures:
         print(f"product docs check failed ({len(failures)} issue(s)):", file=sys.stderr)
