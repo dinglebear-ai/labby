@@ -21,6 +21,18 @@ async fn joined(accounts: &Accounts, name: &str) -> (Machine, SecretValue) {
     (taken.machine, taken.key)
 }
 
+/// A limit that a machine tells at once, under the login the account has.
+async fn refused(accounts: &Accounts, account: &AccountId, usable: Vec<AccountId>) -> LimitReport {
+    let id = account.clone();
+    let record = accounts.blocking(move |connection| store::get(connection, &id));
+    LimitReport {
+        account_id: account.clone(),
+        login: login(&record.await.unwrap().unwrap()),
+        ago_seconds: 0,
+        usable,
+    }
+}
+
 fn kind<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
     result.unwrap_err().kind()
 }
@@ -257,20 +269,19 @@ async fn a_limit_a_machine_reports_moves_a_shared_pool_only() {
     accounts.update_pool(&jake, &pool.id, switch).await.unwrap();
     accounts.share(&jake, &one.id, true).await.unwrap();
     let (machine, _) = joined(&accounts, "laptop").await;
-    let usable: HashSet<_> = ids.into_iter().collect();
-    let report = |usable: HashSet<AccountId>| {
+    let usable = ids;
+    let report = |usable: Vec<AccountId>| {
         let (accounts, machine, one) = (accounts.clone(), machine.clone(), one.id.clone());
         async move {
-            accounts
-                .limit_reported(&machine, &one, &usable)
-                .await
-                .unwrap()
+            let report = refused(&accounts, &one, usable).await;
+            let next = accounts.limit_reported(&machine, &report).await;
+            next.unwrap().map(|next| next.next)
         }
     };
     // `two` is not shared, so the machine must not hear of it.
     assert_eq!(report(usable.clone()).await, None);
     accounts.share(&jake, &pool.id, true).await.unwrap();
-    assert_eq!(report(HashSet::new()).await, Some(None));
+    assert_eq!(report(Vec::new()).await, Some(None));
     assert_eq!(report(usable).await, Some(Some(two.id.clone())));
     let pools = accounts.pools(&jake).await.unwrap();
     assert_eq!(pools[0].active.as_ref(), Some(&two.id));
@@ -306,4 +317,86 @@ async fn limits_heard_elsewhere_count_for_the_login_they_were_heard_under() {
         accounts.usage(&jake, &work.id).await.unwrap().windows,
         [window]
     );
+}
+
+/// A machine's report of a limit can come up to an hour late.
+#[tokio::test]
+async fn a_late_limit_does_not_count_against_a_new_login() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("jake");
+    let one = claude(&accounts, "one").await;
+    let two = claude(&accounts, "two").await;
+    let ids = vec![one.id.clone(), two.id.clone()];
+    let pool = accounts
+        .create_pool(&jake, "all", ids.clone())
+        .await
+        .unwrap();
+    let switch = PoolChange {
+        switch_at_limit: Some(true),
+        ..PoolChange::default()
+    };
+    accounts.update_pool(&jake, &pool.id, switch).await.unwrap();
+    accounts.share(&jake, &pool.id, true).await.unwrap();
+    let (machine, _) = joined(&accounts, "laptop").await;
+    // What a new sign-in does, after the refusal and before it is reported.
+    accounts.claude_reports.forget(&one.id);
+    let mut report = refused(&accounts, &one.id, ids).await;
+    report.ago_seconds = 60;
+    let next = accounts.limit_reported(&machine, &report).await.unwrap();
+    assert_eq!(next.unwrap().next.as_ref(), Some(&one.id));
+    let pools = accounts.pools(&jake).await.unwrap();
+    assert_eq!(pools[0].active.as_ref(), Some(&one.id));
+}
+
+/// Labby may have started again since the new sign-in, or a report may be so
+/// late that the account can be tried again.
+#[tokio::test]
+async fn an_old_logins_limit_and_one_long_over_move_nothing() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("jake");
+    let one = claude(&accounts, "one").await;
+    let two = claude(&accounts, "two").await;
+    let ids = vec![one.id.clone(), two.id.clone()];
+    let pool = accounts.create_pool(&jake, "all", ids.clone()).await;
+    let pool = pool.unwrap();
+    let switch = PoolChange {
+        switch_at_limit: Some(true),
+        ..PoolChange::default()
+    };
+    accounts.update_pool(&jake, &pool.id, switch).await.unwrap();
+    accounts.share(&jake, &pool.id, true).await.unwrap();
+    let (machine, _) = joined(&accounts, "laptop").await;
+    let now = refused(&accounts, &one.id, ids).await;
+    let old = LimitReport {
+        login: "older".into(),
+        ..now.clone()
+    };
+    let late = LimitReport {
+        ago_seconds: 50 * 60,
+        ..now.clone()
+    };
+    for (report, next) in [(old, &one.id), (late, &one.id), (now, &two.id)] {
+        let answer = accounts.limit_reported(&machine, &report).await.unwrap();
+        assert_eq!(answer.unwrap().next.as_ref(), Some(next), "{report:?}");
+        let pools = accounts.pools(&jake).await.unwrap();
+        assert_eq!(pools[0].active.as_ref(), Some(next), "{report:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_machine_is_removed_as_the_one_it_was() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("jake");
+    let (before, _) = joined(&accounts, "laptop").await;
+    let (after, key) = joined(&accounts, "laptop").await;
+    let open = accounts.invite(&jake, "laptop", true, None).await.unwrap();
+    // It joined again, so what still ends the first join ends nothing.
+    assert_eq!(accounts.remove_joined(&before.id).await.unwrap(), None);
+    assert!(!accounts.is_joined(&before.id).await.unwrap());
+    let found = accounts.machine_with_key(key.expose()).await.unwrap();
+    assert_eq!(found.unwrap().id, after.id);
+    let gone = accounts.remove_joined(&after.id).await.unwrap();
+    assert_eq!(gone.unwrap().id, after.id);
+    // Its owner made this code to let it in again.
+    accounts.accept(open.code.expose(), "laptop").await.unwrap();
 }

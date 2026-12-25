@@ -28,7 +28,7 @@ pub enum RelayCommand {
     /// On the main Labby: make a one-time code for another machine to join with.
     ///
     /// The code works for 10 minutes. The machine can then use the accounts
-    /// you share, and the two can open each other's chats.
+    /// you share.
     Invite(InviteArgs),
     /// On the main Labby: let your joined machines use an account or pool.
     Share(ShareArgs),
@@ -50,9 +50,11 @@ pub enum RelayCommand {
 pub struct InviteArgs {
     /// Your name for the machine.
     pub machine: String,
-    /// Let it borrow accounts, and not open chats on this Labby or on others.
+    /// Also let the machine open chats on this Labby and on your other
+    /// machines. A chat there can run any command, and so reach every account
+    /// this Labby holds, shared or not.
     #[arg(long)]
-    pub accounts_only: bool,
+    pub open_chats: bool,
 }
 
 #[derive(Debug, Args)]
@@ -81,9 +83,10 @@ pub struct JoinArgs {
     /// The main Labby's address, when the code does not hold it.
     #[arg(long)]
     pub url: Option<String>,
-    /// Borrow accounts, and let nobody open this machine's chats.
+    /// Also let the main Labby, and the machines it lets do so, open chats on
+    /// this machine. A chat can run any command here.
     #[arg(long)]
-    pub accounts_only: bool,
+    pub open_chats: bool,
 }
 
 #[derive(Debug, Args)]
@@ -148,13 +151,13 @@ fn request(
         RelayCommand::Status => ("status", json!({})),
         RelayCommand::Invite(args) => (
             "invite",
-            json!({ "machine": args.machine, "accounts_only": args.accounts_only }),
+            json!({ "machine": args.machine, "accounts_only": !args.open_chats }),
         ),
         RelayCommand::Share(args) => return share(args, true),
         RelayCommand::Unshare(args) => return share(args, false),
         RelayCommand::Remove(args) => ("remove", json!({ "machine": args.machine })),
         RelayCommand::Join(args) => {
-            let mut params = json!({ "code": code()?, "accounts_only": args.accounts_only });
+            let mut params = json!({ "code": code()?, "accounts_only": !args.open_chats });
             if let Some(url) = args.url {
                 params["url"] = url.into();
             }
@@ -266,6 +269,11 @@ mod tests {
             (
                 "invite laptop",
                 "invite",
+                json!({"machine": "laptop", "accounts_only": true}),
+            ),
+            (
+                "invite laptop --open-chats",
+                "invite",
                 json!({"machine": "laptop", "accounts_only": false}),
             ),
             (
@@ -286,9 +294,14 @@ mod tests {
             ),
             ("remove laptop", "remove", json!({"machine": "laptop"})),
             (
-                "join --url https://labby.example --accounts-only",
+                "join --url https://labby.example",
                 "join",
                 json!({"code": "code", "accounts_only": true, "url": "https://labby.example"}),
+            ),
+            (
+                "join --open-chats",
+                "join",
+                json!({"code": "code", "accounts_only": false}),
             ),
             ("leave -y", "leave", json!({})),
             ("retry", "retry", json!({})),

@@ -49,7 +49,7 @@ const CODEX: &str = r#"#!/bin/sh
 [ "$1" = login ] && exit 0
 read -r line; echo '{"id":1,"result":{}}'; read -r line; read -r line
 used=12; [ -e "$CODEX_HOME/full" ] && used=100
-echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":'$used'}}}}'
+echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":'$used',"resetsAt":4102448400}}}}'
 "#;
 
 /// A chat under the first of two pooled accounts, whose limit is reached.
@@ -147,6 +147,10 @@ async fn a_codex_chat_with_nowhere_to_go_stays_and_says_so() {
     let (_dir, agent, _, _) = at_limit(true, true).await;
     let said = turns(&agent, 2).await.remove(1).to_string();
     assert!(said.contains("No other account in the pool main"), "{said}");
+    assert!(
+        said.contains("The first one to try again is one, from Jan 1, 01:00 UTC."),
+        "{said}"
+    );
     agent.runtime.shutdown().await;
 }
 

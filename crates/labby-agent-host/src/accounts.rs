@@ -40,8 +40,8 @@ use crate::{
 pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, valid_home};
 pub use codex::CodexLogin;
 pub use lending::{
-    Accepted, Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, Loan, Machine, MadeBy, Renewed,
-    SharedAccount, SharedPool,
+    Accepted, Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, LimitReport, Loan, Machine, MadeBy,
+    NextAccount, Renewed, SharedAccount, SharedPool, is_relay_key,
 };
 pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
@@ -168,8 +168,8 @@ pub struct Accounts {
     sealer: Arc<dyn SecretSealer>,
     sign_ins: sign_in::SignIns,
     claude_reports: usage::ClaudeReports,
-    /// When an account last refused a turn at a limit.
-    refused: Arc<Mutex<HashMap<AccountId, Instant>>>,
+    /// Accounts that refused a turn at a limit their usage does not show.
+    refused: Arc<Mutex<HashMap<AccountId, pools::Refused>>>,
     lender: borrowed::LenderSlot,
     /// Told when something that can be shared changed.
     changed: tokio::sync::watch::Sender<()>,
@@ -383,6 +383,7 @@ impl Accounts {
     /// this is what its chats last reported.
     pub async fn usage(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountUsage> {
         let record = self.owned(owner, account).await?;
+        let asked = Instant::now();
         let ((windows, message), hidden) = match record.account.provider {
             ProviderKind::Claude => (self.claude_reports.read(account), false),
             ProviderKind::Codex => {
@@ -392,6 +393,7 @@ impl Accounts {
                 // login, and a stop before it is saved signs the account out.
                 tokio::spawn(async move {
                     let reading = usage::codex(&accounts.codex_program, &home).await;
+                    let reading = accounts.claude_reports.or_last(&account, asked, reading);
                     if let Err(gone @ AgentHostError::NotFound(_)) =
                         accounts.owned(&owner, &account).await
                     {

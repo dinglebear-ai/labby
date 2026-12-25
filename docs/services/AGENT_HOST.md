@@ -112,10 +112,10 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
 | `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
 | `agent_host.relay.status` | none | returns this Labby's `name`, the `machines` that joined it with their `loans`, and `joined`: the Labby this machine joined, with its `state` (`connecting`, `connected`, `waiting` or `ended`), `reason` and `retry_in_seconds` |
-| `agent_host.relay.invite` | `machine`, `accounts_only` (optional) | makes a one-time join code for another of the caller's machines |
+| `agent_host.relay.invite` | `machine`, `accounts_only` (default `true`; `false` also lets it open agent hosts here and on the other machines) | makes a one-time join code for another of the caller's machines |
 | `agent_host.relay.remove` | `machine` | removes a machine that joined; its key stops working (destructive) |
 | `agent_host.relay.share` | `id` of an account or pool, `shared` (default `true`) | shares it with the caller's joined machines, or stops that |
-| `agent_host.relay.join` | `code`, `url` when the code does not hold it, `accounts_only` (optional) | joins this machine to another Labby |
+| `agent_host.relay.join` | `code`, `url` when the code does not hold it, `accounts_only` (default `true`; `false` also lets the other side open this machine's agent host) | joins this machine to another Labby |
 | `agent_host.relay.leave` | none | leaves that Labby (destructive) |
 | `agent_host.relay.retry` | none | tries the connection and every paused account again at once |
 
@@ -139,7 +139,13 @@ which limits there are.
 `limit_reached` means that limit is used up. A provider that sells more on top
 of the plan can still take work.
 
-A limit that is not known is said to be unknown, never shown as unused.
+A limit that is not known is said to be unknown, never shown as unused. When
+Codex cannot be asked, Labby shows its last answer without the limits that have
+started over since, and `message` says that this is the last known use.
+
+Labby logs which account each session gets and why, each account of a pool that
+is passed over with the reason, and each move. The logs have the ids of accounts,
+pools and sessions, never their names or logins.
 
 ### Pools
 
@@ -166,19 +172,23 @@ That is off until its owner turns it on for the pool, in Settings or with
 provider refuses a turn because the account's plan is used up:
 
 - the pool's next account that is signed in and has some left becomes the
-  active one, so new sessions use it too. One whose use is not known, or that is
+  active one, so new sessions use it too. One whose use is not known now, or that is
   used up for one model only, is taken when no other has some left for sure. An
-  account that refused is left alone for an hour, or until it is signed in
-  again;
+  account at a limit is left alone until the time its provider gives. One that
+  refused for a reason its usage does not show is left alone for 15 to 18
+  minutes, then for twice as long after each new refusal, up to almost 5 hours.
+  So is one that refused one model only. Signing in to it again ends that wait;
 - the chat goes on under that account with its history, and a notice in it says
   so. The refused message is not sent again, since part of its work may be done;
 - with no account left, or when the move fails, the chat stays where it is and
-  the notice says that. An agent that began another turn by itself meanwhile
+  the notice says that, with the account that can be tried again first and when,
+  if that is known. An agent that began another turn by itself meanwhile
   is not stopped: the next refusal moves the chat. Work it still has running in
   the background, such as a subagent, ends with the move.
 
 It moves every chat under an account of the pool, also one that was started
-under the account itself. Each move is a normal session under the other login:
+under the account itself. Each chat of a session with several has its own agent
+and moves by itself when its own turn is refused. Each move is a normal session under the other login:
 nothing hides it from the provider. Codex keeps a session's file in its
 account's `CODEX_HOME`, so Labby copies that file to the next account's,
 with the one it was forked from. The first account keeps its file, also when the
@@ -226,8 +236,11 @@ last seen, and removing one. For a [device](#devices) nobody copies a code: turn
 
 `GET /v1/agent-host/peers/{name}` opens the agent host of a joined machine by the
 name you gave it, and from a joined machine that of the main Labby or of another
-one. The main Labby's name is `name` under `[agent_host]`, or its host's name. To
-use only the accounts, give `--accounts-only` to `invite`, to `join`, or to both.
+one. The main Labby's name is `name` under `[agent_host]`, or its host's name.
+Nobody can do that until you allow it, because a chat can run any command on its
+machine and so reach every account there, shared or not. `invite --open-chats`
+lets the machine open chats on the main Labby and on your other machines, and
+`join --open-chats` lets them open chats on this one.
 
 When the main Labby is away, chats that run go on. A new chat starts with a login
 the machine still has on loan, for up to 12 hours. Without one, a chat that named
@@ -969,13 +982,16 @@ such a reply as a finished one. Codex also leaves out the words of a reply that
 the person stopped. So Labby keeps, with the session's extras, what it needs to
 give those back: while a reply runs its turn id, its start and the last 64
 characters of the message it answers, and once Labby or the person stops it the
-text after its last tool call. That is at most 256 KiB for a session, the oldest
+text after its last tool call. That is at most 256 KiB for a chat, the oldest
 dropped first, and goes with `disposeSession`. Nothing is kept of a reply that
 finished, or of one that the person stopped in Claude, which has the words.
 After a restart the replayed reply shows that text and its start, and either
 `hostStopped`, with which it can be resumed, or that it was stopped. Words that
 the replay has are not shown twice. After a kill there is no text, and the error
-says that the last words are lost. A message
+says that the last words are lost. If the agent has text of that reply, it may
+have finished, so a notice says that and it cannot be resumed. Text is given back
+only to a reply that is surely the same: when the agent has dropped one of
+several equal messages, it is dropped too, and the log says so. A message
 sent meanwhile goes out after it, to an agent started again with those settings.
 If there is nothing to show, the reason reaches `_meta.acp`
 (`{"method": "session/load", "error"}`), and when the agent did not start, the

@@ -11,7 +11,7 @@ const HUB: &str = "installation-of-tootie";
 #[derive(Default)]
 struct Fake {
     token: Mutex<Option<&'static str>>,
-    next: Mutex<Option<Option<Option<AccountId>>>>,
+    next: Mutex<Option<Option<NextAccount>>>,
     asked: Mutex<Vec<String>>,
 }
 
@@ -38,7 +38,7 @@ impl Lender for Fake {
         _: &'a OwnerId,
         _: &'a AccountId,
         _: Vec<AccountId>,
-    ) -> Asking<'a, Option<Option<AccountId>>> {
+    ) -> Asking<'a, Option<NextAccount>> {
         let next = self.next.lock().unwrap().clone();
         Box::pin(async move { next.ok_or_else(away) })
     }
@@ -297,12 +297,20 @@ async fn a_borrowed_pool_moves_on_as_its_labby_says_or_by_itself() {
         accounts.after_limit(&jake, &one, now).await.unwrap()
     };
     let active = || async { accounts.pools(&jake).await.unwrap()[0].active.clone() };
-    *fake.next.lock().unwrap() = Some(Some(Some(three.clone())));
+    *fake.next.lock().unwrap() = Some(Some(NextAccount {
+        next: Some(three.clone()),
+        first_free: None,
+    }));
     assert_eq!(limit().await.unwrap().next.unwrap().0, three);
     assert_eq!(active().await, Some(three.clone()));
     // It has none left, or stopped switching.
-    *fake.next.lock().unwrap() = Some(Some(None));
-    assert!(limit().await.unwrap().next.is_none());
+    *fake.next.lock().unwrap() = Some(Some(NextAccount {
+        next: None,
+        first_free: Some(("one".into(), jiff::Timestamp::UNIX_EPOCH)),
+    }));
+    let none_left = limit().await.unwrap();
+    assert!(none_left.next.is_none());
+    assert_eq!(none_left.first_free.unwrap().0, "one");
     *fake.next.lock().unwrap() = Some(None);
     assert!(limit().await.is_none());
     // Away: this machine goes on by itself.

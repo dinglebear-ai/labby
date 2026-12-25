@@ -1532,24 +1532,39 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let unread = inner
-        .dispatcher
-        .lock()
-        .sessions
-        .get(&dispatchable::session_uri(session.as_str()))
-        .is_some_and(|entry| entry.extras_unread);
+    let uri = dispatchable::session_uri(session.as_str());
+    // Whether the last try failed too, which the log and the clients then know.
+    let failed = |failed: bool| {
+        let mut core = inner.dispatcher.lock();
+        let entry = core.sessions.get_mut(&uri);
+        entry.is_some_and(|entry| std::mem::replace(&mut entry.extras_unsaved, failed))
+    };
+    let unread = {
+        let core = inner.dispatcher.lock();
+        let entry = core.sessions.get(&uri);
+        entry.is_some_and(|entry| entry.extras_unread)
+    };
     if unread {
+        if failed(true) {
+            return false;
+        }
         tracing::warn!(
             surface = "agent_host",
             action = "keep_extras",
+            session = uri,
             kind = "extras_unread",
             "did not save a session's settings over a copy that could not be read"
         );
         return false;
     }
     if let Err(error) = inner.store.put_extras(session, extras).await {
+        // Tried again with the next change, and when the agent or Labby stops.
+        if failed(true) {
+            return false;
+        }
         tracing::warn!(
             surface = "agent_host",
+            session = uri,
             kind = error.kind(),
             "could not keep a session's MCP servers, instructions, settings, offered choices, archive state and cut off replies"
         );
@@ -1560,6 +1575,7 @@ where
         );
         return false;
     }
+    failed(false);
     true
 }
 
@@ -1803,6 +1819,14 @@ async fn run_session<S, P, A, M>(
                     continue;
                 }
                 stop_adapter(&inner, &uri, &session).await;
+                let core = inner.dispatcher.lock();
+                if core
+                    .sessions
+                    .get(&uri)
+                    .is_some_and(|entry| entry.extras_unsaved)
+                {
+                    core.enqueue(&uri, Job::PersistExtras(None));
+                }
             }
             Job::AtLimit(account, began) => {
                 switch_account(&inner, &uri, &session, &account, began).await;
@@ -2486,8 +2510,16 @@ async fn switch_account<S, P, A, M>(
         };
         let mut title = format!("{} has reached its limit", limit.account);
         let Some((to, name)) = limit.next else {
+            let then = match limit.first_free {
+                Some((name, at)) => format!(
+                    "The first one to try again is {name}, from {}.",
+                    at.strftime("%b %-d, %H:%M UTC")
+                ),
+                None => "It is not known when one can. The settings show what is left in each."
+                    .to_owned(),
+            };
             let more = format!(
-                "No other account in the pool {} can take this chat now.",
+                "No other account in the pool {} can take this chat now. {then}",
                 limit.pool
             );
             return Ok(Some((title, more)));
@@ -2507,6 +2539,7 @@ async fn switch_account<S, P, A, M>(
             Err(error) => {
                 tracing::warn!(
                     surface = "agent_host",
+                    session = uri,
                     kind = error.kind(),
                     "could not move a session to another account"
                 );
@@ -2521,6 +2554,7 @@ async fn switch_account<S, P, A, M>(
         Err(error) => {
             tracing::warn!(
                 surface = "agent_host",
+                session = uri,
                 kind = error.kind(),
                 "could not look for another account"
             );
@@ -2589,6 +2623,13 @@ where
     };
     moved.account = Some(to);
     inner.store.put_session(&moved).await?;
+    tracing::info!(
+        surface = "agent_host",
+        session = uri,
+        from = record.account.as_ref().map(AccountId::as_str),
+        to = moved.account.as_ref().map(AccountId::as_str),
+        "moved a session to another account"
+    );
     let mut core = inner.dispatcher.lock();
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
@@ -2723,9 +2764,9 @@ where
 /// A message ended before it got to its agent.
 const TAKEN_BACK: &str = "the message was taken back";
 /// The agent runs, but not with the settings the person chose.
-const SETTINGS_LOST: &str = "settingsLost";
+pub(super) const SETTINGS_LOST: &str = "settingsLost";
 /// No agent could be started.
-const PROVIDER_UNAVAILABLE: &str = "providerUnavailable";
+pub(super) const PROVIDER_UNAVAILABLE: &str = "providerUnavailable";
 
 /// Say why a steering message did not go out. It stays pending, so a client can
 /// send it again.
@@ -3110,6 +3151,18 @@ where
         .resolve(owner, provider, account.as_ref())
         .await?;
     let account_id = launch.account_id.clone();
+    tracing::info!(
+        surface = "agent_host",
+        session = id.as_str(),
+        provider = provider.as_str(),
+        account = %account_id,
+        why = match &account {
+            None => "the default",
+            Some(asked) if *asked != account_id => "active in its pool",
+            Some(_) => "asked for",
+        },
+        "picked an account"
+    );
     let mcp_servers = match inner.mcp_tokens.get().map(|tokens| tokens.issue(owner, id)) {
         Some(Ok(endpoint)) => vec![endpoint],
         Some(Err(reason)) => {

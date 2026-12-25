@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use labby_agent_host::accounts::{Accounts, Machine};
+use labby_agent_host::accounts::{Accounts, LimitReport, Machine, NextAccount};
 use labby_agent_host::host::Connection;
 use labby_agent_host::{AccountId, OwnerId, SecretValue};
 use serde::Deserialize;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::{FromMachine, OtherMachine, SyncAnswer, SyncRequest, ToMachine};
+use super::{FromMachine, LimitAnswer, OtherMachine, SyncAnswer, SyncRequest, ToMachine};
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::to_json;
@@ -79,28 +79,37 @@ impl Hub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The machine a relay key belongs to, or why it is refused.
-    pub async fn machine(&self, key: Option<&SecretValue>) -> Result<Option<Machine>, ToolError> {
-        let Some(key) = key else {
-            return Ok(None);
-        };
+    /// The machine a relay key belongs to.
+    pub async fn machine(&self, key: &SecretValue) -> Result<Option<Machine>, ToolError> {
         self.accounts
             .machine_with_key(key.expose())
             .await
             .map_err(tool_error)
     }
 
-    /// Ends when `machine` is removed or this Labby stops.
-    pub fn leash(&self, machine: &Machine) -> CancellationToken {
-        let mut state = self.state();
-        let leash = state.leashes.entry(machine.id.clone());
-        leash.or_insert_with(|| self.closed.child_token()).clone()
+    /// Ends when `machine` is removed or this Labby stops. `None` when it was
+    /// removed already. To be taken before anything opens for the machine:
+    /// whoever removes it later finds this and ends it.
+    pub async fn leash(&self, machine: &Machine) -> Result<Option<CancellationToken>, ToolError> {
+        let leash = {
+            let mut state = self.state();
+            let leash = state.leashes.entry(machine.id.clone());
+            leash.or_insert_with(|| self.closed.child_token()).clone()
+        };
+        let here = self.accounts.is_joined(&machine.id).await;
+        if here.map_err(tool_error)? {
+            return Ok(Some(leash));
+        }
+        // Made after it was removed, so nobody else ends it.
+        if let Some(leash) = self.state().leashes.remove(&machine.id) {
+            leash.cancel();
+        }
+        Ok(None)
     }
 
     /// `machine` connected. It has one connection: an older one, which it lost
-    /// without this Labby noticing, ends.
-    pub fn arrived(&self, machine: &Machine) -> Presence {
-        let leash = self.leash(machine);
+    /// without this Labby noticing, ends. `leash` is its [`Self::leash`].
+    pub fn arrived(&self, machine: &Machine, leash: CancellationToken) -> Presence {
         let (tell, told) = mpsc::channel(UNREAD);
         let number = self.numbers.fetch_add(1, Ordering::Relaxed);
         let before = self
@@ -168,6 +177,22 @@ impl Hub {
     ) -> Result<Machine, ToolError> {
         let gone = self.accounts.remove_machine(owner, name).await;
         let gone = gone.map_err(tool_error)?;
+        self.removed(&gone, reason);
+        Ok(gone)
+    }
+
+    /// [`Self::remove`] for this very machine and not for one that has its
+    /// name since. Returns whether it was still there.
+    pub async fn remove_joined(&self, machine: &Machine, reason: &str) -> Result<bool, ToolError> {
+        let gone = self.accounts.remove_joined(&machine.id).await;
+        let gone = gone.map_err(tool_error)?;
+        if let Some(gone) = &gone {
+            self.removed(gone, reason);
+        }
+        Ok(gone.is_some())
+    }
+
+    fn removed(&self, gone: &Machine, reason: &str) {
         self.send_away(&gone.id);
         tracing::info!(
             service = SERVICE,
@@ -177,7 +202,6 @@ impl Hub {
             reason,
             "a machine was removed; its relay key does not work any more"
         );
-        Ok(gone)
     }
 
     /// End all that runs for a machine that was removed.
@@ -326,18 +350,7 @@ impl Hub {
             }
             "limit" => self.limit(machine, parse(params)?).await,
             "leave" => {
-                let gone = self
-                    .accounts
-                    .remove_machine(&machine.owner, &machine.name)
-                    .await
-                    .map_err(tool_error)?;
-                self.send_away(&gone.id);
-                tracing::info!(
-                    service = SERVICE,
-                    event = "relay.leave",
-                    machine = %gone.name,
-                    "a machine left this Labby"
-                );
+                self.remove_joined(machine, "it left this Labby").await?;
                 Ok(json!({}))
             }
             unknown => Err(ToolError::UnknownAction {
@@ -463,35 +476,39 @@ impl Hub {
         }
     }
 
-    async fn limit(&self, machine: &Machine, request: LimitRequest) -> Result<Value, ToolError> {
-        let usable = request.usable.into_iter().collect();
+    async fn limit(&self, machine: &Machine, report: LimitReport) -> Result<Value, ToolError> {
         let next = self
             .accounts
-            .limit_reported(machine, &request.account_id, &usable)
+            .limit_reported(machine, &report)
             .await
             .map_err(tool_error)?;
         tracing::info!(
             service = SERVICE,
             event = "relay.switch",
             machine = %machine.name,
-            account = %request.account_id,
-            next = next.as_ref().and_then(Option::as_ref).map(tracing::field::display),
+            account = %report.account_id,
+            ago_seconds = report.ago_seconds,
+            next = next.as_ref().and_then(|next| next.next.as_ref()).map(tracing::field::display),
             outcome = match &next {
                 None => "stays",
-                Some(None) => "none_left",
-                Some(Some(_)) => "moved",
+                Some(NextAccount { next: None, .. }) => "none_left",
+                Some(NextAccount { next: Some(next), .. }) if *next == report.account_id => {
+                    "tries_again"
+                }
+                Some(_) => "moved",
             },
             reason = "an account reached its limit on a joined machine",
             "a shared pool was asked for its next account"
         );
-        Ok(json!({ "switches": next.is_some(), "next": next.flatten() }))
+        to_json(LimitAnswer(next))
     }
 
-    /// The machine's key as it came, if a header had one.
+    /// The machine's key as it came, if a header had one. Something that does
+    /// not look like one was put there on the way.
     #[must_use]
     pub fn key_of(header: Option<&str>) -> Option<SecretValue> {
         let key = header?.strip_prefix("Bearer ")?.trim();
-        (!key.is_empty()).then(|| SecretValue::new(key))
+        labby_agent_host::accounts::is_relay_key(key).then(|| SecretValue::new(key))
     }
 }
 
@@ -510,12 +527,6 @@ impl Drop for Forget<'_> {
 #[derive(Deserialize)]
 struct OfAccount {
     account_id: AccountId,
-}
-
-#[derive(Deserialize)]
-struct LimitRequest {
-    account_id: AccountId,
-    usable: Vec<AccountId>,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ToolError> {

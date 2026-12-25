@@ -62,7 +62,7 @@ impl Main {
                         code,
                         installation: installation.into(),
                     };
-                    hub.accept(request).await.unwrap();
+                    hub.accept(request, None).await.unwrap();
                 };
                 let error = |status: u16, kind: &str| {
                     let body = json!({"kind": kind, "message": "it said no"});
@@ -144,7 +144,7 @@ impl Main {
             installation: "inst_1".into(),
         };
         let relay = self.context.relay.as_ref().unwrap();
-        relay.accept(request).await.is_ok()
+        relay.accept(request, None).await.is_ok()
     }
 }
 
@@ -154,7 +154,7 @@ const PUBLIC: Option<&str> = Some("https://labby.example");
 async fn a_device_borrows_only_once_it_is_told_to_and_the_code_stays_off_command_lines() {
     let main = Main::new(Device::Joins, PUBLIC).await;
     assert_eq!(main.device().await.get("sharing"), None);
-    assert!(main.machines().await.is_empty());
+    assert_eq!(main.machines().await, Vec::<Value>::new());
 
     let shared = main.share().await.unwrap();
     assert!(shared["sharing"]["loans"].is_array(), "{shared}");
@@ -255,7 +255,7 @@ async fn another_machine_of_the_same_name_is_left_alone() {
         installation: "inst_other".into(),
     };
     let relay = main.context.relay.as_ref().unwrap();
-    relay.accept(request).await.unwrap();
+    relay.accept(request, None).await.unwrap();
 
     let error = main.share().await.unwrap_err();
     assert_eq!(error.kind(), "conflict", "{error}");
@@ -264,4 +264,18 @@ async fn another_machine_of_the_same_name_is_left_alone() {
         .await
         .unwrap();
     assert_eq!(main.machines().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_device_that_somebody_else_adds_stops_borrowing() {
+    let main = Main::new(Device::Joins, PUBLIC).await;
+    main.share().await.unwrap();
+    main.device().await;
+    assert_eq!(main.machines().await.len(), 1);
+    main.fixture.add("bob").await.unwrap();
+    main.fixture
+        .until("bob", |list| list[0]["state"] == "ready")
+        .await;
+    assert_eq!(main.device().await.get("sharing"), None);
+    assert_eq!(main.machines().await, Vec::<Value>::new());
 }

@@ -61,6 +61,9 @@ async function open(status: () => unknown, reply: (call: Call) => Response = (ca
         input.dispatchEvent(new Event('change', { bubbles: true }))
       })
     },
+    toggle: async (id: string) => {
+      await act(async () => document.getElementById(id)!.click())
+    },
     submit: async () => {
       await act(async () => { document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
       await settle()
@@ -79,7 +82,7 @@ test('machines show what they use and when they were seen, and one is removed af
     return Response.json({})
   })
   try {
-    assert.match(page.text(), /laptop Connecteduses personal · joined/)
+    assert.match(page.text(), /laptop Connecteduses personal · can open chats here · joined/)
     assert.match(page.text(), /desk Awayuses no account now · last seen .* · accounts only/)
     await page.click('Remove laptop')
     assert.deepEqual(page.sent('remove'), [])
@@ -102,7 +105,17 @@ test('a join code is shown until its machine is in', async () => {
     await page.click('Add a machine')
     await page.type('agent-machine-name', ' laptop ')
     await page.submit()
-    assert.deepEqual(page.sent('invite'), [{ machine: 'laptop', accounts_only: false }])
+    // It only borrows until the person says otherwise, for each machine anew.
+    await page.click('Hide code')
+    await page.click('Add a machine')
+    await page.type('agent-machine-name', 'desk')
+    await page.toggle('agent-machine-opens-chats')
+    await page.submit()
+    await page.click('Hide code')
+    await page.click('Add a machine')
+    await page.type('agent-machine-name', 'laptop')
+    await page.submit()
+    assert.deepEqual(page.sent('invite'), [{ machine: 'laptop', accounts_only: true }, { machine: 'desk', accounts_only: false }, { machine: 'laptop', accounts_only: true }])
     assert.match(page.text(), /Join code for laptop/)
     assert.ok(page.text().includes(CODE))
     assert.match(page.text(), /do not post it/)
@@ -126,7 +139,7 @@ test('this Labby joins another one, says why it is away, and leaves it', async (
     assert.equal((document.getElementById('agent-join-code') as HTMLInputElement).type, 'password')
     await page.type('agent-join-code', CODE)
     await page.submit()
-    assert.deepEqual(page.sent('join'), [{ code: CODE }])
+    assert.deepEqual(page.sent('join'), [{ code: CODE, accounts_only: true }])
     assert.equal(page.changes(), 1)
     assert.match(page.text(), /tower Trying again/)
     assert.match(page.text(), /tower did not answer/)

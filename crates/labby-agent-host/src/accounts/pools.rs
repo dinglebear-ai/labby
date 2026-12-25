@@ -6,15 +6,52 @@ use std::collections::HashSet;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
 
-use super::{Accounts, store, valid_label};
+use super::{AccountUsage, Accounts, store, valid_label};
 use crate::{AccountId, AgentHostError, LimitReached, OwnerId, ProviderKind, Result};
 
-/// How long an account that refused a turn is left alone. What a provider says
-/// of its limits does not always show why it refused.
-const REFUSED_FOR: Duration = Duration::from_hours(1);
+/// How long an account is left alone that refused a turn at a limit its usage
+/// does not show. Each refusal after such a wait doubles it, up to the longest.
+const FIRST_WAIT: Duration = Duration::from_mins(15);
+const LONGEST_WAIT: Duration = Duration::from_hours(4);
+
+/// An account that is left alone for a while.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Refused {
+    pub(super) until: Timestamp,
+    /// How often it refused before, each time after its wait.
+    pub(super) again: u32,
+}
+
+impl Refused {
+    /// `random` spreads the end, so that not all chats come back at once.
+    fn after(before: Option<Self>, now: Timestamp, random: u32) -> Self {
+        let again = match before {
+            // Another chat's turn was refused too.
+            Some(before) if now < before.until => return before,
+            Some(before) => before.again.saturating_add(1),
+            None => 0,
+        };
+        let wait = LONGEST_WAIT.min(FIRST_WAIT.saturating_mul(1 << again.min(8)));
+        Self {
+            until: now + wait + wait.mul_f64(0.2 * f64::from(random) / f64::from(u32::MAX)),
+            again,
+        }
+    }
+}
+
+/// What another machine says of a chat of its own that a limit refused.
+pub(super) struct Elsewhere {
+    /// The accounts it can start.
+    pub(super) usable: HashSet<AccountId>,
+    /// How long ago the turn was refused.
+    pub(super) ago: Duration,
+    /// Whether the account was signed in to again since it got its login.
+    pub(super) old_login: bool,
+}
 
 /// Created beside the accounts without a new schema version: a Labby from
 /// before pools refuses a version it does not know, but leaves tables alone.
@@ -104,7 +141,7 @@ impl Accounts {
                     provider.as_str(),
                     label,
                     accounts[0].as_str(),
-                    jiff::Timestamp::now().to_string(),
+                    Timestamp::now().to_string(),
                 ],
             )
             .map_err(|error| taken(error, &label))?;
@@ -194,8 +231,7 @@ impl Accounts {
     /// next account of its pool that has some left, which becomes the active
     /// one. `account` itself when it was signed in to again since the chat's
     /// agent began at `began`. `None` when no pool that switches holds it.
-    /// With `usable`, only one of those: another machine asks, which cannot
-    /// start the others.
+    /// With `from`, for a chat on another machine.
     ///
     /// For a borrowed pool the Labby that holds it picks, so that all machines
     /// move together. While that one is away this Labby picks by itself.
@@ -204,7 +240,7 @@ impl Accounts {
         owner: &OwnerId,
         account: &AccountId,
         began: Instant,
-        usable: Option<&HashSet<AccountId>>,
+        from: Option<Elsewhere>,
     ) -> Result<Option<LimitReached>> {
         let pools = self.pools(owner).await?;
         let Some(pool) = pools
@@ -218,28 +254,56 @@ impl Accounts {
             let found = labels.iter().find(|account| &account.id == id);
             found.map_or_else(|| id.to_string(), |account| account.label.clone())
         };
-        if self.claude_reports.is_old_login(account, began) {
+        let itself = || LimitReached {
+            account: label(account),
+            next: Some((account.clone(), label(account))),
+            pool: pool.label.clone(),
+            first_free: None,
+        };
+        let now = Timestamp::now();
+        // When it refused the turn.
+        let ago = from.as_ref().map_or(Duration::ZERO, |from| from.ago);
+        let ago = ago.min(LONGEST_WAIT);
+        let (began, at) = (began.checked_sub(ago).unwrap_or(began), now - ago);
+        let usage = self.usage(owner, account).await.ok();
+        // After the wait for that, in which it can be signed in to.
+        if self.claude_reports.is_old_login(account, began)
+            || from.as_ref().is_some_and(|from| from.old_login)
+        {
             // Its new login did not refuse anything.
-            return Ok(Some(LimitReached {
-                account: label(account),
-                next: Some((account.clone(), label(account))),
-                pool: pool.label,
-            }));
+            return Ok(Some(itself()));
         }
+        // A limit that its usage shows ends when the provider says.
+        let resets = |usage: &AccountUsage| usage.free_from().filter(|at| now < *at);
+        let shown = usage.as_ref().and_then(resets);
         let refused = {
             let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-            refused.retain(|_, at| at.elapsed() < REFUSED_FOR);
-            refused.insert(account.clone(), Instant::now());
+            refused.retain(|_, refused| now < refused.until + LONGEST_WAIT);
+            if shown.is_some() {
+                refused.remove(account);
+            } else {
+                let before = refused.get(account).copied();
+                let random = uuid::Uuid::new_v4().as_fields().0;
+                let wait = Refused::after(before, at, random);
+                if wait.until <= now {
+                    // Told so late that it can be tried again already.
+                    return Ok(Some(itself()));
+                }
+                refused.insert(account.clone(), wait);
+            }
             refused.clone()
         };
         let mut can = pool.accounts.clone();
+        if let Some(from) = &from {
+            can.retain(|id| from.usable.contains(id));
+        }
         if pool.borrowed_from.is_some() {
             can = self.usable_here(&pool.accounts).await?;
             if let Some(lender) = self.lender.get() {
                 match lender.at_limit(owner, account, can.clone()).await {
                     Ok(None) => return Ok(None),
-                    Ok(Some(next)) => {
-                        let next = next.filter(|id| can.contains(id));
+                    Ok(Some(answer)) => {
+                        let next = answer.next.filter(|id| can.contains(id));
                         if let Some(id) = &next {
                             self.activate(&pool.id, id).await?;
                         }
@@ -247,6 +311,7 @@ impl Accounts {
                             account: label(account),
                             next: next.map(|id| (id.clone(), label(&id))),
                             pool: pool.label,
+                            first_free: answer.first_free,
                         }));
                     }
                     Err(error) => tracing::warn!(
@@ -260,6 +325,24 @@ impl Accounts {
                 }
             }
         }
+        // It can have refused for one model, whose limit goes on for longer.
+        let waits = |id: &AccountId, usage: Option<&AccountUsage>| {
+            let until = refused.get(id).map(|refused| refused.until);
+            let until = until.filter(|until| now < *until)?;
+            let used_up = usage.iter().flat_map(|usage| &usage.windows);
+            let used_up = used_up.filter(|window| window.limit_reached);
+            used_up
+                .filter_map(|window| window.resets_at)
+                .chain([until])
+                .max()
+        };
+        let mut free = Vec::new();
+        if let Some(at) = shown.or_else(|| waits(account, usage.as_ref())) {
+            free.push((at, account));
+        }
+        let passed = |id: &AccountId, why: &str| {
+            tracing::info!(surface = "agent_host", pool = %pool.id, account = %id, why, "passed over an account");
+        };
         // The active one first, where another chat may have gone already, then
         // the ones after `account`, round to it.
         let at = pool.accounts.iter().position(|id| id == account);
@@ -267,25 +350,39 @@ impl Accounts {
         let mut others: Vec<_> = after
             .iter()
             .chain(before)
-            .filter(|id| !refused.contains_key(*id))
-            .filter(|id| can.contains(*id) && usable.is_none_or(|usable| usable.contains(*id)))
+            .filter(|id| *id != account)
+            .filter(|id| can.contains(*id))
             .collect();
         others.sort_by_key(|id| pool.active.as_ref() != Some(*id));
         let mut next = None;
         for id in others {
             if !self.check(owner, id).await.is_ok_and(|health| health.ready) {
+                passed(id, "its login cannot be used or checked");
                 continue;
             }
-            let usage = match self.usage(owner, id).await {
-                Ok(usage) if !usage.limit_reached => usage,
-                _ => continue,
+            let Ok(usage) = self.usage(owner, id).await else {
+                passed(id, "its usage could not be looked up");
+                continue;
             };
+            if usage.limit_reached {
+                passed(id, "it is at its limit");
+                let at = resets(&usage).or_else(|| waits(id, Some(&usage)));
+                free.extend(at.map(|at| (at, id)));
+                continue;
+            }
+            if let Some(at) = waits(id, Some(&usage)) {
+                passed(id, "it refused a turn not long ago");
+                free.push((at, id));
+                continue;
+            }
             let used_up = usage.windows.iter().any(|window| window.limit_reached);
-            let known = !usage.windows.is_empty();
+            // A message says what is not known, or that it is from earlier.
+            let known = usage.message.is_none();
             if !used_up && (known || pool.active.as_ref() == Some(id)) {
                 next = Some(id);
                 break;
             }
+            passed(id, "it is only a last resort");
             // Its use is not known, or used up for one model, so only when no
             // other has some left for sure.
             next = next.or(Some(id));
@@ -293,7 +390,19 @@ impl Accounts {
         if let Some(id) = next.filter(|id| pool.active.as_ref() != Some(*id)) {
             self.activate(&pool.id, id).await?;
         }
+        let first = free.into_iter().min_by_key(|(at, _)| *at);
+        tracing::info!(
+            surface = "agent_host",
+            pool = %pool.id,
+            account = %account,
+            next = next.map(AccountId::as_str),
+            first_free = first.map(|(at, _)| at.to_string()),
+            "an account has reached its limit"
+        );
         Ok(Some(LimitReached {
+            first_free: first
+                .filter(|_| next.is_none())
+                .map(|(at, id)| (label(id), at)),
             account: label(account),
             next: next.map(|id| (id.clone(), label(id))),
             pool: pool.label,

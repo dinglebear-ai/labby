@@ -85,7 +85,7 @@ pub(in crate::dispatch::agent_host) async fn start(
             );
             // It can have joined when only its answer was lost, and whatever
             // has the name now came in with this code.
-            if let Err(left) = end(relay, owner, name).await {
+            if let Err(left) = end(relay, owner, name, None).await {
                 tracing::error!(
                     service = SERVICE,
                     event = "device.share",
@@ -109,28 +109,59 @@ pub(in crate::dispatch::agent_host) async fn stop(
     name: &str,
     labby: Option<&str>,
 ) -> Result<bool, ToolError> {
+    let Some(labby) = labby else {
+        return Ok(false);
+    };
     let machine = relay.machine(owner, name).await?;
-    if machine
-        .as_ref()
-        .is_some_and(|it| Some(it.installation.as_str()) != labby)
-    {
+    if machine.is_some_and(|it| it.installation != labby) {
         return Ok(false);
     }
-    end(relay, owner, name).await
+    end(relay, owner, name, Some(labby)).await
 }
 
-async fn end(relay: &Relay, owner: &OwnerId, name: &str) -> Result<bool, ToolError> {
+/// With LABBY, only when the machine is that installation.
+async fn end(
+    relay: &Relay,
+    owner: &OwnerId,
+    name: &str,
+    labby: Option<&str>,
+) -> Result<bool, ToolError> {
     // First, or the device could still join after this looked.
     relay.withdraw_code(owner, name).await?;
-    if relay.machine(owner, name).await?.is_none() {
-        return Ok(false);
+    let machine = relay.machine(owner, name).await?;
+    match machine.filter(|it| labby.is_none_or(|labby| it.installation == labby)) {
+        Some(machine) => {
+            let reason = "its owner stopped sharing accounts with this device";
+            relay.hub.remove_joined(&machine, reason).await
+        }
+        None => Ok(false),
     }
-    let reason = "its owner stopped sharing accounts with this device";
-    match relay.hub.remove(owner, name, reason).await {
-        Ok(_) => Ok(true),
-        // Somebody else was faster.
-        Err(error) if error.kind() == "not_found" => Ok(false),
-        Err(error) => Err(error),
+}
+
+/// End the borrowing of every device that somebody else here added since: both
+/// are one user there, so the other one could use the accounts.
+pub(in crate::dispatch::agent_host) async fn end_for_two(devices: &Devices, relay: &Relay) {
+    for (owner, name, labby) in devices.of_two() {
+        match stop(relay, &owner, &name, Some(&labby)).await {
+            Ok(false) => {}
+            Ok(true) => tracing::warn!(
+                service = SERVICE,
+                event = "device.share",
+                outcome = "ended",
+                device = name,
+                reason =
+                    "somebody else here added the same machine, and could use the accounts there",
+                "a device cannot borrow accounts any more"
+            ),
+            Err(error) => tracing::error!(
+                service = SERVICE,
+                event = "device.share",
+                outcome = "not_ended",
+                device = name,
+                kind = error.kind(),
+                "a device of two people may still borrow the accounts of one; see agent_host.relay.status"
+            ),
+        }
     }
 }
 

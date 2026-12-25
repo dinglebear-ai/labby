@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock, PoisonError};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
 
-use super::lending::{Catalog, SharedAccount, SharedPool, valid_machine_name};
+use super::lending::{Catalog, NextAccount, SharedAccount, SharedPool, valid_machine_name};
 use super::{Account, AccountHealth, Accounts, MAX_LABEL_CHARS, UsageWindow, codex, pools, store};
 use crate::{AccountId, AccountLaunch, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 
@@ -108,7 +108,7 @@ pub trait Lender: Send + Sync {
         owner: &'a OwnerId,
         account: &'a AccountId,
         usable: Vec<AccountId>,
-    ) -> Asking<'a, Option<Option<AccountId>>>;
+    ) -> Asking<'a, Option<NextAccount>>;
 }
 
 /// Set once, when the installation starts its relay.
@@ -222,17 +222,22 @@ impl Accounts {
     /// Note that the Labby `owner` joined takes this machine no more: `why`.
     /// Its accounts are withdrawn here.
     pub async fn end_joined(&self, owner: &OwnerId, key: &SecretValue, why: &str) -> Result<bool> {
-        let current = self.joined().await?;
-        // The machine may have joined again meanwhile, with a new key.
-        if !current
-            .iter()
-            .any(|joined| joined.owner == *owner && joined.key == *key)
-        {
-            return Ok(false);
-        }
         let (owner, why) = (owner.clone(), why.to_owned());
+        let (sealer, key) = (Arc::clone(&self.sealer), key.clone());
         self.blocking(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let sealed = tx
+                .query_row(
+                    "SELECT relay_key FROM joined WHERE owner = ?1",
+                    [owner.as_str()],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )
+                .optional()?;
+            let opened = sealed.and_then(|sealed| sealer.open(&key_aad(&owner), &sealed).ok());
+            // The machine may have joined again meanwhile, with a new key.
+            if opened != Some(key) {
+                return Ok(false);
+            }
             tx.execute(
                 "UPDATE joined SET ended = ?2 WHERE owner = ?1",
                 params![owner.as_str(), why],

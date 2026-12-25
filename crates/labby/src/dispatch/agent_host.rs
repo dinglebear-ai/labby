@@ -338,7 +338,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.relay.invite",
-        description: "Make a one-time code, good for 10 minutes, with which another of your machines joins this Labby to borrow the accounts you share. It can also open your agent hosts, and you its, unless accounts_only is set",
+        description: "Make a one-time code, good for 10 minutes, with which another of your machines joins this Labby to borrow the accounts you share. It opens no chats here unless accounts_only is false",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -347,7 +347,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "accounts_only",
                 ty: "boolean",
                 required: false,
-                description: "Let the machine borrow accounts and not open this Labby's agent host or other machines'",
+                description: "false also lets the machine open agent hosts on this Labby and on your other machines. An agent host can run any command, and so reach every account this Labby holds, shared or not (default true)",
             },
         ],
         returns: "RelayInvite",
@@ -406,7 +406,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "accounts_only",
                 ty: "boolean",
                 required: false,
-                description: "Borrow accounts and let nobody open this machine's agent host through the main Labby",
+                description: "false also lets the main Labby, and the machines it lets do so, open this machine's agent host, which can run any command here (default true)",
             },
         ],
         returns: "RelayStatus",
@@ -706,6 +706,7 @@ pub async fn dispatch(
             let Some(relay) = &context.relay else {
                 return Ok(answer);
             };
+            sharing::end_for_two(&devices, relay).await;
             match device {
                 "agent_host.devices.list" => {
                     // The devices are worth showing without it.

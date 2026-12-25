@@ -74,15 +74,19 @@ The key opens `/agent-relay` and nothing else:
 | `GET /agent-relay/tunnel` | the WebSocket a machine dials back with after an `open` |
 | `GET /agent-relay/hosts/{name}` | a machine opens the main Labby's agent host or another machine's |
 
-A joined machine can open the main Labby's agent host and the other machines',
-and they its. An agent host is a shell, so a stolen key is one too. `accounts_only`
-on the invite stops the machine from opening others; `accounts_only` on the join
-stops others from opening it.
+A joined machine borrows, and that is all. An agent host is a shell on its
+machine: whoever opens the main Labby's can probably reach every account there,
+shared or not. So opening one is a choice of its own on each side. An invite with
+`accounts_only: false` lets the machine open the main Labby's agent host and those
+of the other machines; a join with it lets them open the machine's. With either, a
+stolen relay key is a shell too.
 
 A key is good for as long as whoever made its code is an administrator here: with
 an address in `LABBY_AUTH_ADMIN_EMAIL`, or with `platform.manage`. Every call
 checks that, and once a minute everything that stays open does. A person who is
-no administrator any more has their machines removed. After a change of sign-in
+no administrator any more has their machines removed. Signing out changes nothing:
+Labby forgets a person's address some time after it, so the one the code was made
+under is kept with the machine. After a change of sign-in
 provider the machines have to join again. A code made with the installation's own
 token has no person behind it, and its machines stay until they are removed. A
 product credential cannot make a code.
@@ -117,8 +121,9 @@ with. To cut one off, stop its chat, or sign the account out at the provider.
 | The main Labby is away or slow | A chat that named the account starts with the login the machine still has on loan. Without one it fails at once, with the reason and when the next try is. A chat that named no account starts under the machine's own account of that provider |
 | It answers with an error or asks for time | Nothing is sent until the wait is over. Its `Retry-After` wins over a shorter wait |
 | It cannot lend one account | That account is paused and the others go on |
-| An account reaches its limit in a shared pool that switches | The main Labby picks the next one and tells every machine. While it is away the machine picks by itself, and says so later |
+| An account reaches its limit in a shared pool that switches | The main Labby picks the next one and tells every machine. While it is away the machine picks by itself, and says so later, for up to an hour, with the login it had and how long ago it was. A limit of a login that was renewed since, or that is over, moves nothing |
 | A machine was removed, or its key is refused | It stops trying and shows why. Only the relay's own `relay_key_refused` counts for this, since a proxy can answer 401 too |
+| Its key does not arrive, because a proxy takes the `Authorization` header out or puts its own in | The main Labby answers `relay_key_missing`. The machine shows that and goes on trying |
 | A proxy lets no WebSocket through | Accounts still work, over plain requests. Changes arrive within 5 minutes, and agent hosts cannot be opened |
 
 Waits start at a second and double to a minute, each up to a fifth longer or

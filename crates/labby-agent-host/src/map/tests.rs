@@ -25,6 +25,8 @@ use crate::{
 struct Store(
     Arc<Mutex<BTreeMap<SessionId, SessionRecord>>>,
     Arc<Mutex<BTreeMap<SessionId, SessionExtras>>>,
+    /// Whether the extras cannot be written.
+    Arc<std::sync::atomic::AtomicBool>,
 );
 
 impl SessionStore for Store {
@@ -47,6 +49,9 @@ impl SessionStore for Store {
             .collect())
     }
     async fn put_extras(&self, id: &SessionId, extras: &SessionExtras) -> Result<()> {
+        if self.2.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(std::io::Error::other("full").into());
+        }
         self.1.lock().unwrap().insert(id.clone(), extras.clone());
         Ok(())
     }

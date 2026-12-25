@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row, TransactionBehavior, par
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use super::pools::Elsewhere;
 use super::{Accounts, Pool, UsageWindow, codex, pools, store};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS invites (
     expires_at INTEGER NOT NULL,
     issuer TEXT,
     subject TEXT,
+    email TEXT,
     used_by TEXT
 );
 CREATE TABLE IF NOT EXISTS machines (
@@ -53,6 +55,7 @@ CREATE TABLE IF NOT EXISTS machines (
     seen_at INTEGER NOT NULL,
     issuer TEXT,
     subject TEXT,
+    email TEXT,
     UNIQUE (owner, name)
 );
 CREATE TABLE IF NOT EXISTS loans (
@@ -72,6 +75,9 @@ pub struct MadeBy {
     pub issuer: String,
     /// Who they are there.
     pub subject: String,
+    /// The address they proved then, which may be what makes them one who may.
+    /// Labby forgets it with their sign-in, and signing out withdraws nothing.
+    pub email: Option<String>,
 }
 
 /// A code for one machine to join with.
@@ -118,6 +124,31 @@ pub struct Accepted {
     pub key: SecretValue,
     /// The id of the machine it took the name of. That one's key is void.
     pub replaced: Option<String>,
+}
+
+/// A limit that refused a turn on a machine that borrows the account.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LimitReport {
+    /// The account.
+    pub account_id: AccountId,
+    /// The [`SharedAccount::version`] the turn ran under.
+    pub login: String,
+    /// How long ago that was: a machine tells it later when it could not
+    /// before.
+    pub ago_seconds: u64,
+    /// The accounts the machine can start.
+    pub usable: Vec<AccountId>,
+}
+
+/// Where a chat goes on that a limit refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextAccount {
+    /// The account, or `None` when none has some left.
+    pub next: Option<AccountId>,
+    /// Without one: the name of the account that is free again first, and when,
+    /// if that is known.
+    #[serde(default)]
+    pub first_free: Option<(String, jiff::Timestamp)>,
 }
 
 /// An account a machine uses.
@@ -276,8 +307,8 @@ impl Accounts {
             )?;
             tx.execute(
                 "INSERT INTO invites
-                 (code, owner, name, accounts_only, expires_at, issuer, subject)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (code, owner, name, accounts_only, expires_at, issuer, subject, email)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     hash(code.expose()),
                     owner.as_str(),
@@ -286,6 +317,7 @@ impl Accounts {
                     expires_at.as_second(),
                     made_by.as_ref().map(|by| &by.issuer),
                     made_by.as_ref().map(|by| &by.subject),
+                    made_by.as_ref().and_then(|by| by.email.as_ref()),
                 ],
             )?;
             tx.commit()?;
@@ -371,8 +403,8 @@ impl Accounts {
             tx.execute(
                 "INSERT INTO machines
                  (id, owner, name, installation, relay_key, accounts_only, joined_at, seen_at,
-                  issuer, subject)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, issuer, subject
+                  issuer, subject, email)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, issuer, subject, email
                  FROM invites WHERE code = ?8",
                 params![
                     id,
@@ -453,6 +485,38 @@ impl Accounts {
             )?;
             tx.commit()?;
             Ok(gone)
+        })
+        .await
+    }
+
+    /// Send away the machine with this id, which it has for one join only: the
+    /// same one that joined again meanwhile, or another by its name, stays.
+    /// `None` when it is gone already.
+    pub async fn remove_joined(&self, id: &str) -> Result<Option<Machine>> {
+        let id = id.to_owned();
+        self.blocking(move |connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(gone) = machine(&tx, "id = ?1", params![id])? else {
+                return Ok(None);
+            };
+            remove_in(&tx, &gone.id)?;
+            // The code it came with. A newer one is for joining again.
+            tx.execute(
+                "DELETE FROM invites WHERE owner = ?1 AND name = ?2 AND used_by = ?3",
+                params![gone.owner.as_str(), gone.name, gone.installation],
+            )?;
+            tx.commit()?;
+            Ok(Some(gone))
+        })
+        .await
+    }
+
+    /// Whether the machine with this id was not removed.
+    pub async fn is_joined(&self, id: &str) -> Result<bool> {
+        let id = id.to_owned();
+        self.blocking(move |connection| {
+            let mut found = connection.prepare("SELECT 1 FROM machines WHERE id = ?1")?;
+            Ok(found.exists([id])?)
         })
         .await
     }
@@ -594,16 +658,16 @@ impl Accounts {
         Ok(())
     }
 
-    /// The account `machine`'s chat goes on under after `account` refused it
-    /// at a limit, which is the pool's new active one. `usable` are the ones
-    /// the machine can start. `None` when its shared pool does not switch.
+    /// The account `machine`'s chat goes on under after its limit in `report`,
+    /// which is the pool's new active one. `None` when its shared pool does not
+    /// switch.
     pub async fn limit_reported(
         &self,
         machine: &Machine,
-        account: &AccountId,
-        usable: &HashSet<AccountId>,
-    ) -> Result<Option<Option<AccountId>>> {
-        self.shared_with(machine, account).await?;
+        report: &LimitReport,
+    ) -> Result<Option<NextAccount>> {
+        let account = &report.account_id;
+        let record = self.shared_with(machine, account).await?;
         let pools = self.pools(&machine.owner).await?;
         if !pools
             .iter()
@@ -612,9 +676,21 @@ impl Accounts {
             return Ok(None);
         }
         let limit = self
-            .next_in_pool(&machine.owner, account, Instant::now(), Some(usable))
+            .next_in_pool(
+                &machine.owner,
+                account,
+                Instant::now(),
+                Some(Elsewhere {
+                    usable: report.usable.iter().cloned().collect(),
+                    ago: Duration::from_secs(report.ago_seconds),
+                    old_login: login(&record) != report.login,
+                }),
+            )
             .await?;
-        Ok(limit.map(|limit| limit.next.map(|(id, _)| id)))
+        Ok(limit.map(|limit| NextAccount {
+            next: limit.next.map(|(id, _)| id),
+            first_free: limit.first_free,
+        }))
     }
 
     /// The accounts `owner` shares.
@@ -727,11 +803,12 @@ fn machine(
         .query_row(
             &format!(
                 "SELECT id, owner, name, installation, accounts_only, joined_at, seen_at,
-                        issuer, subject
+                        issuer, subject, email
                  FROM machines WHERE {which}"
             ),
             params,
             |row| {
+                let email = row.get(9)?;
                 Ok(Machine {
                     id: row.get(0)?,
                     owner: OwnerId::new(row.get::<_, String>(1)?),
@@ -743,7 +820,11 @@ fn machine(
                     made_by: row
                         .get::<_, Option<String>>(7)?
                         .zip(row.get::<_, Option<String>>(8)?)
-                        .map(|(issuer, subject)| MadeBy { issuer, subject }),
+                        .map(|(issuer, subject)| MadeBy {
+                            issuer,
+                            subject,
+                            email,
+                        }),
                     loans: Vec::new(),
                 })
             },
@@ -781,10 +862,23 @@ fn version(record: &store::StoredAccount) -> String {
     super::hex(&Sha256::digest(sealed)[..8])
 }
 
+/// [`version`] as a [`SharedAccount`] has it: Codex logins stay where they are.
+fn login(record: &store::StoredAccount) -> String {
+    match record.account.provider {
+        ProviderKind::Claude => version(record),
+        _ => String::new(),
+    }
+}
+
 /// 244 random bits, as text that goes into a header or a command line.
 fn secret() -> SecretValue {
     let half = || uuid::Uuid::new_v4().simple().to_string();
     SecretValue::new(half() + &half())
+}
+
+/// Whether `text` can be a relay key at all.
+pub fn is_relay_key(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// What is kept of a code or key. Both are random, so one round is enough.

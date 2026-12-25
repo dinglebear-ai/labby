@@ -43,7 +43,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
   const [loadError, setLoadError] = useState<string>()
   const [form, setForm] = useState<'invite' | 'join'>()
   const [name, setName] = useState('')
-  const [accountsOnly, setAccountsOnly] = useState(false)
+  const [opensChats, setOpensChats] = useState(false)
   const [invite, setInvite] = useState<AgentJoinCode>()
   const [address, setAddress] = useState('')
   const [hasCode, setHasCode] = useState(false)
@@ -112,6 +112,8 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
   function show(next: 'invite' | 'join' | undefined): void {
     setForm(next)
     setHasCode(false)
+    // A choice for one machine, never carried over to the next.
+    setOpensChats(false)
     setError(undefined)
   }
 
@@ -120,7 +122,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
     if (form === 'invite') {
       const machine = name.trim()
       if (machine) void run(async () => {
-        setInvite(await inviteAgentMachine(machine, accountsOnly))
+        setInvite(await inviteAgentMachine(machine, opensChats))
         setName('')
         show(undefined)
       })
@@ -128,7 +130,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
     }
     const secret = code.current?.value.trim()
     if (secret) void run(async () => {
-      await joinLabby(secret, address.trim() || undefined)
+      await joinLabby(secret, address.trim() || undefined, opensChats)
       setAddress('')
       show(undefined)
       onChanged()
@@ -179,7 +181,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
         <SettingsRow
           key={machine.id}
           label={<span className="[overflow-wrap:anywhere]">{machine.name} <OrbitBadge tone={machine.connected ? 'success' : 'neutral'}>{machine.connected ? 'Connected' : 'Away'}</OrbitBadge></span>}
-          description={<span className="[overflow-wrap:anywhere]">{[borrows(machine.loans), !machine.connected && `last seen ${at(machine.seen_at)}`, machine.accounts_only && 'accounts only', `joined ${new Date(machine.joined_at).toLocaleDateString()}`].filter(Boolean).join(' · ')}</span>}
+          description={<span className="[overflow-wrap:anywhere]">{[borrows(machine.loans), !machine.connected && `last seen ${at(machine.seen_at)}`, machine.accounts_only ? 'accounts only' : 'can open chats here', `joined ${new Date(machine.joined_at).toLocaleDateString()}`].filter(Boolean).join(' · ')}</span>}
           control={<OrbitButton aria-label={`Remove ${machine.name}`} disabled={busy} onClick={() => { setError(undefined); setRemoving(machine) }}>Remove</OrbitButton>}
         />
       ))}
@@ -209,10 +211,10 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
                 control={<Input id="agent-machine-name" style={SETTINGS_CONTROL_STYLE} value={name} maxLength={64} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={(event) => setName(event.target.value)} />}
               />
               <SettingsRow
-                label="Accounts only"
-                htmlFor="agent-machine-accounts-only"
-                description="It can use your shared accounts, but cannot open chats on this Labby or your other machines."
-                control={<Switch id="agent-machine-accounts-only" checked={accountsOnly} disabled={busy} onCheckedChange={setAccountsOnly} />}
+                label="Let it open chats here"
+                htmlFor="agent-machine-opens-chats"
+                description="Not needed to use your accounts. A chat can run any command, so whoever controls that machine could also reach this Labby, your other machines and every account they hold, shared or not."
+                control={<Switch id="agent-machine-opens-chats" checked={opensChats} disabled={busy} onCheckedChange={setOpensChats} />}
               />
             </>
           ) : (
@@ -230,6 +232,12 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
                 htmlFor="agent-join-address"
                 description="Only when the code does not start with an address."
                 control={<Input id="agent-join-address" style={SETTINGS_CONTROL_STYLE} value={address} placeholder="https://labby.example" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={(event) => setAddress(event.target.value)} />}
+              />
+              <SettingsRow
+                label="Let it open chats here"
+                htmlFor="agent-join-opens-chats"
+                description="Not needed to use its accounts. That Labby, and the machines it lets open chats, could then run any command on this machine."
+                control={<Switch id="agent-join-opens-chats" checked={opensChats} disabled={busy} onCheckedChange={setOpensChats} />}
               />
             </>
           )}

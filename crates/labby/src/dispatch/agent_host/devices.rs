@@ -189,6 +189,13 @@ impl Device {
     }
 }
 
+/// Whether another person here added the machine of DEVICE too.
+fn is_somebody_elses_too(devices: &[Device], device: &Device) -> bool {
+    devices.iter().any(|other| {
+        other.owner != device.owner && other.is_at(&device.ssh, device.labby.as_deref())
+    })
+}
+
 /// The installation's devices.
 #[derive(Clone, Debug)]
 pub struct Devices {
@@ -899,10 +906,7 @@ impl Devices {
     /// so each could use what the others share with it.
     fn only_theirs(&self, owner: &OwnerId, name: &str) -> Result<String, ToolError> {
         let (device, _) = self.ready(owner, name)?;
-        let shared = self.lock().iter().any(|other| {
-            other.owner != owner.as_str() && other.is_at(&device.ssh, device.labby.as_deref())
-        });
-        if shared {
+        if is_somebody_elses_too(&self.lock(), &device) {
             return Err(ToolError::Conflict {
                 message: format!(
                     "`{name}` is a device of somebody else here too, who could use your accounts there: share no accounts with it"
@@ -924,6 +928,20 @@ impl Devices {
             .iter()
             .filter(|device| device.owner == owner.as_str())
             .filter_map(|device| Some((device.name.clone(), device.labby.clone()?)))
+            .collect()
+    }
+
+    /// The devices two people here added, each with its owner, its name and the
+    /// installation ID of its Labby.
+    pub(super) fn of_two(&self) -> Vec<(OwnerId, String, String)> {
+        let devices = self.lock();
+        devices
+            .iter()
+            .filter(|device| is_somebody_elses_too(&devices, device))
+            .filter_map(|device| {
+                let owner = OwnerId::new(device.owner.clone());
+                Some((owner, device.name.clone(), device.labby.clone()?))
+            })
             .collect()
     }
 

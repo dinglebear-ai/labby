@@ -297,7 +297,7 @@ fn switching() -> PoolChange {
 fn used(accounts: &Accounts, account: &AccountId, status: &str) {
     let report = serde_json::json!({"error": {"data": {"rateLimit": {
         "status": status, "rateLimitType": "five_hour", "utilization": 0.5,
-        "resetsAt": jiff::Timestamp::now().as_second() + 3600,
+        "resetsAt": Timestamp::now().as_second() + 3600,
     }}}});
     accounts.note_update(account, Instant::now(), &report);
 }
@@ -376,7 +376,7 @@ async fn a_chat_does_not_go_back_to_an_account_that_just_refused() {
     // Used up for one model, so b is taken only when no other is left.
     let report = serde_json::json!({"error": {"data": {"rateLimit": {
         "status": "rejected", "rateLimitType": "seven_day_opus", "utilization": 1.0,
-        "resetsAt": jiff::Timestamp::now().as_second() + 3600,
+        "resetsAt": Timestamp::now().as_second() + 3600,
     }}}});
     accounts.note_update(&b, Instant::now(), &report);
     used(&accounts, &a, "allowed");
@@ -474,6 +474,34 @@ read -r line; read -r line; cat "$CODEX_HOME/answer"
         .unwrap();
     assert_eq!(limit.next.unwrap().1, "good");
 
+    // What Codex said before is not "for sure" once it cannot say any more, and
+    // nothing says why the first one refused after that.
+    let later =
+        r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":12,"resetsAt":4102448400}}}}"#;
+    let write = |at: usize, answer: &str| {
+        let home = codex::home(&accounts.codex_root, &ids[at]).unwrap();
+        std::fs::write(home.join("answer"), format!("{answer}\n")).unwrap();
+    };
+    for at in [0, 2] {
+        write(at, later);
+        accounts.usage(&jake, &ids[at]).await.unwrap();
+    }
+    accounts.refused.lock().unwrap().clear();
+    write(2, r#"{"id":2,"error":{"code":1}}"#);
+    let change = PoolChange {
+        active: Some(ids[0].clone()),
+        ..PoolChange::default()
+    };
+    accounts.update_pool(&jake, &pool.id, change).await.unwrap();
+    let limit = accounts.after_limit(&jake, &ids[0], Instant::now()).await;
+    assert_eq!(limit.unwrap().unwrap().next.unwrap().1, "good");
+    // A refusal without a time makes Labby wait by itself.
+    write(0, blocked);
+    accounts.refused.lock().unwrap().clear();
+    let limit = accounts.after_limit(&jake, &ids[0], Instant::now()).await;
+    limit.unwrap().unwrap();
+    assert!(accounts.refused.lock().unwrap().contains_key(&ids[0]));
+
     // A home that is gone is not made again by a copy.
     let launch = accounts
         .resolve(&jake, ProviderKind::Codex, Some(&ids[0]))
@@ -511,4 +539,153 @@ async fn a_refusal_of_an_old_login_does_not_count_for_the_new_one() {
     assert!(accounts.refused.lock().unwrap().is_empty());
     let limit = accounts.after_limit(&jake, &a, Instant::now()).await;
     assert_eq!(limit.unwrap().unwrap().next.unwrap().0, b);
+}
+
+#[test]
+fn an_account_that_keeps_refusing_is_left_alone_for_longer() {
+    let now = Timestamp::from_second(1_000_000).unwrap();
+    let first = Refused::after(None, now, 0);
+    assert_eq!(first.until, now + FIRST_WAIT);
+    // Another chat on it was refused at the same limit.
+    let same = Refused::after(Some(first), now + FIRST_WAIT / 2, 0);
+    assert_eq!((same.until, same.again), (first.until, 0));
+    let mut last = first;
+    let mut waits = Vec::new();
+    for _ in 0..70 {
+        let next = Refused::after(Some(last), last.until, 0);
+        waits.push(next.until.duration_since(last.until).as_secs() / 60);
+        last = next;
+    }
+    assert_eq!(waits[..5], [30, 60, 120, 240, 240]);
+    assert_eq!(waits[69], 240);
+    // Not all at the same moment.
+    let spread = Refused::after(None, now, u32::MAX);
+    assert_eq!(spread.until, now + FIRST_WAIT.mul_f64(1.2));
+}
+
+#[tokio::test]
+async fn a_used_up_pool_says_which_account_is_free_first() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let mut ids = Vec::new();
+    for label in ["a", "b", "c"] {
+        ids.push(claude(&accounts, &jake, label).await);
+    }
+    let pool = accounts
+        .create_pool(&jake, "main", ids.clone())
+        .await
+        .unwrap();
+    let on = accounts.update_pool(&jake, &pool.id, switching()).await;
+    on.unwrap();
+    let now = Timestamp::now().as_second();
+    let resets = |id: &AccountId, at: i64| {
+        let report = serde_json::json!({"error": {"data": {"rateLimit": {
+            "status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0, "resetsAt": at,
+        }}}});
+        accounts.note_update(id, Instant::now(), &report);
+    };
+    let first = async |from: &AccountId| {
+        let limit = accounts.after_limit(&jake, from, Instant::now()).await;
+        let limit = limit.unwrap().unwrap();
+        assert_eq!(limit.next, None);
+        let (name, at) = limit.first_free.unwrap();
+        (name, at.as_second())
+    };
+    resets(&ids[0], now + 900);
+    resets(&ids[1], now + 600);
+    resets(&ids[2], now + 1200);
+    assert_eq!(first(&ids[0]).await, ("b".into(), now + 600));
+    // Also when it is the one that refused.
+    assert_eq!(first(&ids[1]).await, ("b".into(), now + 600));
+    // The provider said when, so Labby adds no wait of its own.
+    assert!(accounts.refused.lock().unwrap().is_empty());
+
+    // Nothing shows why this one refused: Labby waits by itself.
+    accounts.claude_reports.forget(&ids[2]);
+    resets(&ids[0], now + 9000);
+    resets(&ids[1], now + 9000);
+    let (name, at) = first(&ids[2]).await;
+    assert_eq!(name, "c");
+    assert!((now + 900..now + 1090).contains(&at), "{}", at - now);
+    // Once that wait is over, it can be the next one again.
+    let mut before = accounts.refused.lock().unwrap()[&ids[2]];
+    before.until = Timestamp::now();
+    let set = |refused| {
+        accounts
+            .refused
+            .lock()
+            .unwrap()
+            .insert(ids[2].clone(), refused)
+    };
+    set(before);
+    let limit = accounts.after_limit(&jake, &ids[0], Instant::now()).await;
+    let limit = limit.unwrap().unwrap();
+    assert_eq!(limit.next.unwrap().0, ids[2]);
+    assert_eq!(limit.first_free, None);
+    // It refuses again, so the wait is longer.
+    let (_, at) = first(&ids[2]).await;
+    assert!(at >= now + 1800, "{}", at - now);
+    // One from long ago does not count.
+    before.until = Timestamp::now() - LONGEST_WAIT;
+    set(before);
+    let (_, at) = first(&ids[2]).await;
+    assert!(at < now + 1100, "{}", at - now);
+}
+
+/// Its other models still work, so it is tried again, but not told as free.
+#[tokio::test]
+async fn a_limit_of_one_model_is_told_with_its_own_time() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let a = claude(&accounts, &jake, "a").await;
+    let pool = accounts.create_pool(&jake, "main", vec![a.clone()]).await;
+    let on = accounts
+        .update_pool(&jake, &pool.unwrap().id, switching())
+        .await;
+    on.unwrap();
+    let resets = Timestamp::now().as_second() + 200_000;
+    let report = serde_json::json!({"error": {"data": {"rateLimit": {
+        "status": "rejected", "rateLimitType": "seven_day_opus", "utilization": 1.0,
+        "resetsAt": resets,
+    }}}});
+    accounts.note_update(&a, Instant::now(), &report);
+    let limit = accounts.after_limit(&jake, &a, Instant::now()).await;
+    let (_, at) = limit.unwrap().unwrap().first_free.unwrap();
+    assert_eq!(at.as_second(), resets);
+    assert!(accounts.refused.lock().unwrap()[&a].until.as_second() < resets);
+}
+
+/// The time its provider gives counts, not the wait from before that was known.
+#[tokio::test]
+async fn a_limit_shown_later_ends_when_the_provider_says() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let a = claude(&accounts, &jake, "a").await;
+    let b = claude(&accounts, &jake, "b").await;
+    let pool = accounts
+        .create_pool(&jake, "main", vec![a.clone(), b.clone()])
+        .await;
+    let on = accounts
+        .update_pool(&jake, &pool.unwrap().id, switching())
+        .await;
+    on.unwrap();
+    let limit = accounts.after_limit(&jake, &a, Instant::now()).await;
+    assert_eq!(limit.unwrap().unwrap().next.unwrap().0, b);
+    // Nothing is known of either yet, so the first wait to end is told.
+    let mut first = accounts.refused.lock().unwrap()[&a];
+    first.until = Timestamp::now() + Duration::from_mins(14);
+    accounts.refused.lock().unwrap().insert(a.clone(), first);
+    let limit = accounts.after_limit(&jake, &b, Instant::now()).await;
+    let told = limit.unwrap().unwrap().first_free;
+    assert_eq!(told, Some(("a".into(), first.until)));
+    let now = Timestamp::now().as_second();
+    for (id, at) in [(&a, now + 300), (&b, now + 7_000)] {
+        let report = serde_json::json!({"error": {"data": {"rateLimit": {
+            "status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0, "resetsAt": at,
+        }}}});
+        accounts.note_update(id, Instant::now(), &report);
+    }
+    let limit = accounts.after_limit(&jake, &b, Instant::now()).await;
+    let (name, at) = limit.unwrap().unwrap().first_free.unwrap();
+    assert_eq!((name.as_str(), at.as_second()), ("a", now + 300));
 }

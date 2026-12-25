@@ -149,9 +149,39 @@ fn made_by(identity: Option<&VerifiedIdentity>) -> Option<MadeBy> {
         labby_auth::PrincipalLink::External { issuer, subject } => Some(MadeBy {
             issuer: issuer.clone(),
             subject: subject.clone(),
+            email: None,
         }),
         labby_auth::PrincipalLink::LocalCredential { .. } => None,
     }
+}
+
+/// Keep with `by` the address it is an administrator through, if any: the
+/// machine it lets in stays when its session, and that address here, are gone.
+async fn lasting_right(
+    state: &AppState,
+    by: &mut MadeBy,
+    email: Option<String>,
+) -> Result<(), ApiError> {
+    by.email = email;
+    if by.email.is_none()
+        && let Some(oauth) = &state.oauth_state
+    {
+        let proven = oauth
+            .store
+            .current_verified_inbound_identity(&by.issuer, &by.subject);
+        // Without it, the next check says what is missing.
+        by.email = proven.await.ok().flatten().map(|(email, _)| email);
+    }
+    if relay::is_admin(state, by.clone())
+        .await
+        .map_err(ApiError::new)?
+    {
+        return Ok(());
+    }
+    Err(ApiError::new(ToolError::Forbidden {
+        message: "this Labby cannot tell that you are one of its administrators apart from this sign-in, so a machine you let in would lose its access at once; sign in to its web page again and make the code there".into(),
+        required_scopes: vec!["lab:admin".into()],
+    }))
 }
 
 async fn handle_action(
@@ -185,7 +215,10 @@ async fn handle_action(
             required_scopes: vec!["lab:admin".into()],
         }));
     }
-    let made_by = made_by(identity.as_ref());
+    let mut made_by = made_by(identity.as_ref());
+    if let Some(by) = made_by.as_mut().filter(|_| makes_key) {
+        lasting_right(&state, by, auth.email.clone()).await?;
+    }
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     handle_action_with_meta(

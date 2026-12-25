@@ -63,9 +63,9 @@ export async function readAgentRelay(signal?: AbortSignal): Promise<AgentRelaySt
   return agentHostAction<AgentRelayStatus>('relay.status', {}, { signal })
 }
 
-/** Make a one-time code for a machine to join with. */
-export function inviteAgentMachine(machine: string, accountsOnly: boolean): Promise<AgentJoinCode> {
-  return agentHostAction('relay.invite', { machine, accounts_only: accountsOnly })
+/** Make a one-time code for a machine to join with. With `opensChats` it may also open chats here, which can run any command. */
+export function inviteAgentMachine(machine: string, opensChats: boolean): Promise<AgentJoinCode> {
+  return agentHostAction('relay.invite', { machine, accounts_only: !opensChats })
 }
 
 /** End a machine's access at once. */
@@ -78,8 +78,9 @@ export function shareWithMachines(id: string, shared: boolean): Promise<unknown>
   return agentHostAction('relay.share', { id, shared })
 }
 
-export function joinLabby(code: string, url?: string): Promise<AgentRelayStatus> {
-  return agentHostAction('relay.join', url ? { code, url } : { code })
+/** Join another Labby. With `opensChats` it may also open chats here, which can run any command. */
+export function joinLabby(code: string, url: string | undefined, opensChats: boolean): Promise<AgentRelayStatus> {
+  return agentHostAction('relay.join', { code, accounts_only: !opensChats, ...(url && { url }) })
 }
 
 /** The message says what is left to do when the other Labby could not be told. */
