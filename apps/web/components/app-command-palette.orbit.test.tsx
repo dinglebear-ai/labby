@@ -106,13 +106,23 @@ async function click(element: Element | null) {
  * SWR's cache. Revalidation is paused, so no request leaves the test except
  * the action dispatch it records.
  */
-async function renderPalette({ withShell = false }: { withShell?: boolean } = {}) {
+async function renderPalette({ withShell = false, services = catalog, respond }: {
+  withShell?: boolean
+  services?: typeof catalog
+  /** Answers a POST; without one every action returns `{}`. */
+  respond?: (body: { action: string; params: Record<string, unknown> }, init: RequestInit) => Response | Promise<Response> | undefined
+} = {}) {
   document.body.replaceChildren()
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', isAdmin: true, authority })
   const writes: Array<{ url: string; body: unknown }> = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
-    if (url.endsWith('/gateway') && typeof init?.body === 'string') writes.push({ url, body: JSON.parse(init.body) })
+    if (init?.method === 'POST' && typeof init.body === 'string') {
+      const body = JSON.parse(init.body)
+      writes.push({ url, body })
+      const custom = await respond?.(body, init)
+      if (custom) return custom
+    }
     return Response.json({}, { status: init?.method === 'POST' ? 200 : 404 })
   }) as typeof fetch
   const pushes: string[] = []
@@ -131,7 +141,7 @@ async function renderPalette({ withShell = false }: { withShell?: boolean } = {}
   }
   const cache = () => new Map<string, unknown>([
     [GATEWAYS_KEY, { data: [gateway] }],
-    [COMMAND_CATALOG_KEY, { data: catalog }],
+    [COMMAND_CATALOG_KEY, { data: services }],
   ])
   const paletteElement = <AppCommandPalette initialOpen />
   const view = await renderClient(
@@ -308,6 +318,256 @@ test('a non-destructive action runs from its form without a confirmation', async
     assert.equal(document.querySelector('[role="alertdialog"]'), null)
     assert.deepEqual(writes[0].body, { action: 'gateway.reload', params: {} })
   } finally {
+    await view.unmount()
+  }
+})
+
+type Param = (typeof catalog)[number]['actions'][number]['params'][number]
+const param = (name: string, ty: string, required = false): Param => ({ name, ty, required, description: name })
+const service = (name: string, action: string, params: Param[] = [], destructive = false): typeof catalog => [{
+  name, description: name, category: '', status: 'available', actions: [{ action, description: action, destructive, params, returns: 'object' }],
+}]
+const form = () => document.querySelector<HTMLFormElement>('[data-palette-action-form]')
+const labelled = (label: string) => document.querySelector<HTMLElement>(`[data-palette="1"] [aria-label="${label}"]`)
+
+async function openAction(id: string) {
+  await type(input(), `> ${id.split(':')[2]}`)
+  await waitFor(() => assert.ok(row(id)))
+  await click(row(id))
+  await waitFor(() => assert.ok(form()))
+}
+async function submit() {
+  await act(async () => { form()!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) })
+}
+/** Returns whether the browser would still perform the key's own action. */
+async function key(target: Element | null, name: string, init: KeyboardEventInit = {}) {
+  assert.ok(target)
+  const event = new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init })
+  await act(async () => {
+    (target as HTMLElement).focus()
+    target.dispatchEvent(event)
+  })
+  return !event.defaultPrevented
+}
+
+test('keys act on the focused control, and only the search box drives the list', async () => {
+  const { view, pushes } = await renderPalette({ services: service('gateway', 'gateway.test', [param('name', 'string')]) })
+  try {
+    for (const label of ['Test connection for github-server', 'Reload github-server']) {
+      assert.equal(await key(labelled(label), 'Enter'), true, `${label} is pressed`)
+      assert.equal(await key(labelled(label), 'Enter', { ctrlKey: true }), true)
+    }
+    assert.deepEqual(pushes, [], 'the highlighted row does not open')
+    assert.equal(await key(input(), 'ArrowDown'), false, 'the search box still moves the highlight')
+
+    await openAction('action:gateway:gateway.test')
+    const field = document.querySelector('#param-name')
+    for (const name of ['Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown']) assert.equal(await key(field, name), true, name)
+    assert.equal(await key(field, 'n', { ctrlKey: true }), true)
+    assert.equal(await key(labelled('Back'), 'Enter'), true)
+    assert.equal(await key(form()!.querySelector('button[type="submit"]'), 'Enter'), true)
+
+    await click(labelled('Back'))
+    await type(input(), 'add server')
+    await waitFor(() => assert.ok(row('command:add-server')))
+    assert.equal(await key(input(), 'Enter'), false)
+    await waitFor(() => assert.ok(labelled('Command or endpoint')))
+    assert.equal(document.activeElement === labelled('Command or endpoint'), true)
+    assert.equal(await key(labelled('Resources'), 'Enter'), true)
+    assert.equal(await key(labelled('Back'), 'Enter'), true)
+    // The shortcut that toggles the palette keeps working from any field.
+    await key(labelled('Server name'), 'k', { ctrlKey: true })
+    await waitFor(() => assert.equal(palette() === null, true))
+  } finally { await view.unmount() }
+})
+
+test('the search box is a combobox that names the row Enter will run', async () => {
+  const { view } = await renderPalette()
+  const selected = () => document.querySelector('[data-palette="1"] [cmdk-item][aria-selected="true"]')
+  const inStep = () => waitFor(() => {
+    assert.ok(selected()?.id)
+    assert.equal(input()?.getAttribute('aria-activedescendant'), selected()?.id)
+  })
+  try {
+    assert.equal(input()?.getAttribute('role'), 'combobox')
+    assert.equal(input()?.getAttribute('aria-expanded'), 'true')
+    assert.equal(document.getElementById(input()!.getAttribute('aria-controls')!)?.getAttribute('role'), 'listbox')
+    assert.equal(document.getElementById(input()!.getAttribute('aria-labelledby')!)?.textContent, 'Search command palette')
+    await inStep()
+    const first = selected()?.id
+    await key(input(), 'ArrowDown')
+    await inStep()
+    assert.notEqual(selected()?.id, first)
+    await type(input(), 'theme')
+    await inStep()
+    await type(input(), '> gateway')
+    await inStep()
+    assert.equal(selected()?.getAttribute('data-value'), 'action:gateway:gateway.remove')
+    await key(input(), 'End')
+    await inStep()
+    await type(input(), 'nothing matches this')
+    await waitFor(() => assert.equal(selected(), null))
+    assert.equal(input()?.getAttribute('aria-activedescendant') ?? '', '')
+  } finally { await view.unmount() }
+})
+
+test('blank optional fields are left out and typed fields are parsed', async () => {
+  const services = service('gateway', 'gateway.mcp.disable', [param('name', 'string', true), param('cleanup', 'boolean'), param('clients', 'string[]'), param('spec', 'json')])
+  const { view, writes } = await renderPalette({ services })
+  try {
+    await openAction('action:gateway:gateway.mcp.disable')
+    await type(document.querySelector('#param-name'), 'envy')
+    await submit()
+    await waitFor(() => assert.equal(writes.length, 1))
+    assert.deepEqual(writes[0].body, { action: 'gateway.mcp.disable', params: { name: 'envy' } })
+  } finally { await view.unmount() }
+
+  const second = await renderPalette({ services })
+  try {
+    await openAction('action:gateway:gateway.mcp.disable')
+    await type(document.querySelector('#param-name'), 'envy')
+    await type(document.querySelector('#param-cleanup'), 'false')
+    await type(document.querySelector('#param-clients'), 'cursor, vscode')
+    await type(document.querySelector('#param-spec'), '{"url":')
+    await submit()
+    assert.equal(second.writes.length, 0, 'malformed JSON is reported here')
+    assert.match(form()?.querySelector('[role="alert"]')?.textContent ?? '', /spec.*JSON/)
+    await type(document.querySelector('#param-spec'), '{"url":"https://x.example"}')
+    await submit()
+    await waitFor(() => assert.equal(second.writes.length, 1))
+    assert.deepEqual(second.writes[0].body, { action: 'gateway.mcp.disable', params: { name: 'envy', cleanup: false, clients: ['cursor', 'vscode'], spec: { url: 'https://x.example' } } })
+  } finally { await second.view.unmount() }
+})
+
+test('access actions go to the access service endpoint', async () => {
+  const { view, writes } = await renderPalette({ services: service('access', 'access.whoami') })
+  try {
+    await openAction('action:access:access.whoami')
+    assert.equal(document.querySelector('[data-palette-surface-hint]')?.textContent, 'Same as POST /v1/access/admin')
+    await submit()
+    await waitFor(() => assert.equal(writes.length, 1))
+    assert.equal(writes[0].url, '/v1/access/admin')
+  } finally { await view.unmount() }
+})
+
+test('an action that answers with data shows it, and one that answers with nothing closes', async () => {
+  const { view } = await renderPalette({ services: service('snippets', 'snippets.list'), respond: () => Response.json({ snippets: [{ name: 'pulse' }] }) })
+  try {
+    await openAction('action:snippets:snippets.list')
+    await submit()
+    const result = () => document.querySelector<HTMLElement>('[data-palette-result]')
+    await waitFor(() => assert.ok(result()))
+    assert.match(result()?.textContent ?? '', /"name": "pulse"/)
+    assert.equal(result()?.contains(document.activeElement), true, 'focus moves to the result')
+    await click(labelled('Back'))
+    await waitFor(() => assert.ok(input()))
+    assert.equal(result(), null)
+  } finally { await view.unmount() }
+
+  for (const empty of [{}, null]) {
+    const quiet = await renderPalette({ services: service('snippets', 'snippets.list'), respond: () => Response.json(empty) })
+    try {
+      await openAction('action:snippets:snippets.list')
+      await submit()
+      await waitFor(() => assert.equal(palette() === null, true))
+    } finally { await quiet.view.unmount() }
+  }
+})
+
+test('a confirmed destructive action shows its answer once the confirmation closes', async () => {
+  const { view } = await renderPalette({ respond: () => Response.json({ removed: 'github-server' }) })
+  try {
+    await openAction('action:gateway:gateway.remove')
+    await type(document.querySelector('#param-name'), 'github-server')
+    await submit()
+    const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+    await waitFor(() => assert.ok(dialog()))
+    await type(dialog()!.querySelector('input'), 'github-server')
+    await click([...dialog()!.querySelectorAll('button')].find((button) => button.textContent === 'Remove server') ?? null)
+    await waitFor(() => assert.match(document.querySelector('[data-palette-result]')?.textContent ?? '', /"removed"/))
+    assert.equal(dialog(), null)
+  } finally { await view.unmount() }
+})
+
+test('closing the palette mid-add keeps the notice but does not navigate or disturb a new session', async () => {
+  let finish: (response: Response) => void = () => {}
+  const { toast } = await import('sonner')
+  const originals = { success: toast.success, info: toast.info, error: toast.error }
+  const notices: string[] = []
+  toast.success = (message) => { notices.push(String(message)); return 'toast' }
+  toast.info = (message) => { notices.push(String(message)); return 'toast' }
+  toast.error = (message, options) => { notices.push(`${message}: ${options?.description}`); return 'toast' }
+  const added = { config: { name: 'slow', url: 'https://slow.example/mcp', args: [] }, runtime: { name: 'slow', connected: true, tool_count: 0, resource_count: 0, prompt_count: 0 } }
+  const { view, pushes, writes } = await renderPalette({
+    respond: (body) => body.action === 'gateway.add'
+      ? new Promise<Response>((resolve) => { finish = resolve })
+      : Response.json(/discovered_/.test(body.action) ? [] : added),
+  })
+  try {
+    await type(input(), 'add server')
+    await waitFor(() => assert.ok(row('command:add-server')))
+    await click(row('command:add-server'))
+    await waitFor(() => assert.ok(labelled('Command or endpoint')))
+    await type(labelled('Command or endpoint') as HTMLInputElement, 'https://slow.example/mcp')
+    await click([...document.querySelectorAll('[data-palette="1"] button')].find((button) => /Add & Probe/.test(button.textContent ?? '')) ?? null)
+    await waitFor(() => assert.ok(writes.some((write) => (write.body as { action: string }).action === 'gateway.add')))
+    await key(labelled('Command or endpoint'), 'Enter')
+    assert.equal(writes.filter((write) => (write.body as { action: string }).action === 'gateway.add').length, 1, 'one add at a time')
+    await key(labelled('Command or endpoint'), 'Escape')
+    await waitFor(() => assert.equal(palette() === null, true))
+    assert.match(notices.join(), /still being added/)
+
+    await act(async () => { window.dispatchEvent(new window.Event('labby:open-command-palette')) })
+    await waitFor(() => assert.ok(input()))
+    await act(async () => { finish(Response.json(added)) })
+    await waitFor(() => assert.match(notices.join(), /slow added/))
+    assert.deepEqual(pushes, [])
+    assert.ok(palette(), 'the reopened palette stays open')
+  } finally {
+    Object.assign(toast, originals)
+    await view.unmount()
+  }
+})
+
+test('closing the palette during an action says it may still finish, and a new action is unaffected', async () => {
+  const { toast } = await import('sonner')
+  const originals = { success: toast.success, info: toast.info, error: toast.error }
+  const notices: string[] = []
+  toast.success = toast.info = toast.error = (message) => { notices.push(String(message)); return 'toast' }
+  const pending: Array<(response: Response) => void> = []
+  const { view } = await renderPalette({
+    services: service('snippets', 'snippets.list'),
+    respond: (_body, init) => new Promise<Response>((resolve, reject) => {
+      pending.push(resolve)
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    }),
+  })
+  const run = () => form()?.querySelector<HTMLButtonElement>('button[type="submit"]')
+  try {
+    await openAction('action:snippets:snippets.list')
+    await submit()
+    await waitFor(() => assert.equal(pending.length, 1))
+    await key(run() ?? null, 'Escape')
+    await act(async () => { window.dispatchEvent(new window.Event('labby:open-command-palette')) })
+    await waitFor(() => assert.ok(input()))
+    await openAction('action:snippets:snippets.list')
+    await submit()
+    await waitFor(() => assert.equal(pending.length, 2))
+    assert.deepEqual(notices.splice(0), ['The action may still finish.'])
+    assert.equal(run()?.disabled, true, 'the first action ending does not release the second')
+    await act(async () => { pending[1](Response.json(['pulse'])) })
+    await waitFor(() => assert.match(document.querySelector('[data-palette-result]')?.textContent ?? '', /pulse/))
+
+    await click(labelled('Back'))
+    await openAction('action:snippets:snippets.list')
+    await submit()
+    await waitFor(() => assert.equal(pending.length, 3))
+    await click(labelled('Back'))
+    assert.deepEqual(notices, ['The action may still finish.'])
+    await openAction('action:snippets:snippets.list')
+    assert.equal(run()?.disabled, false)
+  } finally {
+    Object.assign(toast, originals)
     await view.unmount()
   }
 })
