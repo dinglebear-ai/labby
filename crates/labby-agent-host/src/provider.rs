@@ -369,10 +369,13 @@ struct SessionEntry {
     closing: Option<watch::Receiver<Option<String>>>,
 }
 
-/// Removes every route of a host session that start never published. The
-/// host id is reserved for this start, so no other session owns those routes.
+/// Removes every route of a host session that start never published, and closes
+/// what the adapter opened for it. The host id is reserved for this start, so no
+/// other session owns those routes.
 struct UnpublishedRoutes<'a> {
-    process: &'a AdapterProcess,
+    process: &'a Arc<AdapterProcess>,
+    /// The adapter session, once it is open.
+    opened: Option<String>,
     client_tools: &'a ClientTools,
     session_id: &'a SessionId,
     armed: bool,
@@ -386,9 +389,19 @@ impl UnpublishedRoutes<'_> {
 
 impl Drop for UnpublishedRoutes<'_> {
     fn drop(&mut self) {
-        if self.armed {
-            self.process.unregister_session(self.session_id);
-            self.client_tools.close(self.session_id);
+        if !self.armed {
+            return;
+        }
+        // Its answer can have come without the start having seen it.
+        let opened = self.opened.take();
+        let opened = opened.or_else(|| self.process.only_route(self.session_id));
+        self.process.unregister_session(self.session_id);
+        self.client_tools.close(self.session_id);
+        if let Some(opened) = opened
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let process = Arc::clone(self.process);
+            drop(runtime.spawn(async move { process.close_unowned(&opened).await }));
         }
     }
 }
@@ -1263,8 +1276,9 @@ impl ProviderRuntime for AcpProviderRuntime {
         let process = Arc::clone(lease.process());
         // Until the session is published, any route opened for this host id
         // is dropped if start ends early, including by cancellation.
-        let unpublished = UnpublishedRoutes {
+        let mut unpublished = UnpublishedRoutes {
             process: &process,
+            opened: None,
             client_tools: &self.client_tools,
             session_id: &request.session_id,
             armed: true,
@@ -1312,6 +1326,7 @@ impl ProviderRuntime for AcpProviderRuntime {
                 return Err(error);
             }
         };
+        unpublished.opened = Some(provider_session_id.clone());
         let offered: Vec<&str> = ["fork", "delete", "title"]
             .into_iter()
             .filter(|name| process.advertises(&format!("/sessionCapabilities/{name}")))

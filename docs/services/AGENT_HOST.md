@@ -534,7 +534,7 @@ code:
 | Index of a repository | 128 MiB | the changeset shows an error |
 | File that a changeset puts back or shows as it was | 64 MiB | the operation or read is refused |
 | Opening a session | 5 minutes in all, with its history | the start fails and says so; an agent that nothing else uses is stopped |
-| Session removed while its agent starts | 35 seconds more | the start is given up and its slot is free; a session that the agent opens later is closed |
+| Session removed while its agent starts | 35 seconds more | the start is given up and its slot is free; a session that the agent opens all the same is closed |
 | Agent that hangs | silent for 20 seconds while it opens a session, or for the 10 that it has to close one, and then no answer to anything for 5. It is asked with the ACP extension request `_labby/are_you_there`, which an agent may refuse like any method it does not know | the next session or message starts a new process. The sessions that use the old one keep it, in case it goes on, and it is stopped with the last of them |
 | Ending a stopped turn | 30 seconds | an agent that has not ended it hangs: its session is closed as if the agent had exited, and the next message starts it again |
 | Agent that does not start | 3 tries in a row for one agent and account | it is left alone for about 1 second, then longer after each failed try, up to about a minute; until then a message fails at once, with the last reason |

@@ -767,6 +767,24 @@ impl AdapterProcess {
         }
     }
 
+    /// Close an adapter session that no host session has.
+    pub(super) async fn close_unowned(&self, provider_session_id: &str) {
+        let routed = lock(&self.routing).routes.contains_key(provider_session_id);
+        if !routed && self.advertises("/sessionCapabilities/close") {
+            let params = json!({ "sessionId": provider_session_id });
+            self.send_unawaited("session/close", &params).await;
+        }
+    }
+
+    /// The adapter session routed to `session_id`, if it is only one.
+    pub(super) fn only_route(&self, session_id: &SessionId) -> Option<String> {
+        let routing = lock(&self.routing);
+        let routes = routing.routes.iter();
+        let mut own = routes.filter(|(_, route)| &route.session_id == session_id);
+        let (id, _) = own.next()?;
+        own.next().is_none().then(|| id.clone())
+    }
+
     /// Drop every route that points at `session_id`.
     pub(super) fn unregister_session(&self, session_id: &SessionId) {
         let mut routing = lock(&self.routing);
@@ -1230,11 +1248,7 @@ async fn read_stdout(
                     // The caller gave up (timeout or cancel): close the
                     // session it will never own instead of routing it. One a
                     // session already has stays open for that one.
-                    let params = json!({ "sessionId": created });
-                    let routed = lock(&process.routing).routes.contains_key(&created);
-                    if !routed && process.advertises("/sessionCapabilities/close") {
-                        process.send_unawaited("session/close", &params).await;
-                    }
+                    process.close_unowned(&created).await;
                     continue;
                 }
                 if let Some((method, params)) = listed {

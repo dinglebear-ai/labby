@@ -24,6 +24,7 @@ async fn shared(change: impl Fn(&str) -> String) -> (AcpProviderRuntime, tempfil
     let (mut runtime, mut events) = scripted_with_events(&dir, &script, OPEN);
     runtime.config.answer_timeout = ANSWER;
     runtime.config.close_timeout = Duration::from_millis(500);
+    runtime.offer_acp_v2(script.contains("Version\\\":2"));
     tokio::spawn(async move { while events.recv().await.is_some() {} });
     runtime.start(request("other")).await.unwrap();
     (runtime, dir)
@@ -54,8 +55,12 @@ async fn next_pid(runtime: &AcpProviderRuntime) -> u64 {
 
 #[tokio::test]
 async fn an_agent_that_hangs_takes_no_more_starts() {
-    for how in ["new", "load", "resume", "fork"] {
+    for how in ["new", "load", "resume", "fork", "ACP v2"] {
         let (runtime, _dir) = shared(|script| match how {
+            "ACP v2" => script.replace(
+                "\\\"protocolVersion\\\":1,",
+                "\\\"protocolVersion\\\":2,\\\"capabilities\\\":{\\\"session\\\":{}},",
+            ),
             "resume" => script.replace("\\\"loadSession\\\":true,", ""),
             _ => script.to_owned(),
         })
@@ -64,7 +69,7 @@ async fn an_agent_that_hangs_takes_no_more_starts() {
         signal("-STOP", hung).await;
         let mut first = request("h1");
         match how {
-            "new" => {}
+            "new" | "ACP v2" => {}
             "fork" => {
                 first.fork = Some(ForkPoint {
                     provider_session_id: "s-1".into(),
@@ -162,4 +167,100 @@ async fn a_session_that_opens_after_a_silence_runs() {
     let set = runtime.request(&h1, "session/set_mode", mode);
     set.await.unwrap();
     runtime.shutdown().await;
+}
+
+/// Not every agent answers a request that it does not know.
+#[tokio::test]
+async fn an_agent_that_still_writes_goes_on() {
+    let (runtime, _dir) = shared(|script| {
+        let script = script
+            .replace(
+                "    session/load)\n",
+                "    session/load) ;;\n    session/never)\n",
+            )
+            .replace(
+                "    \"\") ;;\n",
+                "    \"\") ;;\n    _labby/*) echo '{\"jsonrpc\":\"2.0\",\"method\":\"_x\"}' ;;\n",
+            );
+        assert!(script.contains("_labby/*"));
+        script
+    })
+    .await;
+    let pid = pid_of(&runtime, "other");
+    let mut slow = request("h1");
+    slow.resume = Some("s-old".into());
+    let why = runtime.start(slow).await.unwrap_err().to_string();
+    assert!(why.contains("did not open the session"), "{why}");
+    assert_eq!(next_pid(&runtime).await, pid);
+    runtime.shutdown().await;
+}
+
+/// The agent has opened the session, but nobody waits for it any more. It would
+/// stay open for as long as the agent runs.
+#[tokio::test]
+async fn a_start_that_was_given_up_leaves_no_session_open() {
+    for how in ["new", "new, unread", "load", "resume", "fork"] {
+        let (mut runtime, dir) = shared(|script| {
+            let script = script
+                .replace(
+                    "    session/close)\n",
+                    "    session/close)\n      sid_of \"$line\" >> \"$0.closed\"; echo >> \"$0.closed\"\n",
+                )
+                // Later than the start that nobody goes on with is looked at.
+                .replace("\\\"sessionId\\\":\\\"s-$n", "\\\"late\\\":\\\"$(sleep 0.2)\\\",\\\"sessionId\\\":\\\"s-$n");
+            match how {
+                "resume" => script.replace("\\\"loadSession\\\":true,", ""),
+                _ => script,
+            }
+        })
+        .await;
+        let mut first = request("h1");
+        match how {
+            "fork" => {
+                first.fork = Some(ForkPoint {
+                    provider_session_id: "s-1".into(),
+                    cursor_id: None,
+                });
+            }
+            "load" | "resume" => first.resume = Some("s-old".into()),
+            _ => {}
+        }
+        // Nobody reads the last thing that a start tells, after where its
+        // history begins: what the agent offers.
+        let (sink, mut events) = mpsc::channel(2);
+        let shown = usize::from(matches!(how, "load" | "fork"));
+        let mut full = Vec::new();
+        for _ in shown..2 {
+            full.push(sink.clone().reserve_owned().await.unwrap());
+        }
+        runtime.events = sink;
+        {
+            let mut start = Box::pin(runtime.start(first));
+            let looked = if how == "new, unread" { 100 } else { 500 };
+            let looked = tokio::time::timeout(Duration::from_millis(looked), &mut start);
+            assert!(looked.await.is_err(), "{how}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        drop(full);
+        tokio::spawn(async move { while events.recv().await.is_some() {} });
+        let opened = match how {
+            "fork" => "s-copy",
+            "load" | "resume" => "s-old",
+            _ => "s-2",
+        };
+        let closed = || std::fs::read_to_string(dir.path().join("agent.sh.closed"));
+        for _ in 0..500 {
+            if closed().is_ok_and(|closed| closed.contains('\n')) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(closed().unwrap_or_default().trim(), opened, "{how}");
+        // The agent goes on for the others, with nothing of this one.
+        let process = Arc::clone(&lock(&runtime.sessions)[&SessionId::new("other")].process);
+        assert_eq!(process.session_count(), 1, "{how}");
+        runtime.start(request("h1")).await.unwrap();
+        assert_eq!(pid_of(&runtime, "h1"), pid_of(&runtime, "other"), "{how}");
+        runtime.shutdown().await;
+    }
 }
