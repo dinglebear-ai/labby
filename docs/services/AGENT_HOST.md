@@ -151,8 +151,8 @@ The limits are fixed in code:
   (the scheme is not compared). A reverse proxy that rewrites `Host` must pass
   the original one through.
 - **`agent_host_peer_refused` (HTTP 401, 403 or 404)**: the linked Labby has no
-  agent host, or your sign-in there lacks `lab:admin`: the link's `scopes` must
-  ask for it, and you must be an administrator there. The relay also sends the
+  agent host, or your sign-in there lacks `lab:admin`: you must be an
+  administrator there. The relay also sends the
   link's `headers` and `headers_env`; it does not check the link's `enabled`
   setting.
 - **`oauth_needs_reauth` from a linked Labby**: you have not signed in to it, or
@@ -206,7 +206,7 @@ opens that Labby's `/v1/agent-host` as you and copies text frames both ways, unc
 You see the same sessions and accounts as when you connect to that Labby directly, and
 nobody else's.
 
-For that, the link signs people in with OAuth and asks for `lab:admin`:
+For that, the link signs people in with OAuth at the other Labby's `/mcp`:
 
 ```toml
 [[upstream]]
@@ -215,7 +215,7 @@ url = "https://den.example/mcp"
 
 [upstream.oauth]
 mode = "authorization_code_pkce"
-scopes = ["lab:admin"]
+scopes = ["lab"]
 
 [upstream.oauth.registration]
 strategy = "dynamic"
@@ -228,13 +228,17 @@ Each person signs in to it once, with two more actions of `POST /v1/agent-host`:
 | `agent_host.peers.sign_in` | `upstream`: the link's name | returns `authorization_url`; open it in a browser that is signed in to this Labby as you |
 | `agent_host.peers.sign_out` | `upstream` | forgets your sign-in here and, within a few seconds, closes connections that use it; your sessions there stay |
 
-This sign-in is only for your sessions: no tool call uses it, so an agent working for you
-here does not get its `lab:admin`. The operator's shared sign-in (`gateway.oauth.start`),
+This sign-in always asks for `lab:admin`, which the agent host needs, and is only for your
+sessions: no tool call uses it, so an agent working for you here does not get it. `scopes`
+is for the link's tools, which such an agent does call with your own tool sign-in, so leave
+`lab:admin` out unless it should have that there. Without `scopes`, Labby asks for all the
+other Labby offers, `lab:admin` included. The operator's shared sign-in (`gateway.oauth.start`),
 which administrators use for the linked Labby's tools, never opens anybody's sessions, so
 an administrator who wants both signs in twice. The other Labby must allow this one's
 callback, `https://<this labby>/auth/upstream/callback`, in
 `LABBY_AUTH_ALLOWED_REDIRECT_URIS`. Sign in to the link again if you move to another login
-here, or if the link's `url` changes: a sign-in is never sent to another address.
+here, or if the link's `url` changes: a sign-in is never sent to another address. Removing
+somebody's access here (`auth.allowed_user.remove`) also forgets their sign-ins.
 
 A link with one credential for everybody (`bearer_token_env`, a machine grant or the
 central Google login) opens no person's sessions. Only a caller that uses this Labby's

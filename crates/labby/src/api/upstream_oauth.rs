@@ -11,6 +11,7 @@ use tracing::{info, warn};
 use crate::api::error::ApiError;
 use crate::api::services::gateway::require_platform_authority;
 use crate::api::state::AppState;
+use crate::dispatch::agent_host::peers::Filed;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::dispatch::redact::redact_url;
@@ -284,6 +285,31 @@ async fn callback_subject(
         sdk_kind: "oauth_state_invalid".to_string(),
         message: "oauth_state_invalid: authenticated browser session required".to_string(),
     })
+}
+
+/// The login issuer and subject of the browser's own session.
+async fn callback_identity(state: &AppState, headers: &HeaderMap) -> Option<(String, String)> {
+    let auth_state = state.oauth_state.as_ref()?;
+    let session_id =
+        labby_auth::session::read_cookie(headers, &auth_state.config.session_cookie_name)?;
+    let session = auth_state
+        .store
+        .find_bound_browser_session(&session_id)
+        .await
+        .inspect_err(|error| warn!(kind = error.kind(), "browser session lookup failed"))
+        .ok()??;
+    let identity = labby_auth::verified_browser_session_identity(
+        &session.binding.identity_issuer,
+        &session.value.subject,
+        &auth_state.config,
+    )
+    .ok()?;
+    match identity.principal_link() {
+        labby_auth::PrincipalLink::External { issuer, subject } => {
+            Some((issuer.clone(), subject.clone()))
+        }
+        labby_auth::PrincipalLink::LocalCredential { .. } => None,
+    }
 }
 
 fn public_url(state: &AppState) -> Result<&url::Url, ToolError> {
@@ -706,10 +732,23 @@ async fn callback(
     // Personal grants require the browser to belong to the initiating MCP caller.
     // The credential owner comes only from server-stored, expiring OAuth state.
     if state_subject != SHARED_GATEWAY_OAUTH_SUBJECT {
-        let starter = crate::dispatch::agent_host::peers::sign_in_subject(&state_subject)
-            .unwrap_or_else(|| state_subject.clone());
-        let browser_subject = callback_subject(&state, auth.map(|e| e.0), &headers).await;
-        if !matches!(browser_subject, Ok(ref subject) if subject == &starter) {
+        let same_person = match Filed::parse(&state_subject) {
+            Some(filed) => {
+                let link = manager.upstream_config(&upstream).await;
+                if link.and_then(|config| config.url) != filed.url {
+                    return ApiError::new(ToolError::Sdk {
+                        sdk_kind: "auth_failed".into(),
+                        message: "The link's address changed after this sign-in started. Start it again".into(),
+                    }).into_response();
+                }
+                callback_identity(&state, &headers).await == Some((filed.issuer, filed.subject))
+            }
+            None => matches!(
+                callback_subject(&state, auth.map(|e| e.0), &headers).await,
+                Ok(subject) if subject == state_subject
+            ),
+        };
+        if !same_person {
             return ApiError::new(ToolError::Sdk {
                 sdk_kind: "auth_failed".into(),
                 message: "Sign into the same Labby account that initiated personal OAuth authorization, then retry the callback".into(),

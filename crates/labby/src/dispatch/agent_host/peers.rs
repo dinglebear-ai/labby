@@ -8,13 +8,16 @@
 //! Only this Labby's static token, which names nobody, still relays with it.
 //!
 //! The sign-in carries `lab:admin` there, so it is filed apart from the ones
-//! the gateway calls tools with ([`Person::filed_under`]): an agent working
+//! the gateway calls tools with ([`Filed`]): an agent working
 //! for somebody here has their subject, and must not get it.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use labby_auth::sqlite::SqliteStore;
+use labby_auth::upstream::cache::OAuthLifecycleEpoch;
+use labby_auth::upstream::manager::UpstreamOauthManager;
+use labby_auth::upstream::types::OauthError;
 use labby_auth::{Authenticator, PrincipalLink, VerifiedIdentity};
 use labby_gateway::upstream::agent_host_peer::{
     PeerRequest, peer_request_with_link_token, peer_request_with_sign_in,
@@ -36,7 +39,69 @@ const FILED_AS: &str = "agent_host.peers";
 /// How often an open relay checks that its sign-in is still there.
 const SIGNED_IN_CHECK: Duration = Duration::from_secs(5);
 
-/// Somebody who signed in here. A subject is one person only within its issuer.
+/// What a linked Labby lets into its agent host. The link's own `scopes` are
+/// for its tools, and agents here call those.
+const SCOPE: &str = "lab:admin";
+
+/// What a sign-in is filed under, in place of the bare subject tool sign-ins
+/// have. A subject is one person only within its issuer. A link that moves
+/// needs a new sign-in, so its token never goes to another server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Filed {
+    pub(crate) issuer: String,
+    pub(crate) subject: String,
+    pub(crate) url: Option<String>,
+}
+
+impl Filed {
+    fn key(&self) -> String {
+        json!([FILED_AS, self.issuer, self.subject, self.url]).to_string()
+    }
+
+    /// `None` for a sign-in of another kind.
+    pub(crate) fn parse(key: &str) -> Option<Self> {
+        let (kind, issuer, subject, url): (String, String, String, Option<String>) =
+            serde_json::from_str(key).ok()?;
+        (kind == FILED_AS).then_some(Self {
+            issuer,
+            subject,
+            url,
+        })
+    }
+}
+
+/// Forget every relay sign-in GONE picks by upstream and owner, whatever
+/// became of its link. Relays that use one end. Returns how many went.
+pub(crate) async fn forget(
+    manager: &GatewayManager,
+    gone: impl Fn(&str, &Filed) -> bool,
+) -> Result<usize, ToolError> {
+    // Without a store there are none.
+    let Some(store) = manager.oauth_sqlite() else {
+        return Ok(0);
+    };
+    let failed = |error: labby_auth::error::AuthError| {
+        ToolError::internal_message(format!(
+            "sign-ins to linked Labbys could not be forgotten: {error}"
+        ))
+    };
+    let mut forgotten = 0;
+    for (upstream, key) in store.upstream_oauth_identities().await.map_err(failed)? {
+        if Filed::parse(&key).is_some_and(|filed| gone(&upstream, &filed)) {
+            if let Some(cache) = manager.oauth_client_cache() {
+                cache.advance_subject_epoch(&upstream, &key);
+            }
+            store
+                .clear_upstream_oauth_identity(&upstream, &key)
+                .await
+                .map_err(failed)?;
+            forgotten += 1;
+        }
+    }
+    Ok(forgotten)
+}
+
+/// Somebody who signed in here.
 #[derive(Clone, Debug)]
 struct Person {
     issuer: String,
@@ -44,28 +109,14 @@ struct Person {
 }
 
 impl Person {
-    /// What this person's sign-in to the linked Labby at URL is filed under,
-    /// in place of the bare subject. A link that moves needs a new sign-in,
-    /// so its token never goes to another server.
     fn filed_under(&self, url: Option<&str>) -> String {
-        json!([FILED_AS, self.issuer, self.subject, url]).to_string()
+        let filed = Filed {
+            issuer: self.issuer.clone(),
+            subject: self.subject.clone(),
+            url: url.map(str::to_owned),
+        };
+        filed.key()
     }
-
-    /// How [`Self::filed_under`] starts for every URL.
-    fn filed_prefix(&self) -> String {
-        let mut start = json!([FILED_AS, self.issuer, self.subject]).to_string();
-        start.pop();
-        start.push(',');
-        start
-    }
-}
-
-/// The subject who may finish a pending sign-in FILED here, or `None` for a
-/// sign-in of another kind.
-pub(crate) fn sign_in_subject(filed: &str) -> Option<String> {
-    let (kind, _issuer, subject, _url): (String, String, String, Option<String>) =
-        serde_json::from_str(filed).ok()?;
-    (kind == FILED_AS).then_some(subject)
 }
 
 /// Who is asking for a linked Labby's agent host.
@@ -111,13 +162,17 @@ pub struct SignIn {
     store: SqliteStore,
     upstream: String,
     filed: String,
+    epoch: Option<OAuthLifecycleEpoch>,
 }
 
 impl SignIn {
-    /// Wait until the sign-in is gone, or cannot be read.
+    /// Wait until the sign-in is gone or replaced, or cannot be read.
     pub async fn ended(&self) {
         loop {
             tokio::time::sleep(SIGNED_IN_CHECK).await;
+            if self.epoch.as_ref().is_some_and(|epoch| !epoch.is_current()) {
+                return;
+            }
             let row = self
                 .store
                 .find_upstream_oauth_credentials(&self.upstream, &self.filed)
@@ -170,10 +225,15 @@ impl Links {
         match &self.caller {
             LinkCaller::Person(person) => {
                 self.check_personal(&config).await?;
+                let filed = person.filed_under(config.url.as_deref());
                 let sign_in = SignIn {
                     store: self.store()?,
                     upstream: name.to_string(),
-                    filed: person.filed_under(config.url.as_deref()),
+                    epoch: self
+                        .manager
+                        .oauth_client_cache()
+                        .map(|cache| cache.lifecycle_epoch_for(name, &filed)),
+                    filed,
                 };
                 let token = self.sign_in_token(name, &sign_in.filed).await?;
                 Ok((peer_request_with_sign_in(&config, &token)?, Some(sign_in)))
@@ -199,9 +259,12 @@ impl Links {
             .ok_or_else(|| unknown(name))?;
         self.check_personal(&config).await?;
         let filed = person.filed_under(config.url.as_deref());
+        let oauth = self.oauth(name, &filed).await?;
         to_json(
-            crate::dispatch::gateway::oauth::begin_authorization(&self.manager, name, &filed)
-                .await?,
+            oauth
+                .begin_authorization(&filed)
+                .await
+                .map_err(|error| oauth_error(name, &error))?,
         )
     }
 
@@ -215,11 +278,10 @@ impl Links {
             let filed = person.filed_under(config.url.as_deref());
             crate::dispatch::gateway::oauth::clear(&self.manager, name, &filed).await?;
         }
-        let forgotten = self
-            .store()?
-            .clear_upstream_oauth_identities(name, &person.filed_prefix())
-            .await
-            .map_err(|error| ToolError::internal_message(format!("sign-out failed: {error}")))?;
+        let forgotten = forget(&self.manager, |upstream, filed| {
+            upstream == name && filed.issuer == person.issuer && filed.subject == person.subject
+        })
+        .await?;
         if config.is_none() && forgotten == 0 {
             return Err(unknown(name));
         }
@@ -255,14 +317,14 @@ impl Links {
         }
         // A sign-in is for the link's own address, and the agent host takes
         // only one for `/mcp`.
-        let protected_route = config
+        let at_mcp = config
             .url
             .as_deref()
             .and_then(|url| url::Url::parse(url).ok())
-            .is_some_and(|url| url.path().trim_end_matches('/').contains("/mcp/"));
-        if protected_route {
+            .is_some_and(|url| url.path().trim_end_matches('/').ends_with("/mcp"));
+        if !at_mcp {
             return Err(refused(format!(
-                "upstream `{name}` is linked at a protected route, and a sign-in there does not open that Labby's agent host: link it at its `/mcp` address"
+                "upstream `{name}` is not linked at that Labby's `/mcp` address, and a sign-in to any other does not open its agent host: change the link's `url`"
             )));
         }
         // Only a sign-in tells an OAuth link's server apart, and this one goes
@@ -291,7 +353,7 @@ impl Links {
         })
     }
 
-    async fn sign_in_token(&self, name: &str, filed: &str) -> Result<String, ToolError> {
+    async fn oauth(&self, name: &str, filed: &str) -> Result<UpstreamOauthManager, ToolError> {
         let oauth = self
             .manager
             .upstream_oauth_manager_for_subject(name, filed)
@@ -300,24 +362,30 @@ impl Links {
                 sdk_kind: "service_unavailable".to_string(),
                 message: format!("sign-in to `{name}` is not set up on this Labby"),
             })?;
+        Ok(oauth.with_scopes(vec![SCOPE.to_string()]))
+    }
+
+    async fn sign_in_token(&self, name: &str, filed: &str) -> Result<String, ToolError> {
+        let oauth = self.oauth(name, filed).await?;
         let token = async {
             // Refreshes on a task of its own, so a client that hangs up here
             // cannot lose the token the other Labby just rotated.
             oauth.refresh_auth_client_if_due(filed).await?;
             oauth.access_token_for_subject(filed).await
         };
-        token.await.map_err(|error| match error.kind() {
-            "oauth_needs_reauth" => ToolError::Sdk {
-                sdk_kind: error.kind().to_string(),
-                message: format!(
-                    "you are not signed in to the linked Labby `{name}`: start with `agent_host.peers.sign_in`"
-                ),
-            },
-            kind => ToolError::Sdk {
-                sdk_kind: kind.to_string(),
-                message: error.to_string(),
-            },
-        })
+        token.await.map_err(|error| oauth_error(name, &error))
+    }
+}
+
+fn oauth_error(name: &str, error: &OauthError) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: error.kind().to_string(),
+        message: match error.kind() {
+            "oauth_needs_reauth" => format!(
+                "you are not signed in to the linked Labby `{name}`: start with `agent_host.peers.sign_in`"
+            ),
+            _ => error.to_string(),
+        },
     }
 }
 
@@ -351,7 +419,6 @@ mod tests {
     use std::collections::HashMap;
 
     use labby_auth::upstream::encryption::{EncryptionKey, load_key};
-    use labby_auth::upstream::manager::UpstreamOauthManager;
     use labby_auth::upstream::store::SqliteCredentialStore;
     use labby_gateway::gateway::manager::GatewayRuntimeHandle;
     use rmcp::transport::auth::{CredentialStore, StoredCredentials};
@@ -570,6 +637,8 @@ mod tests {
         let begun = fixture.person("ana").sign_in("den").await.unwrap();
         let link = url::Url::parse(begun["authorization_url"].as_str().unwrap()).unwrap();
         let query: HashMap<_, _> = link.query_pairs().into_owned().collect();
+        // Whatever the link asks for its tools, which agents call.
+        assert_eq!(query["scope"], "lab:admin");
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -672,14 +741,51 @@ mod tests {
         assert!(fixture.has("den", &bens).await);
     }
 
-    /// The sign-in for a protected route is not one for the agent host.
+    /// The agent host takes no sign-in to another address.
     #[tokio::test]
-    async fn a_link_at_a_protected_route_is_refused_before_a_sign_in() {
+    async fn a_link_that_is_not_at_mcp_is_refused_before_a_sign_in() {
         let fixture = Fixture::new().await;
-        let route = Some("https://den.example/mcp/team-skills".to_string());
-        fixture.relink(|config| config.url = route).await;
-        let error = fixture.person("ana").sign_in("den").await.unwrap_err();
-        assert!(error.user_message().contains("protected route"), "{error}");
+        for url in [
+            "https://den.example/mcp/team-skills",
+            "https://den.example",
+            "https://den.example/svc",
+        ] {
+            fixture.relink(|config| config.url = Some(url.into())).await;
+            let error = fixture.person("ana").sign_in("den").await.unwrap_err();
+            assert!(error.user_message().contains("`/mcp`"), "{url}: {error}");
+        }
+        let behind_a_proxy = Some("https://proxy.example/mcp/labby-a/mcp".to_string());
+        fixture.relink(|config| config.url = behind_a_proxy).await;
+        let error = fixture.person("ana").request("den").await.unwrap_err();
+        assert_eq!(error.kind(), "oauth_needs_reauth");
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_ends_the_relay_of_the_sign_in_before() {
+        let fixture = Fixture::new().await;
+        fixture.signed_in("ana", "anas-token").await;
+        let (_, before) = fixture.person("ana").request("den").await.unwrap();
+        // What the callback does when it replaces a sign-in.
+        let anas = filed("ana", fixture.config.url.as_deref());
+        let cache = fixture.manager.oauth_client_cache().unwrap();
+        cache.advance_subject_epoch("den", &anas);
+        fixture.signed_in("ana", "anas-new-token").await;
+        tokio::time::timeout(SIGNED_IN_CHECK * 2, before.unwrap().ended())
+            .await
+            .expect("the relay ends");
+    }
+
+    #[tokio::test]
+    async fn a_removed_person_leaves_no_sign_in_behind() {
+        let fixture = Fixture::new().await;
+        for subject in ["ana", "ben"] {
+            fixture.signed_in(subject, "token").await;
+        }
+        let gone = forget(&fixture.manager, |_, filed| filed.subject == "ben").await;
+        assert_eq!(gone.unwrap(), 1);
+        let error = fixture.person("ben").request("den").await.unwrap_err();
+        assert_eq!(error.kind(), "oauth_needs_reauth");
+        fixture.person("ana").request("den").await.unwrap();
     }
 
     #[tokio::test]
@@ -702,9 +808,10 @@ mod tests {
     #[test]
     fn only_a_relay_sign_in_names_another_subject() {
         let url = Some("https://den.example/mcp");
-        assert_eq!(sign_in_subject(&filed("ana", url)).as_deref(), Some("ana"));
+        let anas = Filed::parse(&filed("ana", url)).unwrap();
+        assert_eq!((anas.subject.as_str(), anas.url.as_deref()), ("ana", url));
         for other in ["ana", "5", "gateway", r#"["ana","b","c","d"]"#] {
-            assert_eq!(sign_in_subject(other), None, "{other}");
+            assert_eq!(Filed::parse(other), None, "{other}");
         }
     }
 
