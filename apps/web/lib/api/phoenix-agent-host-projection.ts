@@ -165,6 +165,19 @@ function userText(turn: TurnLike): string {
   return labels.length ? `Attached: ${labels.join(', ')}` : ''
 }
 
+const TEXT_URI = 'data:text/plain;charset=utf-8;base64,'
+
+/** Puts the text in place of a content reference whose address holds it. */
+function withText(_key: string, value: unknown) {
+  const uri = value && typeof value === 'object' ? (value as { uri?: unknown }).uri : undefined
+  if (typeof uri !== 'string' || !uri.startsWith(TEXT_URI)) return value
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(uri.slice(TEXT_URI.length)), (byte) => byte.charCodeAt(0)))
+  } catch {
+    return value
+  }
+}
+
 function pendingApproval(turnId: string, call: ToolCall): PhoenixPendingApproval {
   return {
     turnId,
@@ -173,7 +186,7 @@ function pendingApproval(turnId: string, call: ToolCall): PhoenixPendingApproval
     detail: text(call.invocationMessage),
     // Input that is no text names where the host keeps it.
     input: typeof call.toolInput === 'string' || !call.toolInput ? call.toolInput as string | undefined : JSON.stringify({ toolInput: call.toolInput }),
-    edits: call.edits?.items ? JSON.stringify({ edits: call.edits.items }) : undefined,
+    edits: call.edits?.items ? JSON.stringify({ edits: call.edits.items }, withText) : undefined,
     options: (call.options ?? [])
       .filter((option) => option.kind === 'approve' || option.kind === 'deny')
       .map((option) => ({ id: option.id, label: option.label, kind: option.kind as 'approve' | 'deny' })),

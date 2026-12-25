@@ -247,6 +247,21 @@ test('file changes and input that the host refers to show where they are', async
   await card.close()
 })
 
+test('a file change shows the text that would be written', async () => {
+  const uri = 'file:///srv/app/a.txt'
+  const side = (body: string) => ({ uri, content: { uri: `data:text/plain;charset=utf-8;base64,${Buffer.from(body).toString('base64')}`, sizeHint: Buffer.byteLength(body), contentType: 'text/plain' } })
+  const card = await show({ edits: { items: [{ before: side('port: 1\n'), after: side('\ufeffport: 2\nname: é\u202e\n') }, { after: side('') }] } })
+  assert.deepEqual(card.fields(), {
+    'edits.0.before.uri': uri, 'edits.0.before.content': 'port: 1\n',
+    'edits.0.after.uri': uri, 'edits.0.after.content': '[U+FEFF]port: 2\nname: é[U+202E]\n',
+    'edits.1.after.uri': uri, 'edits.1.after.content': '""',
+  })
+  assert.doesNotMatch(card.said(), /no input came/i)
+  await card.render({ edits: { items: [{ after: { uri, content: { uri: 'data:text/plain;charset=utf-8;base64,%' } } }] } })
+  assert.equal(card.fields()['edits.0.after.content.uri'], 'data:text/plain;charset=utf-8;base64,%')
+  await card.close()
+})
+
 test('a call that came without input says that it cannot be shown', async () => {
   const card = await show({ confirmationTitle: 'Edit database.yml' })
   assert.equal(card.box(), null)

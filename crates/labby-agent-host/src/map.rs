@@ -31,6 +31,7 @@ mod cursors;
 mod elicitation;
 pub(crate) mod offers;
 mod prompt;
+mod proposed;
 mod rewind;
 mod subagents;
 mod turns;

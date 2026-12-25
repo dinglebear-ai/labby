@@ -46,7 +46,7 @@ pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_ag
 pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
 pub use window::Outbound;
 
-pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes, tool_call_id_of};
+pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes, text_uri, tool_call_id_of};
 pub(crate) use state::WorkerChat;
 #[cfg(test)]
 pub(crate) use state::canvases;
