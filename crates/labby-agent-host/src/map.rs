@@ -1306,6 +1306,11 @@ impl AcpMapper {
                 }
             }
         });
+        if child.is_none() && text(update, "sessionUpdate") == Some("usage_update") {
+            let context = json!({"used": field(update, "used"), "size": field(update, "size")});
+            let context = mapped.is_none().then_some(context);
+            set_meta(dispatcher, session, CONTEXT_KEY, context);
+        }
         let shown = without_mark(params);
         // Extension metadata, or content with no typed home, still reaches
         // clients beside what the update mapped to.
@@ -2865,6 +2870,10 @@ pub(crate) fn suggest(dispatcher: &Dispatcher, session: &SessionId, suggestions:
 const AUTH_KEY: &str = "acpAuth";
 const QUOTA_KEY: &str = "acpQuota";
 const OFFERS_KEY: &str = "acpOffers";
+
+/// The session `_meta` key for the context window the agent reported with no
+/// turn open, such as after a replay. A turn that reports its own removes it.
+const CONTEXT_KEY: &str = "acpContext";
 
 /// Forget what only the last run of the agent said.
 pub(crate) fn forget_run(dispatcher: &Dispatcher, session: &SessionId) {

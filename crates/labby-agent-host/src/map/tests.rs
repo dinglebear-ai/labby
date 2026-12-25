@@ -3605,6 +3605,25 @@ async fn a_shown_call_that_never_names_its_subagent_is_linked_to_it() {
 }
 
 #[tokio::test]
+async fn the_context_reported_after_a_replay_stays_until_a_turn_reports_its_own() {
+    let mut f = Fixture::new().await;
+    let shown = |f: &Fixture| super::meta_of(&f.host.dispatcher(), &f.session, super::CONTEXT_KEY);
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "hi")).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    f.update(json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}))
+        .await;
+    // Another message that passes through does not take it away.
+    f.update(json!({"sessionUpdate": "something_new"})).await;
+    assert_eq!(shown(&f), Some(json!({"used": 100, "size": 1000})));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({"sessionUpdate": "usage_update", "used": 200, "size": 1000}))
+        .await;
+    assert_eq!(shown(&f), None);
+}
+
+#[tokio::test]
 async fn a_message_to_a_subagent_shows_whole_and_one_from_it_opens_no_turn() {
     let f = Fixture::new().await;
     announce(&f, "sub-1", json!({})).await;
