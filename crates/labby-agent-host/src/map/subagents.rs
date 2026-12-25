@@ -520,11 +520,7 @@ impl AcpMapper {
             .notify(context.session, "session/cancel", json!({"sessionId": id}))
             .await
         {
-            tracing::debug!(
-                surface = "agent_host",
-                kind = error.kind(),
-                "subagent cancel not delivered"
-            );
+            super::undelivered(context.session, "a stop for a subagent", &error);
         }
     }
 }

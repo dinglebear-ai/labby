@@ -26,7 +26,7 @@ pub enum AgentHostError {
     )]
     HeldElsewhere,
     /// The adapter answered with an error or broke the protocol.
-    #[error("agent provider failed: {0}")]
+    #[error("agent provider failed: {}", readable(.0))]
     Provider(String),
     /// The adapter process exited.
     #[error("agent provider process exited: {0}")]
@@ -40,6 +40,20 @@ pub enum AgentHostError {
     /// JSON encoding or decoding failed.
     #[error("agent host JSON failed: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+/// What a JSON-RPC error says, without the JSON around it.
+fn readable(error: &str) -> std::borrow::Cow<'_, str> {
+    let parsed = serde_json::from_str::<serde_json::Value>(error).unwrap_or_default();
+    let Some(message) = parsed["message"].as_str() else {
+        return error.into();
+    };
+    let data = &parsed["data"];
+    let more = [data, &data["message"], &data["details"]];
+    match more.iter().find_map(|more| more.as_str()) {
+        Some(more) if !message.contains(more) => format!("{message}: {more}").into(),
+        _ => message.to_owned().into(),
+    }
 }
 
 impl AgentHostError {
@@ -98,6 +112,26 @@ mod tests {
     use rusqlite::ffi;
 
     use super::*;
+
+    #[test]
+    fn an_agents_error_reads_as_text() {
+        for (error, said) in [
+            ("no such session", "no such session"),
+            (
+                r#"{"code":-32603,"message":"Internal error"}"#,
+                "Internal error",
+            ),
+            (
+                r#"{"code":-32000,"message":"Authentication required","data":{"details":"run /login"}}"#,
+                "Authentication required: run /login",
+            ),
+            (r#"{"code":1,"message":"a: b","data":"b"}"#, "a: b"),
+            (r#"{"code":1}"#, r#"{"code":1}"#),
+        ] {
+            let error = AgentHostError::Provider(error.into()).to_string();
+            assert_eq!(error, format!("agent provider failed: {said}"));
+        }
+    }
 
     #[test]
     fn a_failed_store_says_what_to_do_about_it() {

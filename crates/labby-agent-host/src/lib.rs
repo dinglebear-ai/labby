@@ -35,6 +35,14 @@ pub use types::{
     SessionId, SessionRecord, SessionStore, StartSession, StartedSession, StoredSession, Turnstile,
 };
 
+/// How long to wait before the try after `failures` failed ones: longer each
+/// time, up to a minute, and not the same for all that wait.
+pub(crate) fn retry_delay(failures: u32) -> std::time::Duration {
+    let (_, seed) = uuid::Uuid::new_v4().as_u64_pair();
+    let delay = labby_runtime::backoff::reprobe_backoff(failures.saturating_sub(1));
+    labby_runtime::backoff::jitter_delay(delay, seed)
+}
+
 /// Have the kernel stop a program, and what it starts from now on, before Labby
 /// when memory runs out: then only its own session ends.
 pub(crate) fn stop_before_labby(pid: Option<u32>) {

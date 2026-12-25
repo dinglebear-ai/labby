@@ -138,15 +138,32 @@ impl SessionStore for SqliteSessionStore {
     /// Newest activity first (`updated_at`), ties broken by id.
     async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
         let owner = owner.as_str().to_owned();
-        self.run(move |db| {
-            let mut query = db.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM agent_sessions WHERE owner = ?1 \
-                 ORDER BY updated_at DESC, id"
-            ))?;
-            let rows = query.query_map([owner], raw_row)?;
-            rows.map(|row| row?.into_record()).collect()
-        })
-        .await
+        let rows: Vec<RawRecord> = self
+            .run(move |db| {
+                let mut query = db.prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM agent_sessions WHERE owner = ?1 \
+                     ORDER BY updated_at DESC, id"
+                ))?;
+                let rows = query.query_map([owner], raw_row)?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let session = row.id.clone();
+            match row.into_record() {
+                Ok(record) => records.push(record),
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    action = "restore",
+                    %session,
+                    kind = error.kind(),
+                    %error,
+                    "left out a session whose row in the index is damaged"
+                ),
+            }
+        }
+        Ok(records)
     }
 
     async fn find_by_provider_session(

@@ -3096,6 +3096,7 @@ mod manage;
 mod move_chat;
 mod official;
 mod paging;
+mod recovery;
 #[cfg(unix)]
 mod resources;
 mod settings_search;

@@ -185,6 +185,8 @@ struct Routing {
     routes: HashMap<String, Route>,
     /// Open agent requests, keyed by [`rpc::request_key`].
     inbound: HashMap<String, InboundRequest>,
+    /// The last line it wrote to stderr before that, for why it did not start.
+    last_words: Option<String>,
     /// It has had a session, so what it says can hold parts of a chat.
     had_session: bool,
 }
@@ -338,7 +340,7 @@ impl AdapterProcess {
             leases: Mutex::new(0),
             v2: Mutex::default(),
         });
-        tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
+        let errors = tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
         let (drained, stdout_done) = oneshot::channel();
         tokio::spawn(read_stdout(
             stdout,
@@ -350,7 +352,7 @@ impl AdapterProcess {
             child,
             kill,
             exited,
-            stdout_done,
+            async move { drop(tokio::join!(stdout_done, errors)) },
             Arc::clone(&process),
             events.clone(),
         ));
@@ -753,6 +755,15 @@ impl AdapterProcess {
         let _exited = self.wait_exit(grace).await;
     }
 
+    /// How it ended, and the last it said, when it never got to a session.
+    pub(super) fn why_not_started(&self) -> Option<String> {
+        let exit = self.exit.borrow().clone()?;
+        Some(match &lock(&self.routing).last_words {
+            Some(said) => format!("{exit}; it said: {said}"),
+            None => exit,
+        })
+    }
+
     /// Wait up to `limit` for the adapter to exit; `true` once it has.
     async fn wait_exit(&self, limit: Duration) -> bool {
         let mut exit = self.exit.clone();
@@ -796,7 +807,7 @@ async fn watch_exit(
     mut child: Child,
     kill: Arc<Notify>,
     exited: watch::Sender<Option<String>>,
-    stdout_done: oneshot::Receiver<()>,
+    output_done: impl Future<Output = ()>,
     process: Arc<AdapterProcess>,
     events: ProviderEventSink,
 ) {
@@ -816,7 +827,7 @@ async fn watch_exit(
     };
     // Let the reader deliver what the adapter wrote before it exited; a tool
     // holding stdout open only delays this by the bound.
-    let _drained = tokio::time::timeout(STDOUT_DRAIN, stdout_done).await;
+    let _drained = tokio::time::timeout(STDOUT_DRAIN, output_done).await;
     process.alive.store(false, Ordering::Release);
     // Fail every waiting host request; dropping the senders does that.
     lock(&process.pending).clear();
@@ -1327,6 +1338,12 @@ async fn read_stderr(
             continue;
         }
         let (line, truncated) = redact_line(&text);
+        {
+            let mut routing = lock(&process.routing);
+            if !routing.had_session {
+                routing.last_words = Some(line.clone());
+            }
+        }
         broadcast(
             &process,
             &events,

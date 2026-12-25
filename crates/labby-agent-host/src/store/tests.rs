@@ -398,3 +398,27 @@ async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
         assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
     }
 }
+
+/// The others are there, and an operator can find out which one is not.
+#[tokio::test]
+async fn one_damaged_row_does_not_hide_the_other_sessions() {
+    let log = crate::test_log::TestLog::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let store = SqliteSessionStore::open_at(&path).unwrap();
+    for id in ["good", "bad"] {
+        store.put_session(&record(id, "jake", 0)).await.unwrap();
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE agent_sessions SET working_directories = '[' WHERE id = 'bad'",
+            [],
+        )
+        .unwrap();
+    let owner = OwnerId::new("jake");
+    let listed = store.list_sessions(&owner).await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|record| record.id.as_str()).collect();
+    assert_eq!(ids, ["good"]);
+    log.line(&["WARN", "session=bad", "damaged"]);
+}

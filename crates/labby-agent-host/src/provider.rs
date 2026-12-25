@@ -63,7 +63,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
@@ -231,6 +231,8 @@ pub struct ProviderConfig {
     pub custom: BTreeMap<String, LaunchSpec>,
     /// How long an adapter may take to answer `initialize`.
     pub initialize_timeout: Duration,
+    /// How long an adapter may take to open a session, with its history.
+    pub open_timeout: Duration,
     /// How long a stopping adapter gets before its process group is killed.
     pub shutdown_grace: Duration,
     /// Offer the draft ACP v2 to agents that speak it. The others are
@@ -245,6 +247,7 @@ impl Default for ProviderConfig {
             codex: LaunchSpec::new("codex-acp"),
             custom: BTreeMap::new(),
             initialize_timeout: Duration::from_secs(60),
+            open_timeout: Duration::from_mins(5),
             shutdown_grace: Duration::from_secs(3),
             acp_v2: false,
         }
@@ -302,6 +305,17 @@ struct ProcessKey {
     /// Environment the process starts with, sorted.
     env: Vec<(String, String)>,
 }
+
+/// An agent that did not start, and has not since.
+struct Failing {
+    times: u32,
+    /// When it may be tried again.
+    until: Instant,
+    why: String,
+}
+
+/// How many starts in a row fail before an agent is left alone for a while.
+const START_TRIES: u32 = 3;
 
 struct SessionEntry {
     process: Arc<AdapterProcess>,
@@ -384,6 +398,8 @@ pub struct AcpProviderRuntime {
     /// Providers whose agent turned ACP v2 down, so it is not offered again,
     /// with the `agentInfo` it had: another one means that it was updated.
     v1_only: Mutex<HashMap<ProviderKind, Value>>,
+    /// Agents whose last start failed.
+    failing: Mutex<HashMap<ProcessKey, Failing>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -411,6 +427,7 @@ impl AcpProviderRuntime {
             instructed: Mutex::default(),
             offers: Mutex::default(),
             v1_only: Mutex::default(),
+            failing: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -519,7 +536,7 @@ impl AcpProviderRuntime {
                 }
                 Arc::clone(processes.entry(key.clone()).or_default())
             };
-            let started = slot.get_or_try_init(|| self.spawn(&key)).await.cloned();
+            let started = slot.get_or_try_init(|| self.try_spawn(&key)).await.cloned();
             if self.stopped.load(Ordering::Acquire) {
                 if let Ok(process) = &started {
                     process.shutdown(self.config.shutdown_grace).await;
@@ -552,6 +569,55 @@ impl AcpProviderRuntime {
                 }
             }
         }
+    }
+
+    /// [`Self::spawn`], unless it failed again and again just now: each message
+    /// of a person asks for a start.
+    async fn try_spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
+        if let Some(failing) = lock(&self.failing).get(key)
+            && let left = failing.until.saturating_duration_since(Instant::now())
+            && !left.is_zero()
+        {
+            return Err(AgentHostError::Provider(format!(
+                "the {} agent did not start {} times in a row, so Labby starts it again in {} s at the earliest; the last time: {}",
+                key.provider.as_str(),
+                failing.times,
+                left.as_secs() + 1,
+                failing.why
+            )));
+        }
+        let started = self.spawn(key).await;
+        let mut all = lock(&self.failing);
+        match &started {
+            Ok(_) => drop(all.remove(key)),
+            Err(_) if self.stopped.load(Ordering::Acquire) => {}
+            Err(error) => {
+                let times = all.get(key).map_or(0, |failing| failing.times) + 1;
+                let wait = match times.checked_sub(START_TRIES) {
+                    Some(more) => crate::retry_delay(more + 1),
+                    None => Duration::ZERO,
+                };
+                if !wait.is_zero() {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        action = "agent_set_aside",
+                        provider = key.provider.as_str(),
+                        account = key.account.as_ref().map(tracing::field::display),
+                        times,
+                        wait_ms = wait.as_millis(),
+                        %error,
+                        "an agent keeps failing to start; leaving it alone for a while"
+                    );
+                }
+                let failing = Failing {
+                    times,
+                    until: Instant::now() + wait,
+                    why: error.to_string(),
+                };
+                all.insert(key.clone(), failing);
+            }
+        }
+        started
     }
 
     /// Start an agent: with ACP v2 when that is on and the agent speaks it,
@@ -672,9 +738,15 @@ impl AcpProviderRuntime {
             )))),
         };
         // Also when this future is dropped here, the adapter is stopped.
+        let exited = !process.is_alive();
         process.shutdown(self.config.shutdown_grace).await;
         guard.disarm();
-        outcome
+        match (outcome, process.why_not_started()) {
+            (Ok(Launch::Broken(AgentHostError::ProviderExited(_))), Some(why)) if exited => {
+                Ok(Launch::Broken(AgentHostError::ProviderExited(why)))
+            }
+            (outcome, _) => outcome,
+        }
     }
 
     fn entry(&self, session_id: &SessionId) -> Result<(Arc<AdapterProcess>, String)> {
@@ -731,7 +803,8 @@ impl AcpProviderRuntime {
             return self.fork(process, request, point, params).await;
         }
         let Some(provider_session_id) = &request.resume else {
-            return create(process, request, "session/new", params).await;
+            let opening = create(process, request, "session/new", params);
+            return self.in_time(process, opening).await;
         };
         // ACP: check the capability before calling either method.
         let method = if process.advertises("/loadSession") {
@@ -775,17 +848,40 @@ impl AcpProviderRuntime {
         if process.advertises(ARCHIVE_CAPABILITY)
             && let Err(error) = archive(process, provider_session_id, false).await
         {
-            tracing::warn!(kind = error.kind(), "adapter session/unarchive failed");
+            tracing::warn!(
+                surface = "agent_host",
+                session = %request.session_id,
+                kind = error.kind(),
+                %error,
+                "adapter session/unarchive failed"
+            );
         }
         let result = if method == "session/load" {
             self.load(process, &request.session_id, params).await?
         } else {
-            process
-                .request(method, Value::Object(params), Follow::Nothing)
-                .await?
+            let resuming = process.request(method, Value::Object(params), Follow::Nothing);
+            self.in_time(process, resuming).await?
         };
         route.keep();
         Ok((provider_session_id.clone(), result))
+    }
+
+    /// What opening a session gives, unless the agent takes too long over it.
+    async fn in_time<T>(
+        &self,
+        process: &AdapterProcess,
+        opening: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let limit = self.config.open_timeout;
+        tokio::time::timeout(limit, opening)
+            .await
+            .unwrap_or_else(|_| {
+                Err(AgentHostError::Provider(format!(
+                    "the {} agent did not open the session within {} s; try again, or start a new session",
+                    process.provider().as_str(),
+                    limit.as_secs()
+                )))
+            })
     }
 
     /// `session/load`: open a session and show its history.
@@ -800,9 +896,8 @@ impl AcpProviderRuntime {
         // The reader ends the replay as it reads the answer, between the last
         // replayed update and the first current one.
         let follow = Follow::Replay(session_id.clone());
-        let result = process
-            .request("session/load", Value::Object(params), follow)
-            .await;
+        let loading = process.request("session/load", Value::Object(params), follow);
+        let result = self.in_time(process, loading).await;
         if result.is_err() {
             // Also when no answer came, so the replay is never left open.
             // Its partial turns are dropped.
@@ -833,7 +928,8 @@ impl AcpProviderRuntime {
         if let Some(cursor) = &point.cursor_id {
             forking.insert("cursorId".to_owned(), json!(cursor));
         }
-        let (id, result) = create(process, request, "session/fork", forking).await?;
+        let forking = create(process, request, "session/fork", forking);
+        let (id, result) = self.in_time(process, forking).await?;
         if !process.advertises("/loadSession") {
             return Ok((id, result));
         }

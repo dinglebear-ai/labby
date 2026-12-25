@@ -303,7 +303,12 @@ impl Fixture {
 
     /// [`Self::new`], with the adapter's session result.
     async fn started_with(result: Value) -> Self {
-        let mut fixture = Self::build(Store::default()).await;
+        Self::build(Store::default()).await.start(result).await
+    }
+
+    /// Give the host its session, with the adapter's session result.
+    async fn start(self, result: Value) -> Self {
+        let mut fixture = self;
         fixture.adapter.answer("start", result);
         let created = fixture
             .call(
@@ -373,9 +378,13 @@ impl Fixture {
     }
 
     async fn build(store: Store) -> Self {
+        Self::build_with(store, super::CANCEL_TIMEOUT).await
+    }
+
+    async fn build_with(store: Store, cancel_timeout: Duration) -> Self {
         let (tx, events) = mpsc::channel(64);
         let adapter = Adapter::default();
-        let mapper = AcpMapper::new(tx);
+        let mapper = AcpMapper::new(tx).with_cancel_timeout(cancel_timeout);
         let host = Host::new(
             Limits::default(),
             store.clone(),

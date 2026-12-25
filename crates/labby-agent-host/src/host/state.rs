@@ -11,7 +11,7 @@
 mod chats;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ahp::reducers::{
     ReduceOutcome, apply_action_to_changeset, apply_action_to_chat, apply_action_to_root,
@@ -152,7 +152,17 @@ pub(super) struct SessionEntry {
     held: Option<String>,
     /// The setting the last start got no answer for, until the agent gives one.
     unanswered: Option<String>,
+    pub(super) unsaved: Unsaved,
     jobs: mpsc::UnboundedSender<Job>,
+}
+
+/// What the store did not take, to be tried again.
+#[derive(Default)]
+pub(super) struct Unsaved {
+    record: bool,
+    extras: bool,
+    /// How many tries in a row left something out.
+    failures: u32,
 }
 
 /// A setting a restarted agent could not go back to.
@@ -1077,6 +1087,7 @@ impl Core {
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
+                unsaved: Unsaved::default(),
                 jobs,
             },
         );
@@ -2008,6 +2019,25 @@ impl Core {
             ReduceOutcome::OutOfScope => return Err(format!("{action_type} is out of scope")),
             ReduceOutcome::Invalid(error) => return Err(error.to_string()),
         }
+        if action_type == "chat/error" {
+            // Its text is the agent's or the host's own, not the chat's.
+            let error = &raw["part"]["error"];
+            let message: String = error["message"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
+            tracing::warn!(
+                surface = "agent_host",
+                action = "turn",
+                session = self.chats.get(channel).map(|chat| chat.session.as_str()),
+                turn = raw["turnId"].as_str(),
+                kind = error["errorType"].as_str(),
+                message,
+                "a turn failed"
+            );
+        }
         self.seq += 1;
         let seq = self.seq;
         let mut envelope = json!({"channel": channel, "action": raw, "serverSeq": seq});
@@ -2222,6 +2252,53 @@ impl Core {
         self.visible_inc(conn, channel)?;
         let uri = self.session_of(channel)?;
         session_id_of(&uri).map(SessionId::new)
+    }
+
+    /// Note whether the store took a session's record, or its extras. Returns
+    /// how long to wait until [`Self::save_again`], for the first of a try's
+    /// failures.
+    pub(super) fn saved(&mut self, uri: &str, extras: bool, taken: bool) -> Option<Duration> {
+        let unsaved = &mut self.sessions.get_mut(uri)?.unsaved;
+        let waiting = unsaved.record || unsaved.extras;
+        if taken {
+            if !waiting {
+                unsaved.failures = 0;
+            }
+            return None;
+        }
+        if extras {
+            unsaved.extras = true;
+        } else {
+            unsaved.record = true;
+        }
+        if waiting {
+            return None;
+        }
+        unsaved.failures += 1;
+        Some(crate::retry_delay(unsaved.failures))
+    }
+
+    /// Whether the store refused something of the session at the last try, so
+    /// clients know of it.
+    pub(super) fn is_unsaved(&self, uri: &str) -> bool {
+        self.sessions
+            .get(uri)
+            .is_some_and(|entry| entry.unsaved.failures > 0)
+    }
+
+    /// Save what [`Self::saved`] noted as refused, as it is now.
+    pub(super) fn save_again(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        let record = std::mem::take(&mut entry.unsaved.record);
+        let extras = std::mem::take(&mut entry.unsaved.extras);
+        if record {
+            self.enqueue(uri, Job::Persist);
+        }
+        if extras {
+            self.enqueue(uri, Job::PersistExtras(None));
+        }
     }
 
     pub(super) fn enqueue(&self, session: &str, job: Job) {
@@ -3130,7 +3207,7 @@ impl Core {
     /// caller closes their adapters.
     /// Attached, unwatched, with no active turn, quiet past `timeout`, and
     /// run by an agent that can open the session again.
-    fn is_idle(&self, uri: &str, timeout: std::time::Duration) -> bool {
+    fn is_idle(&self, uri: &str, timeout: Duration) -> bool {
         let Some(s) = self.sessions.get(uri) else {
             return false;
         };

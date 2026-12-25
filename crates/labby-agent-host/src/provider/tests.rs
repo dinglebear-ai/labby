@@ -469,6 +469,7 @@ fn harness_with_env(env: BTreeMap<String, String>) -> Harness {
         codex: spec.clone(),
         custom: [("mock".to_owned(), spec)].into(),
         initialize_timeout: Duration::from_secs(10),
+        open_timeout: Duration::from_secs(60),
         shutdown_grace: Duration::from_millis(500),
         acp_v2: false,
     };
@@ -1793,4 +1794,109 @@ async fn an_agent_is_stopped_before_labby_when_memory_runs_out() {
     };
     let agent = score(pid_of(&h.runtime, "h1").to_string());
     assert!(agent > score("self".into()), "{agent}");
+}
+
+/// An agent that does not start, and notes each try in the file it returns.
+#[cfg(unix)]
+fn broken_agent() -> (Harness, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let tries = dir.path().join("tries");
+    let spec = LaunchSpec {
+        command: "sh".into(),
+        args: vec![
+            "-c".into(),
+            format!(
+                "echo try >> {}; echo 'no licence file' >&2; exit 7",
+                tries.display()
+            ),
+        ],
+        env: BTreeMap::new(),
+    };
+    let config = ProviderConfig {
+        claude: spec.clone(),
+        codex: spec,
+        shutdown_grace: Duration::from_millis(500),
+        ..ProviderConfig::default()
+    };
+    let (sink, events) = mpsc::channel(64);
+    let harness = Harness {
+        runtime: Arc::new(AcpProviderRuntime::new(config, sink)),
+        events,
+        _dir: dir,
+    };
+    (harness, tries)
+}
+
+/// Every message a person sends would start it again.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_that_keeps_failing_to_start_is_left_alone_for_a_while() {
+    let (h, tries) = broken_agent();
+    let tried = || std::fs::read_to_string(&tries).unwrap().lines().count();
+    let start = async || {
+        let request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+        h.runtime.start(request).await.unwrap_err().to_string()
+    };
+    let mut why = String::new();
+    for _ in 0..6 {
+        why = start().await;
+    }
+    assert_eq!(tried(), 3, "{why}");
+    assert!(why.contains("3 times"), "{why}");
+    assert!(why.contains("again in"), "{why}");
+    assert!(why.contains("exit status: 7"), "the last reason: {why}");
+    // Another account's agent is another matter.
+    let other = start_request("h2", ProviderKind::Codex, launch("y", &[]));
+    h.runtime.start(other).await.unwrap_err();
+    assert_eq!(tried(), 4);
+    // It gets another chance, and the wait after that one is longer.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let why = start().await;
+    assert_eq!(tried(), 5, "{why}");
+    start().await;
+    assert_eq!(tried(), 5);
+}
+
+/// The reason is what the agent wrote last, which only the log had.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_that_does_not_start_is_quoted() {
+    let (h, _) = broken_agent();
+    let request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    let why = h.runtime.start(request).await.unwrap_err().to_string();
+    assert!(why.contains("no licence file"), "{why}");
+}
+
+/// The chat would say "starting" for good.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_that_does_not_open_a_session_is_given_up_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("mute.sh");
+    let mute = FAKE_ADAPTER.replace(
+        "    session/new)\n",
+        "    session/new) ;;\n    session/never)\n",
+    );
+    std::fs::write(&script, mute).unwrap();
+    let spec = LaunchSpec {
+        command: "sh".into(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: BTreeMap::new(),
+    };
+    let config = ProviderConfig {
+        codex: spec,
+        open_timeout: Duration::from_millis(500),
+        shutdown_grace: Duration::from_millis(500),
+        ..ProviderConfig::default()
+    };
+    let (sink, _events) = mpsc::channel(64);
+    let runtime = AcpProviderRuntime::new(config, sink);
+    let request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
+    let started = tokio::time::timeout(Duration::from_secs(10), runtime.start(request));
+    let why = started.await.expect("given up").unwrap_err().to_string();
+    assert!(why.contains("did not open the session"), "{why}");
+    assert!(
+        lock(&runtime.processes).is_empty(),
+        "its process is stopped"
+    );
 }

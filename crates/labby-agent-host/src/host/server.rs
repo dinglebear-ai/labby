@@ -1549,11 +1549,12 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    let uri = dispatchable::session_uri(session.as_str());
     let unread = inner
         .dispatcher
         .lock()
         .sessions
-        .get(&dispatchable::session_uri(session.as_str()))
+        .get(&uri)
         .is_some_and(|entry| entry.extras_unread);
     if unread {
         tracing::warn!(
@@ -1574,14 +1575,44 @@ where
             %error,
             "could not keep a session's MCP servers, instructions, settings, offered choices, archive state and cut off replies"
         );
-        crate::map::pass_through(
-            &inner.dispatcher,
-            session,
-            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings, archive state and cut off replies could not be saved, so a Labby restart loses them"}),
-        );
+        // Not at every try.
+        if !inner.dispatcher.lock().is_unsaved(&uri) {
+            let why = format!(
+                "this session's MCP servers, instructions, settings, archive state and cut off replies could not be saved. Labby keeps trying; until it can, a restart loses them. {}",
+                error.with_advice()
+            );
+            crate::map::pass_through(
+                &inner.dispatcher,
+                session,
+                json!({"method": "createSession", "error": why}),
+            );
+        }
+        note_saved(inner, &uri, true, false);
         return false;
     }
+    note_saved(inner, &uri, true, true);
     true
+}
+
+/// Note whether the store took a session's record or its extras, and have what
+/// it refused saved later: the disk can have room again.
+fn note_saved<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, extras: bool, taken: bool)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let Some(wait) = inner.dispatcher.lock().saved(uri, extras, taken) else {
+        return;
+    };
+    let (weak, uri) = (Arc::downgrade(inner), uri.to_owned());
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        if let Some(inner) = weak.upgrade() {
+            inner.dispatcher.lock().save_again(&uri);
+        }
+    });
 }
 
 /// Refuse, with why the index could not be read, when one of `channels` is a
@@ -1701,6 +1732,41 @@ where
     Ok(())
 }
 
+/// Take a removed session out of the index, however long the index refuses.
+async fn forget_session<S, P, A, M>(weak: Weak<Inner<S, P, A, M>>, uri: String, session: SessionId)
+where
+    S: SessionStore + 'static,
+{
+    for attempt in 1.. {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        match inner.store.delete_session(&session).await {
+            Ok(()) => {
+                inner.dispatcher.lock().finish_dispose(&uri);
+                tracing::info!(
+                    surface = "agent_host",
+                    action = "remove",
+                    %session,
+                    "session removed"
+                );
+                return;
+            }
+            Err(error) => tracing::warn!(
+                surface = "agent_host",
+                action = "remove",
+                %session,
+                kind = error.kind(),
+                %error,
+                attempt,
+                "could not remove a session from the index; it is tried again"
+            ),
+        }
+        drop(inner);
+        tokio::time::sleep(crate::retry_delay(attempt)).await;
+    }
+}
+
 /// Run one session's jobs in order until the session is removed.
 async fn run_session<S, P, A, M>(
     weak: Weak<Inner<S, P, A, M>>,
@@ -1802,46 +1868,24 @@ async fn run_session<S, P, A, M>(
                 }
                 // Keep the tombstone until the row is really gone, so restore
                 // never brings back a session whose disposal was answered.
-                let mut delay = std::time::Duration::from_millis(100);
-                for attempt in 1..=5 {
-                    match inner.store.delete_session(&session).await {
-                        Ok(()) => {
-                            inner.dispatcher.lock().finish_dispose(&uri);
-                            tracing::info!(
-                                surface = "agent_host",
-                                action = "remove",
-                                %session,
-                                "session removed"
-                            );
-                            break;
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                surface = "agent_host",
-                                %session,
-                                kind = error.kind(),
-                                %error,
-                                attempt,
-                                "could not remove a session from the index"
-                            );
-                            tokio::time::sleep(delay).await;
-                            delay *= 2;
-                        }
-                    }
-                }
+                drop(inner);
+                tokio::spawn(forget_session(weak.clone(), uri.clone(), session.clone()));
             }
             Job::Persist => {
                 let record = inner.dispatcher.lock().refreshed_record(&uri);
-                if let Some(record) = record
-                    && let Err(error) = inner.store.put_session(&record).await
-                {
-                    tracing::warn!(
-                        surface = "agent_host",
-                        %session,
-                        kind = error.kind(),
-                        %error,
-                        "could not update the session index"
-                    );
+                if let Some(record) = record {
+                    let stored = inner.store.put_session(&record).await;
+                    if let Err(error) = &stored {
+                        tracing::warn!(
+                            surface = "agent_host",
+                            action = "persist",
+                            %session,
+                            kind = error.kind(),
+                            %error,
+                            "could not update the session index; it is tried again"
+                        );
+                    }
+                    note_saved(&inner, &uri, false, stored.is_ok());
                 }
             }
             Job::PersistExtras(kept) => {

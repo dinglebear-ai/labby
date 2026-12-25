@@ -1755,3 +1755,74 @@ async fn a_closed_chat_leaves_no_words() {
     assert!(gone.get("error").is_none(), "{gone}");
     f.eventually(|f| marked(f).is_none()).await;
 }
+
+/// The next message waits for the end of the stopped turn, and an agent that
+/// hangs never reports it.
+#[tokio::test]
+async fn an_agent_that_hangs_after_a_stop_is_started_again_for_the_next_message() {
+    let log = crate::test_log::TestLog::start();
+    let mut f = Fixture::build_with(Store::default(), Duration::from_millis(300))
+        .await
+        .start(Value::Null)
+        .await;
+    f.pump();
+    f.adapter.hold_prompts();
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("close").len() == 1).await;
+    f.eventually(|f| f.acp_meta().get("exited").is_some()).await;
+    f.dispatch(turn("t2")).await;
+    f.eventually(|f| f.adapter.calls("start").len() == 2).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    log.line(&["WARN", "did not end a stopped turn", "session=s1"]);
+}
+
+/// One that ends it is left as it is.
+#[tokio::test]
+async fn an_agent_that_stops_when_asked_goes_on() {
+    let mut f = Fixture::build_with(Store::default(), Duration::from_millis(300))
+        .await
+        .start(Value::Null)
+        .await;
+    f.pump();
+    f.adapter.hold_prompts();
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    f.adapter.release_prompt();
+    // The next one has its own time.
+    f.dispatch(turn("t2")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(f.adapter.calls("close").len(), 0);
+}
+
+/// The person sees why; so must who looks after the server.
+#[tokio::test]
+async fn a_failed_turn_is_in_the_log() {
+    let log = crate::test_log::TestLog::start();
+    let mut f = Fixture::new().await;
+    f.pump();
+    let why =
+        r#"{"code":-32000,"message":"You've hit your limit","data":{"asked":"my secret plan"}}"#;
+    f.adapter.answer("session/prompt", json!({"refuse": why}));
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    log.line(&[
+        "WARN",
+        "a turn failed",
+        "s1",
+        "turn=\"t1\"",
+        "hit your limit",
+    ]);
+    assert!(!log.text().contains("secret plan"), "{}", log.text());
+}
