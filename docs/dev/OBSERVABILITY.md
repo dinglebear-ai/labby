@@ -1,7 +1,7 @@
 ---
 title: "Observability"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Observability
@@ -337,7 +337,27 @@ The operator UI deliberately separates these two retention shapes:
 
 Raw source IP is not a Usage or Traces metric. Do not add it merely to populate an operator card; retain the privacy-safe `actor_key` contract above unless a separately reviewed security requirement calls for network-source retention.
 
+### Log Files
+
+Every process writes JSON log lines to `lab.YYYY-MM-DD.log` in its log
+directory: `LABBY_LOG_DIR` (from the environment or the installation's `.env`),
+then `[log].dir`, then `~/.local/share/labby/logs`. The packaged Linux service
+uses `$LABBY_HOME/logs`, and `labby logs` and doctor read logs found there before
+the default directory.
+
+A file that reaches 64 MiB is continued in `lab.YYYY-MM-DD.N.log`. The seven
+newest days are kept, and at most 512 MiB in total; the oldest files are deleted
+first. While lines cannot be written, `/ready` reports `log_file_unavailable`.
+
+Requests are logged before authentication, so what a client sends is bounded: a
+path, host or method is cut to 512 bytes, and an `x-request-id` is kept only when
+it is one token of at most 128 letters, digits or `-_.:/+=@#`. Any other id is
+replaced by a generated one, which the response returns.
+
 ### Health Probes
+
+Successful `/health` and `/ready` requests are recorded at DEBUG, because
+supervisors poll them; failed ones stay at INFO like other routes.
 
 Health probes are not normal business actions and must be distinguishable in logs.
 
