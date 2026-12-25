@@ -7,6 +7,7 @@ import { installTestDom } from '@/lib/testing/dom-install.ts'
 
 const page = installTestDom()
 Object.defineProperty(globalThis, 'self', { configurable: true, value: page })
+for (const name of ['NodeFilter', 'HTMLInputElement'] as const) Object.defineProperty(globalThis, name, { configurable: true, value: page[name] })
 
 // The shell clips sideways (`.orbit-root`, `.orbit-sheet-body`), so a control past the edge cannot
 // be scrolled to. No browser runs here: the real stylesheet cascades over the real components at each
@@ -280,4 +281,54 @@ test('the phone top bar ends above the sheet and keeps the search button clear o
   assert.equal(style('.orbit-brand-switch').maxWidth, '100%')
   assert.equal(name.textOverflow, 'ellipsis')
   assert.equal(name.overflow, 'hidden')
+})
+
+test('the open workspace menu and notifications panel stay inside a narrow screen', async () => {
+  const [{ ConsoleTopbar }, { ConsoleShellProvider }, { renderClient }, { ShellRoute }] = await Promise.all([
+    import('@/components/console/console-topbar.tsx'),
+    import('@/components/console/console-shell-context.tsx'),
+    import('@/lib/testing/dom-test-utils.tsx'),
+    import('@/components/console/orbit-shell.test-helpers.tsx'),
+  ])
+  document.body.replaceChildren()
+  view = await renderClient(
+    <ShellRoute pathname="/gateways">
+      <ConsoleShellProvider>
+        <div className="console-root orbit-root"><ConsoleTopbar status={{ kind: 'loading' }} /></div>
+      </ConsoleShellProvider>
+    </ShellRoute>,
+  )
+  const openFrom = async (label: string) => {
+    const button = view!.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+    assert.ok(button, `${label} is rendered`)
+    await React.act(async () => button.click())
+  }
+  // Lengths on a screen without safe-area insets, where `100vw` is the viewport.
+  const length = (value: string, width: number) => {
+    const terms = value.replace(/^calc\((.*)\)$/, '$1').replace(/env\([^)]*\)/g, '0px').replaceAll('100vw', `${width}px`)
+    if (!/^-?[\d.]+px( [+-] [\d.]+px)*$/.test(terms)) return Number.POSITIVE_INFINITY
+    return terms.replaceAll('px', '').replaceAll('- ', '-').replaceAll('+ ', '').split(' ').reduce((sum, term) => sum + Number(term), 0)
+  }
+  const widthOf = (box: CSSStyleDeclaration, width: number) => Math.min(px(box.width), length(box.maxWidth, width))
+
+  await openFrom('Switch workspace')
+  const mark = Number(view.container.querySelector('.orbit-brand-mark svg')?.getAttribute('width'))
+  // 256px is 1280px at 500% zoom.
+  for (const width of [256, ...WIDTHS]) {
+    setWidth(width)
+    const edge = length(style('.orbit-chrome').left, width)
+    const left = edge + mark + px(style('.orbit-brand').gap)
+    const size = widthOf(style('[data-scopemenu] [role="menu"]'), width)
+    assert.ok(left + size <= width - edge, `${width}px: the workspace menu spans ${left}-${left + size}`)
+    if (left + 280 <= width - edge) assert.equal(size, 280, `${width}px: the menu keeps its full width where it fits`)
+  }
+
+  await openFrom('Notifications')
+  for (const width of [256, ...WIDTHS]) {
+    setWidth(width)
+    // The popover is moved to fit, so only one wider than the screen is cut off.
+    const size = widthOf(style('[data-slot="popover-content"]'), width)
+    assert.ok(size <= width, `${width}px: the notifications panel is ${size}px wide`)
+    if (width >= 360) assert.equal(size, 340, `${width}px: the panel keeps its full width where it fits`)
+  }
 })
