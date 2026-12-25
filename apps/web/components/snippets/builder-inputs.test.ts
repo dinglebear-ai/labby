@@ -140,3 +140,17 @@ test('without a tool schema only an unchanged default that nothing marks as sens
     host: required, filter: required, phrase: required, shared: required, added: { ty: 'integer', required: false, default: 1 },
   })
 })
+
+test('an unchanged default is still judged by the descendants of a loaded tool schema', () => {
+  const plan = { version: 1 as const, steps: [
+    { id: 'read', tool: 'host::read', dependsOn: [], mapping: { options: '$input.settings' } },
+    { id: 'send', tool: 'host::send', dependsOn: [], mapping: { config: '$input.settings' } },
+  ] }
+  const existing = { settings: { ty: 'json' as const, required: false, default: { value: 'synthetic-private' } } }
+  const build = (value: { type: string; format?: string }) => {
+    const loaded = { send: { type: 'object', properties: { config: { type: 'object', properties: { value } } } } }
+    return builderInputSpecs(existing, { settings: { value: 'synthetic-private' } }, inheritedInputSchema(plan, loaded), inheritedInputSchema(plan, loaded, 'ignore'))
+  }
+  assert.deepEqual(build({ type: 'string', format: 'password' }), { settings: { ty: 'json', required: true } })
+  assert.deepEqual(build({ type: 'string' }), existing)
+})
