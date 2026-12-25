@@ -105,11 +105,11 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive) |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
-| `agent_host.accounts.usage` | `account_id` | returns `windows`, each with `name`, `used_percent`, `limit_reached`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
+| `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether one of its limits is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
-| `agent_host.pools.list` | none | lists the caller's [pools](#pools), each with `id`, `provider`, `label`, `accounts` and `active` |
+| `agent_host.pools.list` | none | lists the caller's [pools](#pools), each with `id`, `provider`, `label`, `accounts`, `active` and `switch_at_limit` |
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
-| `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order) and `active` | changes a pool |
+| `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
 | `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
 
 `help` and `schema` describe these actions. A token is never returned.
@@ -152,6 +152,25 @@ removing the pool, changes new sessions only. A fork names no account: it keeps
 the one of its session. An account is in one pool at most.
 When the active account is removed, the pool's first remaining account takes its
 place; a pool with none left starts no session.
+
+A pool can move a chat to another of its accounts when one reaches its limit.
+That is off until its owner turns it on for the pool, in Settings or with
+`labby auth account pool set main --switch-at-limit true`. Then, when the
+provider refuses a turn because the account's plan is used up:
+
+- the pool's next account that is signed in and has some left becomes the
+  active one. One whose use is not known is taken only when no other is known
+  to have some left;
+- the chat goes on under that account with its history, and a notice in it says
+  so. The refused message is not sent again, since part of its work may be done;
+- with no account left, the chat stays where it is and the notice says that.
+
+It moves every chat under an account of the pool, also one that was started
+under the account itself. Each move is a normal session under the other login:
+nothing hides it from the provider. Codex keeps a session's file in its
+account's `CODEX_HOME`, so the file moves along. Codex can refuse to go on with a
+session of another login; the turn then fails with what it says, and a new
+session is the way on.
 
 ## Files and limits
 

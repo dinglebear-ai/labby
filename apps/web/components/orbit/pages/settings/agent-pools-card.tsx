@@ -6,6 +6,7 @@ import { SETTINGS_CONTROL_STYLE, SettingsCard, SettingsRow } from '@/components/
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import {
   createAgentPool,
   listAgentPools,
@@ -24,6 +25,7 @@ interface Draft {
   provider: AgentProvider
   label: string
   accounts: string[]
+  switchAtLimit: boolean
 }
 
 /** The caller's pools: accounts of one agent, one of which new sessions run under. */
@@ -80,11 +82,11 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
     event.preventDefault()
     const label = draft?.label.trim()
     if (busy || !draft || !label || chosen.length === 0) return
-    const { of } = draft
+    const { of, switchAtLimit } = draft
     // Sent only when changed here, so a rename undoes no change made elsewhere.
     const changed = chosen.join() !== of?.accounts.join()
     void run(async () => {
-      await (of ? updateAgentPool(of.id, { label, ...(changed ? { account_ids: chosen } : {}) }) : createAgentPool(label, chosen))
+      await (of ? updateAgentPool(of.id, { label, ...(changed ? { account_ids: chosen } : {}), ...(switchAtLimit !== of.switch_at_limit ? { switch_at_limit: switchAtLimit } : {}) }) : createAgentPool(label, chosen))
       setDraft(undefined)
     })
   }
@@ -96,12 +98,12 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
 
   return (
     <SettingsCard title="Pools">
-      <p className="hs-card-desc" style={{ paddingBottom: 14 }}>A pool groups accounts of one agent. Pick the pool instead of an account when you start a session, and it runs under the pool’s active account. Sessions that already run keep their account.</p>
+      <p className="hs-card-desc" style={{ paddingBottom: 14 }}>A pool groups accounts of one agent. Pick the pool instead of an account when you start a session, and it runs under the pool’s active account. Sessions that already run keep their account. A pool can also move a chat to its next account when one reaches its limit: edit the pool to turn that on.</p>
       {pools?.map((pool) => (
         <SettingsRow
           key={pool.id}
           label={pool.label}
-          description={`${providerNames[pool.provider]} · ${pool.accounts.length ? pool.accounts.map(nameOf).join(', ') : 'no accounts left'}`}
+          description={`${providerNames[pool.provider]} · ${pool.accounts.length ? pool.accounts.map(nameOf).join(', ') : 'no accounts left'}${pool.switch_at_limit ? ' · moves chats at a limit' : ''}`}
           control={
             <>
               {pool.active ? (
@@ -112,7 +114,7 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
                   </SelectContent>
                 </Select>
               ) : null}
-              <OrbitButton aria-label={`Edit ${named(pool)}`} disabled={busy} onClick={() => { setError(undefined); setDraft({ of: pool, provider: pool.provider, label: pool.label, accounts: pool.accounts }) }}>Edit</OrbitButton>
+              <OrbitButton aria-label={`Edit ${named(pool)}`} disabled={busy} onClick={() => { setError(undefined); setDraft({ of: pool, provider: pool.provider, label: pool.label, accounts: pool.accounts, switchAtLimit: pool.switch_at_limit }) }}>Edit</OrbitButton>
               <OrbitButton aria-label={`Remove ${named(pool)}`} disabled={busy} onClick={() => void run(() => remove(pool))}>Remove</OrbitButton>
             </>
           }
@@ -159,6 +161,14 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
               })}
             </div>
           </SettingsRow>
+          {draft.of ? (
+            <SettingsRow
+              label="Move chats at a limit"
+              htmlFor="agent-pool-switch"
+              description="A chat whose account reaches its limit goes on under another account of the pool that has some left, and says so. New sessions use that account too."
+              control={<Switch id="agent-pool-switch" checked={draft.switchAtLimit} disabled={busy} onCheckedChange={(switchAtLimit) => setDraft({ ...draft, switchAtLimit })} />}
+            />
+          ) : null}
           <SettingsRow
             control={
               <>
@@ -169,7 +179,7 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
           />
         </form>
       ) : pools ? (
-        <SettingsRow control={<OrbitButton disabled={busy} onClick={() => { setError(undefined); setDraft({ provider: accounts[0]?.provider ?? 'claude', label: '', accounts: [] }) }}>New pool</OrbitButton>} />
+        <SettingsRow control={<OrbitButton disabled={busy} onClick={() => { setError(undefined); setDraft({ provider: accounts[0]?.provider ?? 'claude', label: '', accounts: [], switchAtLimit: false }) }}>New pool</OrbitButton>} />
       ) : null}
       {[loadError, error].map((text, index) => text ? <p key={index} role="alert" className="hs-result"><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" />{text}</p> : null)}
     </SettingsCard>

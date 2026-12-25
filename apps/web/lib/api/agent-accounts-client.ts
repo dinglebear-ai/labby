@@ -101,6 +101,8 @@ export interface AgentPool {
   accounts: string[]
   /** The account new sessions run under; null when none is left. */
   active: string | null
+  /** Whether a chat whose account reaches its limit moves to another account of the pool. */
+  switch_at_limit: boolean
 }
 
 function call<T>(action: string, params: object, signal?: AbortSignal): Promise<T> {
@@ -174,8 +176,8 @@ export function createAgentPool(label: string, accountIds: string[]): Promise<Ag
   return call('pools.create', { label, account_ids: accountIds })
 }
 
-/** Change a pool. Sessions that already run keep their account. */
-export function updateAgentPool(id: string, change: { label?: string; account_ids?: string[]; active?: string }): Promise<AgentPool> {
+/** Change a pool. Sessions that already run keep their account, unless it moves them at a limit. */
+export function updateAgentPool(id: string, change: { label?: string; account_ids?: string[]; active?: string; switch_at_limit?: boolean }): Promise<AgentPool> {
   return call('pools.update', { pool_id: id, ...change })
 }
 

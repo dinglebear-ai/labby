@@ -23,9 +23,9 @@ pub enum PoolCommand {
     List,
     /// Group accounts in a pool. The first is the active one.
     Create(CreateArgs),
-    /// Rename a pool, change its accounts or pick its active one.
+    /// Rename a pool, change its accounts, pick its active one, or have its chats move on at a limit.
     ///
-    /// Sessions that already run stay on their account.
+    /// Otherwise sessions that already run stay on their account.
     Set(SetArgs),
     /// Remove a pool. Its accounts stay.
     Remove(PoolRef),
@@ -66,6 +66,9 @@ pub struct SetArgs {
     /// A new name.
     #[arg(long, group = "change")]
     pub label: Option<String>,
+    /// Whether a chat whose account reaches its limit moves to another account of the pool that has some left. Off in a new pool.
+    #[arg(long, group = "change", value_name = "BOOL")]
+    pub switch_at_limit: Option<bool>,
 }
 
 pub async fn run(
@@ -128,6 +131,9 @@ fn request(
             if let Some(active) = &args.active {
                 params["active"] = find(accounts, active, provider, "account")?["id"].clone();
             }
+            if let Some(switch) = args.switch_at_limit {
+                params["switch_at_limit"] = switch.into();
+            }
             ("update", params)
         }
         PoolCommand::Remove(wanted) => ("remove", json!({ "pool_id": find_pool(&wanted)?["id"] })),
@@ -182,6 +188,11 @@ mod tests {
                 "set p-1 --account work --account home --label new",
                 "update",
                 json!({"pool_id": "p-1", "account_ids": ["a-1", "a-3"], "label": "new"}),
+            ),
+            (
+                "set p-1 --switch-at-limit true",
+                "update",
+                json!({"pool_id": "p-1", "switch_at_limit": true}),
             ),
             ("remove p-2", "remove", json!({"pool_id": "p-2"})),
         ] {

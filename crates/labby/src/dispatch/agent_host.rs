@@ -257,7 +257,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.pools.update",
-        description: "Rename a pool, change its accounts or pick its active one. Sessions that already run stay on their account",
+        description: "Rename a pool, change its accounts, pick its active one, or have its chats move on at a limit. Otherwise sessions that already run stay on their account",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -279,6 +279,12 @@ pub const ACTIONS: &[ActionSpec] = &[
                 ty: "string",
                 required: false,
                 description: "The id of the account in it that new sessions run under",
+            },
+            ParamSpec {
+                name: "switch_at_limit",
+                ty: "boolean",
+                required: false,
+                description: "Whether a chat whose account reaches its limit moves to another account of the pool that has some left, which becomes the active one. Off in a new pool",
             },
         ],
         returns: "Pool",
@@ -418,6 +424,7 @@ pub async fn dispatch(
                 label: optional_str(&params, "label")?.map(str::to_owned),
                 accounts: account_ids(&params)?,
                 active: optional_str(&params, "active")?.map(AccountId::new),
+                switch_at_limit: switch_at_limit(&params)?,
             };
             to_json(
                 accounts
@@ -433,6 +440,17 @@ pub async fn dispatch(
                 .map_err(tool_error)?,
         ),
         unknown => Err(unknown_action(unknown)),
+    }
+}
+
+fn switch_at_limit(params: &Value) -> Result<Option<bool>, ToolError> {
+    match params.get("switch_at_limit") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(switch)) => Ok(Some(*switch)),
+        Some(_) => Err(ToolError::InvalidParam {
+            message: "`switch_at_limit` must be true or false".into(),
+            param: "switch_at_limit".into(),
+        }),
     }
 }
 
@@ -888,6 +906,13 @@ mod tests {
         let params = json!({ "pool_id": pool["id"], "account_ids": [ids[0]] });
         let pool = call("agent_host.pools.update", params).await.unwrap();
         assert_eq!(pool["accounts"], json!([ids[0]]));
+        assert_eq!(pool["switch_at_limit"], json!(false));
+        let params = json!({ "pool_id": pool["id"], "switch_at_limit": "yes" });
+        let error = call("agent_host.pools.update", params).await.unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+        let params = json!({ "pool_id": pool["id"], "switch_at_limit": true });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!(pool["switch_at_limit"], json!(true));
         let listed = call("agent_host.pools.list", json!({})).await.unwrap();
         assert_eq!(listed, json!([pool]));
         let params = json!({ "pool_id": pool["id"] });

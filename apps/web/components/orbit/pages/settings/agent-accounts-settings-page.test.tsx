@@ -333,7 +333,7 @@ test('a new login does not show the old one\u2019s plan use, and only what chang
 
 test('accounts of one agent are grouped, and one is picked', async () => {
   const second = { ...claude, id: 'id-3', label: 'second', is_default: false }
-  const pool = { id: 'p-1', provider: 'claude', label: 'main', accounts: ['id-3', 'id-1'], active: 'id-3' }
+  const pool = { id: 'p-1', provider: 'claude', label: 'main', accounts: ['id-3', 'id-1'], active: 'id-3', switch_at_limit: false }
   const page = await open((call) => {
     if (call.action === 'agent_host.accounts.list') return Response.json([claude, second, codex])
     pools = call.action === 'agent_host.pools.remove' ? [] : [pool]
@@ -363,6 +363,16 @@ test('accounts of one agent are grouped, and one is picked', async () => {
     await check('id-3')
     await page.click('Save pool')
     assert.deepEqual(sent('update'), [{ pool_id: 'p-1', label: 'main', account_ids: ['id-1'] }])
+
+    // Moving chats at a limit is off until it is turned on here.
+    await page.click('Edit Claude pool main')
+    const move = document.getElementById('agent-pool-switch') as HTMLButtonElement
+    assert.equal(move.getAttribute('aria-checked'), 'false')
+    await act(async () => move.click())
+    pool.switch_at_limit = true
+    await page.click('Save pool')
+    assert.deepEqual(sent('update')[1], { pool_id: 'p-1', label: 'main', switch_at_limit: true })
+    assert.match(page.container.textContent ?? '', /moves chats at a limit/)
     await page.click('Remove Claude pool main')
     assert.deepEqual(sent('remove'), [{ pool_id: 'p-1' }])
     assert.equal(page.button('Edit Claude pool main'), undefined)
@@ -385,8 +395,8 @@ test('a pool that could not be made says why and keeps what was filled in', asyn
 
 test('an open pool form keeps up with what happens around it', async () => {
   const second = { ...claude, id: 'id-3', label: 'second', is_default: false }
-  const main = { id: 'p-1', provider: 'claude', label: 'main', accounts: ['id-1', 'id-3'], active: 'id-1' }
-  const other = { id: 'p-2', provider: 'codex', label: 'other', accounts: ['id-2'], active: 'id-2' }
+  const main = { id: 'p-1', provider: 'claude', label: 'main', accounts: ['id-1', 'id-3'], active: 'id-1', switch_at_limit: false }
+  const other = { id: 'p-2', provider: 'codex', label: 'other', accounts: ['id-2'], active: 'id-2', switch_at_limit: false }
   let listed = [claude, second, codex]
   let failing = true
   pools = [main, other]
