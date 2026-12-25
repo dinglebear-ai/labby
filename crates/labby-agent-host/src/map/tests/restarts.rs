@@ -1249,3 +1249,38 @@ async fn a_session_removed_while_a_chat_is_copied_lets_both_agents_go() {
     f.pump();
     f.eventually(|f| f.adapter.calls("close").len() == 2).await;
 }
+
+#[tokio::test]
+async fn a_labby_that_stops_says_so_in_the_replies_it_cuts_off() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(text_chunk("agent_message_chunk", "once upon"))
+        .await;
+    f.host.dispatcher().end_sessions();
+    // The agent goes with Labby, and what it says last changes nothing.
+    f.update(text_chunk("agent_message_chunk", " a time")).await;
+    f.feed(exit(&f)).await;
+    let turns = serde_json::to_value(&f.chat_state().turns).unwrap();
+    let parts = &turns[0]["responseParts"];
+    assert_eq!(turns[0]["state"], "error");
+    assert_eq!(parts[0]["content"], "once upon");
+    assert_eq!(parts[1]["error"]["errorType"], "hostStopped");
+    let message = parts[1]["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("Labby stopped"), "{message}");
+    assert!(!turns.to_string().contains("crashed"));
+}
+
+/// A message can still come in while Labby stops its agents.
+#[tokio::test]
+async fn a_reply_that_starts_while_labby_stops_says_so_too() {
+    let mut f = Fixture::new().await;
+    f.pump();
+    f.adapter.hold_prompts();
+    f.host.dispatcher().end_sessions();
+    f.start_turn("t1").await;
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.eventually(|f| f.chat_state().turns.len() == 1).await;
+    let turn = format!("{:?}", f.chat_state().turns[0]);
+    assert!(turn.contains("hostStopped"), "{turn}");
+}

@@ -697,7 +697,11 @@ signs for the session's owner:
 A restored session's messages are with its agent. When a client first subscribes
 to the session's chat, Labby starts the agent, shows them, and stops it again.
 At most two sessions are read at a time, each in one of the running slots.
-Reading leaves the session's settings and its place in the list alone. A message
+Reading leaves the session's settings and its place in the list alone.
+The agent's replay does not say when a reply ran, so replayed replies have no
+start and no duration. A reply that runs while Labby stops ends with the error
+`hostStopped`, which clients see before their connection closes; the agent does
+not give back the words it had not finished. A message
 sent meanwhile goes out after it, to an agent started again with those settings.
 If there is nothing to show, the reason reaches `_meta.acp`
 (`{"method": "session/load", "error"}`), and when the agent did not start, the
