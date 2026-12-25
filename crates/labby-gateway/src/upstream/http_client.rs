@@ -847,7 +847,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         let capped = budgeted_sse_byte_stream(
             response.bytes_stream(),
             self.max_bytes,
-            self.budgets.reservation(ResponseClass::Call),
+            self.budgets.reservation(ResponseClass::Subscription),
         );
         Ok(SseStream::from_bytes_stream(capped).boxed())
     }
@@ -1578,6 +1578,55 @@ mod tests {
         }
         slow_calls.shutdown().await;
         slow_server.abort();
+    }
+
+    /// A full round of parallel calls whose answers together exceed the
+    /// upstream's share: they finish one after another instead of all waiting
+    /// for bytes that the others hold.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn large_answers_arriving_together_all_complete() {
+        let answer = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"content": [{"type": "text", "text": "x".repeat(10_000_000)}]},
+        })
+        .to_string();
+        for content_type in [JSON_MIME_TYPE, EVENT_STREAM_MIME_TYPE] {
+            let body = if content_type == JSON_MIME_TYPE {
+                answer.clone()
+            } else {
+                format!("data: {answer}\n\n")
+            };
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, content_type))
+                .mount(&server)
+                .await;
+            let client = BodyCappedHttpClient::new(reqwest::Client::new(), 24 * 1024 * 1024)
+                .for_upstream(content_type);
+            let mut calls = tokio::task::JoinSet::new();
+            for _ in 0..8 {
+                let client = client.clone();
+                let url = Arc::from(server.uri());
+                calls.spawn(async move {
+                    let call = jsonrpc_request_with_method("tools/call");
+                    match client
+                        .post_message(url, call, None, None, HashMap::new())
+                        .await
+                        .map_err(|error| error.to_string())?
+                    {
+                        StreamableHttpPostResponse::Json(..) => Ok(()),
+                        StreamableHttpPostResponse::Sse(mut events, _) => {
+                            let event = events.next().await.ok_or("no event")?;
+                            event.map(drop).map_err(|error| error.to_string())
+                        }
+                        _ => Err("no answer".to_string()),
+                    }
+                });
+            }
+            let outcomes = calls.join_all().await;
+            assert_eq!(outcomes, vec![Ok(()); 8], "{content_type}");
+        }
     }
 
     #[tokio::test]
