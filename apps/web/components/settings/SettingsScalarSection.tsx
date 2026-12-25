@@ -3,13 +3,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
-import type { SettingsFieldSpec, SettingsState } from '@/lib/api/setup-client'
+import type { SettingsFieldSpec, SettingsState, SettingsUpdateEntry } from '@/lib/api/setup-client'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setupApi, SetupApiError } from '@/lib/api/setup-client'
-import { buildDirtyEntriesByBackend, collectFieldInputErrors } from '@/lib/settings/schema'
+import { buildDirtyEntriesByBackend, collectFieldInputErrors, valueAsInputString } from '@/lib/settings/schema'
 import { SettingsCard, SettingsRowStrip } from './SettingsChrome'
 import { SettingsScalarField } from './SettingsScalarField'
+
+/** The text a control shows for a value; a switch that was never set shows as off. */
+const shown = (value: unknown) => (value === false ? '' : valueAsInputString(value))
+
+/** Whether any entry would change what its control showed when the page loaded. */
+const hasChange = (entries: SettingsUpdateEntry[]) => entries.some((entry) => shown(entry.value) !== shown(entry.previous))
 
 export function SettingsScalarSection({
   title,
@@ -56,10 +62,19 @@ export function SettingsScalarSection({
         setErrors(inputErrors)
         return
       }
-      const { envEntries, configEntries } = buildDirtyEntriesByBackend(fields, changedKeys, values, initialValues, state.sources)
+      let { envEntries, configEntries } = buildDirtyEntriesByBackend(fields, changedKeys, values, initialValues, state.sources)
       if (envEntries.length > 0 && configEntries.length > 0) {
-        setErrors({ _form: 'Save .env and config.toml settings separately.' })
-        return
+        if (hasChange(envEntries) && hasChange(configEntries)) {
+          const names = (entries: SettingsUpdateEntry[]) => entries
+            .filter((entry) => hasChange([entry]))
+            .map((entry) => fields.find((field) => field.key === entry.key)?.label ?? entry.key)
+            .join(', ')
+          setErrors({ _form: `Nothing was saved. .env and config.toml are saved one at a time: put the edits for one file back, then save. .env: ${names(envEntries)}. config.toml: ${names(configEntries)}.` })
+          return
+        }
+        // Edits put back to what the page loaded do not hold up the other file.
+        if (hasChange(envEntries)) configEntries = []
+        else envEntries = []
       }
       if (!confirmed) {
         setErrors({ _form: 'Confirm the settings write before saving.' })
@@ -104,7 +119,7 @@ export function SettingsScalarSection({
           <p
             role="alert"
             style={{
-              flex: '1 1 0%',
+              flex: '1 1 240px',
               minWidth: 0,
               margin: 0,
               fontSize: 13,
@@ -128,7 +143,7 @@ export function SettingsScalarSection({
             Confirm settings write
           </label>
         ) : null}
-        <Button type="button" size="sm" variant="outline" disabled={saving || changedKeys.size === 0} onClick={() => { setValues(initialValues); setChangedKeys(new Set()); setConfirmed(false) }}>
+        <Button type="button" size="sm" variant="outline" disabled={saving || changedKeys.size === 0} onClick={() => { setValues(initialValues); setChangedKeys(new Set()); setConfirmed(false); setErrors({}) }}>
           Reset
         </Button>
         <Button data-visible-label type="button" size="sm" disabled={saving || changedKeys.size === 0 || !confirmed} onClick={() => void save()}>

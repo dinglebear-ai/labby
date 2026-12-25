@@ -90,3 +90,12 @@ test('SettingsScalarField labels a control only where there is one', () => {
     assert.doesNotMatch(html, /<label/)
   }
 })
+
+test('SettingsScalarField names the file an editable field is saved to', () => {
+  const pill = (spec: Partial<SettingsFieldSpec>) => renderToStaticMarkup(
+    <SettingsScalarField field={{ ...field, ...spec }} value="labby=info" state={state} onChange={() => undefined} />,
+  ).match(/Saves to [^<]*(?:<!-- -->)?[^<]*/)?.[0].replace('<!-- -->', '')
+  assert.equal(pill({ backend: 'env' }), 'Saves to .env')
+  assert.equal(pill({ backend: 'config_toml' }), 'Saves to config.toml')
+  assert.equal(pill({ backend: 'config_toml', write_policy: 'read_only', control: 'read_only' }), undefined)
+})
