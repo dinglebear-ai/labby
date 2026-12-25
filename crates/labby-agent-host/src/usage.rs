@@ -413,8 +413,9 @@ impl Usage {
         }
     }
 
-    /// Note the pool of each row that has none noted, as it is now. After a
-    /// failure all that are still in memory are looked up again.
+    /// Note the pool of each row that has none noted, as it is now, and whose
+    /// the account is. After a failure all that are still in memory are looked
+    /// up again.
     async fn find_pools(&self) {
         let rows = lock(&self.inner.recorder).without_pool();
         if rows.is_empty() {
@@ -426,7 +427,7 @@ impl Usage {
             if std::mem::take(&mut lookups.failures) > 0 {
                 tracing::info!(
                     surface = "agent_host",
-                    "the pools of a person can be read again, and the token use that waited for them names its pool"
+                    "the pools and accounts of a person can be read again, and the token use that waited names its pool and lender"
                 );
             }
             return;
@@ -436,7 +437,7 @@ impl Usage {
             tracing::warn!(
                 surface = "agent_host",
                 reason = %why,
-                "the pools of a person could not be read, so their newest token use names no pool for now; it is looked up again"
+                "the pools or accounts of a person could not be read, so their newest token use names no pool or lender for now; it is looked up again"
             );
         }
         if std::mem::replace(&mut lookups.is_due, true) {
@@ -458,11 +459,16 @@ impl Usage {
         rows: Vec<(String, OwnerId, AccountId)>,
     ) -> std::result::Result<(), String> {
         let mut pools: HashMap<OwnerId, HashMap<AccountId, AccountId>> = HashMap::new();
+        let mut homes: HashMap<AccountId, Option<String>> = HashMap::new();
+        let Some(accounts) = &self.inner.accounts else {
+            return Ok(());
+        };
         for (id, owner, account) in rows {
+            if !homes.contains_key(&account) {
+                let home = home_of(accounts, &account).await?;
+                homes.insert(account.clone(), home);
+            }
             if !pools.contains_key(&owner) {
-                let Some(accounts) = &self.inner.accounts else {
-                    return Ok(());
-                };
                 let found = tokio::time::timeout(POOL_TIMEOUT, accounts.pools(&owner)).await;
                 let found = found
                     .map_err(|_| "it took too long".to_owned())?
@@ -474,7 +480,9 @@ impl Usage {
                 pools.insert(owner.clone(), members.collect());
             }
             let pool = pools.get(&owner).and_then(|pools| pools.get(&account));
-            lock(&self.inner.recorder).set_pool(&id, pool.map(|pool| pool.as_str().to_owned()));
+            let pool = pool.map(|pool| pool.as_str().to_owned());
+            let home = homes.get(&account).cloned().flatten();
+            lock(&self.inner.recorder).set_pool(&id, pool, home);
         }
         Ok(())
     }
@@ -632,6 +640,45 @@ impl Usage {
         Ok(UsageBatch { rows, cursor })
     }
 
+    /// The next rows of `owner` that the Labby `to` has not got yet, by what
+    /// [`Self::copied`] noted.
+    pub async fn not_copied(&self, to: &str, owner: &OwnerId, limit: usize) -> Result<UsageBatch> {
+        let key = (to.to_owned(), owner.clone());
+        let cursor = self
+            .with_store(move |connection| store::copied_until(connection, &key.0, &key.1))
+            .await?;
+        let mut batch = self.rows_since(owner, cursor, limit).await?;
+        // When the lookup failed as a turn was recorded, it is not known yet
+        // that its account is borrowed.
+        let mut homes: HashMap<AccountId, Option<String>> = HashMap::new();
+        for row in &mut batch.rows {
+            let (Some(accounts), Some(account), None) =
+                (&self.inner.accounts, &row.account, &row.account_home)
+            else {
+                continue;
+            };
+            let account = AccountId::new(account.clone());
+            if !homes.contains_key(&account) {
+                let home = home_of(accounts, &account).await.map_err(|why| {
+                    AgentHostError::Unavailable(format!(
+                        "it could not be read whose account a turn ran on: {why}"
+                    ))
+                })?;
+                homes.insert(account.clone(), home);
+            }
+            row.account_home = homes.get(&account).cloned().flatten();
+        }
+        Ok(batch)
+    }
+
+    /// Note that `to` has `owner`'s rows up to `cursor`. It lasts: what was
+    /// copied before a restart is not sent again, and what was not still is.
+    pub async fn copied(&self, to: &str, owner: &OwnerId, cursor: i64) -> Result<()> {
+        let (to, owner) = (to.to_owned(), owner.clone());
+        self.with_store(move |connection| store::set_copied(connection, &to, &owner, cursor))
+            .await
+    }
+
     /// Keep rows that the linked Labby `from` recorded of `owner`, both as the
     /// link's sign-in names them and never as the rows do. `lent` are the
     /// accounts of this machine that `owner` may use there. All rows are saved
@@ -702,6 +749,17 @@ impl Usage {
         .await
         .map_err(|error| std::io::Error::other(format!("the usage task failed: {error}")))?
     }
+}
+
+/// The Labby that lent `account` to this one, if one did.
+async fn home_of(
+    accounts: &Accounts,
+    account: &AccountId,
+) -> std::result::Result<Option<String>, String> {
+    tokio::time::timeout(POOL_TIMEOUT, accounts.home_of(account))
+        .await
+        .map_err(|_| "it took too long".to_owned())?
+        .map_err(|error| error.to_string())
 }
 
 /// The pause after `failures` failed saves: twice the last one, and a little

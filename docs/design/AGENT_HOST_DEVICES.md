@@ -42,9 +42,11 @@ configuration.
 | `agent_host.devices.check` | `ssh` | `{"host_key":{"known":bool,"type"?,"fingerprint"?},"signed_in":bool,"os"?,"arch"?,"user"?}`. `signed_in` is false while the key is not known |
 | `agent_host.devices.add` | `ssh`, `name`, `host_key_fingerprint`? | the device, at once, in state `installing`. The fingerprint is required when the key is not known |
 | `agent_host.devices.list` | none | `{"devices":[device]}`, the caller's own |
+| `agent_host.devices.share` | `name`, `shared`? (default `true`), `url`? | `{"name","sharing"}`. Lets the device borrow what the caller shares here, or ends that |
 | `agent_host.devices.remove` | `name`, `forget`? | the device in state `removing`. `forget: true` only drops the record, for a machine that is gone |
 
-A device is `{"name","ssh","state","step"?,"error"?:{"kind","message"},"online"?,"version"?}`.
+A device is `{"name","ssh","state","step"?,"error"?:{"kind","message"},"online"?,"version"?,"sharing"?}`.
+`sharing` is `{"connected","seen_at","loans"}` while the device can borrow accounts.
 `state` is `installing`, `ready`, `removing` or `failed`. `step` is where the
 setup is, or where it stopped. A failed device with a
 `version` was installed, so its removal failed: remove it again. One without can be
@@ -57,6 +59,29 @@ is there only when `ready`, once the device was tried lately. While it is false,
 a linked Labby. `POST /v1/agent-host/peers/{name}` forwards an account action
 to it, which is how the web UI signs in Claude and Codex there. A device
 cannot take the name of an existing upstream.
+
+## Accounts for a device
+
+A device has logins of its own until somebody turns sharing on for it. Then it
+joins this Labby over [the relay](AGENT_HOST_RELAY.md), because a loan needs a
+connection from the device to here that is also there between chats, and SSH goes
+the other way. So this Labby needs a public `https://` address, or one given as
+`url`.
+
+- **Off by default, and a choice of its own.** Whoever uses the machine as the
+  SSH user, and the agents there, can use what is lent to it. The page says so.
+- **The join code goes over SSH in the body of the request** to the device's
+  Labby. It is on no command line, in no log and not in `devices.json`. If the
+  join fails, the code is void at once.
+- **It joins to borrow only.** Its chats open over SSH as before, and it opens
+  neither this Labby's nor another machine's.
+- **Only for a machine that one person here has.** To the Labby there everybody
+  who comes over SSH is one owner, so another administrator's chats on it could
+  use the accounts. Labby refuses to share then, and stops sharing when another
+  administrator adds the machine later: at once if the SSH name is the same, else
+  when the setup of their device tells which machine it is.
+- **It ends with the device.** Turning it off, removing and forgetting the device
+  void its code and its key and close what it has open.
 
 ## The script on the device
 

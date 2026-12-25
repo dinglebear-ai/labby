@@ -35,6 +35,7 @@ pub(crate) enum RequestClass {
     Development,
     StaticAsset,
     Mcp,
+    RelayKey,
     ServiceDispatch,
 }
 
@@ -104,6 +105,10 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
         class: RequestClass::Mcp,
     },
     SecurityInvariant {
+        name: "relay-key",
+        class: RequestClass::RelayKey,
+    },
+    SecurityInvariant {
         name: "oauth-protocol",
         class: RequestClass::OAuthProtocol,
     },
@@ -135,11 +140,14 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the GET /login callback of the OIDC provider,
 // and the admin-only POST /v1/skill_sources dispatch for git skill sources,
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
-// linked Labby (GET /v1/agent-host/peers/{name}), and its
-// POST account-action dispatch.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 120;
+// linked Labby or a device (GET /v1/agent-host/peers/{name}), its
+// POST account-action dispatch, here and on a device
+// (POST /v1/agent-host/peers/{name}), and /agent-relay for the owner's other
+// machines: POST join takes a one-time code, and POST call and GET connect,
+// tunnel and hosts/{name} take only the machine's own key.
+pub(crate) const PINNED_ROUTE_COUNT: usize = 125;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "f22b96553967a5f5a539a65b03d54cfb7950db2d477bfc2f23bc996c1d35d530";
+    "f823a61f9d1ba1900ae530a9e6e291c8adf6bc92979562c091f9a3b3a0935c38";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
@@ -172,7 +180,7 @@ impl SecurityInvariant {
             RequestClass::RelayAdmin => (true, false, false, true, mutation, false),
             RequestClass::HostValidated => (true, true, false, false, false, true),
             RequestClass::Development => (true, false, false, true, false, false),
-            RequestClass::Mcp => (true, true, false, false, false, false),
+            RequestClass::Mcp | RequestClass::RelayKey => (true, true, false, false, false, false),
             RequestClass::ServiceDispatch => (true, false, false, true, false, false),
         };
         let actual = (
@@ -270,6 +278,8 @@ fn classify(route: &RouteDescriptor) -> RequestClass {
         RequestClass::BootstrapProof
     } else if route.handler_group == "mcp" || route.handler_group == "protected_mcp" {
         RequestClass::Mcp
+    } else if route.path.starts_with("/agent-relay/") && route.auth_required {
+        RequestClass::RelayKey
     } else if route.handler_group == "oauth_relay" && route.auth_required {
         RequestClass::RelayAdmin
     } else if route.path == "/auth/setup-handoff/start" {

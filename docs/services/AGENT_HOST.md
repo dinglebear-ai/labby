@@ -136,6 +136,11 @@ the owner of the token that link uses. So leave an owner off the list when a
 link uses their token, unless everyone on the other Labby may use the login. The
 static token's owner, `static-bearer`, is also everyone who holds that token.
 
+This login stays on its machine: it cannot be shared with your other machines, and
+a shared pool goes to them without it. When you pick it in a shared pool, they
+stay on another account of that pool, and a limit they reach doesn't move this
+machine off its login.
+
 The list decides who can pick the login in Labby. It is not a wall against
 people with `lab:admin`: their agents run as the same user on the same machine,
 so a command they run there can still reach `~/.claude` and `~/.codex`. Give
@@ -213,6 +218,13 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
 | `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
+| `agent_host.relay.status` | none | returns this Labby's `name`, the `machines` that joined it with their `loans`, and `joined`: the Labby this machine joined, with its `state` (`connecting`, `connected`, `waiting` or `ended`), `reason` and `retry_in_seconds` |
+| `agent_host.relay.invite` | `machine`, `accounts_only` (default `true`; `false` also lets it open agent hosts here and on the other machines) | makes a one-time join code for another of the caller's machines |
+| `agent_host.relay.remove` | `machine` | removes a machine that joined; its key stops working (destructive) |
+| `agent_host.relay.share` | `id` of an account or pool, `shared` (default `true`) | shares it with the caller's joined machines, or stops that |
+| `agent_host.relay.join` | `code`, `url` when the code does not hold it, `accounts_only` (default `true`; `false` also lets the other side open this machine's agent host) | joins this machine to another Labby |
+| `agent_host.relay.leave` | none | leaves that Labby (destructive) |
+| `agent_host.relay.retry` | none | tries the connection and every paused account again at once |
 | `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). The one action here that needs no `lab:admin`, except for `everyone` |
 
 `help` and `schema` describe these actions. A token is never returned.
@@ -300,6 +312,62 @@ subagents stay behind. Codex can refuse to go on with a
 session of another login; the turn then fails with what it says, and a new
 session is the way on.
 
+### Share accounts with your other machines
+
+One Labby, your main one, can hold the accounts, and your other Labbys use them.
+They also open each other's chats through it, without a direct connection. Only
+the main Labby needs an address the others can reach, starting with `https://`.
+
+On the main Labby, share an account or a pool and make a code:
+
+```sh
+labby auth account relay share work --server https://labby.example
+labby auth account relay invite laptop --server https://labby.example
+```
+
+On the other machine, join within 10 minutes and paste the code:
+
+```sh
+labby auth account relay join
+labby auth account relay status
+```
+
+What you share there is now in this machine's own list, so its chats can pick it.
+Sharing or unsharing later reaches every joined machine by itself.
+
+The web UI does the same under Settings › Agent accounts: **Share** on an account or
+a pool, and **Your other machines** for the codes, what each machine uses, when it was
+last seen, and removing one. For a [device](#devices) nobody copies a code: turn on
+**Share my accounts with it** when you add it, or **Share accounts** later.
+
+- **Claude** works at once. The main Labby sends the login when a chat starts, and
+  the machine keeps it in memory only.
+- **Codex** needs one sign-in on each machine, with the same ChatGPT account:
+  `labby auth account login NAME` there. A Codex login works on the machine it was
+  made on and is not sent.
+- **Pools** are changed on the main Labby. In a Codex pool a machine uses the
+  active account if it is signed in to it, and else one it is signed in to. A
+  shared account cannot be put in a pool of the machine's own.
+
+`GET /v1/agent-host/peers/{name}` opens the agent host of a joined machine by the
+name you gave it, and from a joined machine that of the main Labby or of another
+one. The main Labby's name is `name` under `[agent_host]`, or its host's name.
+Nobody can do that until you allow it, because a chat can run any command on its
+machine and so reach every account there, shared or not. `invite --open-chats`
+lets the machine open chats on the main Labby and on your other machines, and
+`join --open-chats` lets them open chats on this one.
+
+When the main Labby is away, chats that run go on. A new chat starts with a login
+the machine still has on loan, for up to 12 hours. Without one, a chat that named
+the account fails and says when the next try is; a chat that named none starts
+under this machine's own account. `status` shows the state, and `retry` does not
+wait for the next try.
+
+`remove NAME` on the main Labby, or `leave` on the machine, ends it. Chats that
+already run there keep their login until they stop. The design, with every wait
+and what follows a crash, is in
+[AGENT_HOST_RELAY.md](../design/AGENT_HOST_RELAY.md).
+
 ### Token use
 
 Workspace, Agent usage, and `labby auth account tokens` show how many tokens
@@ -343,6 +411,12 @@ another person named an account, a pool or a chat.
   used, also a small one that the agent runs beside the main one.
   A turn that a client stopped shows them only after a restart: the agent counts
   it once it is closed.
+- **Other machines.** A machine that [joined this Labby](#share-accounts-with-your-other-machines)
+  sends what its owner's chats used there, after each contact and at least every
+  5 minutes while both run. It counts here for that machine and person, once, and
+  what is missing after either was away is sent later. A machine that joined with
+  `--accounts-only` sends the use of borrowed accounts only.
+  `labby auth account relay status` says when all was last sent, or why not.
 - **What is stored.** Counts, times and ids, with the agent's own id of the
   turn's last message. No prompt, reply, title or path.
 - **When saving fails,** chats go on. Labby keeps the rows in memory and in
@@ -359,7 +433,7 @@ Everything lives under `<root>/agent-host/`:
 | Path | Holds |
 | --- | --- |
 | `sessions.sqlite3` | the session index, and the [automations](#automations) and their runs |
-| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens |
+| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens; what is shared, hashes of join codes and relay keys, and a joined machine's own sealed relay key |
 | `usage.sqlite3` | what each turn used, see [Token use](#token-use) |
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
@@ -380,6 +454,7 @@ code:
 | Runs started by a schedule | half of the running agents and of the new sessions a minute | the run waits as `pending`, so people can still start sessions. All owners share this half, so runs that wait for an answer can hold up others |
 | Runs a client asks for | as many waiting or running for each owner as agents can run | `runAutomation` answers Conflict |
 | `listSessions` page | 100 sessions | the default and largest page |
+| Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
 | Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
@@ -585,6 +660,10 @@ accept an SSH key of the OS user this Labby runs as. The
   `agent_host.accounts.*` actions for the accounts there. Every connection is
   an `ssh` of its own, so there is nothing to repair after sleep or a restart:
   open it again.
+- **Accounts.** It has its own logins. It can also use the ones you share here,
+  once you turn that on for it (`agent_host.devices.share`). Then anybody who uses
+  that machine as the SSH user can use them too. This Labby needs a public
+  `https://` address for it. Removing the device ends it.
 - **Whose it is.** A device belongs to who added it, and nobody else sees or
   opens it. That is not a wall between administrators: the SSH key is this
   Labby's, so another administrator can add the same machine, and gets the

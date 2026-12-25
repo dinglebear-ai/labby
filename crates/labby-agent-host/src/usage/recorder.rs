@@ -614,7 +614,8 @@ impl Recorder {
         }
     }
 
-    /// Rows whose account has not been looked up in the pools, saved or not.
+    /// Rows whose account has not been looked up, saved or not: its pool, and
+    /// the Labby that lent it.
     pub(super) fn without_pool(&self) -> Vec<(String, OwnerId, AccountId)> {
         self.segments
             .values()
@@ -627,11 +628,12 @@ impl Recorder {
             .collect()
     }
 
-    pub(super) fn set_pool(&mut self, id: &str, pool: Option<String>) {
+    pub(super) fn set_pool(&mut self, id: &str, pool: Option<String>, home: Option<String>) {
         if let Some(segment) = self.segments.get_mut(id) {
             segment.pool_known = true;
-            if segment.row.pool != pool {
+            if segment.row.pool != pool || segment.row.account_home != home {
                 segment.row.pool = pool;
+                segment.row.account_home = home;
                 // It can be saved already without.
                 segment.row.rev += 1;
                 self.dirty_rows.insert(id.to_owned());

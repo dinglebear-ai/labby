@@ -3635,7 +3635,6 @@ where
     if resume.is_some() {
         read_past_use(&inner.dispatcher, uri, &owner, &id).await;
     }
-    let began = Instant::now();
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
     let asked_for = resume.clone();
@@ -3652,7 +3651,7 @@ where
         created_at.is_none(),
     )
     .await;
-    let (account_id, started) = match outcome {
+    let (account_id, picked, started) = match outcome {
         Ok(started) => started,
         Err(message) => {
             if let Some(folder) = &new_folder {
@@ -3693,7 +3692,7 @@ where
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err(error.into());
     }
-    if !hand_over(inner, uri, &record, started, exits, began, reading) {
+    if !hand_over(inner, uri, &record, started, exits, picked, reading) {
         // The adapter exited before the handoff, or the one before it was only
         // reported gone now and this one still runs.
         drop_adapter(inner, &id).await;
@@ -3758,15 +3757,15 @@ async fn read_past_use(dispatcher: &Dispatcher, uri: &str, owner: &OwnerId, id: 
 }
 
 /// Make the started adapter the session's, unless one exited since the start
-/// began, which `exits` counts. Returns whether it is, and then the slot
-/// reserved for it is handed over.
+/// began, which `exits` counts. Its login was picked at `picked`. Returns whether
+/// it is, and then the slot reserved for it is handed over.
 fn hand_over<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
     record: &SessionRecord,
     started: crate::StartedSession,
     exits: u64,
-    began: Instant,
+    picked: Instant,
     reading: bool,
 ) -> bool
 where
@@ -3782,7 +3781,7 @@ where
     }
     // The attached count takes the reserved slot over under the same lock the
     // cap check takes, so no other start sees it free in between.
-    core.set_attached(uri, Some(record.clone()), started.reopens, began);
+    core.set_attached(uri, Some(record.clone()), started.reopens, picked);
     core.takes_directories(record.provider, started.takes_directories);
     inner.starting.fetch_sub(1, Ordering::SeqCst);
     if reading {
@@ -3834,7 +3833,7 @@ async fn launch<S, P, A, M>(
     fork: Option<ForkPoint>,
     mut extras: SessionExtras,
     fresh: bool,
-) -> Result<(AccountId, crate::StartedSession), NotStarted>
+) -> Result<(AccountId, Instant, crate::StartedSession), NotStarted>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -3874,6 +3873,9 @@ where
                 "no account to start an agent under"
             );
         })?;
+    // Not before: picking a borrowed account can tell that its login is new, and
+    // this agent runs under that one.
+    let picked = Instant::now();
     let account_id = launch.account_id.clone();
     tracing::info!(
         surface = "agent_host",
@@ -3962,7 +3964,7 @@ where
             return Err(error.into());
         }
     };
-    Ok((account_id, started))
+    Ok((account_id, picked, started))
 }
 
 /// The folder a session with no working directory runs in: `root/` and the

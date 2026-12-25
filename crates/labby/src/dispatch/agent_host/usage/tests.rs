@@ -76,6 +76,8 @@ async fn fixture(is_admin: bool) -> Fixture {
         context: AgentHostDispatchContext {
             owner: ann,
             accounts: Arc::new(accounts),
+            made_by: None,
+            relay: None,
             links: peers::Links::new(None, "ann-subject", None),
             devices: Ok(Devices::open(folder.path(), "no-ssh-here".into()).unwrap()),
             caller: UsageCaller {

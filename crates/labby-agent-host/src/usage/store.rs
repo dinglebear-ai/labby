@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension as _, Row, Transaction, TransactionBehavior, params,
+};
 
 use super::counts::{Counts, ModelUse};
 use super::recorder::{Batch, CostReading};
@@ -112,6 +114,15 @@ fn migrate(connection: &mut Connection) -> Result<()> {
              {SCHEMA_VERSION})"
         )));
     }
+    // Not part of the format: a Labby that does not know it leaves it alone.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS usage_copied (
+             labby TEXT NOT NULL,
+             owner TEXT NOT NULL,
+             seq INTEGER NOT NULL,
+             PRIMARY KEY (labby, owner)
+         ) WITHOUT ROWID;",
+    )?;
     // Not part of the format: a Labby that does not know it leaves it alone,
     // and its newer readings then have another time.
     tx.execute_batch(
@@ -122,6 +133,32 @@ fn migrate(connection: &mut Connection) -> Result<()> {
          ) WITHOUT ROWID;",
     )?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Up to which change `labby` has `owner`'s rows.
+pub(super) fn copied_until(connection: &Connection, labby: &str, owner: &OwnerId) -> Result<i64> {
+    let seq = connection
+        .query_row(
+            "SELECT seq FROM usage_copied WHERE labby = ?1 AND owner = ?2",
+            params![labby, owner.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(seq.unwrap_or_default())
+}
+
+/// Note that `labby` has `owner`'s rows up to `seq`.
+pub(super) fn set_copied(
+    connection: &Connection,
+    labby: &str,
+    owner: &OwnerId,
+    seq: i64,
+) -> Result<()> {
+    connection.execute(
+        "INSERT OR REPLACE INTO usage_copied (labby, owner, seq) VALUES (?1, ?2, ?3)",
+        params![labby, owner.as_str(), seq],
+    )?;
     Ok(())
 }
 
@@ -244,6 +281,8 @@ fn save_rows(tx: &Transaction<'_>, rows: &[UsageRow]) -> Result<usize> {
                      ?17, ?18, ?19)
                  ON CONFLICT (machine, id) DO UPDATE SET rev = excluded.rev, seq = excluded.seq,
                      pool = excluded.pool, updated_ms = excluded.updated_ms,
+                     account_home = CASE WHEN excluded.account IS usage_turns.account
+                         THEN excluded.account_home ELSE usage_turns.account_home END,
                      state = excluded.state, problem = excluded.problem,
                      cost_micros = excluded.cost_micros, message = excluded.message
                  WHERE excluded.rev > usage_turns.rev AND excluded.owner = usage_turns.owner",

@@ -19,6 +19,7 @@ use crate::access::AccessRuntime;
 /// The auth layer's subject for the static token.
 const STATIC_BEARER: &str = "static-bearer";
 
+#[derive(Clone)]
 pub struct AdministratorGate {
     access: Arc<AccessRuntime>,
     auth: Option<Arc<AuthState>>,

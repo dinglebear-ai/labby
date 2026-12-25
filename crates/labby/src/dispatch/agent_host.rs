@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use labby_agent_host::accounts::{Accounts, PoolChange, SecretSealer, SignInFor};
+use labby_agent_host::accounts::{Accounts, MadeBy, PoolChange, SecretSealer, SignInFor};
 use labby_agent_host::host::{Connector, Dispatcher, Host};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
@@ -39,7 +39,10 @@ pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
 pub mod peers;
+pub mod relay;
 pub mod usage;
+
+use devices::sharing;
 
 /// Service name.
 pub const SERVICE: &str = "agent_host";
@@ -334,6 +337,109 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.relay.status",
+        description: "Show the machines that joined this Labby with what they have on loan, and the Labby this machine joined with the state of its connection",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.invite",
+        description: "Make a one-time code, good for 10 minutes, with which another of your machines joins this Labby to borrow the accounts you share. It opens no chats here unless accounts_only is false",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            MACHINE,
+            ParamSpec {
+                name: "accounts_only",
+                ty: "boolean",
+                required: false,
+                description: "false also lets the machine open agent hosts on this Labby and on your other machines. An agent host can run any command, and so reach every account this Labby holds, shared or not (default true)",
+            },
+        ],
+        returns: "RelayInvite",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.remove",
+        description: "Remove a machine that joined this Labby. Its key stops working at once; an agent that already runs there keeps its login until it stops",
+        destructive: true,
+        requires_admin: true,
+        params: &[MACHINE],
+        returns: "RelayMachine",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.share",
+        description: "Let your machines that joined this Labby use an account or pool, or stop that. Nothing is shared until you do",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "id",
+                ty: "string",
+                required: true,
+                description: "Account id from agent_host.accounts.list, or pool id from agent_host.pools.list. A pool's accounts are shared with it",
+            },
+            ParamSpec {
+                name: "shared",
+                ty: "boolean",
+                required: false,
+                description: "false stops sharing it (default true)",
+            },
+        ],
+        returns: "Shared",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.join",
+        description: "Join this machine to your main Labby with a code from agent_host.relay.invite there. What you share there can then be used here",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "code",
+                ty: "string",
+                required: true,
+                description: "The join code",
+            },
+            ParamSpec {
+                name: "url",
+                ty: "string",
+                required: false,
+                description: "The main Labby's address, when the code does not hold it",
+            },
+            ParamSpec {
+                name: "accounts_only",
+                ty: "boolean",
+                required: false,
+                description: "false also lets the main Labby, and the machines it lets do so, open this machine's agent host, which can run any command here (default true)",
+            },
+        ],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.leave",
+        description: "Leave the main Labby. Accounts borrowed from it start no more chats here",
+        destructive: true,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayLeft",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.retry",
+        description: "Try the connection to the main Labby and every paused account again at once",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.peers.sign_in",
         description: "Start your own sign-in to a linked Labby and return the link to approve it on, in a browser signed in to this Labby as you. Its agent host then opens your sessions there",
         destructive: false,
@@ -440,6 +546,29 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.devices.share",
+        description: "Let a device borrow the accounts and pools you share with your machines, or stop that. Whoever uses that machine as the SSH user, and the agents there, can then use them",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            ParamSpec {
+                name: "shared",
+                ty: "boolean",
+                required: false,
+                description: "false ends it at once. Default true",
+            },
+            ParamSpec {
+                name: "url",
+                ty: "string",
+                required: false,
+                description: "The https:// address the device reaches this Labby at, when that is not its public one",
+            },
+        ],
+        returns: "{ name, sharing }",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.devices.remove",
         description: "Close your connections to a device and remove the Labby installed there. Chats and accounts on it stay",
         destructive: true,
@@ -458,6 +587,13 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
 ];
 
+const MACHINE: ParamSpec = ParamSpec {
+    name: "machine",
+    ty: "string",
+    required: true,
+    description: "The machine's name: letters, digits, dots, dashes and underscores",
+};
+
 /// What a bound surface supplies: the verified owner, the account store and
 /// the linked Labbys the owner can reach, or why they cannot reach any.
 #[derive(Clone, Debug)]
@@ -466,6 +602,10 @@ pub struct AgentHostDispatchContext {
     pub owner: OwnerId,
     /// The installation's accounts.
     pub accounts: Arc<Accounts>,
+    /// The sign-in behind `owner`, unless it is the installation's own token.
+    pub made_by: Option<MadeBy>,
+    /// The installation's relay, once it started.
+    pub relay: Option<Arc<relay::Relay>>,
     /// The caller's way to linked Labbys.
     pub links: Result<peers::Links, ToolError>,
     /// What the caller may see of token use.
@@ -617,6 +757,9 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        shared if shared.starts_with("agent_host.relay.") => {
+            relay::dispatch(context, shared, &params).await
+        }
         "agent_host.peers.sign_in" => {
             let name = require_str(&params, "upstream")?;
             context.links.clone()?.sign_in(name).await
@@ -631,14 +774,76 @@ pub async fn dispatch(
                 Ok(links) => links.has(name).await,
                 Err(_) => false,
             };
-            context
-                .devices
-                .clone()?
-                .dispatch(owner, device, &params, taken)
-                .await
+            let devices = context.devices.clone()?;
+            if device == "agent_host.devices.share" {
+                return share_with_device(context, &devices, &params).await;
+            }
+            let labby = |name: &str| devices.labbys(owner).remove(name);
+            let before = params["name"].as_str().and_then(labby);
+            let mut answer = devices.dispatch(owner, device, &params, taken).await?;
+            let Some(relay) = &context.relay else {
+                return Ok(answer);
+            };
+            sharing::end_for_two(&devices, relay).await;
+            match device {
+                "agent_host.devices.list" => {
+                    // The devices are worth showing without it.
+                    let told = sharing::describe(&devices, relay, owner, &mut answer).await;
+                    if let Err(error) = told {
+                        tracing::warn!(
+                            service = SERVICE,
+                            kind = error.kind(),
+                            "cannot tell which devices borrow accounts"
+                        );
+                    }
+                }
+                "agent_host.devices.add" => {
+                    // Under another SSH name only its setup tells that it is a
+                    // machine somebody else here has.
+                    let (devices, relay) = (devices.clone(), Arc::clone(relay));
+                    let owner = owner.clone();
+                    let name = require_str(&params, "name")?.to_owned();
+                    drop(tokio::spawn(async move {
+                        devices.settled(&owner, &name).await;
+                        sharing::end_for_two(&devices, &relay).await;
+                    }));
+                }
+                "agent_host.devices.remove" => {
+                    let name = require_str(&params, "name")?;
+                    sharing::stop(relay, owner, name, before.as_deref(), "its owner removed the device")
+                        .await
+                        .map_err(|error| ToolError::Sdk {
+                            sdk_kind: error.kind().to_owned(),
+                            message: format!(
+                                "`{name}` is being removed, but it may still borrow accounts: remove it with agent_host.relay.remove as well ({})",
+                                error.user_message()
+                            ),
+                        })?;
+                }
+                _ => {}
+            }
+            Ok(answer)
         }
         unknown => Err(unknown_action(unknown)),
     }
+}
+
+/// `agent_host.devices.share`: let a device borrow, or stop that.
+async fn share_with_device(
+    context: &AgentHostDispatchContext,
+    devices: &devices::Devices,
+    params: &Value,
+) -> Result<Value, ToolError> {
+    let (owner, name) = (&context.owner, require_str(params, "name")?);
+    let relay = relay::started(context)?;
+    if optional_bool(params, "shared")?.unwrap_or(true) {
+        let (made_by, url) = (context.made_by.clone(), optional_str(params, "url")?);
+        return sharing::start(devices, relay, owner, made_by, name, url).await;
+    }
+    let labby = devices.labbys(owner).remove(name);
+    let reason = "its owner stopped sharing accounts with this device";
+    let was = sharing::stop(relay, owner, name, labby.as_deref(), reason).await?;
+    Ok(json!({ "name": name, "sharing": null, "stopped": was }))
 }
 
 fn machine_login(params: &Value) -> Result<bool, ToolError> {
@@ -1129,6 +1334,8 @@ mod tests {
         AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
+            made_by: None,
+            relay: None,
             links: peers::Links::new(None, "user-test", None),
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
@@ -1367,6 +1574,8 @@ mod tests {
         let other = AgentHostDispatchContext {
             owner: OwnerId::new("user-other"),
             accounts: Arc::clone(&context.accounts),
+            made_by: None,
+            relay: None,
             links: context.links.clone(),
             caller: usage::UsageCaller::default(),
             devices: context.devices.clone(),
@@ -1496,6 +1705,8 @@ mod tests {
         let context = AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+            made_by: None,
+            relay: None,
             links: peers::Links::new(None, "user-test", None),
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),

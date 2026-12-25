@@ -511,6 +511,11 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         "/v1/agent-host",
         crate::api::services::agent_host::descriptors(),
     ));
+    #[cfg(feature = "gateway")]
+    routes.extend(prefixed(
+        crate::dispatch::agent_host::relay::PATH,
+        crate::api::services::agent_host::relay::descriptors(),
+    ));
     routes.extend(prefixed(
         "/v1/integration",
         crate::api::services::integration_identity::descriptors(),

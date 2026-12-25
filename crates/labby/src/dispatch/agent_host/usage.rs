@@ -190,7 +190,7 @@ fn only(params: &Value) -> Result<Vec<(Dimension, Option<String>)>, ToolError> {
 struct Names<'a> {
     context: &'a AgentHostDispatchContext,
     machine: &'a str,
-    /// The caller's own accounts, pools or chats.
+    /// The caller's own accounts, pools, chats or joined machines.
     own: HashMap<String, String>,
 }
 
@@ -211,6 +211,12 @@ impl<'a> Names<'a> {
                 pools.into_iter().map(named).collect()
             }),
             Dimension::Chat => titles(owner).await,
+            Dimension::Machine => context.accounts.machines(owner).await.map(|machines| {
+                let named = |machine: labby_agent_host::accounts::Machine| {
+                    (machine.installation, machine.name)
+                };
+                machines.into_iter().map(named).collect()
+            }),
             _ => Ok(HashMap::new()),
         };
         let own = own.unwrap_or_else(|error| {
@@ -251,7 +257,10 @@ impl<'a> Names<'a> {
         let name = match by {
             Dimension::Person => self.person(key),
             Dimension::Machine if key == self.machine => "This Labby".into(),
-            Dimension::Machine => format!("Linked Labby {}", short(key)),
+            Dimension::Machine => match self.own.get(key) {
+                Some(name) => name.clone(),
+                None => format!("Linked Labby {}", short(key)),
+            },
             Dimension::Agent => self.agent(key),
             Dimension::Model => key.into(),
             Dimension::Account => match self.own.get(key) {

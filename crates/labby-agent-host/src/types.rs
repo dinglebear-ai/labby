@@ -830,12 +830,12 @@ pub trait AccountResolver: Send + Sync {
     }
 
     /// The `params` of an update, or of how a turn ended, from an agent that
-    /// runs under `account` and began to start at `began`. They can say how
+    /// runs under `account`, whose login was picked at `began`. They can say how
     /// much of its plan is left. Called for every update, so it must not block.
     fn note_update(&self, _account: &AccountId, _began: Instant, _params: &Value) {}
 
     /// A turn under `account` was refused at a limit of its plan. Its agent
-    /// began to start at `began`. `None` leaves the chat where it is.
+    /// has the login picked at `began`. `None` leaves the chat where it is.
     fn after_limit(
         &self,
         _owner: &OwnerId,

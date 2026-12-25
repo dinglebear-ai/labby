@@ -62,6 +62,14 @@ pub(super) fn sign_in_again(account: &Account) -> String {
             on_the_machine(account.provider)
         );
     }
+    if let Some(from) = &account.borrowed
+        && account.provider == ProviderKind::Claude
+    {
+        return format!(
+            "sign in to it again on {}, which holds it and sends its login here",
+            from.name
+        );
+    }
     // A name that starts with a dash would be read as an option.
     let dashes = if account.label.starts_with('-') {
         "-- "

@@ -9,10 +9,10 @@
 //!
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
-//! Codex accounts, pick defaults, and group them in pools) and the caller's own
-//! sign-in to a linked Labby, bound to the caller as owner. Its
-//! `agent_host.usage.report` shows a caller their own token use without
-//! `lab:admin`, and everyone's with it.
+//! Codex accounts, pick defaults, group them in pools, and share them with the
+//! caller's other machines) and the caller's own sign-in to a linked Labby,
+//! bound to the caller as owner. Its `agent_host.usage.report` shows a caller
+//! their own token use without `lab:admin`, and everyone's with it.
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use std::collections::BTreeMap;
@@ -32,6 +32,7 @@ use axum::{
 use futures::stream::SplitSink;
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
+use labby_agent_host::accounts::MadeBy;
 use labby_agent_host::host::Connection;
 
 use labby_auth::auth_context::VerifiedOAuthGrant;
@@ -59,6 +60,7 @@ use crate::dispatch::error::ToolError;
 const MAX_MESSAGE_BYTES: usize = 4 << 20;
 
 mod peers;
+pub(crate) mod relay;
 
 pub fn routes(_state: AppState) -> RouteGroup {
     let mut descriptors = descriptors().into_iter();
@@ -91,7 +93,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; installs or removes Labby on the caller's devices over SSH",
+                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; installs or removes Labby on the caller's devices over SSH",
             ),
         RouteDescriptor::new(
             "GET",
@@ -103,7 +105,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
         .side_effects(
-            "AHP WebSocket relayed to a linked Labby's agent host as the caller, or to the caller's device over SSH",
+            "AHP WebSocket relayed to a linked Labby's agent host as the caller, to the caller's device over SSH, or to one of the caller's machines over the relay",
         ),
         RouteDescriptor::new(
             "POST",
@@ -161,6 +163,47 @@ async fn agent_owner(
     }
 }
 
+/// The outside sign-in behind an identity, which can lose its rights here.
+fn made_by(identity: Option<&VerifiedIdentity>) -> Option<MadeBy> {
+    match identity?.principal_link() {
+        labby_auth::PrincipalLink::External { issuer, subject } => Some(MadeBy {
+            issuer: issuer.clone(),
+            subject: subject.clone(),
+            email: None,
+        }),
+        labby_auth::PrincipalLink::LocalCredential { .. } => None,
+    }
+}
+
+/// Keep with `by` the address it is an administrator through, if any: the
+/// machine it lets in stays when its session, and that address here, are gone.
+async fn lasting_right(
+    state: &AppState,
+    by: &mut MadeBy,
+    email: Option<String>,
+) -> Result<(), ApiError> {
+    by.email = email;
+    if by.email.is_none()
+        && let Some(oauth) = &state.oauth_state
+    {
+        let proven = oauth
+            .store
+            .current_verified_inbound_identity(&by.issuer, &by.subject);
+        // Without it, the next check says what is missing.
+        by.email = proven.await.ok().flatten().map(|(email, _)| email);
+    }
+    if relay::is_admin(state, by.clone())
+        .await
+        .map_err(ApiError::new)?
+    {
+        return Ok(());
+    }
+    Err(ApiError::new(ToolError::Forbidden {
+        message: "this Labby cannot tell that you are one of its administrators apart from this sign-in, so a machine you let in would lose its access at once; sign in to its web page again and make the code there".into(),
+        required_scopes: vec!["lab:admin".into()],
+    }))
+}
+
 /// The email of everyone who has signed in, for a report on everyone.
 async fn people(state: &AppState) -> BTreeMap<String, String> {
     let Some(auth) = &state.oauth_state else {
@@ -213,6 +256,27 @@ async fn handle_action(
         peer.map(|Extension(ConnectInfo(address))| address),
     );
     let identity = identity.map(|Extension(identity)| identity);
+    // A relay key outlasts the request, so it is tied to who made it; a
+    // credential that can be withdrawn by itself leaves nothing to tie it to.
+    let withdrawable = identity
+        .as_ref()
+        .is_some_and(|identity| identity.authenticator() == Authenticator::ProductCredential)
+        || (auth.via_session && made_by(identity.as_ref()).is_none());
+    let makes_key = match request.action.as_str() {
+        "agent_host.relay.invite" => true,
+        "agent_host.devices.share" => request.params["shared"] != false,
+        _ => false,
+    };
+    if withdrawable && makes_key {
+        return Err(ApiError::new(ToolError::Forbidden {
+            message: "another machine is let in by a person who signed in, or with this Labby's own token, not with an access credential".into(),
+            required_scopes: vec!["lab:admin".into()],
+        }));
+    }
+    let mut made_by = made_by(identity.as_ref());
+    if let Some(by) = made_by.as_mut().filter(|_| makes_key) {
+        lasting_right(&state, by, auth.email.clone()).await?;
+    }
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     handle_action_with_meta(
@@ -225,6 +289,8 @@ async fn handle_action(
             let context = AgentHostDispatchContext {
                 owner,
                 accounts: accounts::installation_accounts(&state.config.agent_host).await?,
+                made_by,
+                relay: accounts::relay::installation_relay(),
                 links,
                 caller,
                 devices: accounts::devices::installation_devices().await,
@@ -496,7 +562,9 @@ async fn upgrade(
 }
 
 /// A linked Labby's agent host, relayed as the caller (`peers.rs`). The
-/// caller needs `lab:admin` here as for this host's own socket.
+/// caller needs `lab:admin` here as for this host's own socket. A name that is
+/// neither a device's nor a link's can be a machine that joined this Labby, or
+/// one reached through the Labby this one joined.
 async fn peer_upgrade(
     State(state): State<AppState>,
     Path(upstream): Path<String>,
@@ -568,6 +636,18 @@ async fn peer_upgrade(
             // Closes the connection to the device.
             drop(device.ssh);
         }));
+    }
+    let linked = match &links {
+        Ok(links) => links.has(&upstream).await,
+        Err(_) => false,
+    };
+    if !linked && let Some(relay) = accounts::relay::installation_relay() {
+        let opened = relay.open(&owner, &upstream).await.map_err(ApiError::new)?;
+        if let Some(connection) = opened {
+            return Ok(upgrade.on_upgrade(move |socket| async move {
+                pump(socket, connection, signed_in.ended()).await;
+            }));
+        }
     }
     let links = links.map_err(ApiError::new)?;
     let (request, link) = links.request(&upstream).await.map_err(ApiError::new)?;
