@@ -2,11 +2,13 @@ name: release-please
 
 # Drives versioning + changelog from Conventional Commits.
 #
-# On every green CI run for a push to main, release-please maintains a "release PR" that
-# bumps `.release-please-manifest.json` and updates CHANGELOG.md. Merging that
-# PR creates the git tag (vX.Y.Z) and a draft GitHub Release. Pushing that tag
-# triggers the GitHub-hosted candidate qualification for Linux/macOS
-# archives before release promotion.
+# On every green CI run for a push to main, release-please maintains a
+# "release PR" that bumps `.release-please-manifest.json` and updates
+# CHANGELOG.md. Merging that PR creates the git tag (vX.Y.Z) and a draft GitHub
+# Release. The green run that starts the tagging can belong to a later commit,
+# so release.yml preflight checks main CI again for the exact tagged commit.
+# Pushing that tag triggers the GitHub-hosted candidate qualification for
+# Linux/macOS archives before release promotion.
 #
 # release-type is "simple", NOT "rust". release-please's rust/cargo-workspace
 # support cannot handle this workspace's structure: the root Cargo.toml is a

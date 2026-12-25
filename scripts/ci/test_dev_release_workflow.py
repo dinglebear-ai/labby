@@ -52,6 +52,18 @@ class DevReleaseWorkflow(unittest.TestCase):
             self.assertIn("github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' "
                           "&& github.event.workflow_run.conclusion == 'success')", jobs[name]['if'])
 
+    def test_release_preflight_checks_ci_of_the_exact_tagged_commit_before_any_build(self):
+        jobs = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())['jobs']
+        step = next(step for step in jobs['preflight']['steps'] if 'release_source.py' in step.get('run', ''))
+        self.assertIn('python3 scripts/ci/release_source.py --tag "$GITHUB_REF_NAME" \\\n'
+                      '  --candidate "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"', step['run'])
+        self.assertIn('set -euo pipefail', step['run'])
+        self.assertEqual('${{ github.token }}', step['env']['GH_TOKEN'])
+        self.assertEqual("startsWith(github.ref, 'refs/tags/')", step['if'])
+        self.assertNotIn('continue-on-error', step)
+        self.assertEqual('read', jobs['preflight']['permissions']['actions'])
+        self.assertEqual('preflight', jobs['frontend-assets']['needs'])
+
 
 if __name__ == '__main__':
     unittest.main()

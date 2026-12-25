@@ -606,15 +606,19 @@ the installed binary.
    commits. Manual dispatch can still force a refresh.
 2. Merging that PR creates the stable `vX.Y.Z` tag plus a draft GitHub release.
 3. The immutable tag triggers candidate work; no maintainer manually publishes
-   the draft. Preflight requires canonical stable or dev SemVer, verified source ancestry,
-   a successful latest main push CI run for the exact tagged commit (for a dev
-   tag, its main parent), and
-   exact Cargo/npm/MCP/release-manifest version lockstep. It also checks the
+   the draft. Preflight requires canonical stable or dev SemVer, verified source
+   ancestry, a successful latest main push CI run for the exact tagged commit
+   (for a dev tag, its main parent), and exact Cargo/npm/MCP/release-manifest
+   version lockstep. It also checks the
    required MCP publisher credential, asserts OIDC publication readiness, and
    resolves the published x86_64/macOS N-1 baselines and the ARM64 published
-   or source-bootstrap baseline before starting frontend or native builds. A
-   newer merge can cancel the tagged commit's CI run: rerun that CI run while no
-   newer main run is in progress, then rerun the failed release.
+   or source-bootstrap baseline before starting frontend or native builds.
+   The green run that starts the tagging can belong to a later main commit, so
+   the tagged commit's own CI may have failed, or a newer merge may have
+   cancelled it. Rerun that CI run while no newer main run is in progress (they
+   share one concurrency group, so a rerun cancels the newer one), then rerun
+   the failed release. If the tagged commit cannot pass, its release stays a
+   draft: fix main and merge the next release PR.
 4. Each platform archive is built, smoke-tested, and attested in its build job.
    The N-1 matrix verifies that exact archive attestation before extraction,
    checks the archive sidecar, and records an archive-to-extracted-binary digest

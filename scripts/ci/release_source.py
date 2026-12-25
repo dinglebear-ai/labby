@@ -56,7 +56,7 @@ def validate(root, candidate, tag, main_ref='origin/main', repository=None):
                 require_green_main(root, commit, repository)
             except ValueError as error:
                 raise ValueError(f'{tag} is not releasable at {commit}: {error}; '
-                                 'rerun that CI run, then rerun this check') from error
+                                 'get its main push CI green, then rerun this check') from error
         return commit
     parents = run(root, 'git', 'rev-list', '--parents', '-n', '1', commit).split()
     if len(parents) != 2:
@@ -85,4 +85,12 @@ if __name__ == '__main__':
     parser.add_argument('--main-ref', default='origin/main')
     parser.add_argument('--repository', default=os.environ.get('GITHUB_REPOSITORY'))
     args = parser.parse_args()
-    print(validate(Path.cwd(), args.candidate, args.tag, args.main_ref, args.repository))
+    if not args.repository:
+        parser.error('--repository or GITHUB_REPOSITORY is required to check main CI')
+    try:
+        print(validate(Path.cwd(), args.candidate, args.tag, args.main_ref, args.repository))
+    except ValueError as error:
+        raise SystemExit(f'release source rejected: {error}') from error
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f'release source not verified: {" ".join(error.cmd)} failed: '
+                         f'{error.stderr.strip() or error.returncode}') from error
