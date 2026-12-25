@@ -1140,7 +1140,8 @@ pub(super) async fn connect_with(
     offered: &str,
 ) -> CustomAgent {
     let (sink, events) = mpsc::channel(64);
-    let runtime = Arc::new(AcpProviderRuntime::new(config, sink.clone()));
+    let runtime = AcpProviderRuntime::new(config, sink.clone()).with_accounts(accounts.clone());
+    let runtime = Arc::new(runtime);
     let host = Host::with_agents(
         Limits::default(),
         agent_info(ProviderKind::from_name(offered).unwrap(), offered, "")
