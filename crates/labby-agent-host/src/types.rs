@@ -812,6 +812,18 @@ pub trait AccountResolver: Send + Sync {
         async { Ok(None) }
     }
 
+    /// The owner's other accounts that hold `session`, the agent's own id: ones
+    /// it moved from, or that hold it for a fork that moved.
+    fn copies(
+        &self,
+        _owner: &OwnerId,
+        _provider: ProviderKind,
+        _account: &AccountId,
+        _session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        async { Ok(Vec::new()) }
+    }
+
     /// Let the agent find `session`, its own id for a stopped session, when it
     /// starts under `to` instead of `from`.
     fn copy_session(
@@ -853,6 +865,16 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         began: Instant,
     ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
         (**self).after_limit(owner, account, began)
+    }
+
+    fn copies(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        (**self).copies(owner, provider, account, session)
     }
 
     fn copy_session(

@@ -184,8 +184,8 @@ under the account itself. Each chat of a session with several has its own agent
 and moves by itself when its own turn is refused. Each move is a normal session under the other login:
 nothing hides it from the provider. Codex keeps a session's file in its
 account's `CODEX_HOME`, so Labby copies that file to the next account's,
-with the one it was forked from. The first account keeps its file, also when the
-chat is deleted later, until that account is removed. The files of the chat's
+with the one it was forked from. The first account keeps its file until the
+chat is deleted: that deletes it from every account that has it. The files of the chat's
 subagents stay behind. Codex can refuse to go on with a
 session of another login; the turn then fails with what it says, and a new
 session is the way on.

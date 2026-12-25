@@ -2194,6 +2194,42 @@ where
             .resolve(&record.owner, record.provider, record.account.as_ref())
             .await
             .map_err(failed)?;
+        // First what a move left with other accounts, so that a chat of which
+        // something stays can be deleted again.
+        let copies = inner
+            .accounts
+            .copies(
+                &record.owner,
+                record.provider,
+                &account.account_id,
+                &agent_session,
+            )
+            .await
+            .map_err(failed)?;
+        for copy in copies {
+            let deleted = inner.provider.delete_session(StoredSession {
+                provider: record.provider,
+                account: &copy,
+                options: &agent_options(inner, uri),
+                id: &agent_session,
+            });
+            if let Err(error) = deleted.await {
+                tracing::warn!(
+                    surface = "agent_host",
+                    session = uri,
+                    account = %copy.account_id,
+                    kind = error.kind(),
+                    %error,
+                    "could not delete a session's copy with an earlier account"
+                );
+                return Err(rpc_error(
+                    rpc_codes::INTERNAL_ERROR,
+                    format!(
+                        "the chat is not deleted: its copy with an account it was in before could not be deleted: {error}. Try again, or remove that account"
+                    ),
+                ));
+            }
+        }
         // ACP: the agent ends the session's work itself.
         let deleted = inner
             .provider
@@ -2482,6 +2518,12 @@ async fn switch_account<S, P, A, M>(
     let mut tries = 0;
     while inner.mapper.is_working(session) {
         if tries == 100 {
+            tracing::info!(
+                surface = "agent_host",
+                session = uri,
+                %account,
+                "a session went on working after a refusal, so it does not move now"
+            );
             // It goes on after all. The next refusal tries again.
             return;
         }
@@ -2531,7 +2573,7 @@ async fn switch_account<S, P, A, M>(
         if to == *account {
             title = format!("{name} was signed in to again");
         }
-        let more = match move_session(inner, uri, &record, to).await {
+        let more = match move_session(inner, uri, &record, to.clone()).await {
             Ok(()) => format!(
                 "This chat goes on under {name}, from the pool {}. The message that was refused is not sent again.",
                 limit.pool
@@ -2540,7 +2582,10 @@ async fn switch_account<S, P, A, M>(
                 tracing::warn!(
                     surface = "agent_host",
                     session = uri,
+                    from = %account,
+                    %to,
                     kind = error.kind(),
+                    %error,
                     "could not move a session to another account"
                 );
                 format!("This chat could not move to {name}, so it stays here: {error}")
@@ -2555,7 +2600,9 @@ async fn switch_account<S, P, A, M>(
             tracing::warn!(
                 surface = "agent_host",
                 session = uri,
+                %account,
                 kind = error.kind(),
+                %error,
                 "could not look for another account"
             );
             let title = "Could not look for another account in the pool".to_owned();

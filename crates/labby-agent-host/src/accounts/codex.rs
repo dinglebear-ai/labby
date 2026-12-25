@@ -106,7 +106,7 @@ pub(super) fn copy_session(from: &Path, to: &Path, session: &str) -> Result<()> 
 
 /// The file of a session: `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, with
 /// `.zst` when Codex compressed it.
-fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
+pub(super) fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
     let id = uuid::Uuid::parse_str(session)
         .map_err(|_| AgentHostError::InvalidRequest("the Codex session id is malformed".into()))?;
     let names = ["jsonl", "jsonl.zst"].map(|kind| format!("-{id}.{kind}"));
