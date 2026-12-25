@@ -8,6 +8,8 @@
 //! ownership is Labby's own: every session belongs to one owner and is
 //! invisible to connections of any other owner.
 
+mod chats;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
@@ -92,6 +94,9 @@ pub(super) struct SessionEntry {
     pub(super) owner: OwnerId,
     pub(super) provider: ProviderKind,
     inc: u64,
+    /// The session that lists this entry's chats, for a chat beside a session's
+    /// first. Clients then never see the entry itself. See [`chats`].
+    parent: Option<String>,
     pub(super) state: SessionState,
     created_at: String,
     subs: HashSet<ConnId>,
@@ -133,7 +138,7 @@ pub(super) struct SessionEntry {
     rewinding: bool,
     /// The agent's session has history from before that the chat does not show.
     partial: bool,
-    /// Its agent is deleting it for a client.
+    /// Its agent is deleting it for a client, so no chat comes or goes.
     deleting: bool,
     /// Where its agent can go back to.
     cuts: Cuts,
@@ -510,11 +515,12 @@ impl Core {
             Kind::Session => self
                 .sessions
                 .get(uri)
-                .filter(|s| &s.owner == owner)
+                .filter(|s| &s.owner == owner && s.parent.is_none())
                 .map(|s| s.inc),
             Kind::Chat => {
                 let chat = self.chats.get(uri)?;
-                (self.channel_owner(uri) == Some(owner)).then_some(chat.inc)
+                (self.channel_owner(uri) == Some(owner) && self.chat_is_open(uri))
+                    .then_some(chat.inc)
             }
             // Each watch has a URI of its own, so there is only one.
             Kind::Watch => (self.channel_owner(uri) == Some(owner)).then_some(1),
@@ -619,6 +625,7 @@ impl Core {
             "serverInfo": {"name": "labby-agent-host", "version": env!("CARGO_PKG_VERSION")},
             "snapshots": snapshots,
             "completionTriggerCharacters": ["/"],
+            "multipleChatProviders": {},
         }))
     }
 
@@ -946,7 +953,8 @@ impl Core {
     // ── Sessions and chats ─────────────────────────────────────────────
 
     /// Add a session entry with one default chat. The caller runs the
-    /// returned job queue.
+    /// returned job queue. With a `parent` it is one of that session's chats.
+    #[allow(clippy::too_many_arguments)]
     fn insert_session(
         &mut self,
         uri: &str,
@@ -956,12 +964,12 @@ impl Core {
         created_at: String,
         modified_at: String,
         record: Option<SessionRecord>,
+        parent: Option<String>,
     ) -> mpsc::UnboundedReceiver<Job> {
         let (jobs, receiver) = mpsc::unbounded_channel();
         let id = SessionId::new(session_id_of(uri).unwrap_or(uri));
-        let chat_uri = state.default_chat.clone().unwrap_or_default();
-        let chat = ChatState {
-            resource: chat_uri.clone(),
+        let chat = |chat_uri: String| ChatState {
+            resource: chat_uri,
             title: String::new(),
             status: STATUS_IDLE,
             activity: None,
@@ -985,19 +993,22 @@ impl Core {
             meta: None,
         };
         let inc = self.next_inc();
-        let chat_inc = self.next_inc();
-        self.chats.insert(
-            chat_uri,
-            ChatEntry {
-                inc: chat_inc,
-                session: uri.to_owned(),
-                state: chat,
-                subs: HashSet::new(),
-                views: HashMap::new(),
-                cancellable: false,
-                held: false,
-            },
-        );
+        // None once a client closed its first chat.
+        if let Some(chat_uri) = state.default_chat.clone() {
+            let chat_inc = self.next_inc();
+            self.chats.insert(
+                chat_uri.clone(),
+                ChatEntry {
+                    inc: chat_inc,
+                    session: uri.to_owned(),
+                    state: chat(chat_uri),
+                    subs: HashSet::new(),
+                    views: HashMap::new(),
+                    cancellable: false,
+                    held: false,
+                },
+            );
+        }
         self.sessions.insert(
             uri.to_owned(),
             SessionEntry {
@@ -1005,6 +1016,7 @@ impl Core {
                 owner,
                 provider,
                 inc,
+                parent,
                 state,
                 created_at,
                 subs: HashSet::new(),
@@ -1033,6 +1045,12 @@ impl Core {
                 jobs,
             },
         );
+        self.announce(uri);
+        receiver
+    }
+
+    /// Tell clients of a session that is new to them.
+    fn announce(&mut self, uri: &str) {
         let summary = self.session_summary(uri);
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.published = summary.clone();
@@ -1042,7 +1060,6 @@ impl Core {
             "root/sessionAdded",
             json!({"channel": ahp_types::common::ROOT_RESOURCE_URI, "summary": summary}),
         );
-        receiver
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1108,6 +1125,7 @@ impl Core {
             created_at,
             modified_at,
             None,
+            None,
         );
         self.publish_session_count(&owner);
         if let Some(entry) = self.sessions.get_mut(uri) {
@@ -1122,11 +1140,14 @@ impl Core {
     /// and without an adapter; the first turn resumes them.
     pub(super) fn hydrate(
         &mut self,
-        records: Vec<(SessionRecord, SessionExtras)>,
+        mut records: Vec<(SessionRecord, SessionExtras)>,
     ) -> Vec<(String, mpsc::UnboundedReceiver<Job>)> {
         let mut queues = Vec::new();
         let mut owners = HashSet::new();
-        for (record, extras) in records {
+        self.settle_parents(&mut records);
+        // A session comes before its other chats.
+        records.sort_by_key(|(_, extras)| extras.parent.is_some());
+        for (record, mut extras) in records {
             let uri = dispatchable::session_uri(record.id.as_str());
             if self.sessions.contains_key(&uri)
                 || self.disposing.contains(&uri)
@@ -1142,15 +1163,28 @@ impl Core {
             let created_at = record.created_at.to_string();
             // Restored sessions sort by their last change, not their creation.
             let modified_at = record.updated_at.to_string();
+            // One whose session is gone goes on as a session of its own.
+            extras.parent.take_if(|parent| {
+                self.sessions
+                    .get(parent)
+                    .is_none_or(|session| session.owner != record.owner)
+            });
+            let chat = extras.chat.clone();
+            let chat = chat
+                .filter(|chat| kind_of(chat) == Some(Kind::Chat) && !self.chats.contains_key(chat));
             let mut state = session_state(
                 record.provider,
                 SessionLifecycle::Ready,
                 dirs,
                 Vec::new(),
-                dispatchable::new_chat_uri(),
+                chat.unwrap_or_else(dispatchable::new_chat_uri),
                 &modified_at,
             );
             state.title = record.title.clone().unwrap_or_default();
+            if extras.first_closed {
+                state.chats.clear();
+                state.default_chat = None;
+            }
             if extras.archived {
                 state.status |= ahp_types::state::SessionStatus::IsArchived.0;
             }
@@ -1165,7 +1199,11 @@ impl Core {
                 created_at,
                 modified_at,
                 Some(record),
+                extras.parent.clone(),
             );
+            if extras.origin.is_some() {
+                self.dress_chat(&uri, &extras);
+            }
             if let Some(entry) = self.sessions.get_mut(&uri) {
                 entry.unread = entry
                     .record
@@ -1195,6 +1233,8 @@ impl Core {
             self.settle_archive(&uri);
             queues.push((uri, jobs));
         }
+        let restored: Vec<String> = queues.iter().map(|(uri, _)| uri.clone()).collect();
+        self.list_restored(&restored);
         for owner in owners {
             self.publish_session_count(&owner);
         }
@@ -1210,7 +1250,12 @@ impl Core {
             // Nothing runs it, so it may be resumed again.
             self.resumed.retain(|_, (held, _)| held != uri);
         }
-        if !self.sessions.contains_key(uri) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        if outcome.is_err() && entry.parent.is_some() {
+            // Nobody has seen the chat, and `createChat` says why.
+            drop(self.dispose(uri));
             return;
         }
         match outcome {
@@ -1254,6 +1299,16 @@ impl Core {
         if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
             return Err(not_found(uri));
         }
+        self.fork_point(uri, cursor, instructed)
+    }
+
+    /// Where a copy of the agent's session of entry `uri` branches off.
+    fn fork_point(
+        &self,
+        uri: &str,
+        cursor: Option<String>,
+        instructed: Option<&str>,
+    ) -> Result<ForkSource, RpcError> {
         let entry = &self.sessions[uri];
         if entry.rewinding {
             // The copy would have what the client has just cut.
@@ -1307,46 +1362,61 @@ impl Core {
         })
     }
 
-    /// Which session a client may delete with its agent, and its index row, or
-    /// `None` for one that never got as far as an agent.
+    /// What a client deletes with a session: for the agent of each other chat
+    /// and then its own, the entry and its index row, or `None` for one that
+    /// never got as far as an agent.
     pub(super) fn deletable(
-        &self,
+        &mut self,
         conn: ConnId,
         uri: &str,
-    ) -> Result<(u64, Option<SessionRecord>), RpcError> {
-        let inc = self
-            .visible_inc(conn, uri)
+    ) -> Result<Vec<(String, u64, Option<SessionRecord>)>, RpcError> {
+        self.visible_inc(conn, uri)
             .filter(|_| kind_of(uri) == Some(Kind::Session))
             .ok_or_else(|| not_found(uri))?;
-        let entry = &self.sessions[uri];
-        if entry.state.lifecycle == SessionLifecycle::Creating {
+        if self.sessions[uri].state.lifecycle == SessionLifecycle::Creating {
             return Err(rpc_error(
                 rpc_codes::INVALID_REQUEST,
                 "session is not ready",
             ));
         }
-        if entry.deleting {
+        if self.sessions[uri].deleting {
             // One that fails must not say that the other has ended.
+            return Err(chats::being_deleted());
+        }
+        let mut entries = self.children(uri);
+        let starts = |uri: &String| self.sessions[uri].record.is_none();
+        if entries.iter().any(starts) {
             return Err(rpc_error(
-                ahp_codes::CONFLICT,
-                "the session is already being deleted",
+                rpc_codes::INVALID_REQUEST,
+                "a chat of the session is still starting",
             ));
         }
-        if entry.rewinding {
+        entries.push(uri.to_owned());
+        if entries.iter().any(|uri| self.sessions[uri].rewinding) {
             // It may go on in another session of its agent.
             return Err(rpc_error(
                 ahp_codes::CONFLICT,
                 "the agent is still going back in the session to delete",
             ));
         }
-        Ok((inc, entry.record.clone()))
+        self.set_deleting(uri, true);
+        Ok(entries
+            .into_iter()
+            .map(|uri| {
+                let entry = &self.sessions[&uri];
+                let (inc, record) = (entry.inc, entry.record.clone());
+                (uri, inc, record)
+            })
+            .collect())
     }
 
-    /// A client's delete goes to the agent, or came back. A cut meanwhile would
+    /// A client's delete goes to the agents, or came back. A cut meanwhile would
     /// go on in a session that the delete does not reach.
-    pub(super) fn set_deleting(&mut self, uri: &str, inc: u64, deleting: bool) {
-        if let Some(entry) = self.sessions.get_mut(uri).filter(|entry| entry.inc == inc) {
-            entry.deleting = deleting;
+    pub(super) fn set_deleting(&mut self, uri: &str, deleting: bool) {
+        for (key, entry) in &mut self.sessions {
+            if key == uri || entry.parent.as_deref() == Some(uri) {
+                entry.deleting = deleting;
+            }
         }
     }
 
@@ -1388,7 +1458,7 @@ impl Core {
     /// that asked has gone since. `inc` says which session of that URI it was.
     pub(super) fn dispose_deleted(&mut self, uri: &str, inc: u64) {
         if self.sessions.get(uri).is_some_and(|entry| entry.inc == inc) {
-            self.dispose(uri, None);
+            drop(self.dispose(uri));
         }
     }
 
@@ -1436,7 +1506,7 @@ impl Core {
         let kept = (!shown).then(|| title.to_owned());
         if *replaced != kept {
             *replaced = kept;
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
         if shown {
             self.commit_internal(
@@ -1456,7 +1526,7 @@ impl Core {
         let replaced = &mut entry.extras.replaced_title;
         if replaced.as_deref() == Some("") {
             *replaced = None;
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -1491,29 +1561,17 @@ impl Core {
         self.agent_agrees(uri);
     }
 
-    /// Remove a session. `closed` hears whether its agent closed it.
+    /// Remove a session. The receivers hear whether its agents closed it, one
+    /// for each chat's.
     pub(super) fn dispose_session(
         &mut self,
         conn: ConnId,
         uri: &str,
-        closed: Option<oneshot::Sender<Result<(), String>>>,
-    ) -> Result<(), RpcError> {
+    ) -> Result<Vec<oneshot::Receiver<Result<(), String>>>, RpcError> {
         if kind_of(uri) != Some(Kind::Session) || self.visible_inc(conn, uri).is_none() {
             return Err(not_found(uri));
         }
-        self.dispose(uri, closed);
-        Ok(())
-    }
-
-    fn dispose(&mut self, uri: &str, closed: Option<oneshot::Sender<Result<(), String>>>) {
-        let attached = self.sessions.get(uri).is_some_and(|s| s.attached);
-        if attached {
-            self.stopping += 1;
-        }
-        self.disposals += 1;
-        self.enqueue(uri, Job::Dispose { attached, closed });
-        self.disposing.insert(uri.to_owned());
-        self.remove_session(uri);
+        Ok(self.dispose(uri))
     }
 
     fn remove_session(&mut self, uri: &str) {
@@ -1541,7 +1599,9 @@ impl Core {
                     c.subs.remove(uri);
                 }
             }
-            self.publish_session_count(&entry.owner);
+            if entry.parent.is_none() {
+                self.publish_session_count(&entry.owner);
+            }
         }
         self.release_watches(None);
     }
@@ -1557,93 +1617,6 @@ impl Core {
         }
     }
 
-    pub(super) fn create_chat(
-        &mut self,
-        conn: ConnId,
-        session_uri: &str,
-        chat_uri: &str,
-        title: Option<String>,
-        initial_message: Option<Value>,
-        has_source: bool,
-    ) -> Result<(), RpcError> {
-        if kind_of(session_uri) != Some(Kind::Session)
-            || self.visible_inc(conn, session_uri).is_none()
-        {
-            return Err(not_found(session_uri));
-        }
-        let session = &self.sessions[session_uri];
-        if session.state.lifecycle != SessionLifecycle::Ready {
-            return Err(rpc_error(
-                rpc_codes::INVALID_REQUEST,
-                "session is not ready",
-            ));
-        }
-        let multiple = self
-            .root
-            .agents
-            .iter()
-            .find(|agent| agent.provider == session.state.provider)
-            .and_then(|agent| agent.capabilities.as_ref())
-            .is_some_and(|caps| caps.multiple_chats.is_some());
-        if !multiple {
-            return Err(rpc_error(
-                rpc_codes::INVALID_REQUEST,
-                "this provider does not support multiple chats",
-            ));
-        }
-        if kind_of(chat_uri) != Some(Kind::Chat) {
-            return Err(rpc_error(
-                rpc_codes::INVALID_PARAMS,
-                "chat must be an ahp-chat URI",
-            ));
-        }
-        if self.chats.contains_key(chat_uri) {
-            return Err(rpc_error(
-                ahp_codes::ALREADY_EXISTS,
-                format!("chat already exists: {chat_uri}"),
-            ));
-        }
-        if has_source {
-            return Err(rpc_error(
-                rpc_codes::INVALID_PARAMS,
-                "this host does not support forks or side chats",
-            ));
-        }
-        let at = now();
-        let mut chat = empty_chat(chat_uri, &at);
-        chat.title = title.unwrap_or_default();
-        let summary = chat_summary(&chat);
-        let inc = self.next_inc();
-        self.chats.insert(
-            chat_uri.to_owned(),
-            ChatEntry {
-                inc,
-                session: session_uri.to_owned(),
-                state: chat,
-                subs: HashSet::new(),
-                views: HashMap::new(),
-                cancellable: false,
-                held: false,
-            },
-        );
-        self.commit_internal(
-            session_uri,
-            action(json!({"type": "session/chatAdded", "summary": summary})),
-        );
-        if let Some(message) = initial_message {
-            self.commit_internal(
-                chat_uri,
-                action(json!({
-                    "type": "chat/turnStarted",
-                    "turnId": uuid::Uuid::new_v4().to_string(),
-                    "startedAt": at,
-                    "message": message,
-                })),
-            );
-        }
-        Ok(())
-    }
-
     pub(super) fn dispose_chat(&mut self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
         if kind_of(uri) != Some(Kind::Chat) || self.visible_inc(conn, uri).is_none() {
             return Err(not_found(uri));
@@ -1656,17 +1629,17 @@ impl Core {
             ));
         }
         let session = self.chats[uri].session.clone();
+        if self.sessions[&session].parent.is_some() {
+            // Its agent ran for this chat alone.
+            drop(self.dispose(&session));
+            return Ok(());
+        }
         if let Some(turn) = self.chats[uri].state.active_turn.as_ref() {
             let cancel =
                 action(json!({"type": "chat/turnCancelled", "turnId": turn.id, "duration": 0}));
             self.commit_internal(uri, cancel);
         }
-        self.drop_chat(uri);
-        self.sync_input_needed(&session, uri, Vec::new());
-        self.commit_internal(
-            &session,
-            action(json!({"type": "session/chatRemoved", "chat": uri})),
-        );
+        self.close_first(&session);
         Ok(())
     }
 
@@ -1693,7 +1666,7 @@ impl Core {
         let mut items: Vec<(String, String, Value)> = self
             .sessions
             .iter()
-            .filter(|(_, s)| s.owner == owner)
+            .filter(|(_, s)| s.owner == owner && s.parent.is_none())
             .map(|(uri, _)| {
                 let summary = self.session_summary(uri);
                 let modified = summary["modifiedAt"]
@@ -1771,13 +1744,15 @@ impl Core {
             return;
         }
         let reason = {
+            let agent = self.session_of(channel);
+            let agent = agent.and_then(|uri| self.sessions.get(&uri));
             let (session, chat) = match kind {
                 Kind::Root | Kind::Watch | Kind::Terminal | Kind::Changeset => (None, None),
-                Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
+                Kind::Session => (agent.map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
                     let session = chat
-                        .and_then(|c| self.sessions.get(&c.session))
+                        .and_then(|c| self.sessions.get(&self.shown_in(&c.session)))
                         .map(|s| &s.state);
                     (session, chat.map(|c| &c.state))
                 }
@@ -1786,22 +1761,15 @@ impl Core {
                 client_id: &client_id,
                 root: &self.root,
                 session,
+                agent: agent.map(|entry| &entry.state),
                 chat,
                 cancellable: self.chats.get(channel).is_some_and(|c| c.cancellable),
-                rewinding: self
-                    .session_of(channel)
-                    .and_then(|uri| self.sessions.get(&uri))
-                    .is_some_and(|entry| entry.rewinding || entry.deleting),
-                partial: self
-                    .session_of(channel)
-                    .and_then(|uri| self.sessions.get(&uri))
-                    .is_some_and(|entry| entry.partial),
-                cuts: self
-                    .session_of(channel)
-                    .and_then(|uri| self.sessions.get(&uri))
-                    .map(|entry| &entry.cuts),
+                rewinding: agent.is_some_and(|entry| entry.rewinding || entry.deleting),
+                partial: agent.is_some_and(|entry| entry.partial),
+                cuts: agent.map(|entry| &entry.cuts),
             };
             dispatchable::validate(kind, &env, &parsed)
+                .or_else(|| self.folder_refusal(channel, &parsed))
                 .or_else(|| self.terminal_refusal(&client_id, channel, &parsed))
         };
         if let Some(reason) = reason {
@@ -1880,7 +1848,7 @@ impl Core {
         if let Some(entry) = self.sessions.get_mut(uri)
             && std::mem::take(&mut entry.extras.instructions_delivered)
         {
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -2074,7 +2042,11 @@ impl Core {
                         | StateAction::ChatTurnCancelled(_)
                         | StateAction::ChatToolCallComplete(_)
                 ));
-        if notify_mapper && let Some(session) = self.session_of(channel) {
+        if let StateAction::ChatConfigChanged(change) = action {
+            if source == Source::Client {
+                self.chat_config_changed(channel, &change.config);
+            }
+        } else if notify_mapper && let Some(session) = self.session_of(channel) {
             self.enqueue(
                 &session,
                 Job::Action {
@@ -2123,7 +2095,7 @@ impl Core {
                         }
                         self.enqueue(channel, Job::Rename);
                         if kept {
-                            self.enqueue(channel, Job::PersistExtras);
+                            self.enqueue(channel, Job::PersistExtras(None));
                         }
                     } else {
                         entry.agent_title = Some(change.title.clone());
@@ -2144,12 +2116,24 @@ impl Core {
                 {
                     if entry.extras.archived != change.is_archived {
                         entry.extras.archived = change.is_archived;
-                        self.enqueue(channel, Job::PersistExtras);
+                        self.enqueue(channel, Job::PersistExtras(None));
                     }
                     // Also for the same value again, which retries.
                     self.settle_archive(channel);
+                    for child in self.children(channel) {
+                        self.commit_internal(&child, action.clone());
+                    }
                 }
-                self.publish_summary(channel);
+                if source == Source::Client {
+                    self.folders_changed(channel, action);
+                }
+                if matches!(action, StateAction::SessionConfigChanged(_)) {
+                    self.sync_config(channel);
+                }
+                match self.sessions[channel].parent.clone() {
+                    Some(parent) => self.mirror(channel, &parent, action),
+                    None => self.publish_summary(channel),
+                }
             }
             Kind::Chat => {
                 let held = match (action, source) {
@@ -2403,7 +2387,11 @@ impl Core {
     /// Send a root notification about a session to the root subscribers that
     /// may see it.
     fn notify_root_owner(&mut self, session: &str, method: &str, params: Value) {
-        let Some(owner) = self.sessions.get(session).map(|s| s.owner.clone()) else {
+        let entry = self.sessions.get(session);
+        let Some(owner) = entry
+            .filter(|s| s.parent.is_none())
+            .map(|s| s.owner.clone())
+        else {
             return;
         };
         self.send_root(&owner, &notification(method, params));
@@ -2424,7 +2412,10 @@ impl Core {
 
     /// How many sessions `owner` has here, as `listSessions` lists them.
     fn session_count(&self, owner: &OwnerId) -> i64 {
-        let count = self.sessions.values().filter(|s| &s.owner == owner).count();
+        let sessions = self.sessions.values();
+        let count = sessions
+            .filter(|s| &s.owner == owner && s.parent.is_none())
+            .count();
         i64::try_from(count).unwrap_or(i64::MAX)
     }
 
@@ -2517,6 +2508,8 @@ impl Core {
             return false;
         };
         entry.detaching = false;
+        // Nobody can write to it again.
+        let idle = idle || (entry.extras.first_closed && entry.attached);
         if !idle || entry.rewinding {
             return false;
         }
@@ -2554,7 +2547,7 @@ impl Core {
             && entry.extras.agent_archived != archived
         {
             entry.extras.agent_archived = archived;
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -2653,10 +2646,12 @@ impl Core {
         };
         let added = add && !self.chats.contains_key(uri);
         if added {
+            let mut state = empty_chat(uri, &since);
+            state.provider = self.foreign_provider(session);
             let entry = ChatEntry {
                 inc: self.next_inc(),
                 session: session.to_owned(),
-                state: empty_chat(uri, &since),
+                state,
                 subs: HashSet::new(),
                 views: HashMap::new(),
                 cancellable: false,
@@ -2683,6 +2678,7 @@ impl Core {
                 session,
                 action(json!({"type": "session/chatAdded", "summary": summary})),
             );
+            self.sync_config(session);
         } else {
             self.sync_chat(uri);
         }
@@ -2883,7 +2879,7 @@ impl Core {
                     entry.extras.settings.insert(key.clone(), value.clone());
                 }
             }
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -2895,7 +2891,7 @@ impl Core {
         let before = entry.extras.settings.len();
         entry.extras.settings.retain(|key, _| !gone(key));
         if entry.extras.settings.len() != before {
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -2921,9 +2917,10 @@ impl Core {
             }
             if entry.extras.config.as_ref() != Some(&config) {
                 entry.extras.config = Some(config);
-                self.enqueue(uri, Job::PersistExtras);
+                self.enqueue(uri, Job::PersistExtras(None));
             }
         }
+        self.sync_config(uri);
     }
 
     /// The settings the owner's most recently used session of `provider`
@@ -2934,14 +2931,33 @@ impl Core {
         owner: &OwnerId,
         provider: ProviderKind,
     ) -> HashMap<String, ahp_types::state::SessionConfigPropertySchema> {
+        self.last_configured(owner, provider)
+            .and_then(|entry| entry.state.config.as_ref())
+            .map(|config| config.schema.properties.clone())
+            .unwrap_or_default()
+    }
+
+    /// One of [`Self::offered_settings`] with the choices its schema has no
+    /// room for, if that session's agent has run since the host started.
+    pub(super) fn whole_setting(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        key: &str,
+    ) -> Option<ahp_types::state::SessionConfigPropertySchema> {
+        let meta = self.last_configured(owner, provider)?.state.meta.as_ref()?;
+        crate::map::config::whole_property(meta.get("acpSession")?, key)
+    }
+
+    fn last_configured(&self, owner: &OwnerId, provider: ProviderKind) -> Option<&SessionEntry> {
         self.sessions
             .values()
             .filter(|entry| entry.owner == *owner && entry.provider == provider)
-            .filter_map(|entry| Some((entry.modified_at(), entry.state.config.as_ref()?)))
-            .filter(|(_, config)| !config.schema.properties.is_empty())
-            .max_by_key(|(at, _)| *at)
-            .map(|(_, config)| config.schema.properties.clone())
-            .unwrap_or_default()
+            .filter(|entry| {
+                let config = entry.state.config.as_ref();
+                config.is_some_and(|config| !config.schema.properties.is_empty())
+            })
+            .max_by_key(|entry| entry.modified_at())
     }
 
     /// The session's adapter ended: end its active turns with an error, since
@@ -2964,16 +2980,7 @@ impl Core {
     /// The agent was stopped: end what it was doing by itself, which it can say
     /// no more of. A client's turn waits for the next start.
     pub(super) fn end_own_work(&mut self, uri: &str) {
-        let Some(entry) = self.sessions.get(uri) else {
-            return;
-        };
-        let chats: Vec<String> = entry
-            .state
-            .chats
-            .iter()
-            .map(|c| c.resource.clone())
-            .collect();
-        for chat_uri in chats {
+        for chat_uri in self.own_chats(uri) {
             let Some(chat) = self.chats.get(&chat_uri).map(|chat| &chat.state) else {
                 continue;
             };
@@ -3004,16 +3011,7 @@ impl Core {
     /// doing, but not the turn of the chat `except`, which waits for the next
     /// start.
     pub(super) fn end_work(&mut self, uri: &str, except: Option<&str>, kind: &str, reason: &str) {
-        let Some(entry) = self.sessions.get(uri) else {
-            return;
-        };
-        let chats: Vec<String> = entry
-            .state
-            .chats
-            .iter()
-            .map(|c| c.resource.clone())
-            .collect();
-        for chat_uri in chats {
+        for chat_uri in self.own_chats(uri) {
             let Some(chat) = self.chats.get_mut(&chat_uri) else {
                 continue;
             };
@@ -3068,8 +3066,8 @@ impl Core {
             && s.reopens
             && s.subs.is_empty()
             && s.last_activity.elapsed() >= timeout
-            && s.state.chats.iter().all(|c| {
-                self.chats.get(&c.resource).is_none_or(|chat| {
+            && self.own_chats(uri).iter().all(|chat| {
+                self.chats.get(chat).is_none_or(|chat| {
                     chat.state.active_turn.is_none()
                         && chat.subs.is_empty()
                         && chat.state.background_work.iter().flatten().next().is_none()
@@ -3172,6 +3170,7 @@ impl Core {
                 at.clone(),
                 at,
                 None,
+                None,
             )),
             Kind::Chat => {
                 let parent = session_state(
@@ -3189,6 +3188,7 @@ impl Core {
                     parent,
                     at.clone(),
                     at,
+                    None,
                     None,
                 ));
                 self.chats.get_mut(channel).ok_or("no default chat")?.state = from_fixture(state)?;

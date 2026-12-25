@@ -129,7 +129,10 @@ impl Core {
         )
         .map_err(invalid)?;
         let session = match &params.claim {
-            TerminalClaim::Session(claim) => self.sessions.get(&claim.session),
+            // The chat can have folders of its own.
+            TerminalClaim::Session(claim) => self
+                .session_of(&claim.chat)
+                .and_then(|agent| self.sessions.get(&agent)),
             TerminalClaim::Client(_) => None,
         };
         debug_assert!(session.is_none_or(|session| session.owner == owner));
@@ -273,6 +276,26 @@ impl Core {
         });
     }
 
+    /// Tell who watches the terminals of a chat which session it is in now.
+    pub(super) fn terminals_moved(&mut self, chat: &str, to: &str) {
+        let claims: Vec<(String, TerminalClaim)> = self
+            .terminals
+            .iter()
+            .filter_map(|(uri, terminal)| match &terminal.state.claim {
+                TerminalClaim::Session(claim) if claim.chat == chat => {
+                    let mut claim = claim.clone();
+                    to.clone_into(&mut claim.session);
+                    Some((uri.clone(), TerminalClaim::Session(claim)))
+                }
+                _ => None,
+            })
+            .collect();
+        for (uri, claim) in claims {
+            let claimed = json!({"type": "terminal/claimed", "claim": super::to_value(&claim)});
+            self.commit_internal(&uri, action(claimed));
+        }
+    }
+
     /// Close the terminals held by a client that nobody has watched for
     /// [`Limits::terminal_timeout`](super::Limits::terminal_timeout). One that a chat
     /// holds stays as long as the chat.
@@ -304,7 +327,8 @@ impl Core {
                 let known = self
                     .chats
                     .get(&claim.chat)
-                    .is_some_and(|chat| chat.session == claim.session)
+                    .is_some_and(|chat| self.shown_in(&chat.session) == claim.session)
+                    && self.chat_is_open(&claim.chat)
                     && self.channel_owner(&claim.session) == Some(owner);
                 (!known).then(|| format!("no chat {} in session {}", claim.chat, claim.session))
             }

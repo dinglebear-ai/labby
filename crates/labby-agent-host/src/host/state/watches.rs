@@ -67,7 +67,9 @@ impl Core {
             return Vec::new();
         };
         let mut grants = Vec::new();
-        for (uri, entry) in self.sessions.iter().filter(|(_, s)| s.owner == owner) {
+        // What a session's other chats use is the session's.
+        let shown = |entry: &&super::SessionEntry| entry.owner == owner && entry.parent.is_none();
+        for (uri, entry) in self.sessions.iter().filter(|(_, s)| shown(s)) {
             let listed = entry.state.working_directories.as_deref();
             let listed = listed.unwrap_or_default();
             for directory in listed {
@@ -123,7 +125,7 @@ impl Core {
         }
         self.sessions
             .values()
-            .filter(|entry| entry.owner == watch.owner)
+            .filter(|entry| entry.owner == watch.owner && entry.parent.is_none())
             .flat_map(|entry| entry.state.working_directories.iter().flatten())
             .filter_map(|directory| dispatchable::uri_path(directory))
             // `real` has no links in it, so what it is in by name holds it.
