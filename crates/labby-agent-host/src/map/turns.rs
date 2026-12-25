@@ -1007,6 +1007,39 @@ impl ChatMapper {
             .is_some_and(|call| call.client.is_some() && !call.called && !call.finished)
     }
 
+    /// Whether the call is of a client's tool, and the agent has not called it.
+    pub(super) fn is_uncalled_tool(&self, tool_call_id: &str) -> bool {
+        let turn = self.turn.as_ref();
+        turn.and_then(|turn| turn.calls.get(tool_call_id))
+            .is_some_and(|call| call.client.is_some() && !call.called)
+    }
+
+    /// What a question about a known call says, with what the agent told of the
+    /// call before: it need not say that again.
+    pub(super) fn described(&self, tool_call_id: &str, asked: &Value) -> Value {
+        let mut described = asked.clone();
+        let turn = self.turn.as_ref();
+        let Some(call) = turn.and_then(|turn| turn.calls.get(tool_call_id)) else {
+            return described;
+        };
+        let mut fill = |key: &str, value: Option<Value>| {
+            if field(asked, key).is_null()
+                && let Some(value) = value
+            {
+                described[key] = value;
+            }
+        };
+        fill("title", Some(json!(call.display_name)));
+        fill("kind", call.kind.as_ref().map(|kind| json!(kind)));
+        fill("name", (!call.unnamed).then(|| json!(call.name)));
+        let input = call.input.as_deref();
+        fill(
+            "rawInput",
+            input.and_then(|raw| serde_json::from_str(raw).ok()),
+        );
+        described
+    }
+
     /// The MCP server that Codex asks about in an approval of one of its tools,
     /// by the name Codex has for it. Only for a call that the turn shows and
     /// that nobody has answered yet: anything else can be a server's own

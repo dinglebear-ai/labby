@@ -5368,3 +5368,155 @@ async fn an_approval_does_not_answer_a_newer_question() {
     let answers = json!(f.adapter.calls("respond")).to_string();
     assert!(answers.contains("another input"), "{answers}");
 }
+
+fn command_question(call: &str) -> Value {
+    json!({"sessionId": "acp-s1", "toolCall": {"toolCallId": call, "title": "curl", "kind": "execute",
+        "rawInput": {"command": "curl"}},
+        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "no", "name": "No, continue without running it", "kind": "reject_once"}]})
+}
+
+fn command_answer(approved: bool) -> Value {
+    json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": approved, "confirmed": "user-action", "reason": "denied",
+        "selectedOptionId": if approved { "yes" } else { "no" }})
+}
+
+/// Either the chat shows the question, or the agent has an answer to it.
+fn is_open_or_answered(f: &Fixture, id: u64) -> bool {
+    f.adapter.calls("respond").iter().any(|it| it["id"] == id)
+        || calls_of(f)
+            .iter()
+            .any(|call| call["status"] == "pending-confirmation")
+}
+
+/// Codex asks about each part of one command under the command's id, and goes
+/// on after "No, continue without running it".
+#[tokio::test]
+async fn a_question_after_a_denial_of_the_same_call_does_not_hang() {
+    for at_once in [false, true] {
+        let mut f = Fixture::new().await;
+        f.start_turn("t1").await;
+        f.ask(7, "session/request_permission", command_question("one"))
+            .await;
+        if at_once {
+            f.ask(8, "session/request_permission", command_question("one"))
+                .await;
+        }
+        f.dispatch(command_answer(false)).await;
+        f.eventually(|f| f.adapter.calls("respond").iter().any(|it| it["id"] == 7))
+            .await;
+        if !at_once {
+            f.ask(8, "session/request_permission", command_question("one"))
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            is_open_or_answered(&f, 8),
+            "at once {at_once}: {:#?}",
+            calls_of(&f)
+        );
+        let shown = calls_of(&f);
+        let open = shown
+            .iter()
+            .find(|call| call["status"] == "pending-confirmation");
+        if let Some(open) = open {
+            let mut answer = command_answer(true);
+            answer["toolCallId"] = open["toolCallId"].clone();
+            f.dispatch(answer).await;
+            f.eventually(|f| f.adapter.calls("respond").iter().any(|it| it["id"] == 8))
+                .await;
+            let said = json!(f.adapter.calls("respond"));
+            assert_eq!(said[1]["outcome"]["outcome"]["optionId"], "yes", "{said}");
+        }
+    }
+}
+
+/// Two clients answer one question: the first answer counts, once, and the
+/// next question under the id stays open for an answer of its own.
+#[tokio::test]
+async fn two_clients_answer_one_question() {
+    for first in [true, false] {
+        for queued in [false, true] {
+            if queued && !first {
+                continue;
+            }
+            let mut f = Fixture::new().await;
+            f.start_turn("t1").await;
+            f.ask(7, "session/request_permission", command_question("one"))
+                .await;
+            if queued {
+                f.ask(8, "session/request_permission", command_question("one"))
+                    .await;
+            }
+            let one = f.answer_in_chat(&command_answer(first));
+            let action: StateAction = serde_json::from_value(command_answer(!first)).unwrap();
+            let _unused = f.host.dispatcher().dispatch(&f.chat, action.clone());
+            f.hear(&one).await;
+            f.hear(&action).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let said = f.adapter.calls("respond");
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_eq!(said[0]["id"], 7);
+            let option = if first { "yes" } else { "no" };
+            assert_eq!(
+                said[0]["outcome"]["outcome"]["optionId"], option,
+                "{said:?}"
+            );
+            if queued {
+                assert_eq!(calls_of(&f)[0]["status"], "pending-confirmation");
+                f.dispatch(command_answer(true)).await;
+                f.eventually(|f| f.adapter.calls("respond").len() == 2)
+                    .await;
+                assert_eq!(f.adapter.calls("respond")[1]["id"], 8);
+            }
+        }
+    }
+}
+
+/// The agent need not say again what it told of the call before.
+#[tokio::test]
+async fn a_question_after_a_denial_says_what_it_is_about() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(7, "session/request_permission", command_question("one"))
+        .await;
+    f.dispatch(command_answer(false)).await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    let mut bare = command_question("one");
+    bare["toolCall"] = json!({"toolCallId": "one"});
+    f.ask(8, "session/request_permission", bare).await;
+    f.eventually(|f| calls_of(f).len() == 2).await;
+    let shown = calls_of(&f);
+    assert_eq!(shown[0]["status"], "cancelled");
+    assert_eq!(shown[1]["status"], "pending-confirmation");
+    assert_eq!(shown[1]["displayName"], "curl", "{shown:#?}");
+    assert_eq!(
+        shown[1]["toolInput"], "{\"command\":\"curl\"}",
+        "{shown:#?}"
+    );
+}
+
+/// A client's tool that the person refused stays refused, so no approval of it
+/// is asked for that would run nothing.
+#[tokio::test]
+async fn a_refused_tool_of_a_client_is_not_asked_about_again() {
+    let mut f = Fixture::new().await;
+    asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+    f.dispatch(
+        json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": false, "confirmed": "user-action", "reason": "denied"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    f.ask(8, "session/request_permission", command_question("one"))
+        .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 2)
+        .await;
+    let said = &f.adapter.calls("respond")[1];
+    assert_eq!(said["id"], 8);
+    assert_eq!(said["outcome"]["outcome"]["optionId"], "no", "{said}");
+    assert_eq!(calls_of(&f).len(), 1);
+}

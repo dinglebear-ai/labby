@@ -2379,6 +2379,20 @@ impl AcpMapper {
             .await;
             return;
         }
+        if asks
+            && !cancelled
+            && let Some(answer) = self.refuse_again(dispatcher, session, child, &params)
+        {
+            let (provider, session) = (context.provider.clone(), session.clone());
+            // Every session's events wait behind this one.
+            run_apart(async move {
+                if let Err(error) = provider.respond(&session, request_id, Ok(answer)).await {
+                    undelivered(&session, "a permission's answer", &error);
+                }
+            })
+            .await;
+            return;
+        }
         let shown = match method.as_str() {
             "session/request_permission" => {
                 self.permission(dispatcher, session, child, &request_id, &params)
@@ -2467,6 +2481,45 @@ impl AcpMapper {
         Some(json!({"outcome": {"outcome": "selected", "optionId": option}}))
     }
 
+    /// Whether the chat's running turn has the call, and it was refused or has
+    /// ended.
+    fn is_over(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        call_id: &str,
+    ) -> bool {
+        self.chat_at(dispatcher, session, child)
+            .and_then(|chat| dispatcher.look_at(&chat, |chat| client_tools::is_over(chat, call_id)))
+            .is_some()
+    }
+
+    /// The answer to a question about a client's tool that the person has
+    /// refused, which the agent has not called: that call stays refused, so an
+    /// approval now would run nothing.
+    fn refuse_again(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        params: &Value,
+    ) -> Option<Value> {
+        let call_id = text(field(params, "toolCall"), "toolCallId")?;
+        let is_lent = self.with(session, |live| {
+            Some(live.lane(child)?.mapper().is_uncalled_tool(call_id))
+        })?;
+        if !is_lent || !self.is_over(dispatcher, session, child, call_id) {
+            return None;
+        }
+        let options = field(params, "options").as_array();
+        let option = options.and_then(|options| prompt::choose_option(options, false, None));
+        Some(option.map_or_else(
+            || json!({"outcome": {"outcome": "cancelled"}}),
+            |option| json!({"outcome": {"outcome": "selected", "optionId": option}}),
+        ))
+    }
+
     fn permission(
         &self,
         dispatcher: &Dispatcher,
@@ -2476,6 +2529,20 @@ impl AcpMapper {
         params: &Value,
     ) -> bool {
         let tool_call = field(params, "toolCall");
+        let call_id = text(tool_call, "toolCallId").unwrap_or_default();
+        // A call that was refused or is over takes no question any more, and the
+        // agent can still ask about it: Codex asks about each part of a command
+        // under the command's id. A call of its own then shows the question.
+        let is_over = self.is_over(dispatcher, session, child, call_id);
+        let apart = is_over.then(|| {
+            let known = self.with(session, |live| {
+                Some(live.lane(child)?.mapper().described(call_id, tool_call))
+            });
+            let mut apart = known.unwrap_or_else(|| tool_call.clone());
+            apart["toolCallId"] = json!(format!("{call_id}-{}", uuid::Uuid::new_v4()));
+            apart
+        });
+        let tool_call = apart.as_ref().unwrap_or(tool_call);
         let call_id = text(tool_call, "toolCallId").unwrap_or_default();
         let options: Vec<Value> = field(params, "options")
             .as_array()
@@ -2488,8 +2555,9 @@ impl AcpMapper {
             title: of_v2("title"),
             description: of_v2("description"),
         };
-        let standalone = mark["standalone"] == true;
-        let lent = called(tool_call);
+        let standalone = mark["standalone"] == true || is_over;
+        // Its client would run the tool for a call that only shows a question.
+        let lent = called(tool_call).filter(|_| !is_over);
         let lent = lent.and_then(|name| client_tools::lent(dispatcher, session, name));
         let actions = self.with(session, |live| {
             let lane = live.lane(child)?;

@@ -36,6 +36,22 @@ pub(super) fn call_in<'a>(chat: &'a ChatState, id: &str) -> Option<&'a ToolCallS
     })
 }
 
+/// Whether the call is in the running turn and was refused or has ended.
+pub(super) fn is_over(chat: &ChatState, id: &str) -> Option<()> {
+    let parts = &chat.active_turn.as_ref()?.response_parts;
+    let call = parts.iter().find_map(|part| match part {
+        ResponsePart::ToolCall(part) if tool_call_id_of(&part.tool_call) == Some(id) => {
+            Some(&part.tool_call)
+        }
+        _ => None,
+    })?;
+    matches!(
+        call,
+        ToolCallState::Cancelled(_) | ToolCallState::Completed(_)
+    )
+    .then_some(())
+}
+
 impl AcpMapper {
     /// The agent calls a client's tool (MCP's `tools/call`): show the call as
     /// running, which has the client run it.
