@@ -252,6 +252,11 @@ command, while the command-line field remains available for custom stdio
 setups. This list reflects the gateway host or container, not the operator
 browser's filesystem. Missing SSH config yields an empty device list.
 
+A save that has started cannot be cancelled, because the gateway finishes it
+either way: Cancel, Escape and the close button wait for the result, and the
+form takes no edits until then. Leaving the page during a save still reports
+its result. Closing a form with unsaved changes asks before discarding them.
+
 ```toml
 [[upstream]]
 name = "remote-mcp"
