@@ -197,6 +197,9 @@ nothing is stopped), or the process cleanup failed.
 On Linux, cleanup snapshots registered runtime ownership after scanning
 processes. It excludes another live upstream's PID, process group, and
 descendants even when command fragments overlap, including aggressive cleanup.
+Processes are matched on the configured command line, and each `pattern` in the
+result shows that line with its credentials masked, as `gateway.get` shows
+`command` and `args`.
 Persisted runtime identities also record process start ticks to fence PID reuse; older
 journal rows retain the PID/PGID fallback until rewritten. Source:
 [gateway runtime](../../crates/labby-gateway/src/gateway/runtime.rs).

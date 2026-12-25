@@ -292,3 +292,67 @@ async fn cleanup_upstream_processes_kills_matching_github_chat_runtime() {
     drop(child.kill());
     panic!("github-chat stand-in process was not terminated by cleanup");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cleanup_result_masks_credentials_in_the_matched_command_line() {
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    let name = "cleanup-masked-command-line";
+    let args = vec![
+        "-c",
+        "import time; time.sleep(60)",
+        "cleanup-masked-command-line-server",
+        "postgres://reader:unique-database-password@db.invalid/app",
+        "--password",
+        "unique split password",
+    ];
+    manager
+        .replace_config_for_tests(vec![stdio_upstream(name, "python3", args.clone())])
+        .await;
+    let mut child = Command::new("python3")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn stand-in");
+    wait_for_exec(child.id()).await;
+
+    let result = manager.cleanup_upstream_processes(name, true, true).await;
+    drop(child.kill());
+    drop(child.wait());
+
+    let view = result.expect("cleanup preview");
+    let shown = "python3 -c import time; time.sleep(60) cleanup-masked-command-line-server \
+                 [REDACTED]db.invalid/app --password [redacted]";
+    assert_eq!(view.gateway_matches.len(), 1, "{view:?}");
+    assert_eq!(view.gateway_matches[0].pattern, shown);
+    assert_eq!(view.gateway_matches[0].pids, vec![child.id()]);
+    let aggressive = view
+        .aggressive_matches
+        .iter()
+        .map(|matched| matched.pattern.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(aggressive, vec![name, shown]);
+    let serialized = serde_json::to_string(&view).expect("serialize");
+    assert!(!serialized.contains("unique"), "{serialized}");
+}
+
+/// `spawn` can return before the child's own command line is visible in `/proc`.
+#[cfg(target_os = "linux")]
+async fn wait_for_exec(pid: u32) {
+    for _ in 0..100 {
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        if cmdline.starts_with(b"python3\0") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("stand-in process never started");
+}

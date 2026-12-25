@@ -935,7 +935,24 @@ impl GatewayManager {
         protected_pids.extend(local_protected_pids);
         protected_pids.extend(aggressive_protected_pids);
 
-        let (command, _) = redacted_stdio_command(&upstream);
+        let (command, args) = redacted_stdio_command(&upstream);
+        let command_line = stdio_command_line(&upstream);
+        let shown_command_line = command
+            .iter()
+            .chain(&args)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        // The command line is matched as configured and shown masked, like the
+        // same upstream's `command` and `args` in every other view.
+        let match_view = |matched: &GatewayCleanupMatch| super::types::GatewayCleanupMatchView {
+            pattern: if command_line.as_ref() == Some(&matched.pattern) {
+                shown_command_line.clone()
+            } else {
+                matched.pattern.clone()
+            },
+            pids: matched.pids.clone(),
+        };
         tracing::info!(
             surface = "dispatch",
             service = "gateway",
@@ -992,9 +1009,9 @@ impl GatewayManager {
             } else {
                 0
             },
-            gateway_matches: gateway_matches.iter().map(cleanup_match_view).collect(),
-            local_matches: local_matches.iter().map(cleanup_match_view).collect(),
-            aggressive_matches: aggressive_matches.iter().map(cleanup_match_view).collect(),
+            gateway_matches: gateway_matches.iter().map(match_view).collect(),
+            local_matches: local_matches.iter().map(match_view).collect(),
+            aggressive_matches: aggressive_matches.iter().map(match_view).collect(),
         };
 
         Ok(view)
@@ -1153,6 +1170,14 @@ fn likely_stale_process_groups(
     BTreeSet::new()
 }
 
+/// The upstream's configured argv joined with spaces, as `/proc` matching sees
+/// it. It can hold credentials: use `redacted_stdio_command` to show it.
+fn stdio_command_line(upstream: &UpstreamConfig) -> Option<String> {
+    let command = upstream.command.as_ref()?;
+    let words = std::iter::once(command).chain(&upstream.args);
+    Some(words.map(String::as_str).collect::<Vec<_>>().join(" "))
+}
+
 pub(super) fn upstream_cleanup_patterns(
     upstream: &UpstreamConfig,
     aggressive: bool,
@@ -1167,19 +1192,14 @@ pub(super) fn upstream_cleanup_patterns(
     } else {
         format!("{command} {joined_args}")
     };
-    if let Some(command) = upstream.command.as_deref() {
-        let mut joined = command.to_string();
-        for arg in &upstream.args {
-            joined.push(' ');
-            joined.push_str(arg);
-        }
+    if let Some(command_line) = stdio_command_line(upstream) {
         // The full argv-derived command is the generic ownership signature.
         // Never promote a single argument merely because it contains the
         // upstream name: SSH keys, known_hosts paths, hostnames, and wrapper
         // paths are routinely shared by independent upstreams and substring
         // matching them creates cross-upstream false positives. Known wrapper
         // families that require looser matching are added explicitly below.
-        patterns.push(joined);
+        patterns.push(command_line);
     }
     if joined.contains("chrome-devtools-mcp") || upstream.name.contains("chrome-devtools") {
         patterns.push("chrome-devtools-mcp".to_string());
@@ -1322,13 +1342,6 @@ fn exclude_registered_runtime_processes(
     _registered_live_runtimes: &[(u32, u32)],
 ) -> (Vec<GatewayCleanupMatch>, BTreeSet<u32>) {
     (matches, BTreeSet::new())
-}
-
-fn cleanup_match_view(matched: &GatewayCleanupMatch) -> super::types::GatewayCleanupMatchView {
-    super::types::GatewayCleanupMatchView {
-        pattern: matched.pattern.clone(),
-        pids: matched.pids.clone(),
-    }
 }
 
 #[cfg(target_os = "linux")]
