@@ -16,6 +16,57 @@ export const INSPECTOR_CLEARANCE = '384px'
 
 export const PHOENIX_DOCKED_LEFT = '484px'
 
+/** Width of the fade on a side with more pills; `.orbit-pills` in globals.css uses the same. */
+const PILL_FADE = 24
+
+/** Marks the sides of the strip that have more pills, for the fade in globals.css. */
+function markHiddenPills(strip: HTMLElement) {
+  const end = strip.scrollWidth - strip.clientWidth
+  strip.toggleAttribute('data-more-before', strip.scrollLeft > 1)
+  strip.toggleAttribute('data-more-after', strip.scrollLeft < end - 1)
+}
+
+/** Scrolls the strip, and nothing around it, when the open page's pill is not fully in view. */
+function showCurrentPill(strip: HTMLElement) {
+  const pill = strip.querySelector<HTMLElement>('[aria-current="page"]')
+  if (!pill) return
+  const start = pill.offsetLeft - strip.offsetLeft
+  const left = start - strip.scrollLeft
+  if (left >= PILL_FADE && left + pill.offsetWidth <= strip.clientWidth - PILL_FADE) return
+  strip.scrollLeft = start - (strip.clientWidth - pill.offsetWidth) / 2
+}
+
+/**
+ * Keeps the open page's pill in view when the page or the strip's width changes. A new count or a
+ * late font only changes the pills, so it leaves the strip where the user scrolled it.
+ */
+function usePillStrip(pages: string | undefined) {
+  const ref = React.useRef<HTMLElement | null>(null)
+  React.useLayoutEffect(() => {
+    const strip = ref.current
+    if (!strip) return
+    showCurrentPill(strip)
+    markHiddenPills(strip)
+    const onScroll = () => markHiddenPills(strip)
+    strip.addEventListener('scroll', onScroll, { passive: true })
+    let width = strip.clientWidth
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (strip.clientWidth !== width) {
+        width = strip.clientWidth
+        showCurrentPill(strip)
+      }
+      markHiddenPills(strip)
+    })
+    observer?.observe(strip)
+    for (const pill of strip.children) observer?.observe(pill)
+    return () => {
+      strip.removeEventListener('scroll', onScroll)
+      observer?.disconnect()
+    }
+  }, [pages])
+  return ref
+}
+
 /**
  * The glass sheet every page renders in. Its header carries the space, the
  * space's page pills and the AppHeader crumb/action slots; the body is the
@@ -40,6 +91,9 @@ export function OrbitSheet({
   const router = useRouter()
   const { setCrumbSlot, setActionSlot, setSheetOpen, mapAvailable, phoenixDocked, inspector } = useConsoleShell()
   const Icon = space?.icon
+  const isActive = (item: ConsoleSpace['items'][number]) => (activeItemId !== undefined ? item.id === activeItemId : isNavItemActive(item.href, pathname))
+  // Pages can join a space once the session is known, so the list is part of the key.
+  const pillStrip = usePillStrip(space ? [space.id, space.items.find(isActive)?.id, ...space.items.map((item) => item.id)].join(' ') : undefined)
 
   return (
     <section
@@ -55,9 +109,9 @@ export function OrbitSheet({
           {space?.label ?? title}
         </span>
         {space && space.items.length > 1 ? (
-          <nav aria-label={`${space.label} pages`} className="orbit-pills">
+          <nav ref={pillStrip} aria-label={`${space.label} pages`} className="orbit-pills">
             {space.items.map((item) => {
-              const active = activeItemId !== undefined ? item.id === activeItemId : isNavItemActive(item.href, pathname)
+              const active = isActive(item)
               return (
                 <Link
                   key={item.id}
