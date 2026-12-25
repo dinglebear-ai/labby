@@ -299,10 +299,48 @@ pub(crate) async fn run_git(
     if !output.status.success() {
         return Err(ToolError::Sdk {
             sdk_kind: "git_failed".to_string(),
-            message: format!("git failed: {stderr}"),
+            message: format!(
+                "git failed: {}",
+                git_failure_reason(output.status, &stdout, &stderr)
+            ),
         });
     }
     Ok(stdout)
+}
+
+/// Why git failed, never empty. Git explains most failures on stderr, but
+/// `git commit` with nothing to commit explains itself on stdout only.
+///
+/// Both streams arrive redacted. Text taken from stdout also drops lines naming
+/// reserved metadata, because git lists untracked paths there, and is held to
+/// the stderr limit by omitting its start: git prints the reason last.
+fn git_failure_reason(status: impl std::fmt::Display, stdout: &str, stderr: &str) -> String {
+    const OMITTED: &str = "[earlier output omitted]\n";
+
+    if !stderr.trim().is_empty() {
+        return stderr.to_string();
+    }
+    let reason = stdout
+        .lines()
+        .filter(|line| {
+            !line
+                .split_whitespace()
+                .any(crate::state::path::is_reserved_metadata_path)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return format!("{status}, with no output");
+    }
+    if reason.len() <= MAX_GIT_STDERR_BYTES {
+        return reason.to_string();
+    }
+    let start = reason.ceil_char_boundary(reason.len() - (MAX_GIT_STDERR_BYTES - OMITTED.len()));
+    let tail = &reason[start..];
+    // Resume at a whole line when the kept part has one.
+    let tail = tail.split_once('\n').map_or(tail, |(_, rest)| rest);
+    format!("{OMITTED}{tail}")
 }
 
 struct CappedGitOutput {
@@ -555,7 +593,12 @@ mod tests {
                 json!({"url":"https://github.com/example/project.git","directory":"project"}),
             )
             .await;
-            assert!(result.is_err());
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), "git_failed");
+            assert_eq!(
+                error.user_message(),
+                "git failed: exit status: 1, with no output"
+            );
             assert!(workspace.root_path().join("fixture-ran").is_file());
             assert!(!workspace.root_path().join("project").exists());
             return;
@@ -698,6 +741,97 @@ wait"#,
             .unwrap();
         assert!(log["stdout"].as_str().unwrap().contains("initial state"));
     }
+
+    #[tokio::test]
+    async fn commit_with_nothing_to_commit_reports_the_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace =
+            StateWorkspace::new(temp.path().to_path_buf(), StateWorkspaceLimits::default())
+                .unwrap();
+        let commit = |cwd: &str| {
+            dispatch_git_method(
+                &workspace,
+                "commit",
+                json!({
+                    "message": "demo",
+                    "authorName": "Lab",
+                    "authorEmail": "lab@example.invalid",
+                    "cwd": cwd
+                }),
+            )
+        };
+        std::fs::create_dir(temp.path().join("src")).unwrap();
+        std::fs::write(temp.path().join("src/app.rs"), "fn main() {}\n").unwrap();
+        for (method, params) in [("init", json!({})), ("add", json!({"path": "src/app.rs"}))] {
+            dispatch_git_method(&workspace, method, params)
+                .await
+                .unwrap();
+        }
+        commit("src").await.unwrap();
+
+        let error = commit("src").await.unwrap_err();
+        assert_eq!(error.kind(), "git_failed");
+        assert!(
+            error
+                .user_message()
+                .contains("nothing to commit, working tree clean"),
+            "{error}"
+        );
+
+        // Untracked files make git list paths before the reason. The listing
+        // follows the same output rules as every other git result.
+        std::fs::create_dir(temp.path().join(".labby-state")).unwrap();
+        std::fs::write(temp.path().join(".labby-state/plan.json"), "{}").unwrap();
+        std::fs::write(temp.path().join("ghp_abcdefghijklmnop"), "").unwrap();
+        std::fs::write(temp.path().join("visible.txt"), "").unwrap();
+        let error = commit("src").await.unwrap_err();
+        assert_eq!(error.kind(), "git_failed");
+        let message = error.user_message();
+        assert!(message.contains("nothing added to commit"), "{message}");
+        assert!(message.contains("../visible.txt"), "{message}");
+        assert!(message.contains("[REDACTED]"), "{message}");
+        assert!(!message.contains("ghp_abcdefghijklmnop"), "{message}");
+        assert!(!message.contains(".labby-state"), "{message}");
+    }
+
+    #[test]
+    fn git_failure_reason_prefers_stderr_and_is_never_empty() {
+        let status = "exit status: 1";
+        assert_eq!(
+            git_failure_reason(status, "listing", "fatal: no\n"),
+            "fatal: no\n"
+        );
+        assert_eq!(
+            git_failure_reason(status, "nothing to commit\n", " \n"),
+            "nothing to commit"
+        );
+        assert_eq!(
+            git_failure_reason(status, "\n", ""),
+            "exit status: 1, with no output"
+        );
+        assert_eq!(
+            git_failure_reason(status, "\t.labby-state/\n", ""),
+            "exit status: 1, with no output"
+        );
+    }
+
+    #[test]
+    fn long_git_failure_reason_keeps_the_final_lines_within_the_stderr_limit() {
+        let listing = "\té-file\n".repeat(MAX_GIT_STDERR_BYTES / 4);
+        let reason = git_failure_reason(
+            "exit status: 1",
+            &format!("On branch main\n{listing}\nnothing added to commit\n"),
+            "",
+        );
+        assert!(reason.len() <= MAX_GIT_STDERR_BYTES, "{}", reason.len());
+        assert!(reason.starts_with("[earlier output omitted]\n\té-file\n"));
+        assert!(reason.ends_with("\nnothing added to commit"));
+
+        let one_line = git_failure_reason("", &"é".repeat(MAX_GIT_STDERR_BYTES), "");
+        assert!(one_line.len() <= MAX_GIT_STDERR_BYTES);
+        assert!(one_line.ends_with('é'));
+    }
+
     #[test]
     fn redacts_only_https_userinfo_and_tokens() {
         let redacted = redact_git_output(
