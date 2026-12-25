@@ -1197,6 +1197,10 @@ async fn a_load_replay_becomes_the_chats_past_turns() {
     let chat = f.chat_state();
     assert_eq!(chat.turns.len(), 2);
     assert_eq!(chat.turns[0].message.text, "first question");
+    // The replay does not say when they ran, so neither does Labby.
+    for turn in &chat.turns {
+        assert_eq!((&turn.started_at, turn.duration), (&None, None));
+    }
     assert_eq!(chat.turns[0].state, TurnState::Complete);
     assert_eq!(chat.turns[1].message.text, "second");
     assert_eq!(tool_states(&chat.turns[0].response_parts).len(), 1);
@@ -3836,6 +3840,7 @@ fn a_refused_message_stays_refused_when_the_agent_stops() {
     assert_eq!(live.refused_turn, Some(("t1".into(), "why".into())));
 }
 
+mod approvals;
 /// Orderings that once left a question unseen or a turn open.
 mod edges;
 mod reports;

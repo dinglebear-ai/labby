@@ -492,6 +492,8 @@ pub async fn installation_host(
 /// adapter gets the runtime's shutdown grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
     if let Some((_, _, runtime, dispatcher)) = HOST.get() {
+        // First, while the replies can still say why they end.
+        dispatcher.end_sessions();
         tokio::join!(runtime.shutdown(), dispatcher.close_terminals());
     }
 }
