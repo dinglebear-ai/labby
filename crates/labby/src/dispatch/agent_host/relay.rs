@@ -13,8 +13,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use labby_agent_host::accounts::{Accounts, Asking, Catalog, Joined, Lender, Machine, UsageWindow};
 use labby_agent_host::host::Connection;
+use labby_agent_host::usage::{Usage, UsageRow};
 use labby_agent_host::{AccountId, AgentHostError, OwnerId, SecretValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -139,6 +141,27 @@ pub struct OtherMachine {
 /// Opens this Labby's own agent host for an owner.
 pub type OpenHost = Arc<dyn Fn(OwnerId) -> Asking<'static, Connection> + Send + Sync>;
 
+/// Opens this Labby's record of token use.
+pub type OpenUsage = Arc<dyn Fn() -> BoxFuture<'static, Result<Usage, ToolError>> + Send + Sync>;
+
+/// What a machine sends of what its owner's turns used.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsageCopy {
+    rows: Vec<UsageRow>,
+}
+
+/// The main Labby's answer to [`UsageCopy`]. That it cannot save them now is
+/// an answer and not an error, so that it keeps no chat from borrowing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsageCopied {
+    /// How many of the rows were new or newer.
+    #[serde(default)]
+    saved: usize,
+    /// Why none were saved, when they should be sent again later.
+    #[serde(default)]
+    not_now: Option<String>,
+}
+
 /// What a Labby's relay needs to know of it.
 pub struct Setup {
     /// The installation's accounts.
@@ -151,6 +174,8 @@ pub struct Setup {
     pub public_url: Option<String>,
     /// Its agent host.
     pub open_host: OpenHost,
+    /// Its record of token use.
+    pub open_usage: OpenUsage,
 }
 
 /// One Labby's relay, in both roles: what it shares, and what it joined.
@@ -160,6 +185,7 @@ pub struct Relay {
     name: String,
     public_url: Option<String>,
     open_host: OpenHost,
+    open_usage: OpenUsage,
     network: Network,
     /// The main Labby's side.
     pub hub: Hub,
@@ -217,6 +243,7 @@ pub fn start(
                             name: name.clone(),
                             public_url: public_url.clone(),
                             open_host,
+                            open_usage: Arc::new(|| Box::pin(super::installation_usage())),
                         })?;
                         Arc::clone(RELAY.get_or_init(|| relay))
                     }
@@ -297,12 +324,17 @@ impl Relay {
     /// A relay that is not connected to anything yet.
     pub fn new(setup: Setup) -> Result<Arc<Self>, ToolError> {
         let relay = Arc::new(Self {
-            hub: Hub::new(Arc::clone(&setup.accounts), setup.name.clone()),
+            hub: Hub::new(
+                Arc::clone(&setup.accounts),
+                setup.name.clone(),
+                Arc::clone(&setup.open_usage),
+            ),
             accounts: setup.accounts,
             installation: setup.installation,
             name: setup.name,
             public_url: setup.public_url,
             open_host: setup.open_host,
+            open_usage: setup.open_usage,
             network: Network::new()?,
             links: Mutex::default(),
             moving: tokio::sync::Mutex::default(),
@@ -369,6 +401,7 @@ impl Relay {
             Arc::clone(&self.accounts),
             self.network.clone(),
             Arc::clone(&self.open_host),
+            Arc::clone(&self.open_usage),
         );
         if let Some(before) = self.links().insert(owner, Arc::clone(&link)) {
             before.close();

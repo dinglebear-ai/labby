@@ -1,16 +1,18 @@
 //! Two and more Labbys in one process, over real sockets.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use labby_agent_host::accounts::{Accounts, CLAUDE_TOKEN_ENV, SecretSealer};
+use labby_agent_host::usage::{Dimension, Query, Usage};
 use labby_agent_host::{
     AccountId, AccountResolver as _, AgentHostError, OwnerId, ProviderKind, SecretValue,
 };
 use serde_json::json;
 
 use super::*;
-use crate::dispatch::agent_host::relay::{OpenHost, Setup, pipe};
+use crate::dispatch::agent_host::relay::{OpenHost, OpenUsage, Setup, pipe};
 use crate::dispatch::agent_host::{self, AgentHostDispatchContext};
 
 const TOKEN: &str = "sk-ant-oat-made-up";
@@ -36,7 +38,10 @@ struct Labby {
     relay: Arc<Relay>,
     accounts: Arc<Accounts>,
     owner: OwnerId,
-    admin: Arc<std::sync::atomic::AtomicBool>,
+    admin: Arc<AtomicBool>,
+    /// Its record of token use opens.
+    records: Arc<AtomicBool>,
+    open_usage: OpenUsage,
 }
 
 impl Labby {
@@ -60,12 +65,33 @@ impl Labby {
                 Ok(client)
             })
         });
+        let records = Arc::new(AtomicBool::new(true));
+        let opened = Arc::new(tokio::sync::OnceCell::<Usage>::new());
+        let usage_folder = folder.path().join(format!("usage-{name}"));
+        std::fs::create_dir_all(&usage_folder).unwrap();
+        let (works, theirs) = (Arc::clone(&records), Arc::clone(&accounts));
+        let open_usage: OpenUsage = Arc::new(move || {
+            let (works, opened) = (Arc::clone(&works), Arc::clone(&opened));
+            let (folder, theirs) = (usage_folder.clone(), Arc::clone(&theirs));
+            Box::pin(async move {
+                if !works.load(Ordering::Relaxed) {
+                    return Err(ToolError::Sdk {
+                        sdk_kind: "service_unavailable".into(),
+                        message: "the disk is full".into(),
+                    });
+                }
+                let machine = format!("installation-{name}");
+                let start = || async { Usage::start(&folder, &machine, Some(theirs)).await };
+                Ok(opened.get_or_init(start).await.clone())
+            })
+        });
         let relay = Relay::new(Setup {
             accounts: Arc::clone(&accounts),
             installation: format!("installation-{name}"),
             name: name.into(),
             public_url: None,
             open_host,
+            open_usage: Arc::clone(&open_usage),
         });
         let owner = OwnerId::new(format!("jake-{name}"));
         Self {
@@ -73,6 +99,8 @@ impl Labby {
             accounts,
             owner,
             admin: Arc::new(true.into()),
+            records,
+            open_usage,
         }
     }
 
@@ -88,7 +116,7 @@ impl Labby {
         let admin = Arc::clone(&self.admin);
         let still_admin: StillAdmin = Arc::new(move |by| {
             assert_eq!(by.subject, "jake");
-            let admin = admin.load(std::sync::atomic::Ordering::Relaxed);
+            let admin = admin.load(Ordering::Relaxed);
             Box::pin(async move { Ok(admin) })
         });
         let router = test_router(Arc::clone(&self.relay), still_admin);
@@ -105,6 +133,7 @@ impl Labby {
                 subject: "jake".into(),
             }),
             relay: Some(Arc::clone(&self.relay)),
+            caller: agent_host::usage::UsageCaller::default(),
         };
         agent_host::dispatch(&context, &format!("agent_host.{action}"), params).await
     }
@@ -156,6 +185,57 @@ impl Labby {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         panic!("never had {count} accounts");
+    }
+
+    async fn usage(&self) -> Usage {
+        (self.open_usage)().await.unwrap()
+    }
+
+    /// Record a turn of 10 tokens that ran on this Labby, as its host does.
+    async fn used(&self, folder: &tempfile::TempDir, id: &str, account: (&str, Option<&str>)) {
+        let usage = self.usage().await;
+        let machine = usage.machine().to_owned();
+        let name = machine.strip_prefix("installation-").unwrap();
+        let folder = folder.path().join(format!("usage-{name}"));
+        let now = jiff::Timestamp::now().as_millisecond();
+        let row = serde_json::from_value(json!({
+            "machine": machine, "id": id, "rev": 1, "owner": self.owner, "session": "chat",
+            "chat": "chat", "turn": id, "subagent": false, "provider": "claude",
+            "account": account.0, "account_home": account.1, "pool": null, "started_ms": now,
+            "updated_ms": now, "state": "ended", "problem": null, "cost_micros": null,
+            "models": [{"model": "big", "input": 10, "cache_read": null, "cache_write": null, "output": null}],
+        }));
+        let writer = Usage::start(&folder, "writer", None).await;
+        let nobody = std::collections::HashSet::new();
+        let saved = writer.save_copies(&machine, &self.owner, &nobody, vec![row.unwrap()]);
+        assert_eq!(saved.await.unwrap(), 1);
+    }
+
+    /// Wait until this Labby counts `turns` of its owner, and split them.
+    async fn counts(&self, turns: u64, by: Dimension) -> Vec<(Option<String>, Option<u64>)> {
+        let mut report = None;
+        for _ in 0..400 {
+            let now = jiff::Timestamp::now();
+            let query = Query {
+                owner: Some(self.owner.clone()),
+                since: now - jiff::SignedDuration::from_hours(1),
+                until: now + jiff::SignedDuration::from_hours(1),
+                by,
+                only: Vec::new(),
+                time_zone: jiff::tz::TimeZone::UTC,
+                limit: 50,
+            };
+            let found = self.usage().await.report(query).await.unwrap();
+            if found.totals.turns == turns {
+                let groups = found.groups.into_iter();
+                return groups
+                    .map(|group| (group.key, group.used.total_tokens))
+                    .collect();
+            }
+            report = Some(found.totals.turns);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("never had {turns} turns: {report:?}");
     }
 
     async fn connected(&self) -> Value {
@@ -518,8 +598,6 @@ async fn a_key_is_needed_and_good_for_the_relay_only() {
 /// Answers all calls as a main Labby that is overloaded, or as a proxy.
 #[tokio::test]
 async fn an_overloaded_labby_is_left_alone_for_as_long_as_it_asks() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let (_folder, _main, server, laptop, _work) = two().await;
     laptop.connected().await;
     let address = server.address;
@@ -567,12 +645,81 @@ async fn an_overloaded_labby_is_left_alone_for_as_long_as_it_asks() {
 async fn a_machine_loses_its_access_with_its_owner() {
     let (_folder, main, _server, laptop, work) = two().await;
     laptop.connected().await;
-    main.admin
-        .store(false, std::sync::atomic::Ordering::Relaxed);
+    main.admin.store(false, Ordering::Relaxed);
     laptop.token(Some(&work)).await.unwrap_err();
     laptop
         .until("ended", |status| status["joined"]["state"] == "ended")
         .await;
     let status = main.ask("relay.status", json!({})).await;
     assert_eq!(status["machines"], json!([]), "{status}");
+}
+
+#[tokio::test]
+async fn use_of_a_borrowed_account_also_counts_on_its_own_labby_once() {
+    let (folder, main, server, laptop, work) = two().await;
+    let home = Some("installation-main");
+    main.used(&folder, "own", (work.as_str(), None)).await;
+    laptop.used(&folder, "a", (work.as_str(), home)).await;
+    laptop.used(&folder, "b", ("its-own", None)).await;
+    laptop.ask("relay.retry", json!({})).await;
+    let of = |name: &str| Some(format!("installation-{name}"));
+    let machines = main.counts(3, Dimension::Machine).await;
+    assert_eq!(machines, [(of("laptop"), Some(20)), (of("main"), Some(10))]);
+    // Both chats ran under the one account.
+    let accounts = main.counts(3, Dimension::Account).await;
+    assert_eq!(accounts[0], (Some(work.to_string()), Some(20)));
+    laptop.counts(2, Dimension::Machine).await;
+
+    // While the main Labby cannot save, chats still borrow and nothing is lost.
+    main.records.store(false, Ordering::Relaxed);
+    laptop.used(&folder, "c", (work.as_str(), home)).await;
+    laptop.ask("relay.retry", json!({})).await;
+    let status = laptop
+        .until("said why", |status| {
+            !status["joined"]["usage"]["problem"].is_null()
+        })
+        .await;
+    let why = &status["joined"]["usage"]["problem"];
+    assert!(why.as_str().unwrap().contains("the disk is full"), "{why}");
+    assert_eq!(status["joined"]["calls"]["state"], "closed", "{status}");
+    assert_eq!(laptop.token(Some(&work)).await.unwrap(), TOKEN);
+    main.records.store(true, Ordering::Relaxed);
+    laptop.ask("relay.retry", json!({})).await;
+    main.counts(4, Dimension::Machine).await;
+
+    // Nor is anything lost, or sent twice, when either of them starts again.
+    drop(laptop);
+    let laptop = Labby::start(&folder, "laptop");
+    laptop.used(&folder, "d", (work.as_str(), home)).await;
+    laptop.relay.connect_joined().await.unwrap();
+    main.counts(5, Dimension::Machine).await;
+    let status = laptop
+        .until("copied", |status| {
+            !status["joined"]["usage"]["copied_at"].is_null()
+        })
+        .await;
+    assert!(status["joined"]["usage"]["problem"].is_null(), "{status}");
+    drop(server);
+}
+
+#[tokio::test]
+async fn use_counts_when_the_account_is_gone_or_the_machine_only_borrows() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = Labby::start(&folder, "main");
+    let server = main.serve(None).await;
+    let work = main.share("work").await;
+    let laptop = Labby::start(&folder, "laptop");
+    let invite = main.ask("relay.invite", json!({"machine": "laptop"})).await;
+    let params = json!({"url": server.url(), "code": invite["code"], "accounts_only": true});
+    laptop.ask("relay.join", params).await;
+    let home = Some("installation-main");
+    laptop.used(&folder, "a", (work.as_str(), home)).await;
+    laptop.used(&folder, "b", ("its-own", None)).await;
+    laptop.used(&folder, "c", ("removed", home)).await;
+    laptop.ask("relay.retry", json!({})).await;
+    let mut accounts = main.counts(2, Dimension::Account).await;
+    accounts.sort();
+    // Its own account's use stays on the machine.
+    let expected = [(None, Some(10)), (Some(work.to_string()), Some(10))];
+    assert_eq!(accounts, expected);
 }

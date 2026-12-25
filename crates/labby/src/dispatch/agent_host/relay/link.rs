@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::accounts::{Account, Accounts, Joined, LOAN_LASTS};
 use labby_agent_host::host::Connection;
+use labby_agent_host::usage::UsageRow;
 use labby_agent_host::{AccountId, AgentHostError, SecretValue};
 use labby_runtime::backoff::jitter_delay;
 use serde::Deserialize;
@@ -25,8 +26,8 @@ use tokio_util::sync::CancellationToken;
 use super::breaker::{Breaker, Open, seconds, wait_after};
 use super::{
     FromMachine, Heard, JoinAnswer, JoinRequest, KEY_REFUSED, MAX_MESSAGE_BYTES, OpenHost,
-    OtherMachine, PATH, PING_EVERY, SILENT_FOR, SyncAnswer, SyncRequest, TICKET_HEADER, ToMachine,
-    invalid, pipe,
+    OpenUsage, OtherMachine, PATH, PING_EVERY, SILENT_FOR, SyncAnswer, SyncRequest, TICKET_HEADER,
+    ToMachine, UsageCopied, UsageCopy, invalid, pipe,
 };
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
@@ -48,6 +49,8 @@ const LIMIT_TIMEOUT: Duration = Duration::from_secs(50);
 const LIMIT_MATTERS: Duration = Duration::from_hours(1);
 /// More than any answer to a machine takes up.
 const MAX_ANSWER_BYTES: usize = 4 << 20;
+/// Turns sent in one go. Well below what a call may carry.
+const USAGE_ROWS: usize = 200;
 const CODE_MARK: &str = "#relay=";
 
 type Socket =
@@ -304,6 +307,9 @@ struct State {
     limits: Vec<(AccountId, Vec<AccountId>, Instant)>,
     machines: Vec<OtherMachine>,
     synced_at: Option<jiff::Timestamp>,
+    /// When the main Labby last had all token use, and why it has not now.
+    usage_copied_at: Option<jiff::Timestamp>,
+    usage_problem: Option<String>,
 }
 
 /// One owner's connection to the Labby they joined.
@@ -312,10 +318,13 @@ pub(super) struct Link {
     accounts: Arc<Accounts>,
     network: Network,
     open_host: OpenHost,
+    open_usage: OpenUsage,
     state: Mutex<State>,
     cancel: CancellationToken,
     /// Send the state of the loans now.
     sync_now: Notify,
+    /// The main Labby answers, so send it what turns used.
+    copy_now: Notify,
     /// Connect again now.
     connect_now: Notify,
     /// Whether the first exchange is over, well or not.
@@ -335,6 +344,7 @@ impl Link {
         accounts: Arc<Accounts>,
         network: Network,
         open_host: OpenHost,
+        open_usage: OpenUsage,
     ) -> Arc<Self> {
         let phase = match &joined.ended {
             Some(reason) => Phase::Ended {
@@ -353,12 +363,16 @@ impl Link {
                 limits: Vec::new(),
                 machines: Vec::new(),
                 synced_at: None,
+                usage_copied_at: None,
+                usage_problem: None,
             }),
             accounts,
             network,
             open_host,
+            open_usage,
             cancel: CancellationToken::new(),
             sync_now: Notify::new(),
+            copy_now: Notify::new(),
             connect_now: Notify::new(),
             first: watch::channel(joined.ended.is_some()).0,
             joined,
@@ -368,6 +382,9 @@ impl Link {
             let (stop, stopped) = (link.cancel.clone(), link.cancel.clone());
             tokio::spawn(stop.run_until_cancelled_owned(connecting.keep_connected()));
             tokio::spawn(stopped.run_until_cancelled_owned(syncing.keep_synced()));
+            let copying = Arc::clone(&link);
+            let stop = link.cancel.clone();
+            tokio::spawn(stop.run_until_cancelled_owned(copying.keep_usage_copied()));
         }
         link
     }
@@ -458,6 +475,7 @@ impl Link {
             "loans": held,
             "machines": state.machines,
             "synced_at": state.synced_at,
+            "usage": { "copied_at": state.usage_copied_at, "problem": state.usage_problem },
         })
     }
 
@@ -1044,6 +1062,7 @@ impl Link {
         loop {
             let wait = match self.sync().await {
                 Ok(()) => {
+                    self.copy_now.notify_one();
                     let seed = u64::from(uuid::Uuid::new_v4().as_fields().0);
                     jitter_delay(SYNC_EVERY, seed)
                 }
@@ -1189,6 +1208,105 @@ impl Link {
             );
         }
         Ok(())
+    }
+
+    /// Send the main Labby what turns here used, each time it has answered.
+    /// Chats and loans never wait for this.
+    async fn keep_usage_copied(self: Arc<Self>) {
+        loop {
+            self.copy_now.notified().await;
+            let problem = match self.copy_usage().await {
+                Ok(0) => None,
+                Ok(turns) => {
+                    tracing::info!(
+                        service = SERVICE,
+                        event = "relay.usage",
+                        outcome = "copied",
+                        labby = %self.joined.labby_name,
+                        turns,
+                        "token use was sent to the Labby this machine joined"
+                    );
+                    None
+                }
+                Err(problem) => Some(problem),
+            };
+            let mut state = self.state();
+            if problem.is_none() {
+                state.usage_copied_at = Some(jiff::Timestamp::now());
+            }
+            let before = std::mem::replace(&mut state.usage_problem, problem.clone());
+            drop(state);
+            if let Some(problem) = problem.filter(|problem| before.as_ref() != Some(problem)) {
+                tracing::warn!(
+                    service = SERVICE,
+                    event = "relay.usage",
+                    outcome = "failed",
+                    labby = %self.joined.labby_name,
+                    reason = %problem,
+                    "token use could not be sent to the Labby this machine joined; it is kept here and sent later"
+                );
+            }
+        }
+    }
+
+    /// Send all it has not got. Returns how many turns, or why not all.
+    async fn copy_usage(&self) -> Result<usize, String> {
+        let (labby, owner) = (self.joined.labby.as_str(), &self.joined.owner);
+        let here = |why: &str| format!("this machine's token use could not be read: {why}");
+        let usage = (self.open_usage)().await;
+        let usage = usage.map_err(|error| here(error.user_message()))?;
+        let mut sent = 0;
+        loop {
+            let batch = usage
+                .not_copied(labby, owner, USAGE_ROWS)
+                .await
+                .map_err(|error| here(&error.to_string()))?;
+            if batch.rows.is_empty() {
+                return Ok(sent);
+            }
+            let mut rows = batch.rows;
+            // One that only borrows accounts tells about those and no others.
+            rows.retain(|row| {
+                !self.joined.accounts_only || row.account_home.as_deref() == Some(labby)
+            });
+            if !rows.is_empty() {
+                let turns = rows.len();
+                self.send_usage(rows).await?;
+                sent += turns;
+            }
+            usage
+                .copied(labby, owner, batch.cursor)
+                .await
+                .map_err(|error| here(&error.to_string()))?;
+        }
+    }
+
+    async fn send_usage(&self, rows: Vec<UsageRow>) -> Result<(), String> {
+        let params = serde_json::to_value(UsageCopy { rows }).map_err(|error| error.to_string())?;
+        let answer = match self.call("usage.copy", &params, SYNC_TIMEOUT).await {
+            Ok(answer) => answer,
+            Err(Unanswered::Away(open)) => return Err(open.reason),
+            Err(Unanswered::Ended(reason)) => return Err(reason),
+            Err(Unanswered::Refused { kind, .. }) if kind == "unknown_action" => {
+                return Err(format!(
+                    "{} is too old to take it; update it",
+                    self.joined.labby_name
+                ));
+            }
+            Err(Unanswered::Refused { message, .. }) => return Err(message),
+        };
+        match serde_json::from_value(answer) {
+            Ok(UsageCopied { not_now: None, .. }) => Ok(()),
+            Ok(UsageCopied {
+                not_now: Some(why), ..
+            }) => Err(format!(
+                "{} could not save it: {why}",
+                self.joined.labby_name
+            )),
+            Err(_) => {
+                Err("its answer could not be read; update the older of the two Labbys".into())
+            }
+        }
     }
 
     /// Say that this machine holds nothing any more, before Labby stops.

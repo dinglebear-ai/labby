@@ -372,15 +372,27 @@ impl Usage {
         }
     }
 
-    /// Note each waiting row's pool, as it is now.
+    /// Note each waiting row's pool, as it is now, and whose the account is.
     async fn find_pools(&self) {
         let rows = lock(&self.inner.recorder).without_pool();
         let mut pools: HashMap<OwnerId, HashMap<AccountId, AccountId>> = HashMap::new();
+        let mut homes: HashMap<AccountId, Option<String>> = HashMap::new();
+        let Some(accounts) = &self.inner.accounts else {
+            return;
+        };
         for (id, owner, account) in rows {
-            if !pools.contains_key(&owner) {
-                let Some(accounts) = &self.inner.accounts else {
+            if !homes.contains_key(&account) {
+                let found = tokio::time::timeout(POOL_TIMEOUT, accounts.home_of(&account)).await;
+                let Ok(Ok(home)) = found else {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        "it could not be read whose account the newest token use is of; it is looked up again"
+                    );
                     return;
                 };
+                homes.insert(account.clone(), home);
+            }
+            if !pools.contains_key(&owner) {
                 let found = tokio::time::timeout(POOL_TIMEOUT, accounts.pools(&owner)).await;
                 let Ok(Ok(found)) = found else {
                     tracing::warn!(
@@ -396,7 +408,9 @@ impl Usage {
                 pools.insert(owner.clone(), members.collect());
             }
             let pool = pools.get(&owner).and_then(|pools| pools.get(&account));
-            lock(&self.inner.recorder).set_pool(&id, pool.map(|pool| pool.as_str().to_owned()));
+            let pool = pool.map(|pool| pool.as_str().to_owned());
+            let home = homes.get(&account).cloned().flatten();
+            lock(&self.inner.recorder).set_pool(&id, pool, home);
         }
     }
 
@@ -548,6 +562,24 @@ impl Usage {
             })
             .await?;
         Ok(UsageBatch { rows, cursor })
+    }
+
+    /// The next rows of `owner` that the Labby `to` has not got yet, by what
+    /// [`Self::copied`] noted.
+    pub async fn not_copied(&self, to: &str, owner: &OwnerId, limit: usize) -> Result<UsageBatch> {
+        let key = (to.to_owned(), owner.clone());
+        let cursor = self
+            .with_store(move |connection| store::copied_until(connection, &key.0, &key.1))
+            .await?;
+        self.rows_since(owner, cursor, limit).await
+    }
+
+    /// Note that `to` has `owner`'s rows up to `cursor`. It lasts: what was
+    /// copied before a restart is not sent again, and what was not still is.
+    pub async fn copied(&self, to: &str, owner: &OwnerId, cursor: i64) -> Result<()> {
+        let (to, owner) = (to.to_owned(), owner.clone());
+        self.with_store(move |connection| store::set_copied(connection, &to, &owner, cursor))
+            .await
     }
 
     /// Keep rows that the linked Labby `from` recorded of `owner`, both as the

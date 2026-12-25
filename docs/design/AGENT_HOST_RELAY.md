@@ -66,7 +66,7 @@ The key opens `/agent-relay` and nothing else:
 | Route | For |
 | --- | --- |
 | `POST /agent-relay/join` | trades a code for a key |
-| `POST /agent-relay/call` | `sync`, `borrow`, `limit` and `leave` |
+| `POST /agent-relay/call` | `sync`, `borrow`, `limit`, `usage.copy` and `leave` |
 | `GET /agent-relay/connect` | the WebSocket a machine keeps open, on which it hears `changed` and `open` |
 | `GET /agent-relay/tunnel` | the WebSocket a machine dials back with after an `open` |
 | `GET /agent-relay/hosts/{name}` | a machine opens the main Labby's agent host or another machine's |
@@ -107,6 +107,21 @@ repeated, so nothing has to be replayed:
 A loan's end stops new agents. An agent that runs keeps the login it started
 with. To cut one off, stop its chat, or sign the account out at the provider.
 
+## Token use
+
+After each good `sync` a machine sends the rows of its own record of
+[token use](../services/AGENT_HOST.md#token-use) that the main Labby does not have,
+200 at a time, with `usage.copy`. It notes how far it got in `usage.sqlite3` once
+an answer came, so a crash on either side sends some rows again and loses none. A
+row has the machine's installation id, its own id and a version, so one sent twice
+counts once. The main Labby files it under the person who let the machine in,
+whatever the row says.
+
+When the main Labby cannot save the rows it says so in a good answer. That keeps
+the breaker for its calls closed, so accounts can still be borrowed. The machine
+tries again after its next `sync`. An older main Labby refuses the call, which
+does no harm either.
+
 ## When something does not answer
 
 | What happens | What the machine does |
@@ -134,7 +149,7 @@ machine, the account's name and the reason: `relay.invite`, `relay.join`,
 `relay.leave`, `relay.remove`, `relay.connect`, `relay.connected`, `relay.lost`,
 `relay.ended`, `relay.share`, `relay.shared`, `relay.withdrawn`, `relay.borrow`,
 `relay.refresh`, `relay.return`, `relay.switch`, `relay.open`, `relay.call`,
-`relay.refused` and `relay.start`. No record holds a code, a key, a login or
+`relay.refused`, `relay.usage` and `relay.start`. No record holds a code, a key, a login or
 anything that passes through a tunnel.
 
 ## Where it is

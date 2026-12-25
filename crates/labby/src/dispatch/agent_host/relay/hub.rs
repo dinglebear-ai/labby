@@ -1,7 +1,7 @@
 //! The main Labby's side of the relay: which machines are connected, what they
 //! ask for, and tunnels to their agent hosts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -14,13 +14,19 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::{FromMachine, OtherMachine, SyncAnswer, SyncRequest, ToMachine};
+use super::{
+    FromMachine, OpenUsage, OtherMachine, SyncAnswer, SyncRequest, ToMachine, UsageCopied,
+    UsageCopy,
+};
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::to_json;
 
 /// How long a machine has to dial back when somebody opens its agent host.
 const DIAL_BACK: Duration = Duration::from_secs(10);
+/// How long saving a machine's token use may take. Less than the machine waits,
+/// so that it hears why.
+const SAVE_USAGE: Duration = Duration::from_secs(10);
 /// Things a machine was told and has not read. One this far behind is stuck.
 const UNREAD: usize = 64;
 
@@ -50,6 +56,7 @@ struct State {
 pub struct Hub {
     accounts: Arc<Accounts>,
     name: String,
+    open_usage: OpenUsage,
     state: Mutex<State>,
     numbers: AtomicU64,
     closed: CancellationToken,
@@ -65,10 +72,11 @@ pub struct Presence {
 }
 
 impl Hub {
-    pub(super) fn new(accounts: Arc<Accounts>, name: String) -> Self {
+    pub(super) fn new(accounts: Arc<Accounts>, name: String, open_usage: OpenUsage) -> Self {
         Self {
             accounts,
             name,
+            open_usage,
             state: Mutex::default(),
             numbers: AtomicU64::new(0),
             closed: CancellationToken::new(),
@@ -325,6 +333,7 @@ impl Hub {
                     .await
             }
             "limit" => self.limit(machine, parse(params)?).await,
+            "usage.copy" => to_json(self.usage(machine, parse(params)?).await?),
             "leave" => {
                 let gone = self
                     .accounts
@@ -344,7 +353,7 @@ impl Hub {
                 message: format!(
                     "this Labby's relay does not know `{unknown}`; update the older of the two Labbys"
                 ),
-                valid: ["sync", "borrow", "limit", "leave"]
+                valid: ["sync", "borrow", "limit", "usage.copy", "leave"]
                     .map(str::to_owned)
                     .to_vec(),
                 hint: None,
@@ -485,6 +494,63 @@ impl Hub {
             "a shared pool was asked for its next account"
         );
         Ok(json!({ "switches": next.is_some(), "next": next.flatten() }))
+    }
+
+    /// Keep what the owner's turns used on `machine`.
+    async fn usage(&self, machine: &Machine, copy: UsageCopy) -> Result<UsageCopied, ToolError> {
+        let saving = async {
+            let usage = (self.open_usage)().await?;
+            let own: HashSet<AccountId> = self
+                .accounts
+                .list(&machine.owner, None)
+                .await
+                .map_err(tool_error)?
+                .into_iter()
+                .map(|account| account.id)
+                .collect();
+            let mut rows = copy.rows;
+            for row in &mut rows {
+                // Who it is here is for this Labby to say.
+                machine.owner.as_str().clone_into(&mut row.owner);
+                let account = row.account.as_deref().map(AccountId::new);
+                if row.account_home.as_deref() == Some(usage.machine())
+                    && !account.is_some_and(|account| own.contains(&account))
+                {
+                    // Removed since. The tokens still count.
+                    row.account = None;
+                    row.account_home = None;
+                }
+            }
+            usage
+                .save_copies(&machine.installation, &machine.owner, &own, rows)
+                .await
+                .map_err(tool_error)
+        };
+        let saved = tokio::time::timeout(SAVE_USAGE, saving).await;
+        let not_now = match saved {
+            Ok(Ok(saved)) => {
+                return Ok(UsageCopied {
+                    saved,
+                    not_now: None,
+                });
+            }
+            // Sending the same again does not help.
+            Ok(Err(refused)) if refused.kind() == "invalid_param" => return Err(refused),
+            Ok(Err(error)) => error.user_message().to_owned(),
+            Err(_) => format!("it took longer than {} seconds", SAVE_USAGE.as_secs()),
+        };
+        tracing::warn!(
+            service = SERVICE,
+            event = "relay.usage",
+            outcome = "failed",
+            machine = %machine.name,
+            reason = %not_now,
+            "a machine's token use could not be saved; it sends it again later"
+        );
+        Ok(UsageCopied {
+            saved: 0,
+            not_now: Some(not_now),
+        })
     }
 
     /// The machine's key as it came, if a header had one.
