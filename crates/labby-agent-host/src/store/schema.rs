@@ -110,6 +110,13 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
         }
         tx.execute_batch(V5)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    } else if application == APPLICATION_ID && version > SCHEMA_VERSION {
+        return Err(AgentHostError::Conflict(format!(
+            "a newer Labby has upgraded the session index (`agent-host/sessions.sqlite3` in \
+             Labby's data folder) to version {version}, and this one reads up to version \
+             {SCHEMA_VERSION}; install the newer Labby again, or move the file aside, which \
+             empties the list of chats and keeps the chats with their agents"
+        )));
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
         return Err(AgentHostError::Conflict(format!(
             "session index has application_id {application} and schema version {version}, \

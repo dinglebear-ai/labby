@@ -2,7 +2,9 @@
 
 #![allow(clippy::panic)] // a test's own failure
 
+use super::automations::Gate;
 use super::*;
+use crate::host::Admission;
 use crate::store::SqliteSessionStore;
 use crate::{Result, UsableAccount};
 
@@ -100,11 +102,16 @@ struct Rig<S = Store> {
     host: Host<S, Provider, Signed, Recorder>,
     provider: Provider,
     accounts: Signed,
+    gate: Gate,
     _folder: tempfile::TempDir,
 }
 
 impl<S: SessionStore + 'static> Rig<S> {
     fn start(store: S, provider: Provider, accounts: Signed) -> Self {
+        Self::gated(store, provider, accounts, Gate::default())
+    }
+
+    fn gated(store: S, provider: Provider, accounts: Signed, gate: Gate) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let host = Host::new(
             Limits::default(),
@@ -114,11 +121,12 @@ impl<S: SessionStore + 'static> Rig<S> {
             Recorder::default(),
         );
         host.set_session_workspaces(folder.path().join("workspaces"));
-        drop(host.run_looks());
+        drop(host.run_looks(Arc::new(gate.clone())));
         Self {
             host,
             provider,
             accounts,
+            gate,
             _folder: folder,
         }
     }
@@ -424,4 +432,45 @@ async fn a_client_that_follows_a_first_start_ends_with_its_settings() {
     in_step(&mut alice, at, uri, &snapshot).await;
     let now = followed(&alice, at, uri, &snapshot);
     assert_eq!(now["config"]["values"], json!({"mode": "ask"}), "{now}");
+}
+
+/// Someone who may no longer use Labby has their account left alone, and what
+/// is known of it kept for when they may again. A connection proves that they may.
+#[tokio::test]
+async fn who_may_not_use_labby_is_not_asked_for() {
+    let accounts = Signed::of(&[("alice", "a", "1"), ("bob", "b", "1"), ("carol", "c", "1")]);
+    let gate = Gate::default();
+    gate.0.lock().unwrap().extend([
+        ("alice", Admission::No("not an admin".into())),
+        ("bob", Admission::Unknown("the database is busy".into())),
+    ]);
+    let provider = saying(&[("a", &["m"]), ("b", &["n"]), ("c", &["o"])]);
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(PlainSealer));
+    let rig = Rig::gated(store.clone(), provider, accounts, gate);
+    rig.until("looked c", 1).await;
+    for _ in 0..3 {
+        rig.wake();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        (rig.count("look claude a"), rig.count("look claude b")),
+        (0, 0)
+    );
+
+    rig.gate.0.lock().unwrap().remove("bob");
+    rig.wake();
+    rig.until("looked b", 1).await;
+    let mut alice = rig.client("alice").await;
+    until_models(&mut alice, json!({}), json!(["m"])).await;
+
+    // Kept over a new sign-in that is not tried.
+    drop(alice);
+    rig.accounts.0.lock().unwrap()[0].2 = "2";
+    rig.wake();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(rig.count("look claude a"), 1);
+    let kept = store.looks().await.unwrap();
+    assert!(kept.iter().any(|look| look.owner.as_str() == "alice"));
 }

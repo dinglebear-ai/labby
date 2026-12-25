@@ -4,6 +4,7 @@
 //! One at a time, in the background, and in an agent process of its own, so a
 //! look never holds up a session. `state/looks.rs` says whose turn it is.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,9 +14,10 @@ use tokio::task::JoinHandle;
 
 use super::super::state::looks::Due;
 use super::{Host, Inner, Mapper};
+use crate::host::automations::{Admission, OwnerGate};
 use crate::{
     AccountId, AccountResolver, Looked, OwnerId, ProviderKind, ProviderRuntime, Result,
-    SessionStore,
+    SessionStore, UsableAccount,
 };
 
 /// Where looks run, beside the folders of sessions, whose names are all hex. It
@@ -35,17 +37,19 @@ where
     M: Mapper<P>,
 {
     /// Ask the agents what they offer, now and whenever that may have changed,
-    /// until the host is dropped. Without [`Self::set_session_workspaces`]
-    /// there is no folder to do so in, and this does nothing.
-    pub fn run_looks(&self) -> JoinHandle<()> {
+    /// until the host is dropped. For an owner who is not connected, only while
+    /// `gate` admits them. Without [`Self::set_session_workspaces`] there is no
+    /// folder to do so in, and this does nothing.
+    pub fn run_looks(&self, gate: Arc<dyn OwnerGate>) -> JoinHandle<()> {
         let weak = Arc::downgrade(&self.inner);
         let wake = Arc::clone(&self.inner.look_soon);
         tokio::spawn(async move {
             if let Some(inner) = weak.upgrade() {
                 restore(&inner).await;
             }
+            let mut troubles = Troubles::default();
             while let Some(inner) = weak.upgrade() {
-                let looked = look_at_next(&inner).await;
+                let looked = look_at_next(&inner, gate.as_ref(), &mut troubles).await;
                 drop(inner);
                 if !looked {
                     wait(&wake).await;
@@ -71,8 +75,73 @@ async fn restore<S: SessionStore, P, A, M>(inner: &Inner<S, P, A, M>) {
     }
 }
 
+/// What stands in the way of every look, so that the log says it once.
+#[derive(Default)]
+struct Troubles {
+    accounts_unread: bool,
+    owners_unknown: bool,
+}
+
+/// The look to take next, if one is due whose owner may still use Labby. What is
+/// known for an owner who may not is kept, as they can sign in again.
+async fn next<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    gate: &dyn OwnerGate,
+    usable: Vec<UsableAccount>,
+    troubles: &mut Troubles,
+) -> Option<Due>
+where
+    S: SessionStore,
+{
+    let mut passed_over = HashSet::new();
+    let mut unknown = false;
+    let due = loop {
+        let (due, gone) = {
+            let mut core = inner.dispatcher.lock();
+            core.next_look(usable.clone(), &passed_over)
+        };
+        for of in gone {
+            let forgotten = inner
+                .store
+                .delete_look(&of.owner, of.provider, &of.account)
+                .await;
+            if let Err(error) = forgotten {
+                tracing::warn!(surface = "agent_host", account = %of.account, kind = error.kind(), %error, "could not forget what an account's agent offered");
+            }
+        }
+        let Some(due) = due else {
+            break None;
+        };
+        if due.connected {
+            break Some(due);
+        }
+        match gate.admits(&due.of.owner).await {
+            Admission::Yes => break Some(due),
+            Admission::No(_) => {}
+            Admission::Unknown(why) => {
+                if !troubles.owners_unknown {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        why,
+                        "cannot tell whether an account's owner may still use Labby, so its agent is not asked what it offers; it is tried again"
+                    );
+                }
+                troubles.owners_unknown = true;
+                unknown = true;
+            }
+        }
+        passed_over.insert(due.of.owner);
+    };
+    troubles.owners_unknown = unknown;
+    due
+}
+
 /// Take the look that is due, if any. Returns whether there was one.
-async fn look_at_next<S, P, A, M>(inner: &Inner<S, P, A, M>) -> bool
+async fn look_at_next<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    gate: &dyn OwnerGate,
+    troubles: &mut Troubles,
+) -> bool
 where
     S: SessionStore,
     P: ProviderRuntime,
@@ -84,21 +153,15 @@ where
     let usable = match inner.accounts.usable().await {
         Ok(usable) => usable,
         Err(error) => {
-            tracing::warn!(surface = "agent_host", kind = error.kind(), %error, "could not read the accounts to ask their agents what they offer; it is tried again");
+            if !troubles.accounts_unread {
+                tracing::warn!(surface = "agent_host", kind = error.kind(), %error, "could not read the accounts to ask their agents what they offer; it is tried again");
+            }
+            troubles.accounts_unread = true;
             return false;
         }
     };
-    let (due, gone) = inner.dispatcher.lock().next_look(usable);
-    for of in gone {
-        let forgotten = inner
-            .store
-            .delete_look(&of.owner, of.provider, &of.account)
-            .await;
-        if let Err(error) = forgotten {
-            tracing::warn!(surface = "agent_host", account = %of.account, kind = error.kind(), %error, "could not forget what an account's agent offered");
-        }
-    }
-    let Some(due) = due else {
+    troubles.accounts_unread = false;
+    let Some(due) = next(inner, gate, usable, troubles).await else {
         return false;
     };
     let began = std::time::Instant::now();
@@ -122,7 +185,8 @@ where
             %account,
             took_ms,
             kind = error.kind(),
-            // Not its words: an agent can put anything in them.
+            // As for a start: without an agent's own details, and with no secret.
+            reason = %error,
             "could not ask an agent what a new session offers; it is tried again later"
         ),
     }

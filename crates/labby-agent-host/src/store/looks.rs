@@ -12,6 +12,9 @@ use crate::{AccountId, KeptLook, Looked, OwnerId, ProviderKind, Result};
 /// Binds a sealed row to its account, so one copied onto another fails to open.
 const AAD: &str = "labby-agent-host/look/v1:";
 
+pub(super) const DELETE: &str =
+    "DELETE FROM agent_looks WHERE owner = ?1 AND provider = ?2 AND account = ?3";
+
 #[derive(Serialize, Deserialize)]
 struct Sealed {
     looked: Looked,
@@ -47,8 +50,8 @@ impl SqliteSessionStore {
         .await
     }
 
-    /// Without those that cannot be read, as when the key was replaced: the
-    /// agent is asked again anyway.
+    /// Without those that cannot be read, as when the key was replaced. They are
+    /// deleted, since the agent is asked again anyway.
     pub(super) async fn read_looks(&self) -> Result<Vec<KeptLook>> {
         let Some(sealer) = self.sealer.clone() else {
             return Ok(Vec::new());
@@ -65,15 +68,16 @@ impl SqliteSessionStore {
                 ))
             })?;
             let mut looks = Vec::new();
-            let mut unread = 0;
+            let mut unread = Vec::new();
             for row in rows {
                 let (owner, provider, account, sealed) = row?;
                 let opened = sealer.open(&aad(&owner, &provider, &account), &sealed);
                 let kept = opened
                     .ok()
                     .and_then(|plain| serde_json::from_str::<Sealed>(plain.expose()).ok());
-                let (Some(kept), Ok(provider)) = (kept, ProviderKind::from_name(&provider)) else {
-                    unread += 1;
+                let known = ProviderKind::from_name(&provider);
+                let (Some(kept), Ok(provider)) = (kept, known) else {
+                    unread.push([owner, provider, account]);
                     continue;
                 };
                 looks.push(KeptLook {
@@ -84,10 +88,13 @@ impl SqliteSessionStore {
                     at: kept.at,
                 });
             }
-            if unread > 0 {
+            for row in &unread {
+                db.execute(DELETE, row.each_ref())?;
+            }
+            if !unread.is_empty() {
                 tracing::warn!(
                     surface = "agent_host",
-                    unread,
+                    unread = unread.len(),
                     "some of what agents offer could not be read back; they are asked again"
                 );
             }

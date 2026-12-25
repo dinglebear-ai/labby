@@ -35,6 +35,8 @@ pub(in crate::host) struct Due {
     pub(in crate::host) of: Of,
     /// The sign-in it is taken with.
     pub(in crate::host) login: String,
+    /// Its owner is connected, which proves that they may still use Labby.
+    pub(in crate::host) connected: bool,
 }
 
 /// What is known of an account's agent.
@@ -51,8 +53,8 @@ struct Look {
     outdated: bool,
     /// The name and version the agent of the last session had.
     ran: Option<Value>,
-    /// The last look was only for a sign-in that changed during the one before.
-    again: bool,
+    /// How many looks in a row the sign-in changed during.
+    changed: u32,
 }
 
 impl Look {
@@ -98,10 +100,12 @@ impl Core {
 
     /// The look to take next, if one is due: first for those who are connected,
     /// and first where nothing is known. `usable` are all accounts there are, so
-    /// what is known of any other is forgotten, and returned too.
+    /// what is known of any other is forgotten, and returned too. Nothing is due
+    /// for those in `passed_over`.
     pub(in crate::host) fn next_look(
         &mut self,
         usable: Vec<UsableAccount>,
+        passed_over: &HashSet<OwnerId>,
     ) -> (Option<Due>, Vec<Of>) {
         let now = Instant::now();
         let agents: HashSet<ProviderKind> = (self.root.agents.iter())
@@ -146,6 +150,7 @@ impl Core {
         });
         let due = wanted
             .into_iter()
+            .filter(|(of, _)| !passed_over.contains(&of.owner))
             .filter(|(of, login)| {
                 let connected = connected.contains(&of.owner);
                 let look = self.looks.all.get(of);
@@ -157,7 +162,11 @@ impl Core {
                 let failed = look.map_or(0, |look| look.failed);
                 (!connected.contains(&of.owner), failed, known)
             })
-            .map(|(of, login)| Due { of, login });
+            .map(|(of, login)| Due {
+                connected: connected.contains(&of.owner),
+                of,
+                login,
+            });
         (due, gone)
     }
 
@@ -172,19 +181,33 @@ impl Core {
     ) -> Option<KeptLook> {
         let look = self.looks.all.entry(due.of.clone()).or_default();
         let login = login.unwrap_or_else(|| due.login.clone());
-        // Whether it was the agent does not show, so that is worth one more
-        // look, and no more than one: an agent could write it at each start.
-        look.outdated = login != due.login && !look.again;
-        look.again = look.outdated;
+        // Whether it was the agent does not show, so another look follows: at
+        // once, and then after longer waits, as an agent could write it at each
+        // start.
+        if login == due.login {
+            look.changed = 0;
+        } else {
+            look.changed += 1;
+            // What failed was the sign-in before, unless it always does this.
+            if look.changed == 1 {
+                look.failed = 0;
+            }
+        }
+        // So is one that is new since the last try.
+        if look.login.as_deref().is_some_and(|last| last != due.login) && look.changed <= 1 {
+            look.failed = 0;
+        }
+        look.outdated = look.changed > 0;
         look.login = Some(login);
+        let wait = |tries: u32| RETRY.saturating_mul(1 << tries.min(10)).min(LASTS);
         let Ok(looked) = outcome else {
-            let wait = RETRY.saturating_mul(1 << look.failed.min(10)).min(LASTS);
+            let wait = wait(look.failed);
             look.failed += 1;
             look.until = Some(Instant::now() + wait);
             return None;
         };
         look.failed = 0;
-        look.until = None;
+        look.until = (look.changed > 1).then(|| Instant::now() + wait(look.changed - 2));
         let at = Timestamp::now();
         look.seen = Some((looked.clone(), at));
         Some(KeptLook {
@@ -331,7 +354,7 @@ mod tests {
     }
 
     fn next(core: &mut Core, all: &[UsableAccount]) -> Option<Due> {
-        core.next_look(all.to_vec()).0
+        core.next_look(all.to_vec(), &HashSet::new()).0
     }
 
     #[test]
@@ -383,7 +406,7 @@ mod tests {
             Default::default(),
             Default::default(),
         );
-        assert_eq!(next(&mut core, &one), Some(due.clone()));
+        assert_eq!(next(&mut core, &one).unwrap().of, due.of);
         // An agent that says nothing is not asked again and again.
         let nothing = Looked::default();
         core.looks.all.get_mut(&due.of).unwrap().seen = Some((nothing, old));
@@ -425,5 +448,49 @@ mod tests {
             usable("carol", "c", "1"),
         ];
         assert_eq!(next(&mut core, &all).unwrap().of.owner.as_str(), "bob");
+    }
+
+    /// Two sign-ins in a row, each during a look: the last look was not taken
+    /// with the sign-in the account has now, so another has to follow.
+    #[test]
+    fn a_second_sign_in_during_the_look_after_the_first_is_looked_at() {
+        let mut core = core();
+        let all = |login: &str| [usable("alice", "a", login)];
+        let due = next(&mut core, &all("1")).unwrap();
+        core.looked(&due, Some("2".into()), Ok(said()));
+        let due = next(&mut core, &all("2")).unwrap();
+        core.looked(&due, Some("3".into()), Ok(said()));
+        let look = core.looks.all.get(&due.of).unwrap();
+        assert!(
+            look.outdated || look.until.is_some(),
+            "the options of sign-in 2 stay for sign-in 3 for {LASTS:?}"
+        );
+    }
+
+    /// The account failed for long; the person signs in again while Labby tries
+    /// it, or the first try after that breaks off.
+    #[test]
+    fn a_new_sign_in_after_long_failure_is_not_left_for_hours() {
+        for during in [true, false] {
+            let mut core = core();
+            let all = |login: &str| [usable("alice", "a", login)];
+            for _ in 0..10 {
+                let due = next(&mut core, &all("1")).unwrap();
+                core.looked(&due, Some("1".into()), Err(()));
+                core.looks.all.get_mut(&due.of).unwrap().until = Some(Instant::now());
+            }
+            let due = if during {
+                next(&mut core, &all("1")).unwrap()
+            } else {
+                next(&mut core, &all("2")).unwrap()
+            };
+            core.looked(&due, Some("2".into()), Err(()));
+            let look = core.looks.all.get(&due.of).unwrap();
+            let wait = look.until.map(|until| until - Instant::now());
+            assert!(
+                wait.is_none_or(|wait| wait <= RETRY),
+                "during {during}: {wait:?}"
+            );
+        }
     }
 }

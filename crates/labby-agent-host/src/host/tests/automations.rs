@@ -12,7 +12,7 @@ const A: &str = "ahp-automation:/a";
 
 /// Answers `Yes`, but for the owners named here.
 #[derive(Default, Clone)]
-struct Gate(Arc<Mutex<HashMap<&'static str, Admission>>>);
+pub(super) struct Gate(pub(super) Arc<Mutex<HashMap<&'static str, Admission>>>);
 
 impl OwnerGate for Gate {
     fn admits<'a>(

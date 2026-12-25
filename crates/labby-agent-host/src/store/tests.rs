@@ -522,6 +522,13 @@ async fn looks_are_kept_sealed_for_their_owner_and_account() {
     let done = store.run(move |db| Ok(db.execute(moved, [])?)).await;
     assert_eq!(done.unwrap(), 1);
     assert_eq!(store.looks().await.unwrap(), [bob.clone()]);
+    // Nor does it stay, so that it is told of once.
+    let rows = store.run(|db| {
+        Ok(db.query_row("SELECT count(*) FROM agent_looks", [], |row| {
+            row.get::<_, i64>(0)
+        })?)
+    });
+    assert_eq!(rows.await.unwrap(), 1);
     store
         .delete_look(&bob.owner, bob.provider, &bob.account)
         .await
@@ -539,4 +546,24 @@ async fn a_store_without_a_sealer_keeps_no_looks() {
         })?)
     });
     assert_eq!(rows.await.unwrap(), 0);
+}
+
+#[test]
+fn an_index_of_a_newer_labby_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    drop(SqliteSessionStore::open_at(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 99).unwrap();
+    drop(db);
+    let error = SqliteSessionStore::open_at(&path).err().unwrap();
+    let error = error.to_string();
+    for part in [
+        "agent-host/sessions.sqlite3",
+        "version 99",
+        "install the newer Labby",
+        "move the file aside",
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
 }

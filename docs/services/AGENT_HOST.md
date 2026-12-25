@@ -1050,7 +1050,9 @@ it without a session: no chat, no message to a model, no MCP server and no hook.
 - **When.** When Labby starts, when an account is added or signed in again, when
   a session's agent names another version of itself than the one that was asked,
   and after 6 hours, once the owner is connected. A new account is noticed within
-  30 seconds, or at once when a client asks for its settings.
+  30 seconds, or at once when a client asks for its settings. Someone who is not
+  connected is asked for only while they may still use Labby, by the same rule as
+  their [automations](#automations).
 - **Beside sessions.** One agent at a time, in a process of its own that stops
   after its answer, so a session never waits for it. After a failure the next try
   waits 1 minute, and twice as long each time, up to 6 hours. A new sign-in is

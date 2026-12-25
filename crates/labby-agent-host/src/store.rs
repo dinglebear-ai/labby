@@ -251,10 +251,7 @@ impl SessionStore for SqliteSessionStore {
     ) -> Result<()> {
         let key = [owner.as_str(), provider.as_str(), account.as_str()].map(str::to_owned);
         self.run(move |db| {
-            db.execute(
-                "DELETE FROM agent_looks WHERE owner = ?1 AND provider = ?2 AND account = ?3",
-                key,
-            )?;
+            db.execute(looks::DELETE, key)?;
             Ok(())
         })
         .await
