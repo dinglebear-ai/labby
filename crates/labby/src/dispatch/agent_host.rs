@@ -719,9 +719,20 @@ pub async fn dispatch(
                         );
                     }
                 }
+                "agent_host.devices.add" => {
+                    // Under another SSH name only its setup tells that it is a
+                    // machine somebody else here has.
+                    let (devices, relay) = (devices.clone(), Arc::clone(relay));
+                    let owner = owner.clone();
+                    let name = require_str(&params, "name")?.to_owned();
+                    drop(tokio::spawn(async move {
+                        devices.settled(&owner, &name).await;
+                        sharing::end_for_two(&devices, &relay).await;
+                    }));
+                }
                 "agent_host.devices.remove" => {
                     let name = require_str(&params, "name")?;
-                    sharing::stop(relay, owner, name, before.as_deref())
+                    sharing::stop(relay, owner, name, before.as_deref(), "its owner removed the device")
                         .await
                         .map_err(|error| ToolError::Sdk {
                             sdk_kind: error.kind().to_owned(),
@@ -752,7 +763,8 @@ async fn share_with_device(
         return sharing::start(devices, relay, owner, made_by, name, url).await;
     }
     let labby = devices.labbys(owner).remove(name);
-    let was = sharing::stop(relay, owner, name, labby.as_deref()).await?;
+    let reason = "its owner stopped sharing accounts with this device";
+    let was = sharing::stop(relay, owner, name, labby.as_deref(), reason).await?;
     Ok(json!({ "name": name, "sharing": null, "stopped": was }))
 }
 

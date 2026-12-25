@@ -395,15 +395,16 @@ impl Hub {
                 "a loan ended"
             );
         }
-        if !renewed.refused.is_empty() {
+        for account in &renewed.refused {
+            let label = self.accounts.label_of(&machine.owner, account).await;
             tracing::info!(
                 service = SERVICE,
                 event = "relay.refresh",
                 machine = %machine.name,
                 outcome = "refused",
-                accounts = renewed.refused.len(),
+                account = %label,
                 reason = "not shared any more",
-                "loans were not renewed"
+                "a loan was not renewed"
             );
         }
         let catalog = self
@@ -482,13 +483,21 @@ impl Hub {
             .limit_reported(machine, &report)
             .await
             .map_err(tool_error)?;
+        let label = self
+            .accounts
+            .label_of(&machine.owner, &report.account_id)
+            .await;
+        let next_label = match next.as_ref().and_then(|next| next.next.as_ref()) {
+            Some(next) => Some(self.accounts.label_of(&machine.owner, next).await),
+            None => None,
+        };
         tracing::info!(
             service = SERVICE,
             event = "relay.switch",
             machine = %machine.name,
-            account = %report.account_id,
+            account = %label,
             ago_seconds = report.ago_seconds,
-            next = next.as_ref().and_then(|next| next.next.as_ref()).map(tracing::field::display),
+            next = next_label,
             outcome = match &next {
                 None => "stays",
                 Some(NextAccount { next: None, .. }) => "none_left",

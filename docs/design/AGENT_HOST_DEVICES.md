@@ -77,8 +77,8 @@ the other way. So this Labby needs a public `https://` address, or one given as
 - **Only for a machine that one person here has.** To the Labby there everybody
   who comes over SSH is one owner, so another administrator's chats on it could
   use the accounts. Labby refuses to share then, and stops sharing when another
-  administrator adds the machine later: the next time anybody's devices are listed
-  or changed.
+  administrator adds the machine later: at once if the SSH name is the same, else
+  when the setup of their device tells which machine it is.
 - **It ends with the device.** Turning it off, removing and forgetting the device
   void its code and its key and close what it has open.
 

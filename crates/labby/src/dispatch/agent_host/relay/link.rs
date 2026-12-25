@@ -276,8 +276,6 @@ struct Held {
     label: String,
     /// The login, for Claude. Only ever in memory.
     token: Option<SecretValue>,
-    /// Which login that is, as the main Labby tells them apart.
-    version: String,
     /// Until when agents may start with it without hearing from its Labby.
     expires_at: jiff::Timestamp,
     /// When the main Labby last gave it.
@@ -836,7 +834,7 @@ impl Link {
         };
         let why = match asked {
             Ok(answer) => match serde_json::from_value::<Loan>(answer) {
-                Ok(loan) => return Ok(self.lent(account, loan)),
+                Ok(loan) => return Ok(self.lent(account, loan).await),
                 Err(_) => {
                     "it sent a loan this Labby cannot read; update the older of the two".to_owned()
                 }
@@ -872,7 +870,22 @@ impl Link {
         self.earlier_loan(account, &why)
     }
 
-    fn lent(&self, account: &Account, loan: Loan) -> SecretValue {
+    async fn lent(&self, account: &Account, loan: Loan) -> SecretValue {
+        // Before an agent starts with it.
+        let known = self
+            .accounts
+            .borrowed_login(&account.id, &loan.version)
+            .await;
+        if let Err(error) = known {
+            tracing::warn!(
+                service = SERVICE,
+                event = "relay.borrow",
+                account = %account.label,
+                kind = error.kind(),
+                reason = %error,
+                "which login was borrowed could not be kept; an older chat's limit may count against it"
+            );
+        }
         let now = Instant::now();
         // By this machine's clock, which may not agree with the other's.
         let expires_at = lasts_until();
@@ -893,7 +906,6 @@ impl Link {
                 Held {
                     label: account.label.clone(),
                     token: Some(loan.token.clone()),
-                    version: loan.version,
                     expires_at,
                     given: now,
                     used: now,
@@ -962,7 +974,6 @@ impl Link {
                 Held {
                     label: account.label.clone(),
                     token: None,
-                    version: String::new(),
                     expires_at,
                     given: now,
                     used: now,
@@ -992,22 +1003,10 @@ impl Link {
         usable: Vec<AccountId>,
     ) -> labby_agent_host::Result<Option<NextAccount>> {
         let at = Instant::now();
-        // What is on loan can be newer than the list of what is shared.
-        let held = self
-            .state()
-            .held
-            .get(account)
-            .map(|held| held.version.clone());
-        let login = match held {
-            Some(version) => version,
-            None => {
-                let heard = self.accounts.heard_here(account).await?;
-                heard.map(|(version, _)| version).unwrap_or_default()
-            }
-        };
+        let heard = self.accounts.heard_here(account).await?;
         let report = LimitReport {
             account_id: account.clone(),
-            login,
+            login: heard.map(|(login, _)| login).unwrap_or_default(),
             ago_seconds: 0,
             usable,
         };
@@ -1042,6 +1041,11 @@ impl Link {
         )))
     }
 
+    /// This machine's name for `account`, for a log.
+    async fn label(&self, account: &AccountId) -> String {
+        self.accounts.label_of(&self.joined.owner, account).await
+    }
+
     async fn tell_limit(
         &self,
         mut report: LimitReport,
@@ -1056,14 +1060,20 @@ impl Link {
                 message: "it sent an answer this Labby cannot read; update the older of the two"
                     .into(),
             })?;
+        let next = answer.0.as_ref().and_then(|next| next.next.as_ref());
+        let next = match next {
+            Some(next) => Some(self.label(next).await),
+            None => None,
+        };
+        let account = self.label(&report.account_id).await;
         tracing::info!(
             service = SERVICE,
             event = "relay.switch",
             labby = %self.joined.labby_name,
             machine = %self.joined.machine,
-            account = %report.account_id,
+            account,
             switches = answer.0.is_some(),
-            next = answer.0.as_ref().and_then(|next| next.next.as_ref()).map(tracing::field::display),
+            next,
             reason = "the account reached its limit",
             "the Labby this machine joined said which account comes next"
         );
@@ -1204,11 +1214,8 @@ impl Link {
             );
         }
         for id in &changes.new_login {
-            log(
-                "relay.refresh",
-                id.as_str(),
-                "it was signed in to again there",
-            );
+            let label = self.label(id).await;
+            log("relay.refresh", &label, "it was signed in to again there");
         }
         for skipped in &changes.skipped {
             tracing::warn!(

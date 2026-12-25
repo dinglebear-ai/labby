@@ -38,10 +38,10 @@ pub(in crate::dispatch::agent_host) async fn start(
             existing_id: name.to_string(),
         });
     }
-    if let Some(before) = before
+    if let Some(before) = &before
         && relay.hub.is_connected(&before.id)
     {
-        return Ok(view(relay, &before));
+        return Ok(view(relay, before));
     }
     let invite = relay.code_for(owner, name, made_by, url).await?;
     let joined = match devices.join(owner, name, &invite).await {
@@ -83,9 +83,18 @@ pub(in crate::dispatch::agent_host) async fn start(
                 kind = error.kind(),
                 "a device cannot borrow the accounts shared here"
             );
-            // It can have joined when only its answer was lost, and whatever
-            // has the name now came in with this code.
-            if let Err(left) = end(relay, owner, name, None).await {
+            // A device that borrowed already and only did not answer now goes on.
+            // It can have joined again, when just its answer was lost.
+            let same = relay.machine(owner, name).await;
+            let same = matches!(same, Ok(Some(machine)) if machine.installation == labby);
+            let left = if before.is_some() && same && devices.has_alone(owner, name, &labby) {
+                relay.withdraw_code(owner, name).await
+            } else {
+                // Whatever has the name now came in with this code.
+                let reason = "it could not be let in to borrow accounts";
+                end(relay, owner, name, None, reason).await.map(|_| ())
+            };
+            if let Err(left) = left {
                 tracing::error!(
                     service = SERVICE,
                     event = "device.share",
@@ -101,13 +110,14 @@ pub(in crate::dispatch::agent_host) async fn start(
 }
 
 /// End what [`start`] began: the device's code, its key and all it has open.
-/// LABBY is the installation there; a machine of the same name that is another
+/// LABBY is the installation there and REASON is for the log; a machine of the same name that is another
 /// one stays. Returns whether the device was borrowing.
 pub(in crate::dispatch::agent_host) async fn stop(
     relay: &Relay,
     owner: &OwnerId,
     name: &str,
     labby: Option<&str>,
+    reason: &str,
 ) -> Result<bool, ToolError> {
     let Some(labby) = labby else {
         return Ok(false);
@@ -116,7 +126,7 @@ pub(in crate::dispatch::agent_host) async fn stop(
     if machine.is_some_and(|it| it.installation != labby) {
         return Ok(false);
     }
-    end(relay, owner, name, Some(labby)).await
+    end(relay, owner, name, Some(labby), reason).await
 }
 
 /// With LABBY, only when the machine is that installation.
@@ -125,15 +135,13 @@ async fn end(
     owner: &OwnerId,
     name: &str,
     labby: Option<&str>,
+    reason: &str,
 ) -> Result<bool, ToolError> {
     // First, or the device could still join after this looked.
     relay.withdraw_code(owner, name).await?;
     let machine = relay.machine(owner, name).await?;
     match machine.filter(|it| labby.is_none_or(|labby| it.installation == labby)) {
-        Some(machine) => {
-            let reason = "its owner stopped sharing accounts with this device";
-            relay.hub.remove_joined(&machine, reason).await
-        }
+        Some(machine) => relay.hub.remove_joined(&machine, reason).await,
         None => Ok(false),
     }
 }
@@ -141,16 +149,16 @@ async fn end(
 /// End the borrowing of every device that somebody else here added since: both
 /// are one user there, so the other one could use the accounts.
 pub(in crate::dispatch::agent_host) async fn end_for_two(devices: &Devices, relay: &Relay) {
+    let reason = "somebody else here added the same machine, and could use the accounts there";
     for (owner, name, labby) in devices.of_two() {
-        match stop(relay, &owner, &name, Some(&labby)).await {
+        match stop(relay, &owner, &name, Some(&labby), reason).await {
             Ok(false) => {}
             Ok(true) => tracing::warn!(
                 service = SERVICE,
                 event = "device.share",
                 outcome = "ended",
                 device = name,
-                reason =
-                    "somebody else here added the same machine, and could use the accounts there",
+                reason,
                 "a device cannot borrow accounts any more"
             ),
             Err(error) => tracing::error!(

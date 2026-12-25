@@ -766,3 +766,57 @@ async fn a_machine_removed_while_it_opens_a_host_is_cut_off() {
     }
     assert!(!heard.contains(&"rm -rf".to_owned()), "{heard:?}");
 }
+
+/// A chat that began under the old login is refused after the new one was
+/// borrowed for another chat, and before the list was brought up to date.
+#[tokio::test]
+async fn a_limit_of_an_old_chat_is_not_counted_against_the_login_borrowed_since() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = Labby::start(&folder, "main");
+    let (one, two) = (main.share("one").await, main.share("two").await);
+    let pool = json!({"label": "all", "account_ids": [one, two]});
+    let pool = main.ask("pools.create", pool).await["id"].clone();
+    let switch = json!({"pool_id": pool, "switch_at_limit": true});
+    main.ask("pools.update", switch).await;
+    main.ask("relay.share", json!({"id": pool})).await;
+    // A proxy that passes no WebSockets on, which the relay allows for.
+    let yes: StillAdmin = Arc::new(|_| Box::pin(async { Ok(true) }));
+    let plain = axum::middleware::from_fn(
+        |request: axum::extract::Request, next: axum::middleware::Next| async move {
+            if request.uri().path().ends_with("/connect") {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            next.run(request).await
+        },
+    );
+    let router = test_router(Arc::clone(&main.relay), yes).layer(plain);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let server = Server { address, task };
+    let laptop = Labby::start(&folder, "laptop");
+    laptop.join(&main, &server, "laptop").await;
+
+    let began = Instant::now();
+    assert_eq!(laptop.token(Some(&one)).await.unwrap(), TOKEN);
+    // Signed in to again on the main Labby.
+    let database = rusqlite::Connection::open(folder.path().join("main.sqlite3")).unwrap();
+    let read = "SELECT sealed FROM accounts WHERE id = ?1";
+    let mut sealed: Vec<u8> = database
+        .query_row(read, [one.as_str()], |row| row.get(0))
+        .unwrap();
+    let at = sealed.len() - TOKEN.len() - 1;
+    sealed[at] ^= 0xff;
+    let write = "UPDATE accounts SET sealed = ?2 WHERE id = ?1";
+    database
+        .execute(write, rusqlite::params![one.as_str(), sealed])
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Another chat starts under the new login.
+    assert_eq!(laptop.token(Some(&one)).await.unwrap(), TOKEN);
+    let limit = laptop
+        .accounts
+        .after_limit(&laptop.owner, &one, began)
+        .await;
+    assert_eq!(limit.unwrap().unwrap().next.unwrap().0, one);
+}

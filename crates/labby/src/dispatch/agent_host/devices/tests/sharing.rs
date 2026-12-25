@@ -279,3 +279,40 @@ async fn a_device_that_somebody_else_adds_stops_borrowing() {
     assert_eq!(main.device().await.get("sharing"), None);
     assert_eq!(main.machines().await, Vec::<Value>::new());
 }
+
+/// Bob knows the same machine by another SSH name, and the Labby on it was
+/// there before, so which one it is comes out only when the setup is done.
+#[tokio::test]
+async fn a_device_somebody_else_adds_under_another_name_stops_borrowing() {
+    let main = Main::new(Device::Joins, PUBLIC).await;
+    main.share().await.unwrap();
+    assert_eq!(main.machines().await.len(), 1);
+    let bob = AgentHostDispatchContext {
+        owner: OwnerId::new("bob"),
+        accounts: Arc::clone(&main.context.accounts),
+        made_by: None,
+        relay: main.context.relay.clone(),
+        links: peers::Links::new(None, "bob", None),
+        devices: Ok(main.fixture.devices.clone()),
+    };
+    let params = json!({"name": "box", "ssh": "dev.lan"});
+    agent_host::dispatch(&bob, "agent_host.devices.add", params)
+        .await
+        .unwrap();
+    // Without asking through the actions, as a client that adds and opens does.
+    main.fixture
+        .until("bob", |list| list[0]["state"] == "ready")
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(main.machines().await, Vec::<Value>::new());
+}
+
+/// Ana's device borrows and is away for a moment; sharing again fails.
+#[tokio::test]
+async fn sharing_again_with_a_device_that_is_away_ends_nothing() {
+    let main = Main::new(Device::Joins, PUBLIC).await;
+    main.share().await.unwrap();
+    main.fixture.put("down", "");
+    main.share().await.unwrap_err();
+    assert_eq!(main.machines().await.len(), 1);
+}

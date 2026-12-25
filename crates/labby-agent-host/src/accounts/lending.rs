@@ -521,6 +521,18 @@ impl Accounts {
         .await
     }
 
+    /// The owner's name for `account`, for a log.
+    pub async fn label_of(&self, owner: &OwnerId, account: &AccountId) -> String {
+        let id = account.clone();
+        let found = self
+            .blocking(move |connection| store::get(connection, &id))
+            .await;
+        match found {
+            Ok(Some(found)) if found.account.owner == *owner => found.account.label,
+            _ => "an unknown account".into(),
+        }
+    }
+
     /// Everything `owner` shares.
     pub async fn catalog(&self, owner: &OwnerId) -> Result<Catalog> {
         let mut catalog = Catalog {

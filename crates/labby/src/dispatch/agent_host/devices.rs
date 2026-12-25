@@ -204,6 +204,8 @@ pub struct Devices {
     devices: Arc<Mutex<Vec<Device>>>,
     /// Held while a device joins the relay.
     sharing: Arc<tokio::sync::Mutex<()>>,
+    /// Told when the setup of a device is over.
+    set_up: tokio::sync::watch::Sender<()>,
 }
 
 /// A device's agent host, open. Dropping it closes the connection.
@@ -263,6 +265,7 @@ impl Devices {
             },
             devices: Arc::new(Mutex::new(devices)),
             sharing: Arc::default(),
+            set_up: tokio::sync::watch::Sender::default(),
         })
     }
 
@@ -514,6 +517,7 @@ impl Devices {
                 Ok(())
             });
             drop(done.await);
+            this.set_up.send_replace(());
         }));
         Ok(device.view())
     }
@@ -929,6 +933,28 @@ impl Devices {
             .filter(|device| device.owner == owner.as_str())
             .filter_map(|device| Some((device.name.clone(), device.labby.clone()?)))
             .collect()
+    }
+
+    /// Whether OWNER still has the device NAME with the Labby LABBY on it, and
+    /// nobody else here does. Unlike [`Self::only_theirs`], also while it is away.
+    fn has_alone(&self, owner: &OwnerId, name: &str, labby: &str) -> bool {
+        let devices = self.lock();
+        devices.iter().any(|device| {
+            device.is(owner, name)
+                && device.state != State::Removing
+                && device.labby.as_deref() == Some(labby)
+                && !is_somebody_elses_too(&devices, device)
+        })
+    }
+
+    /// Returns once the setup of OWNER's device NAME is over, well or not.
+    pub(super) async fn settled(&self, owner: &OwnerId, name: &str) {
+        let mut set_up = self.set_up.subscribe();
+        while self
+            .find(owner, name)
+            .is_some_and(|device| device.state == State::Installing)
+            && set_up.changed().await.is_ok()
+        {}
     }
 
     /// The devices two people here added, each with its owner, its name and the
