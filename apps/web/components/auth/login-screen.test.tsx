@@ -298,3 +298,22 @@ test('announces a sign-in failure when the screen has no token field', async () 
     await view.unmount()
   }
 })
+
+for (const [name, url, returnTo] of [
+  ['leaves the setup link out of', setupLink, '/settings/?tab=core'],
+  ['keeps an ordinary page section in', 'http://127.0.0.1/docs/?doc=a#part-2', '/docs/?doc=a#part-2'],
+]) {
+  test(`${name} the address the sign-in provider returns to`, async () => {
+    const view = await renderSignIn({ url, loginAvailable: true, fetch: async () => new Response('', { status: 403 }) })
+    try {
+      const targets: string[] = []
+      Object.defineProperty(window.location, 'assign', { configurable: true, value: (target: string) => targets.push(target) })
+      const provider = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Continue with sign-in provider')
+      assert.ok(provider, document.body.innerHTML)
+      await act(async () => { provider.click() })
+      assert.deepEqual(targets, [`/auth/login?return_to=${encodeURIComponent(returnTo)}`])
+    } finally {
+      await view.unmount()
+    }
+  })
+}

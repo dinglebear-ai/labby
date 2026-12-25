@@ -40,6 +40,9 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
     }).catch(error => setBearerError(error instanceof Error ? error.message : 'Local setup handoff could not be verified.'))
       .finally(() => setSubmitting(false))
   }, [])
+  // The address was read before the effect above removed the setup capability.
+  const [returnPath, returnFragment] = returnTo.split('#')
+  const loginReturnTo = new URLSearchParams(returnFragment).has('setup_handoff') ? returnPath : returnTo
   const loginAvailable = session.status === 'unauthenticated' && session.loginAvailable === true
   const bearerAvailable = session.status === 'unauthenticated' && session.bearerLoginAvailable === true
   const authUnavailable = session.status === 'auth_error'
@@ -134,7 +137,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
             size="lg"
             className={cn('w-full', bearerAvailable ? '' : 'mt-6')}
             onClick={() => {
-              window.location.assign(`/auth/login?return_to=${encodeURIComponent(returnTo)}`)
+              window.location.assign(`/auth/login?return_to=${encodeURIComponent(loginReturnTo)}`)
             }}
             type="button"
           >
