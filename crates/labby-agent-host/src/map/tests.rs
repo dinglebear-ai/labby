@@ -196,6 +196,7 @@ impl ProviderRuntime for Adapter {
             result: result.unwrap_or(Value::Null),
             reopens: true,
             takes_directories: true,
+            takes_client_tools: true,
             mcp_servers: Vec::new(),
         })
     }

@@ -96,6 +96,14 @@ struct Part {
     message: Option<(String, String)>,
 }
 
+/// A tool that a client lent the session.
+#[derive(Debug, Clone)]
+pub(super) struct Lent {
+    pub(super) client_id: String,
+    pub(super) name: String,
+    pub(super) title: String,
+}
+
 #[derive(Debug, Default)]
 struct Call {
     id: String,
@@ -109,6 +117,10 @@ struct Call {
     /// The MCP server whose tool it calls, as Codex names it.
     mcp_server: Option<String>,
     mcp_tool: Option<String>,
+    /// The client that lent the tool, and runs it.
+    client: Option<String>,
+    /// The agent has called that client's tool.
+    called: bool,
     input: Option<String>,
     readied: bool,
     asked: bool,
@@ -122,6 +134,15 @@ struct Call {
     raw_output: Option<Value>,
     terminal_output: Option<String>,
     terminal_id: Option<String>,
+}
+
+impl Call {
+    fn lend(&mut self, lent: Lent) {
+        self.client = Some(lent.client_id);
+        self.name = lent.name;
+        self.display_name = lent.title;
+        self.unnamed = false;
+    }
 }
 
 /// What the mapper knows about the turn it believes is open; the chat state
@@ -307,6 +328,8 @@ pub(super) struct ChatMapper {
     /// AHP content for the sessions the next update's tool call names, by ACP
     /// session id.
     pub(super) links: HashMap<String, Value>,
+    /// The client's tool that the next update or question is about.
+    pub(super) lent: Option<Lent>,
     /// Counter for ids of turns nobody announced.
     orphans: u64,
     /// Form requests of the open turn still waiting for an answer.
@@ -354,6 +377,7 @@ impl ChatMapper {
             received: None,
             sent: None,
             links: HashMap::new(),
+            lent: None,
             orphans: 0,
             open_forms: 0,
             compactions: HashMap::new(),
@@ -992,6 +1016,63 @@ impl ChatMapper {
         actions
     }
 
+    /// The agent called a client's tool, in the tool call it reported as `id`, if
+    /// that is known and runs that client's tool. Returns the call's id and the
+    /// actions that have the client run it.
+    pub(super) fn client_call(
+        &mut self,
+        id: Option<&str>,
+        lent: Lent,
+        input: Option<String>,
+        at: i64,
+    ) -> Option<(String, Vec<Value>)> {
+        let turn = self.turn.as_mut()?;
+        let turn_id = turn.id.clone();
+        let reported = id.and_then(|id| turn.calls.get(id));
+        let own = reported
+            .is_none_or(|call| call.client.as_ref() == Some(&lent.client_id) && !call.called);
+        let id = match id.filter(|_| own) {
+            Some(id) => id.to_owned(),
+            // A contributor cannot be added to a call that shows already.
+            None => format!("client-tool-{}", uuid::Uuid::new_v4()),
+        };
+        let mut actions = Vec::new();
+        let known = turn.calls.contains_key(&id);
+        let call = call_of(turn, &json!({"toolCallId": id}));
+        if !known {
+            call.lend(lent);
+            call.started_at = Some(at);
+            actions.push(tool_start(&turn_id, call));
+        }
+        call.called = true;
+        call.status = Some("in_progress".to_owned());
+        if input.is_some() {
+            call.input = input;
+        }
+        // Once approved, it runs already.
+        if !call.readied && !call.finished {
+            actions.push(tool_ready(&turn_id, call));
+        }
+        Some((id, actions))
+    }
+
+    /// The chat has the final result of a client's tool.
+    pub(super) fn client_call_over(&mut self, id: &str) {
+        if let Some(call) = self.turn.as_mut().and_then(|turn| turn.calls.get_mut(id)) {
+            call.finished = true;
+        }
+    }
+
+    /// The agent gave up on a client's tool.
+    pub(super) fn client_call_dropped(&mut self, id: &str) -> Option<Value> {
+        let turn = self.turn.as_mut()?;
+        let call = turn.calls.get_mut(id).filter(|call| !call.finished)?;
+        call.status = Some("failed".to_owned());
+        call.content =
+            vec![json!({"type": "text", "text": "The agent stopped waiting for this tool"})];
+        Some(tool_complete(&turn.id, call, None))
+    }
+
     /// Puts the call in pending confirmation with the offered options,
     /// starting it first if no update named it yet.
     pub(super) fn confirmation_ready(
@@ -1006,10 +1087,14 @@ impl ChatMapper {
         let Some(turn) = self.turn.as_mut() else {
             return Vec::new();
         };
+        let lent = self.lent.take();
         let mut actions = Vec::new();
         let turn_id = turn.id.clone();
         let known = turn.calls.contains_key(tool_call_id);
         let call = call_of(turn, tool_call);
+        if !known && let Some(lent) = lent {
+            call.lend(lent);
+        }
         if !known {
             call.status = Some("pending".to_owned());
             call.started_at = Some(now_ms());
@@ -1393,10 +1478,14 @@ impl ChatMapper {
         let tool_call_id = text(update, "toolCallId")?.to_owned();
         let mut actions = Vec::new();
         self.ensure_turn(&mut actions, at);
+        let lent = self.lent.take();
         let turn = self.turn.as_mut()?;
         let known = turn.calls.contains_key(&tool_call_id);
         let turn_id = turn.id.clone();
         let call = call_of(turn, update);
+        if !known && let Some(lent) = lent {
+            call.lend(lent);
+        }
         if call.finished {
             return Some(actions);
         }
@@ -1470,11 +1559,20 @@ impl ChatMapper {
         if readied {
             actions.push(tool_ready(&turn_id, call));
         }
+        if terminal && call.client.is_some() && !call.readied && !call.asked {
+            // It ended without a call, and what a client sees running it runs.
+            let mut ready = tool_ready(&turn_id, call);
+            if let Some(fields) = ready.as_object_mut() {
+                fields.remove("confirmed");
+            }
+            actions.push(ready);
+        }
         if terminal {
             call.ended_at = Some(at);
             let raw = call.raw_output.clone();
             actions.push(tool_complete(&turn_id, call, raw.as_ref()));
         } else if call.readied
+            && call.client.is_none()
             && !call_content(call).is_empty()
             && (!blocks.is_empty() || chunk.is_some() || readied)
         {
@@ -1868,7 +1966,9 @@ fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {
         let known = turn_call(turn, &id);
         // Agents often open a call with a placeholder title and name it once
         // the input is known.
-        if let Some(title) = text(update, "title") {
+        if let Some(title) = text(update, "title")
+            && known.client.is_none()
+        {
             title.clone_into(&mut known.display_name);
         }
         if let Some(kind) = text(update, "kind") {
@@ -1926,6 +2026,9 @@ fn tool_start(turn_id: &str, call: &Call) -> Value {
         "toolName": call.name,
         "displayName": call.display_name,
     });
+    if let Some(client) = &call.client {
+        action["contributor"] = json!({"kind": "client", "clientId": client});
+    }
     extend(&mut action, call_meta(call));
     if call.unnamed {
         action["_meta"]["labby"]["unnamed"] = json!(true);
@@ -2002,6 +2105,8 @@ fn may_ready(call: &Call) -> bool {
         .as_deref()
         .is_some_and(|status| status != "pending")
         && !call.asked
+        // A client runs its tool as soon as it sees the call as ready.
+        && (call.client.is_none() || call.called)
 }
 
 fn diff_text(path: &str, old_text: &str, new_text: &str) -> String {

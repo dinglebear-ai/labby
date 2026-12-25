@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 use self::place::{Closed, Fence, Last, Place, failed, id_of, step};
 use super::dispatchable::file_uri;
 use super::server::{Dispatcher, params, reply};
-use super::state::{ConnId, RpcError, rpc_error};
+use super::state::{ConnId, RpcError, canvases, rpc_error};
 
 /// Most bytes of a file in one answer. A linked Labby's relay takes frames of
 /// 16 MiB, and text can double in size as JSON.
@@ -182,6 +182,9 @@ impl Files {
                     let size = data.len() as u64;
                     return read_out(io::Cursor::new(data), size, &p);
                 }
+                if canvases::is_address(&p.uri) {
+                    return self.read_artifact(conn, &fence, p);
+                }
                 read(&fence, &p)
             }
             "invokeChangesetOperation" => changesets::invoke(self, conn, &params(raw)?),
@@ -214,6 +217,41 @@ impl Files {
                 rpc_codes::METHOD_NOT_FOUND,
                 format!("method not supported: {method}"),
             )),
+        }
+    }
+
+    /// Read the file of an artifact that an agent shows, by its address.
+    fn read_artifact(
+        &self,
+        conn: ConnId,
+        fence: &Fence,
+        mut p: ResourceReadParams,
+    ) -> Result<Value, RpcError> {
+        let gone = || {
+            rpc_error(
+                ahp_codes::NOT_FOUND,
+                "no artifact is shown at this address now",
+            )
+        };
+        let file = self.dispatcher.lock().artifact_at(conn, &p.uri);
+        let address = std::mem::replace(&mut p.uri, file.ok_or_else(gone)?);
+        match read(fence, &p) {
+            Ok(mut answer) => {
+                if let Some(kind) = canvases::content_type(&p.uri) {
+                    answer["contentType"] = json!(kind);
+                }
+                Ok(answer)
+            }
+            Err(error)
+                if matches!(
+                    error.code,
+                    ahp_codes::NOT_FOUND | ahp_codes::PERMISSION_DENIED
+                ) =>
+            {
+                self.dispatcher.lock().artifact_gone(&address);
+                Err(gone())
+            }
+            Err(error) => Err(error),
         }
     }
 

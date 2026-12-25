@@ -25,6 +25,7 @@
 //! Magnuson, <https://github.com/smagnuso/hydra-ahp>): `src/bridge/mapping.ts`,
 //! `turns.ts`, `elicitation.ts`, `prompt.ts` and `replay.ts`.
 
+mod client_tools;
 pub(crate) mod config;
 mod cursors;
 mod elicitation;
@@ -48,10 +49,12 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+use crate::client_tools::called;
 use crate::host::{Dispatcher, MapContext, Mapper, Rewind, Unset};
 use crate::provider::{
     AGENT_STATE_METHOD, AUTH_STATUS_METHOD, HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, MARK,
-    OFFERS_METHOD, PROMPT_TAKEN_METHOD, QUOTA_STATUS_METHOD, REQUEST_SETTLED_METHOD,
+    MESSAGE_METHOD, OFFERS_METHOD, PROMPT_TAKEN_METHOD, QUOTA_STATUS_METHOD,
+    REQUEST_SETTLED_METHOD,
 };
 use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
@@ -212,6 +215,9 @@ struct Lane {
     parked: HashMap<String, Parked>,
     /// By elicitation id.
     forms: HashMap<String, Form>,
+    /// The agent's open calls of clients' tools: the id of each request, by tool
+    /// call id.
+    lent_calls: HashMap<String, Value>,
     history: Option<History>,
     /// When the agent last sent something for it.
     heard: Option<Instant>,
@@ -224,9 +230,9 @@ impl Lane {
         self.mapper.get_or_insert_with(|| ChatMapper::new(false))
     }
 
-    /// Whether a question waits for a client's answer.
+    /// Whether a question waits for a client's answer, or a tool for its result.
     fn asks(&self) -> bool {
-        !self.parked.is_empty() || !self.forms.is_empty()
+        !self.parked.is_empty() || !self.forms.is_empty() || !self.lent_calls.is_empty()
     }
 
     /// Forget the requests of a turn that ended.
@@ -322,6 +328,14 @@ impl Live {
             None => Some(&mut self.root),
             Some(id) => self.children.get_mut(id).map(|child| &mut child.lane),
         }
+    }
+
+    /// Every conversation, with the subagent's id for one that is not the
+    /// session's own.
+    fn lanes(&mut self) -> impl Iterator<Item = (Option<String>, &mut Lane)> {
+        let children = self.children.iter_mut();
+        let children = children.map(|child| (Some(child.id.clone()), &mut child.lane));
+        std::iter::once((None, &mut self.root)).chain(children)
     }
 
     /// The subagent an adapter message is for, `None` for the session's own.
@@ -565,6 +579,21 @@ impl AcpMapper {
         })
     }
 
+    /// The chat of the subagent `child` names, or the session's own.
+    fn chat_at(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+    ) -> Option<String> {
+        match child {
+            None => self.chat_of(dispatcher, session),
+            Some(id) => self.with(session, |live| {
+                live.children.get(id).map(|child| child.chat.clone())
+            }),
+        }
+    }
+
     /// Apply actions built as JSON: chat actions to the session's chat,
     /// session actions to the session.
     fn publish(&self, dispatcher: &Dispatcher, session: &SessionId, actions: Vec<Value>) {
@@ -585,12 +614,7 @@ impl AcpMapper {
         }
         let mut applied = true;
         let mut ended = false;
-        let chat = match child {
-            None => self.chat_of(dispatcher, session),
-            Some(id) => self.with(session, |live| {
-                live.children.get(id).map(|child| child.chat.clone())
-            }),
-        };
+        let chat = self.chat_at(dispatcher, session, child);
         let session_uri = dispatcher.session_uri(session);
         // The agent's turn and the client's that its output goes on in.
         let mut moved: Option<(Value, String)> = None;
@@ -1427,6 +1451,8 @@ impl AcpMapper {
         let spawn = self.with(session, |live| live.spawn_call(child, params));
         let update = field(spawn.as_ref().unwrap_or(params), "update");
         let now = now_ms();
+        let lent = called(update);
+        let lent = lent.and_then(|name| client_tools::lent(dispatcher, session, name));
         if child.is_none() && self.with(session, |live| live.mapper().opens_turn(update)) {
             self.open_waiting(dispatcher, session);
         }
@@ -1448,6 +1474,7 @@ impl AcpMapper {
                     (mapped, history.mapper.take_unmapped())
                 }
                 None => {
+                    lane.mapper().lent = lent;
                     let mapped = lane.mapper().map(update, now);
                     (mapped, lane.mapper().take_unmapped())
                 }
@@ -2263,6 +2290,10 @@ impl AcpMapper {
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
+        if method == MESSAGE_METHOD {
+            self.call_client_tool(context, request_id, &params).await;
+            return;
+        }
         let (dispatcher, session) = (context.dispatcher, context.session);
         let child = self.with(session, |live| live.child_of(&params));
         let child = child.as_deref();
@@ -2452,6 +2483,8 @@ impl AcpMapper {
             description: of_v2("description"),
         };
         let standalone = mark["standalone"] == true;
+        let lent = called(tool_call);
+        let lent = lent.and_then(|name| client_tools::lent(dispatcher, session, name));
         let actions = self.with(session, |live| {
             let lane = live.lane(child)?;
             text(tool_call, "toolCallId")?;
@@ -2478,6 +2511,7 @@ impl AcpMapper {
                     next: Vec::new(),
                 },
             );
+            lane.mapper().lent = lent;
             Some(Some(
                 lane.mapper().confirmation_ready(tool_call, shown, asked),
             ))
@@ -2575,12 +2609,7 @@ impl AcpMapper {
         let mut next = Vec::new();
         let flushed = self.with(session, |live| {
             live.held_requests.retain(|held| held.request_id != *id);
-            let children = live
-                .children
-                .iter_mut()
-                .map(|child| (Some(child.id.clone()), &mut child.lane));
-            std::iter::once((None, &mut live.root))
-                .chain(children)
+            live.lanes()
                 .map(|(child, lane)| {
                     lane.parked.retain(|_, parked| {
                         parked.next.retain(|held| held.request_id != *id);
@@ -2621,12 +2650,7 @@ impl AcpMapper {
     /// were asked closes with it.
     fn request_withdrawn(&self, dispatcher: &Dispatcher, session: &SessionId, id: &Value) {
         let closed = self.with(session, |live| {
-            let children = live
-                .children
-                .iter_mut()
-                .map(|child| (Some(child.id.clone()), &mut child.lane));
-            std::iter::once((None, &mut live.root))
-                .chain(children)
+            live.lanes()
                 .map(|(child, lane)| {
                     let mut actions = Vec::new();
                     let calls: Vec<(String, bool)> = lane
@@ -3268,6 +3292,9 @@ where
                 self.answer_form(&context, channel, &completed.request_id, &response, answers)
                     .await;
             }
+            StateAction::ChatToolCallComplete(_) | StateAction::ChatToolCallResultConfirmed(_) => {
+                self.settle_client_tools(&context).await;
+            }
             StateAction::SessionConfigChanged(change) => {
                 self.change_config(&context, &change.config).await;
             }
@@ -3593,6 +3620,13 @@ impl AcpMapper {
                         self.sync_background(dispatcher, session);
                         return;
                     }
+                    let settled =
+                        text(&params, "method").filter(|_| method == REQUEST_SETTLED_METHOD);
+                    if settled == Some(MESSAGE_METHOD) {
+                        let id = field(&params, "requestId");
+                        self.client_tool_withdrawn(dispatcher, session, id);
+                        return;
+                    }
                     if params.get("withdrawn").is_some() && method == REQUEST_SETTLED_METHOD {
                         self.request_withdrawn(dispatcher, session, field(&params, "requestId"));
                     }
@@ -3623,6 +3657,8 @@ impl AcpMapper {
                 pass_through(dispatcher, session, json!({"exited": reason}));
             }
         }
+        // The turn that called one may have ended.
+        self.settle_client_tools(context).await;
         self.sync_background(dispatcher, session);
     }
 }

@@ -242,6 +242,7 @@ fn extras() -> SessionExtras {
         chats: vec!["ahp-chat:/side".into()],
         origin: Some(serde_json::json!({"kind": "user"})),
         own_directories: true,
+        chat_directories: vec!["file:///one".into()],
         first_closed: true,
         context: Some("What was said.".into()),
         replies: vec![crate::KeptReply {

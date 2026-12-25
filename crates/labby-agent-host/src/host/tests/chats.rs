@@ -958,7 +958,6 @@ async fn a_chat_keeps_the_folders_it_was_opened_with() {
     alice.call("subscribe", json!({"channel": S1})).await;
     let mut seq = 0;
     for (channel, kind) in [
-        ("ahp-chat:/two", "chat/workingDirectorySet"),
         ("ahp-chat:/two", "chat/workingDirectoryRemoved"),
         (S1, "session/workingDirectoryRemoved"),
     ] {

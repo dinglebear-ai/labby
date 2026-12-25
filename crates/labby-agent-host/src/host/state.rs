@@ -15,8 +15,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use ahp::reducers::{
-    ReduceOutcome, apply_action_to_automation_run, apply_action_to_changeset, apply_action_to_chat,
-    apply_action_to_root, apply_action_to_session, apply_action_to_terminal,
+    ReduceOutcome, apply_action_to_automation_run, apply_action_to_canvas,
+    apply_action_to_changeset, apply_action_to_chat, apply_action_to_root, apply_action_to_session,
+    apply_action_to_terminal,
 };
 use ahp_types::actions::StateAction;
 use ahp_types::commands::ChannelDeliveryResumeOptions;
@@ -49,8 +50,11 @@ use crate::usage::{Ending, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 mod annotations;
+pub(super) mod canvases;
 mod past_use;
+pub(super) mod plugins;
 mod replies;
+mod sign_in;
 mod tcp;
 mod telemetry;
 mod windows;
@@ -118,6 +122,8 @@ struct ConnEntry {
     incoming: HashMap<String, Incoming>,
     /// Its TCP channels, and the tasks that copy for them.
     tunnels: HashMap<String, tcp::Tunnel>,
+    /// What the host asked its client and has no answer to, by request id.
+    asked: HashMap<String, oneshot::Sender<Result<Value, String>>>,
     tcp_tasks: JoinSet<()>,
 }
 
@@ -178,6 +184,12 @@ pub(super) struct SessionEntry {
     pub(super) extras_unsaved: bool,
     /// A [`Job::PersistExtras`] waits that will keep what they are by then.
     extras_queued: bool,
+    /// The copies of clients' plugins, by customization id.
+    plugins: HashMap<String, std::path::PathBuf>,
+    /// Those that this run of the agent has.
+    plugins_given: Vec<std::path::PathBuf>,
+    /// The token a client handed over that this run of the agent has.
+    signed_in: Option<u64>,
     /// This run of the agent has Labby's own MCP server.
     pub(super) labby_given: bool,
     /// The title a client gave the session that its agent has yet to hear.
@@ -344,6 +356,7 @@ pub(super) struct Core {
     automations: automations::Automations,
     watches: HashMap<String, watches::Watch>,
     changesets: HashMap<String, ChangesetEntry>,
+    canvases: HashMap<String, canvases::CanvasEntry>,
     terminals: HashMap<String, TerminalEntry>,
     /// The serverSeq of the last change to each owner's list of terminals.
     terminals_changed: HashMap<OwnerId, u64>,
@@ -365,6 +378,15 @@ pub(super) struct Core {
     /// disposed session's adapter runs until its dispose job ends, so each
     /// stays until its start fails or its dispose finishes.
     pub(super) resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
+    /// Where a client's change of the host's own settings goes.
+    settings: Option<mpsc::UnboundedSender<Map<String, Value>>>,
+    /// What clients can sign in to for an agent, by its provider.
+    sign_ins: BTreeMap<ProviderKind, crate::SignInSpec>,
+    /// The tokens clients handed over, by whose they are and what for.
+    tokens: HashMap<(OwnerId, String), sign_in::Token>,
+    last_token: u64,
+    /// Agents that cannot call the tools of clients, as their last start showed.
+    no_client_tools: HashSet<ProviderKind>,
     /// Labby is stopping, which ends every agent.
     ending: bool,
     /// Adapters being stopped; they keep their running slot until stopped.
@@ -429,6 +451,7 @@ impl Core {
             automations: automations::Automations::default(),
             watches: HashMap::new(),
             changesets: HashMap::new(),
+            canvases: HashMap::new(),
             terminals: HashMap::new(),
             terminals_changed: HashMap::new(),
             sessions_changed: HashMap::new(),
@@ -440,6 +463,11 @@ impl Core {
             disposing: HashSet::new(),
             usage: None,
             resumed: HashMap::new(),
+            settings: None,
+            sign_ins: BTreeMap::new(),
+            tokens: HashMap::new(),
+            last_token: 0,
+            no_client_tools: HashSet::new(),
             ending: false,
             stopping: 0,
             own_server: None,
@@ -472,6 +500,7 @@ impl Core {
                 windows,
                 incoming: HashMap::new(),
                 tunnels: HashMap::new(),
+                asked: HashMap::new(),
                 tcp_tasks: JoinSet::new(),
             },
         );
@@ -639,6 +668,7 @@ impl Core {
             Kind::Watch => self.watches.get_mut(uri).map(|w| &mut w.subs),
             Kind::Terminal => self.terminals.get_mut(uri).map(TerminalEntry::subs_mut),
             Kind::Changeset => self.changesets.get_mut(uri).map(|c| &mut c.subs),
+            Kind::Canvas => self.canvases.get_mut(uri).map(|c| &mut c.subs),
         }
     }
 
@@ -675,6 +705,11 @@ impl Core {
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
                 .unwrap_or_default(),
+            Some(Kind::Canvas) => self
+                .canvases
+                .get(uri)
+                .map(|c| c.subs.iter().copied().collect())
+                .unwrap_or_default(),
             // `commit_catalogue` picks the owner's.
             Some(Kind::Automations | Kind::Telemetry) | None => Vec::new(),
         }
@@ -694,6 +729,7 @@ impl Core {
             Kind::Watch => self.watches.get(uri).map(|w| &w.owner),
             Kind::Terminal => self.terminals.get(uri).map(|t| &t.owner),
             Kind::Changeset => self.changesets.get(uri).map(|c| &c.owner),
+            Kind::Canvas => self.canvases.get(uri).map(|c| &c.owner),
         }
     }
 
@@ -731,6 +767,11 @@ impl Core {
                 .map(|t| t.inc),
             Kind::Changeset => self
                 .changesets
+                .get(uri)
+                .filter(|c| &c.owner == owner)
+                .map(|c| c.inc),
+            Kind::Canvas => self
+                .canvases
                 .get(uri)
                 .filter(|c| &c.owner == owner)
                 .map(|c| c.inc),
@@ -1054,6 +1095,7 @@ impl Core {
             }
             Kind::Terminal => to_value(&self.terminals.get(uri)?.state),
             Kind::Changeset => to_value(&self.changesets.get(uri)?.state),
+            Kind::Canvas => to_value(&self.canvases.get(uri)?.state),
         };
         let floor = self.seq;
         if let Some(key) = self.client_key(conn)
@@ -1308,6 +1350,9 @@ impl Core {
                 extras_queued: false,
                 extras_unread: false,
                 extras_unsaved: false,
+                plugins: HashMap::new(),
+                plugins_given: Vec::new(),
+                signed_in: None,
                 labby_given: false,
                 renamed: None,
                 renaming: false,
@@ -1369,6 +1414,7 @@ impl Core {
         let owner = self
             .owner_of(conn)
             .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+        self.need_sign_in(&owner, provider)?;
         // Checked under this lock, as `resume_is_free` checks the index.
         let resuming = match &job {
             Job::Create { resume, .. } => resume.clone(),
@@ -1387,7 +1433,7 @@ impl Core {
         if let Some(key) = resuming {
             self.resumed.insert(key, (uri.to_owned(), owner.clone()));
         }
-        Ok(self.open_session(
+        let jobs = self.open_session(
             owner,
             uri,
             provider,
@@ -1395,7 +1441,9 @@ impl Core {
             active_client,
             extras,
             job,
-        ))
+        );
+        self.list_plugins(uri);
+        Ok(jobs)
     }
 
     /// Add a new session and have its agent started. The caller runs the
@@ -2002,6 +2050,7 @@ impl Core {
     fn drop_chat(&mut self, uri: &str) {
         self.observe_end(uri);
         self.close_terminals_of(uri);
+        self.drop_canvases_of(uri);
         if let Some(chat) = self.chats.remove(uri) {
             for conn in chat.subs {
                 if let Some(c) = self.conns.get_mut(&conn) {
@@ -2206,6 +2255,7 @@ impl Core {
                 | Kind::Watch
                 | Kind::Terminal
                 | Kind::Changeset
+                | Kind::Canvas
                 | Kind::Automations
                 | Kind::AutomationRun => (None, None),
                 Kind::Session => (agent.map(|s| &s.state), None),
@@ -2228,6 +2278,7 @@ impl Core {
                 partial: agent.is_some_and(|entry| entry.partial),
                 cuts: agent.map(|entry| &entry.cuts),
                 reopen_refusal: self.reopen_refusal(channel, parsed),
+                no_client_tools: agent.is_some_and(|entry| self.lacks_client_tools(entry.provider)),
             };
             dispatchable::validate(kind, &env, parsed)
                 .or_else(|| {
@@ -2273,7 +2324,17 @@ impl Core {
             }
         }
         if let Some(reopen) = reopen {
-            self.reopen(channel, reopen);
+            let entry = self.session_of(channel);
+            self.reopen(&entry.unwrap_or_default(), reopen);
+        }
+        let shown = match parsed {
+            StateAction::SessionMcpServerStartRequested(start) => Some(&start.id),
+            StateAction::SessionMcpServerBackgroundRequested(ask) => Some(&ask.id),
+            _ => None,
+        };
+        if let Some(id) = shown {
+            // Says whether it still holds up messages.
+            self.show_server(channel, id, None);
         }
         for (reopen, child) in others {
             self.reopen(&child, reopen);
@@ -2332,7 +2393,7 @@ impl Core {
     /// again now: the session's own, or one of its other chats.
     fn reopen_refusal(&self, uri: &str, action: &StateAction) -> Option<&'static str> {
         self.reopen_of(uri, action)?;
-        let mut entries = vec![uri.to_owned()];
+        let mut entries = vec![self.session_of(uri)?];
         let others = self.children(uri).into_iter();
         entries.extend(others.filter(|child| self.reopen_of(child, action).is_some()));
         entries.iter().find_map(|uri| self.busy(uri))
@@ -2361,13 +2422,22 @@ impl Core {
     /// What a client's action asks of the agent that it takes only when it
     /// opens a session, read before the action applies.
     fn reopen_of(&self, channel: &str, action: &StateAction) -> Option<Reopen> {
+        if kind_of(channel) == Some(Kind::Chat) {
+            return self.changes_folders(channel, action).then(|| Reopen {
+                method: type_of(action),
+                server: None,
+                waited: false,
+            });
+        }
         let entry = self.sessions.get(channel)?;
         let own_folders = entry.parent.is_some() && entry.extras.own_directories;
         let lists =
             |id: &str| entry.parent.is_none() || dispatchable::lists_server(&entry.state, id);
+        // The folders the entry's agent has, if its chat chose some of them.
+        let chosen = &entry.extras.chat_directories;
         let listed = |folder: &String| {
             let mut folders = entry.state.working_directories.iter().flatten();
-            folders.any(|one| one == folder)
+            folders.any(|one| one == folder) && (chosen.is_empty() || chosen.contains(folder))
         };
         let server = match action {
             StateAction::SessionWorkingDirectorySet(_)
@@ -2377,10 +2447,15 @@ impl Core {
             {
                 return None;
             }
-            StateAction::SessionWorkingDirectorySet(set) if !listed(&set.directory) => None,
+            StateAction::SessionWorkingDirectorySet(set)
+                if chosen.is_empty() && !listed(&set.directory) =>
+            {
+                None
+            }
             StateAction::SessionWorkingDirectoryRemoved(gone) if listed(&gone.directory) => None,
             StateAction::SessionWorkingDirectoryReplaced(replace)
-                if replace.directory != replace.replacement =>
+                if replace.directory != replace.replacement
+                    && (chosen.is_empty() || listed(&replace.directory)) =>
             {
                 None
             }
@@ -2415,6 +2490,17 @@ impl Core {
             entry.reopening += 1;
         }
         self.enqueue(uri, Job::Reopen(reopen));
+    }
+
+    /// Begin a restart for what clients lend the session, tools or plugins, that
+    /// the agent would not hear of otherwise, if it can open its session again.
+    pub(super) fn begin_lending(&mut self, uri: &str) -> bool {
+        let entry = self.sessions.get_mut(uri);
+        let Some(entry) = entry.filter(|entry| entry.attached && entry.reopens) else {
+            return false;
+        };
+        entry.reopening += 1;
+        true
     }
 
     /// One of the session's restarts is over.
@@ -2470,7 +2556,11 @@ impl Core {
         let Some(entry) = self.sessions.get(uri) else {
             return;
         };
-        let list = self.servers(uri, &entry.extras, given);
+        let mut list = self.servers(uri, &entry.extras, given);
+        let plugins = entry.state.customizations.iter().flatten().map(to_value);
+        if let Some(list) = list.as_array_mut() {
+            list.extend(plugins.filter(|one| one["clientId"].is_string()));
+        }
         let listed = entry.state.customizations.as_deref().unwrap_or_default();
         if to_value(&listed) != list {
             self.commit_internal(
@@ -2487,7 +2577,7 @@ impl Core {
         };
         let mut stopped = entry.extras.stopped_mcp_servers.iter();
         let mut listed = entry.state.customizations.iter().flatten().map(to_value);
-        let state = if let Some(why) = failed {
+        let mut state = if let Some(why) = failed {
             json!({"kind": "error", "error": {"errorType": "restartFailed", "message": why}})
         } else if stopped.any(|name| dispatchable::server_name(id) == Some(name)) {
             json!({"kind": "stopped"})
@@ -2496,6 +2586,11 @@ impl Core {
         } else {
             return;
         };
+        if state["kind"] == "starting" {
+            // An agent opens its servers before it takes a message, and cannot
+            // be asked to do so in the background.
+            state["blocking"] = json!(true);
+        }
         self.commit_internal(
             uri,
             action(json!({"type": "session/mcpServerStateChanged", "id": id, "state": state})),
@@ -2520,6 +2615,45 @@ impl Core {
             ahp_types::common::ROOT_RESOURCE_URI,
             action(json!({"type": "root/agentsChanged", "agents": to_value(&agents)})),
         );
+    }
+
+    /// Show clients the host's own settings, and send on what they change.
+    pub(super) fn set_settings(
+        &mut self,
+        settings: ahp_types::state::RootConfigState,
+    ) -> mpsc::UnboundedReceiver<Map<String, Value>> {
+        let (changes, changed) = mpsc::unbounded_channel();
+        self.root.config = Some(settings);
+        self.settings = Some(changes);
+        changed
+    }
+
+    /// Show clients that the host's own settings are these after all.
+    pub(super) fn show_settings(&mut self, values: &Map<String, Value>) {
+        let news = json!({"type": "root/configChanged", "config": values, "replace": true});
+        self.commit_internal(ahp_types::common::ROOT_RESOURCE_URI, action(news));
+    }
+
+    /// Note whether an agent can call the tools of clients, as its start showed.
+    pub(super) fn takes_client_tools(&mut self, provider: ProviderKind, takes: bool) {
+        if takes {
+            self.no_client_tools.remove(&provider);
+        } else {
+            self.no_client_tools.insert(provider);
+        }
+    }
+
+    /// Whether a client lends tools to the session that lists this entry's chat.
+    pub(super) fn has_client_tools(&self, uri: &str) -> bool {
+        let shown = self.sessions.get(&self.shown_in(uri));
+        shown.is_some_and(|entry| {
+            let mut clients = entry.state.active_clients.iter();
+            clients.any(|client| !client.tools.is_empty())
+        })
+    }
+
+    pub(super) fn lacks_client_tools(&self, provider: ProviderKind) -> bool {
+        self.no_client_tools.contains(&provider)
     }
 
     /// The chat with a turn the agent did not begin itself, which waits for its
@@ -2708,6 +2842,14 @@ impl Core {
                     .state,
                 &action,
             ),
+            Kind::Canvas => apply_action_to_canvas(
+                &mut self
+                    .canvases
+                    .get_mut(channel)
+                    .ok_or("unknown channel")?
+                    .state,
+                &action,
+            ),
             Kind::Changeset => apply_action_to_changeset(
                 &mut self
                     .changesets
@@ -2816,6 +2958,8 @@ impl Core {
                     StateAction::ChatTurnStarted(_)
                         | StateAction::ChatTurnCancelled(_)
                         | StateAction::ChatToolCallComplete(_)
+                        | StateAction::SessionActiveClientSet(_)
+                        | StateAction::SessionActiveClientRemoved(_)
                 ));
         if let StateAction::ChatConfigChanged(change) = action {
             if source == Source::Client {
@@ -2825,21 +2969,39 @@ impl Core {
             && kind != Kind::Annotations
             && let Some(session) = self.session_of(channel)
         {
-            self.enqueue(
-                &session,
-                Job::Action {
-                    channel: channel.to_owned(),
-                    action: Box::new(action.clone()),
-                },
-            );
+            let mut agents = vec![session];
+            if matches!(
+                action,
+                StateAction::SessionActiveClientSet(_) | StateAction::SessionActiveClientRemoved(_)
+            ) {
+                // The agents of its other chats have a client's tools too.
+                agents.extend(self.children(channel));
+            }
+            for session in agents {
+                self.enqueue(
+                    &session,
+                    Job::Action {
+                        channel: channel.to_owned(),
+                        action: Box::new(action.clone()),
+                    },
+                );
+            }
         }
         self.notice_run_end(channel, action, source);
         self.observe(channel, kind, action);
         match kind {
+            Kind::Root if source == Source::Client => {
+                if let StateAction::RootConfigChanged(change) = action
+                    && let Some(settings) = &self.settings
+                {
+                    drop(settings.send(change.config.clone().into_iter().collect()));
+                }
+            }
             Kind::Root
             | Kind::Watch
             | Kind::Terminal
             | Kind::Changeset
+            | Kind::Canvas
             | Kind::Automations
             | Kind::AutomationRun
             | Kind::Telemetry => {}
@@ -2850,6 +3012,16 @@ impl Core {
                 }
             }
             Kind::Session => {
+                if matches!(
+                    action,
+                    StateAction::SessionActiveClientSet(_)
+                        | StateAction::SessionActiveClientRemoved(_)
+                ) {
+                    self.list_plugins(channel);
+                }
+                if let StateAction::SessionActiveClientRemoved(gone) = action {
+                    self.end_calls_of(channel, &gone.client_id);
+                }
                 if matches!(action, StateAction::SessionReady(_)) {
                     let chats: Vec<String> = self.sessions[channel]
                         .state
@@ -2974,6 +3146,15 @@ impl Core {
                         ),
                     );
                 }
+                if source == Source::Client
+                    && matches!(
+                        action,
+                        StateAction::ChatWorkingDirectorySet(_)
+                            | StateAction::ChatWorkingDirectoryRemoved(_)
+                    )
+                {
+                    self.keep_chosen_folders(channel);
+                }
                 self.keep_reply(channel, action);
                 self.sync_chat(channel);
             }
@@ -3060,6 +3241,7 @@ impl Core {
             | Kind::Watch
             | Kind::Terminal
             | Kind::Changeset
+            | Kind::Canvas
             | Kind::Automations
             | Kind::AutomationRun
             | Kind::Telemetry => None,
@@ -3396,6 +3578,18 @@ impl Core {
         if !is_active_client(&entry.state, client_id) {
             return;
         }
+        self.end_calls_of(session, client_id);
+        self.commit_internal(
+            session,
+            action(json!({"type": "session/activeClientRemoved", "clientId": client_id})),
+        );
+    }
+
+    /// End the calls that wait for a client which left.
+    fn end_calls_of(&mut self, session: &str, client_id: &str) {
+        let Some(entry) = self.sessions.get(session) else {
+            return;
+        };
         let chats: Vec<String> = entry
             .state
             .chats
@@ -3434,10 +3628,6 @@ impl Core {
                 );
             }
         }
-        self.commit_internal(
-            session,
-            action(json!({"type": "session/activeClientRemoved", "clientId": client_id})),
-        );
     }
 
     // ── Adapter lifecycle ──────────────────────────────────────────────
@@ -4246,6 +4436,7 @@ impl Core {
             Kind::Watch => return Err("watches have no fixtures".to_owned()),
             Kind::Terminal => self.seed_terminal_for_test(channel, from_fixture(state)?),
             Kind::Changeset => self.seed_changeset_for_test(channel, from_fixture(state)?),
+            Kind::Canvas => self.seed_canvas_for_test(channel, owner, from_fixture(state)?),
         }
         Ok(())
     }

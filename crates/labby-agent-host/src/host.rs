@@ -43,7 +43,7 @@ pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 pub use window::Outbound;
 
-pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
+pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes, tool_call_id_of};
 pub(crate) use state::WorkerChat;
 
 use crate::{AccountId, ForkPoint, ProviderEvent, SessionId};
