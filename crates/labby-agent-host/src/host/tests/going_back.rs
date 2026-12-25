@@ -263,3 +263,31 @@ async fn a_version_left_behind_stays_its_owners() {
     assert!(!import(&host, &provider, "carol", "acp-modes").await);
     assert!(import(&host, &provider, "alice", "acp-modes").await);
 }
+
+/// Nor is a copy that the agent is still making, whose id Labby has yet to
+/// hear. It has the messages of the chat it was copied from.
+#[tokio::test]
+async fn a_copy_under_way_is_not_another_persons_to_take() {
+    let (host, store, provider, alice, chat) = cuttable().await;
+    forks_before_the_first(&host);
+    let gate = provider.hold_starts();
+    alice.dispatch(&chat, 2, cut()).await;
+    provider_saw(&provider, "fork modes of acp-modes, instructed false").await;
+    assert!(!import(&host, &provider, "carol", "acp-modes-copy").await);
+    let listed = async |at: jiff::Timestamp| {
+        provider.1.stored.lock().unwrap()[0].updated_at = Some(at);
+        let (carol, account) = (OwnerId::new("carol"), AccountId::new("machine-1"));
+        let page = host.list_chats(&carol, ProviderKind::Claude, &account, None, 10);
+        page.await.unwrap().chats.len()
+    };
+    let now = jiff::Timestamp::now();
+    assert_eq!(listed(now).await, 0);
+    // One from before is not that copy.
+    assert_eq!(listed(now - jiff::SignedDuration::from_hours(1)).await, 1);
+    gate.add_permits(1);
+    until(|| agent_session(&store).as_deref() == Some("acp-modes-copy")).await;
+    assert!(!import(&host, &provider, "carol", "acp-modes-copy").await);
+    // The wait is over for other chats.
+    until(|| host.dispatcher().lock().unnamed.is_empty()).await;
+    assert!(import(&host, &provider, "carol", "hers").await);
+}

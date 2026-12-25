@@ -255,8 +255,10 @@ terminal or another app. With the account that uses
   with the chat in the agent's own files.
 - It can be stopped and repeated. `skipped` is `already_here` for a chat that is
   in Labby, `not_found` for one the agent does not have, `no_folder` for one
-  whose folder the agent does not know, and `leaving` for one whose session is
-  just being removed from Labby. An error for the whole request means that
+  whose folder the agent does not know, `leaving` for one whose session is just
+  being removed from Labby, and `busy` while the same agent starts a session for
+  someone else, since the chat could be that one: try again in a moment. Until
+  then the list leaves out chats newer than that start. An error for the whole request means that
   the same ids can be sent again.
 - A chat whose file the agent cannot read is not listed, and the file stays as
   it is.
@@ -271,14 +273,22 @@ terminal or another app. With the account that uses
   and takes new ones, once it is closed there: see
   [A Claude session open elsewhere](#a-claude-session-open-elsewhere). A Codex
   chat shows those it has so far, and Codex itself refuses a second writer. What
-  is written to a chat elsewhere after Labby showed it does not show in Labby
-  until it restarts.
+  is written to a chat elsewhere after Labby showed it shows with the first
+  message to it in Labby. After that message, it does not show until Labby
+  restarts. The same goes for messages that Codex leaves out when it reads a
+  file that was replaced by a longer one.
 - A message to an archived Codex chat, or
   another change that needs its agent, takes it out of Codex's archive first.
   Claude goes on with a chat in its archive and leaves it there. When the folder
   is gone, Codex goes on without it, and Claude refuses and names the folder.
 - When a chat in Labby goes back to an earlier point, the agent can keep the
   version from before, which is then listed as one more chat.
+- A chat that Labby let go of, such as that version or one whose session was
+  deleted, stays its owner's: nobody else sees it in the list or can add it.
+  That holds for good, also when that person can no longer sign in to Labby. To
+  go on with such a chat, open it in the agent itself, outside Labby.
+- Labby does not know the owner of chats it let go of before this version, or
+  under an older Labby. Everyone who may use this machine's own login sees those.
 - Only an owner in `machine_login_owners` can list or add them, since they are
   everything the user Labby runs as did with the agent. Chats that are in Labby
   under another owner are left out, and count as `not_found`. So do chats that

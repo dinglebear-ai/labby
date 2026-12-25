@@ -1380,6 +1380,63 @@ async fn a_chat_that_reads_as_empty_is_not_taken_for_an_empty_one() {
     agent.runtime.shutdown().await;
 }
 
+/// Reading a chat can tell less than it has, as Codex does of a file that has
+/// grown since it last looked. The first message shows all of it, and what was
+/// sent here stays.
+#[tokio::test]
+async fn the_first_message_shows_what_reading_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory().unwrap();
+    let initialize = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+        "_meta": {"sessionRead": {"supported": true}}});
+    let said = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    let older = [
+        said("user_message_chunk", "older"),
+        said("agent_message_chunk", "reply"),
+    ];
+    let newer = [
+        said("user_message_chunk", "what is up"),
+        said("agent_message_chunk", "the sky"),
+    ];
+    let all = [older.clone(), newer].concat();
+    let profile = json!({"initialize": initialize, "on": {
+        "_session/read": {"result": {}, "updates": older},
+        "session/load": {"result": {}, "updates": all},
+    }});
+    let (spec, transcript) = mock_agent(dir.path(), &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store.clone(), custom.clone(), "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    agent.runtime.shutdown().await;
+    let id = rows(&store).await[0].id.clone();
+    let extras = crate::SessionExtras {
+        unopened: true,
+        ..crate::SessionExtras::default()
+    };
+    let store = store.with_sealer(Arc::new(FlakySealer(Arc::default())));
+    store.put_extras(&id, &extras).await.unwrap();
+
+    let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    open_chat(&mut agent).await;
+    let (dispatcher, chat) = (agent.dispatcher.clone(), agent.chat.clone());
+    let asked = || {
+        let state = dispatcher.chat_state(&chat).unwrap();
+        let turns = state.turns.into_iter();
+        turns.map(|turn| turn.message.text).collect::<Vec<_>>()
+    };
+    eventually(|| !asked().is_empty()).await;
+    assert_eq!(asked(), ["older"]);
+    let lines = recorded(&transcript);
+    assert!(!lines.iter().any(|line| line.contains("\"session/load\"")));
+
+    one_turn(&mut agent).await;
+    eventually(|| asked().last().is_some_and(|last| last == "hi")).await;
+    assert_eq!(asked(), ["older", "what is up", "hi"]);
+    let shown = serde_json::to_string(&dispatcher.chat_state(&chat).unwrap()).unwrap();
+    assert!(shown.contains("the sky"), "{shown}");
+    agent.runtime.shutdown().await;
+}
+
 /// Whether the one session says that its chat lacks messages.
 fn is_unread(dispatcher: &crate::host::Dispatcher) -> bool {
     let state = dispatcher.session_state(CustomAgent::SESSION).unwrap();
