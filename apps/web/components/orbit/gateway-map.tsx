@@ -374,7 +374,7 @@ export function GatewayMap({
           >
             {clientLogoSlug(client.name) ? <ClientLogo name={client.name} /> : <span className="orbit-orb agent" style={{ width: size, height: size }} aria-hidden="true" />}
             {client.name}
-            <small>{clientCounts ? clientCounts.get(client.name) ?? 0 : client.sessions ?? 1}</small>
+            <small>{clientCounts ? (reads.calls === 'ready' ? clientCounts.get(client.name) ?? 0 : '—') : client.sessions ?? 1}</small>
           </button>
         )
       })}

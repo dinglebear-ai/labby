@@ -10,7 +10,7 @@ import { HourInspector } from './map-inspector'
 import { normalizeGatewayApiBase } from '@/lib/api/gateway-config'
 import { getBrowserSessionContextIdentity, getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { GatewayMap } from './gateway-map'
-import { ALL_READ, mapRead, mapReadBoth, useGatewayMapData, type GatewayMapData } from './use-gateway-map-data'
+import { ALL_READ, mapRead, mapReadBoth, readError, useGatewayMapData, type GatewayMapData } from './use-gateway-map-data'
 
 const HOUR = 3_600_000
 /** The mock lifts the Activity core above its timeline. */
@@ -68,7 +68,7 @@ export function ActivityMap() {
       ...base,
       servers,
       clients: [...base.clients, ...extra],
-      error: base.error ?? timeline.error ?? slice.error,
+      error: calls === 'failed' ? readError(timeline, slice) : base.error,
       reads: { ...(base.reads ?? ALL_READ), calls },
       retry: () => {
         base.retry?.()

@@ -11,7 +11,7 @@ import { DONUT_COLORS, MapCoreBackdrop, MapCoreDisc, MapParticle, MapReadNotice,
 import { ORBIT_OFFLINE, curvePath, formatLatency, mapZoom, polar } from './map-geometry'
 import { AgentInspector, DeviceInspector, ServerInspector } from './map-inspector'
 import type { FleetMapData } from './use-fleet-map-data'
-import { ALL_READ } from './use-gateway-map-data'
+import { ALL_READ, mapReadBoth } from './use-gateway-map-data'
 import { useMapSize } from './use-map-size'
 import { useOrbitDrift } from './use-orbit-drift'
 import { ClientLogo } from './client-logo'
@@ -70,6 +70,8 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
   const dim = (set: 'devices' | 'agents' | 'servers', id: string) => (lit && !lit[set].has(id) ? '1' : undefined)
   const reads = data.reads ?? ALL_READ
   const callsKnown = reads.calls === 'ready'
+  const serverCalls = data.serverCalls ?? 'ready'
+  const serverCallsKnown = serverCalls === 'ready'
   // Agents come from the client registry and from usage; without both the count is not known.
   const agentsKnown = callsKnown && reads.clients === 'ready'
   const counts = { devices: data.model.devices.length, agents: data.model.agents.length, servers: data.model.servers.length }
@@ -181,7 +183,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           key={server.id}
           type="button"
           data-server={server.id}
-          aria-label={serverLabel(server, callsKnown)}
+          aria-label={serverLabel(server, serverCallsKnown)}
           aria-pressed={selection?.kind === 'server' && selection.id === server.id}
           data-dim={dim('servers', server.id)}
           data-lit={lit?.servers.has(server.id) ? '1' : undefined}
@@ -199,7 +201,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
             />
           </span>
           {server.name}
-          <small>{server.connected ? (!callsKnown ? '—' : typeof serverLatency(server) === 'number' ? formatLatency(serverLatency(server)!) : `${server.calls} calls`) : 'offline'}</small>
+          <small>{server.connected ? (!serverCallsKnown ? '—' : typeof serverLatency(server) === 'number' ? formatLatency(serverLatency(server)!) : `${server.calls} calls`) : 'offline'}</small>
         </button>
       ))}
 
@@ -207,7 +209,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         const at = polar(layout.core, ORBIT_OFFLINE * layout.scale, 75)
         return (
           <Link href="/gateways" className="orbit-node sans orbit-idle-servers" data-hidden-servers style={{ left: at.x, top: at.y }}>
-            +{layout.hiddenServers} idle {layout.hiddenServers === 1 ? 'server' : 'servers'}
+            +{layout.hiddenServers} {serverCallsKnown ? 'idle' : 'more'} {layout.hiddenServers === 1 ? 'server' : 'servers'}
           </Link>
         )
       })() : null}
@@ -249,7 +251,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         })}
       </div>}
 
-      <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} corner={counts.devices > 0} />
+      <MapReadNotice reads={{ ...reads, calls: mapReadBoth(reads.calls, serverCalls) }} error={data.error} onRetry={data.retry} corner={counts.devices > 0 || counts.servers > 0 || agentsKnown} />
       {!data.loading && agentsKnown && counts.devices === 0 ? (
         <div className="orbit-map-empty">
           <strong>No clients in the last hour</strong>

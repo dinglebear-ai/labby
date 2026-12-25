@@ -35,8 +35,9 @@ function seenLabel(lastSeenAt: string | undefined, now: number): string {
  * gateway reports no loadout or steer/cancel control for it.
  */
 export function SessionsPage() {
-  const { model, truncated, loading, error, reads = ALL_READ, retry } = useFleetMapData()
+  const { model, truncated, loading, error, reads = ALL_READ, stale, retry } = useFleetMapData()
   const unread = unreadTitle(reads)
+  const problem = unread ?? (stale ? 'Sessions could not be refreshed' : null)
   const callsKnown = reads.calls === 'ready'
   // Sessions join the client registry with usage; missing either, their number is not known.
   const sessionsKnown = callsKnown && reads.clients === 'ready'
@@ -67,7 +68,7 @@ export function SessionsPage() {
         sub="Agents talking to the gateway right now, one row per client and origin, with the servers they call."
         badge={{ tone: 'accent', label: reads.clients === 'ready' ? `${live.length} live` : '— live', pulse: live.length > 0 }}
       />
-      {unread ? <div role="alert" className="orbit-banner ws-alert"><span><b>{sessionsFailed && !model.agents.length ? 'Sessions unavailable' : unread}.</b> <span className="orbit-muted">{error?.message}</span></span><span className="orbit-banner-action"><OrbitButton onClick={retry}>Retry</OrbitButton></span></div> : null}
+      {problem ? <div role="alert" className="orbit-banner ws-alert"><span><b>{sessionsFailed && !model.agents.length ? 'Sessions unavailable' : problem}.</b> <span className="orbit-muted">{(unread ? error : stale)?.message}</span></span><span className="orbit-banner-action"><OrbitButton onClick={retry}>Retry</OrbitButton></span></div> : null}
       {truncated ? <OrbitBanner title="Usage is truncated.">Call counts cover the busiest clients only.</OrbitBanner> : null}
       <OrbitToolbar
         search={search}
