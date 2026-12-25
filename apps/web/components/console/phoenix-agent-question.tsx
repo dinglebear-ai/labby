@@ -91,7 +91,7 @@ function Question({ question, draft, onChange }: { question: PhoenixQuestion; dr
 }
 
 /** The agent's questions as a form. The browser checks what is required; the agent host checks the rest and asks again. Escape does not close the panel here, as that drops what was typed. */
-function QuestionForm({ request, onAnswer }: { request: PhoenixPendingInput; onAnswer: AnswerInput }) {
+function QuestionForm({ request, problem, onAnswer }: QuestionProps) {
   const questions = request.questions ?? []
   const [drafts, setDrafts] = useState(() => questions.map((question) => draftOf(question, request.answers?.[question.id])))
   const submit = (event: FormEvent) => {
@@ -102,6 +102,7 @@ function QuestionForm({ request, onAnswer }: { request: PhoenixPendingInput; onA
     <span className="phoenix-eyebrow">QUESTION</span>
     {request.message && <span className="text-sm font-medium break-words">{request.message}</span>}
     {questions.map((question, index) => <Question key={question.id} question={question} draft={drafts[index]} onChange={(draft) => setDrafts((all) => all.map((each, at) => at === index ? draft : each))}/>)}
+    <Problem text={problem}/>
     <div className="flex flex-wrap gap-1.5">
       <Button type="submit" size="sm">{questions.length ? 'Answer' : 'Accept'}</Button>
       <Button type="button" size="sm" variant="outline" onClick={() => onAnswer('decline')}>Decline</Button>
@@ -109,7 +110,14 @@ function QuestionForm({ request, onAnswer }: { request: PhoenixPendingInput; onA
   </form>
 }
 
-type AnswerInput = (response: 'accept' | 'decline', answers?: PhoenixAnswers) => void
+type QuestionProps = {
+  request: PhoenixPendingInput
+  /** Why the last answer was not taken. */
+  problem?: string
+  onAnswer: (response: 'accept' | 'decline', answers?: PhoenixAnswers) => void
+}
+
+const Problem = ({ text }: { text?: string }) => text ? <p role="alert" className="text-xs text-aurora-status-error break-words">{text}</p> : null
 
 /** The whole address, with the site that it goes to standing out. */
 function Address({ link }: { link: PhoenixLink }) {
@@ -119,15 +127,16 @@ function Address({ link }: { link: PhoenixLink }) {
 }
 
 /** A question the agent waits on, or a link it asks the operator to open. */
-export function PhoenixAgentQuestion({ request, onAnswer }: { request: PhoenixPendingInput; onAnswer: AnswerInput }) {
+export function PhoenixAgentQuestion({ request, problem, onAnswer }: QuestionProps) {
   const { link, message } = request
-  if (!link) return <QuestionForm request={request} onAnswer={onAnswer}/>
+  if (!link) return <QuestionForm request={request} problem={problem} onAnswer={onAnswer}/>
   return <section aria-label="Link from the agent" data-phoenix-approval="link" data-phoenix-question className="phoenix-approval">
     <span className="phoenix-eyebrow">LINK TO OPEN</span>
     <span className="text-sm font-medium break-words">{message}</span>
     <Address link={link}/>
     {link.warning && <span className="text-xs text-aurora-warn">{link.warning}</span>}
     <span className="phoenix-meta">{link.host ? 'The agent waits until you say that you opened it.' : 'The agent waits until you decline it or stop the turn.'}</span>
+    <Problem text={problem}/>
     <div className="flex flex-wrap gap-1.5">
       {link.host && <>
         <Button asChild size="sm" data-visible-label><a href={link.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${link.host} in a new tab`}><ExternalLink aria-hidden="true" size={13}/>Open link</a></Button>

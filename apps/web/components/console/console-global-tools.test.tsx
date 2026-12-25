@@ -298,7 +298,7 @@ test('a question keeps what was typed until its answer is sent, in its own chat,
     await settle(500)
     assert.equal(reads, dropped, 'a dropped connection stops following the turn')
     await submit()
-    assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /The connection dropped/)
+    assert.match(form()!.querySelector('[role=alert]')?.textContent ?? '', /The connection dropped/)
     assert.equal(typed()?.value, 'Purple')
     fail = false
     await submit()
