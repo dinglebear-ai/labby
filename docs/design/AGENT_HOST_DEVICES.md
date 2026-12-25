@@ -45,7 +45,8 @@ configuration.
 | `agent_host.devices.remove` | `name`, `forget`? | the device in state `removing`. `forget: true` only drops the record, for a machine that is gone |
 
 A device is `{"name","ssh","state","step"?,"error"?:{"kind","message"},"online"?,"version"?}`.
-`state` is `installing`, `ready`, `removing` or `failed`. A failed device with a
+`state` is `installing`, `ready`, `removing` or `failed`. `step` is where the
+setup is, or where it stopped. A failed device with a
 `version` was installed, so its removal failed: remove it again. One without can
 be added again under the same name and host. Clients poll `list`
 while a device is installing or removing; a removed one leaves the list. `online`

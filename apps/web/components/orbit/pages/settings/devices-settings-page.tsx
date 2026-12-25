@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { CircleAlert, Loader2, Plus } from 'lucide-react'
+import { Check, Circle, CircleAlert, Loader2, Plus } from 'lucide-react'
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { OrbitBadge, OrbitButton, type OrbitTone } from '@/components/orbit/orbit-page'
@@ -66,6 +66,22 @@ function badge(device: AgentDevice): { tone: OrbitTone; label: string; pulse?: b
   if (device.state === 'failed') return { tone: 'error', label: 'Failed' }
   if (isUntried(device)) return { tone: 'accent', label: 'Checking', pulse: true }
   return device.online ? { tone: 'success', label: 'Online' } : { tone: 'neutral', label: 'Offline' }
+}
+
+/** What is done, what is under way or went wrong, and what is still to come. */
+function Steps({ device }: { device: AgentDevice }): React.ReactElement {
+  const at = DEVICE_STEPS.findIndex((step) => step === device.step)
+  return (
+    <ol aria-label={`Setting up ${device.name}`} className="grid gap-1.5 text-xs">
+      {DEVICE_STEPS.map((step, index) => {
+        const [says, icon] = index < at ? ['done', <Check key="i" className="size-4 text-aurora-success" />]
+          : index > at ? ['not started', <Circle key="i" className="size-4 text-aurora-border-strong" />]
+            : device.state === 'failed' ? ['stopped here', <CircleAlert key="i" className="size-4 text-aurora-error" />]
+              : ['under way', <Loader2 key="i" className="size-4 text-aurora-accent-primary motion-safe:animate-spin" />]
+        return <li key={step} aria-current={index === at ? 'step' : undefined} className={`flex items-center gap-2 ${index === at ? 'text-aurora-text-primary' : 'text-aurora-text-muted'}`}><span aria-hidden="true" className="shrink-0">{icon}</span>{STEP_NAMES[step]}<span className="sr-only">, {says}</span></li>
+      })}
+    </ol>
+  )
 }
 
 function Problem({ children }: { children: React.ReactNode }): React.ReactElement {
@@ -197,7 +213,7 @@ export function DevicesSettingsPage(): React.ReactElement {
         if (!key.fingerprint) throw new Error(`${ssh} did not show its SSH host key. Try again.`)
         return setNewKey({ ssh, name: as, key, retried })
       }
-      if (!signedIn) throw new Error(`This Labby’s SSH key cannot sign in to ${ssh}. Add the key to ~/.ssh/authorized_keys there, then try again.`)
+      if (!signedIn) throw new Error(`This Labby’s SSH key cannot sign in to ${ssh}. On the machine this Labby runs on, as its user, run: ssh-copy-id ${ssh}. Then try again.`)
       await install(ssh, as, retried)
     }, retried ? as : undefined)
   }
@@ -241,11 +257,14 @@ export function DevicesSettingsPage(): React.ReactElement {
                 key={device.name}
                 label={<span className="[overflow-wrap:anywhere]">{device.name} <OrbitBadge tone={state.tone} pulse={state.pulse}>{state.label}</OrbitBadge></span>}
                 description={<span className="[overflow-wrap:anywhere]">{[device.ssh, device.version && `Labby ${device.version}`].filter(Boolean).join(' · ')}</span>}
-                meta={isWorking(device) ? (
-                  <p className="flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />{progress(device)}</p>
-                ) : problem ? (
-                  <p role="alert" className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]"><CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />{problem}</p>
-                ) : undefined}
+                meta={device.state === 'ready' && !problem ? undefined : (
+                  <div className="grid gap-2">
+                    {isWorking(device) && !device.step ? <p className="flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />{progress(device)}</p> : null}
+                    {device.step ? <Steps device={device} /> : null}
+                    {!isWorking(device) && problem ? <p role="alert" className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]"><CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />{problem}</p> : null}
+                    {canInstallAgain(device) ? <p className="text-xs text-aurora-text-muted">Trying again keeps what is already installed there.</p> : null}
+                  </div>
+                )}
                 control={isWorking(device) ? undefined : (
                   <>
                     {canInstallAgain(device) ? <OrbitButton aria-label={`Try ${device.name} again`} disabled={adding || newKey !== undefined} onClick={() => void connect(device.ssh, device.name, true)}>Try again</OrbitButton> : null}
@@ -289,7 +308,7 @@ export function DevicesSettingsPage(): React.ReactElement {
               layout="stacked"
               label="SSH host"
               htmlFor="device-ssh"
-              description="A host this Labby’s SSH key can sign in to. Labby installs everything else there."
+              description="A host this Labby’s SSH key can sign in to. Labby installs itself there. Agents and terminals you open on it run as that SSH user, with that user’s files."
               control={
                 <>
                   <Input ref={host} id="device-ssh" list="device-ssh-hosts" style={SETTINGS_CONTROL_STYLE} value={ssh} placeholder="host or user@host" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={adding} onChange={(event) => { setSsh(event.target.value); setAddError(undefined) }} />

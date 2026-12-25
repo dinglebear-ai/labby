@@ -171,6 +171,9 @@ test('a failed device says why and can be tried again under its own name', async
   })
   try {
     assert.match(page.alert(), /curl is not installed/)
+    const steps = () => [...page.container.querySelectorAll('ol li')].map((step) => step.textContent)
+    assert.deepEqual(steps().slice(1, 4), ['Installing Labby, done', 'Installing Node.js, stopped here', 'Installing the Claude and Codex adapters, not started'])
+    assert.match(page.text(), /keeps what is already installed/)
     await page.click('Try box again')
     assert.match(page.alert(), /me@dev does not answer/)
     assert.equal(page.container.querySelectorAll('[role=alert]').length, 1, 'said once, on the device')
@@ -178,6 +181,7 @@ test('a failed device says why and can be tried again under its own name', async
     await page.click('Try box again')
     assert.deepEqual(page.sent('devices.add').map((call) => call.params), [{ ssh: 'me@dev', name: 'box' }])
     assert.match(page.text(), /Step 1 of 6/)
+    assert.equal(steps()[0], 'Checking the device, under way')
   } finally { await page.unmount() }
 })
 

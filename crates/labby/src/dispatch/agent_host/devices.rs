@@ -492,9 +492,9 @@ impl Devices {
             );
             let done = this.write(move |this| {
                 this.change(&owner, &name, |device| {
-                    device.live.step = None;
                     match installed {
                         Ok((place, labby)) => {
+                            device.live.step = None;
                             device.state = State::Ready;
                             device.place = Some(place);
                             device.labby = labby;
@@ -668,6 +668,7 @@ impl Devices {
         } else if let Some(device) = next.iter_mut().find(|device| device.is(owner, name)) {
             device.state = State::Removing;
             device.error = None;
+            device.live.step = None;
         }
         self.save(&next)?;
         *devices = next;

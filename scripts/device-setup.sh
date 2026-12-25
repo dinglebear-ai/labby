@@ -189,7 +189,7 @@ install_labby() {
     # It checks what it downloads against the provenance GitHub signed.
     labby_installer >"$installer" || stop "download_failed the installer of Labby did not arrive"
     LABBY_INSTALL_DIR="$DIR/bin" LABBY_INSTALL_VERSION="v${1#v}" LABBY_INSTALL_CHANNEL="$2" LABBY_INSTALL_NO_SETUP=1 sh "$installer" ||
-        stop "download_failed Labby ${1#v} could not be installed; the log says why"
+        stop "download_failed Labby ${1#v} could not be installed. Check that this machine reaches github.com and has 1.3 GB of free space, then try again; the log of the Labby you are adding it from says more"
     "$LABBY" --version >/dev/null || stop "unsupported Labby ${1#v} does not run on this machine; its system libraries may be too old"
 }
 
@@ -198,7 +198,7 @@ install_node() {
     : >"$PENDING"
     archive="node-$NODE_VERSION-$platform"
     fetch "https://nodejs.org/dist/$NODE_VERSION/$archive.tar.gz" "$TMP/node.tar.gz" ||
-        stop "download_failed Node.js $NODE_VERSION could not be downloaded from nodejs.org"
+        stop "download_failed Node.js $NODE_VERSION could not be downloaded. Check that this machine reaches nodejs.org and has 1.3 GB of free space, then try again"
     digest_is "$TMP/node.tar.gz" "$node_digest" || stop "download_failed Node.js $NODE_VERSION does not match its checksum"
     tar -xzf "$TMP/node.tar.gz" -C "$TMP" || stop "download_failed Node.js $NODE_VERSION could not be unpacked"
     rm -rf "${DIR:?}/node"
@@ -212,13 +212,13 @@ install_adapters() {
         : >"$PENDING"
         PATH="$DIR/node/bin:$PATH" npm_config_cache="$TMP/npm" "$DIR/node/bin/npm" install --prefix "$DIR/adapters" \
             --engine-strict --ignore-scripts --no-audit --no-fund --no-update-notifier --before "$NPM_BEFORE" "$CLAUDE_ACP" "$CODEX_ACP" ||
-            stop "download_failed the Claude and Codex adapters could not be installed from npm; the log says why"
+            stop "download_failed the Claude and Codex adapters could not be installed. Check that this machine reaches registry.npmjs.org and has 1.3 GB of free space, then try again; the log of the Labby you are adding it from says more"
         # Signing in runs `claude` and `codex` from the service's PATH.
         ln -sf "$ADAPTERS/@anthropic-ai/claude-agent-sdk-$platform/claude" "$DIR/bin/claude"
         ln -sf "$ADAPTERS/.bin/codex" "$DIR/bin/codex"
         ln -sf "$NODE" "$DIR/bin/node"
         { "$DIR/bin/claude" --version && PATH="$DIR/bin:$PATH" "$DIR/bin/codex" --version; } ||
-            stop "unsupported the Claude and Codex programs do not run on this machine; the log says why"
+            stop "unsupported the Claude and Codex programs do not run on this machine; the log of the Labby you are adding it from says why"
         printf '%s\n' "$wanted" >"$DIR/adapters/.installed"
     fi
     for agent in claude:claude-agent-acp codex:codex-acp; do
@@ -280,15 +280,15 @@ start_service() {
         tell step starting
         PATH="$service_path" LABBY_LAUNCHD_LABEL="$LABEL" "$LABBY" setup --role server --deployment native \
             --no-input --no-browser --auth bearer --oauth none --port "$port" ||
-            stop "service_failed the macOS service could not be installed; the log says why"
+            stop "service_failed the macOS service could not be installed; the log of the Labby you are adding it from says why"
         return
     fi
     { systemctl --user daemon-reload && systemctl --user stop "$NAME.service" &&
         "$LABBY" setup --role server --config-only --no-input --auth bearer --oauth none --port "$port" &&
         "$LABBY" setup --bootstrap-static-owner && systemctl --user enable "$NAME.service"; } ||
-        stop "service_failed the systemd user service could not be set up; the log says why"
+        stop "service_failed the systemd user service could not be set up; the log of the Labby you are adding it from says why"
     tell step starting
-    systemctl --user start "$NAME.service" || stop "service_failed the systemd user service did not start; the log says why"
+    systemctl --user start "$NAME.service" || stop "service_failed the systemd user service did not start; the log of the Labby you are adding it from says why"
 }
 
 install() {
@@ -317,7 +317,7 @@ install() {
         tries=$((tries + 1))
         if [ "$tries" -ge 60 ]; then
             [ "$OS" = Darwin ] || journalctl --user -u "$NAME.service" -n 30 --no-pager || :
-            stop "not_ready Labby is installed but did not answer within a minute; the log says why"
+            stop "not_ready Labby is installed but did not answer within a minute; the log of the Labby you are adding it from says why"
         fi
         sleep 1
     done
