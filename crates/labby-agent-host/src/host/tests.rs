@@ -933,6 +933,32 @@ async fn reading_a_chat_keeps_its_settings_and_its_place_in_the_list() {
     assert_eq!(changed_at(&after), changed_at(&before));
 }
 
+/// A name a client gives meanwhile is a change to the chat, and keeps its time.
+#[tokio::test]
+async fn a_chat_renamed_while_it_is_read_keeps_the_time_of_that() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("s1").await;
+    let dispatcher = host.dispatcher();
+    let changed_at = || {
+        let core = dispatcher.lock();
+        let record = core.sessions["ahp-session:/s1"].record.as_ref();
+        record.unwrap().updated_at
+    };
+    let before = changed_at();
+    let gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, r#"start s1 /tmp/work Some("acp-s1") default"#).await;
+    let named = json!({"type": "session/titleChanged", "title": "Mine"});
+    alice.dispatch("ahp-session:/s1", 1, named).await;
+    alice
+        .wait(|m| action_of(m, "session/titleChanged") && m["params"]["origin"]["clientSeq"] == 1)
+        .await;
+    let renamed = changed_at();
+    assert!(renamed > before);
+    gate.add_permits(5);
+    provider_saw(&provider, "close s1").await;
+    assert_eq!(changed_at(), renamed);
+}
+
 /// A setting a client changes meanwhile does not jump back once it is read.
 #[tokio::test]
 async fn a_setting_changed_while_a_chat_is_read_stays_changed() {
@@ -1868,9 +1894,11 @@ async fn a_session_folder_that_could_not_be_deleted_is_tried_again() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let aside = std::fs::read_dir(root.path()).unwrap().next();
-    let closed = aside.unwrap().unwrap().path().join("closed");
-    std::fs::set_permissions(&closed, mode(0o700)).unwrap();
+    // No folder is closed to root, whose first try has deleted it.
+    if let Some(aside) = std::fs::read_dir(root.path()).unwrap().next() {
+        let closed = aside.unwrap().path().join("closed");
+        std::fs::set_permissions(&closed, mode(0o700)).unwrap();
+    }
     assert!(emptied(root.path()).await);
 }
 
@@ -2988,6 +3016,7 @@ mod chats;
 mod going_back;
 mod manage;
 mod move_chat;
+mod official;
 mod paging;
 mod reopen;
 #[cfg(unix)]

@@ -121,13 +121,16 @@ Everything lives under `<root>/agent-host/`:
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 
-The limits are fixed in code:
+The first three limits are the defaults of `max_running_sessions`,
+`max_new_sessions_per_minute` and `idle_stop_minutes` under `[agent_host]` (see
+[Configuration](../runtime/CONFIG.md#supported-sections)). The others are fixed in
+code:
 
 | Limit | Value | When it is reached |
 | --- | --- | --- |
-| Running agents | 20 | `N agents are running, the limit; close a session before starting another` |
-| New sessions | 10 a minute | `N sessions were created in the last 60s; wait before creating more` |
-| Idle stop | 30 minutes, checked every 5 | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
+| Running agents | 100 | `N agents are running, the limit; close a session before starting another` |
+| New sessions | 60 a minute | `N sessions were created in the last 60s; wait before creating more` |
+| Idle stop | 30 minutes, checked every 5, or as often as a shorter idle stop | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
@@ -137,7 +140,7 @@ The limits are fixed in code:
 | Terminal output kept | 256 to 512 KiB | the oldest lines go; a client that opens the terminal later does not see them |
 | Terminal input nobody reads | 1 MiB | `the program in the terminal is not reading its input` |
 | Slow terminal client | 16 messages, then 30 seconds | the terminal's output waits for the client; one still behind after that is disconnected |
-| Unwatched terminal | 30 minutes, checked every 5 | a terminal that a client holds and nobody is subscribed to is closed |
+| Unwatched terminal | 30 minutes, checked as often as the idle stop | a terminal that a client holds and nobody is subscribed to is closed |
 | Changed files in a changeset | 3,000, or 8 MiB of what `git` prints | the changeset shows the error; add generated files to `.gitignore` |
 | Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 60 seconds for one `git` command | the changeset shows the error and is tried again |
 | Folders looked at at once | 8 | the others wait their turn |
@@ -280,7 +283,8 @@ What a client may reach:
 - **The folders of its owner's current sessions**: their `workingDirectories`,
   and the private folder of a session with none, once its agent has started.
   Everything else is `PermissionDenied`, whether it exists or not. When a session
-  is disposed, its folders go with it, watches included.
+  is disposed, its folders go with it, watches included, unless another of the
+  owner's sessions has them too.
 - **No way out.** A path with `..` is refused, and so is a link that leads out
   of the folder it is in, also when it is swapped in while a request runs. An
   absolute link is refused even when it leads back into the folder. The link
@@ -309,7 +313,7 @@ OS user can (see [Contract](#contract)).
 | `resourceDelete` | a link goes, not what it leads to |
 | `resourceResolve` | `etag` for files. It is weak: made of the inode, size and times, so two changes of the same size within one tick of the file system's clock can share one |
 | `resourceRequest` | succeeds for what is open already, and is `PermissionDenied` for the rest, other schemes included: nobody is asked |
-| `createResourceWatch` | changes are merged for 100 ms. More than 1,000 changed files at once, or changes the system lost, come as one `updated` of the watched root: read it again. With `includes`, so does a folder that is moved away, or on macOS a file. A file moved or saved over another shows as `added`, or as `updated` when only that file is watched. Changes before the first `subscribe` are kept for it. Links are not followed. A pattern can be a plain path. When the watched folder is deleted, moved or replaced, the watch reports it `deleted` and ends. After a reconnect the watch is gone; make a new one. A recursive watch is refused when Labby has no access to one of the folders in it |
+| `createResourceWatch` | changes are merged for 100 ms. More than 1,000 changed files at once, or changes the system lost, come as one `updated` of the watched root: read it again. With `includes`, so does a folder that is moved away, or on macOS a file. A file moved or saved over another shows as `added`, or as `updated` when only that file is watched. Changes before the first `subscribe` are kept for it. Links are not followed. A pattern can be a plain path. When the watched folder is deleted, moved or replaced, or the path to it leads elsewhere, the watch reports it `deleted` and ends; what happens to a folder or link above it is noticed within about 10 seconds. After a reconnect the watch is gone; make a new one. A recursive watch is refused when Labby cannot watch one of the folders in it, for example because it has no access. When that happens later, the watch goes on and reports the watched root as `updated` every 10 seconds until it can see everything again |
 
 `ifMatch` and `failIfExists` hold between all clients of one owner. Another
 owner's client, or a program, that changes the same file at the same moment can
@@ -358,8 +362,10 @@ Labby on Windows.
   programs or content filters. It takes only plain settings from them, such as
   those for line endings, and works on a copy of the index, in
   `agent-host/git` in Labby's own folder. Keep that folder out of the reach of
-  agents' sandboxes, which can usually write to the temporary folder. There is
-  no changeset for a session folder that Labby's own folder is in. So a file under
+  agents' sandboxes, which can usually write to the temporary folder, and start
+  no session in a folder that Labby's own folder is in, such as your home
+  folder: its agent could then change what `git` runs for other sessions. That
+  session itself gets no changeset. So a file under
   Git LFS that was written again shows as changed even when it is not. This
   needs `git` 2.32 or later.
 - **Where it reads and writes.** The objects and the index of a linked worktree,
@@ -850,6 +856,21 @@ agents' own history.
   are not served. ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.
+- **Refused versions.** A client that offers no version the host speaks gets
+  `UnsupportedProtocolVersion` with `data.supportedVersions`, and the connection
+  closes. The host takes any later version within the same major version as
+  `1.0.0`, and within the same minor version as `0.9.0`.
+- **Number of sessions.** `activeSessions` in the root state counts the
+  connected owner's own sessions, archived ones included, as `listSessions`
+  lists them. `root/activeSessionsChanged` follows each one added or disposed,
+  and a reconnect that replays brings the latest count.
+- **No root settings.** The root state has no `config`, which AHP makes
+  optional, and `root/configChanged` from a client is answered with a
+  `rejectionReason`. The root channel is the whole host's, and nothing about
+  the host is a client's to change: its [limits](#files-and-limits) protect
+  every owner, its agents and ACP version come from Labby's configuration,
+  accounts have [actions of their own](#accounts), and models and modes belong
+  to a session, where `session/configChanged` sets them.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
   `session/close`, `session/list`, `session/fork`, `session/delete`,
   `session/set_title`, `session/archive`, `session/status`, `auth/status` and
@@ -903,6 +924,10 @@ on the SDK:
 - `initialize_follows_the_shared_version_negotiation_cases` sends each
   version-negotiation case as `initialize` and checks the chosen version, the
   unsupported-version error or the invalid-params error.
+
+`host::tests::official` connects the `ahp` crate's own client to the host, and
+checks refused versions, the number of sessions and refused root settings with
+its types and reducers.
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures for the channel
