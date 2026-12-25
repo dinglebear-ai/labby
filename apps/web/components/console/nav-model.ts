@@ -192,6 +192,17 @@ export function spaceForPath(pathname: string): SpaceId | null {
   return null
 }
 
+/** Names for routes that belong to no space. */
+const SPACELESS_TITLES: ReadonlyArray<readonly [prefix: string, title: string]> = [
+  ['/settings', 'Settings'],
+  ['/docs', 'Docs'],
+  ['/design-system', 'Design system'],
+]
+
+export function spacelessTitle(pathname: string): string {
+  return SPACELESS_TITLES.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1] ?? 'Labby'
+}
+
 /**
  * Routes that ship under `app/(admin)` without a sidebar entry, keyed by the
  * path prefix that `usePathname` reports for them. Every shipped route must

@@ -8,7 +8,7 @@ import { ConsoleShellProvider, useConsoleShell } from '@/components/console/cons
 import { ConsoleTopbar } from '@/components/console/console-topbar'
 import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
 import { OrbitSheet } from '@/components/console/orbit-sheet'
-import { consoleSpaces, isNavItemActive, mapHrefForSpace, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
+import { consoleSpaces, isNavItemActive, mapHrefForSpace, spaceForPath, spacelessTitle, visibleSpaces } from '@/components/console/nav-model'
 import Link from 'next/link'
 import { useStashSupported } from '@/components/console/use-stash-supported'
 import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components/console/orbit-shortcuts'
@@ -31,17 +31,6 @@ const ConsoleGlobalTools = dynamic(
   () => import('@/components/console/console-global-tools').then((module) => module.ConsoleGlobalTools),
   { ssr: false },
 )
-
-/** Sheet titles for routes that belong to no space. */
-const SPACELESS_TITLES: ReadonlyArray<readonly [prefix: string, title: string]> = [
-  ['/settings', 'Settings'],
-  ['/docs', 'Docs'],
-  ['/design-system', 'Design system'],
-]
-
-function spacelessTitle(pathname: string): string {
-  return SPACELESS_TITLES.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1] ?? 'Labby'
-}
 
 /**
  * The Orbit console frame: floating chrome and a bottom dock over the

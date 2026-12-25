@@ -48,6 +48,7 @@ import {
   removeGatewayDescription,
 } from '@/components/gateway/gateway-confirmations'
 import { AppHeader } from '@/components/app-header'
+import { PageTitle } from '@/components/console/page-title'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -709,6 +710,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
 
   return (
     <>
+      <PageTitle name={displayName} />
       <AppHeader breadcrumbs={[{ label: 'Gateway', href: '/gateways' }, { label: displayName }]} />
 
       <div className="orbit-page min-w-0" data-orbit-gateway data-gateway-detail-page>

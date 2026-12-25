@@ -570,6 +570,8 @@ Login, re-authentication, and auth-error screens are part of the application, no
 
 Every interactive element requires a visible focus treatment. Do not rely on color alone for selected, warning, destructive, or status meaning. Maintain WCAG AA contrast in both modes on the real panel/control combinations where a token is used.
 
+Every page has its own browser title: the page, its space, then Labby (`Servers - Gateway - Labby`), in the words the navigation uses. A page whose query selects something is titled with it once it has loaded (`<server> - Gateway - Labby`, `<document> - Docs - Labby`), and the sign-in and access screens are titled with their own heading. The admin layout sets it through `components/console/page-title.tsx`: a new page gets its title from its navigation entry, renders `<PageTitle name>` only to add a name, and exports no `metadata` title. A route outside the admin layout exports its own.
+
 ## Do's and Don'ts
 
 - **Do** treat this as an operational control plane. Keep hierarchy clear and density useful.

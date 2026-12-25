@@ -83,6 +83,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
 
   return (
     <div className={cn(AURORA_PAGE_SHELL, 'flex min-h-screen items-center justify-center px-4 py-8 sm:px-6')}>
+      <title>Sign in - Labby</title>
       <div className={cn(AURORA_STRONG_PANEL, 'w-full max-w-sm p-6 sm:p-7')}>
         <div className="mb-5 flex items-center gap-3">
           <LabbyIcon size={34} />
