@@ -103,11 +103,12 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
 ///   which only an operator can repair;
 /// - `access_setup_pending`: the access store exists but is uninitialized,
 ///   needs the offline schema migration, or has a prepared owner bootstrap
-///   that has not completed;
+///   that has not completed, or accounts were set up here before and their
+///   store is missing;
 /// - `access_blocked`: the access store is insecure, corrupt, newer-schema,
 ///   locked, read-only, or unavailable.
 ///
-/// A missing access store is not reported: it is the normal state of an
+/// Any other missing access store is not reported: it is the normal state of an
 /// installation that has not enabled access control.
 async fn degraded_subsystems(state: &AppState) -> Vec<String> {
     use crate::access::{AccessRuntimeStatus, AccessSetupReason};
@@ -131,10 +132,12 @@ async fn degraded_subsystems(state: &AppState) -> Vec<String> {
         degraded.push(stash_code.to_owned());
     }
     match state.access_runtime.status().await {
-        AccessRuntimeStatus::Ready
-        | AccessRuntimeStatus::SetupRequired(AccessSetupReason::Missing) => {}
+        AccessRuntimeStatus::Ready => {}
+        AccessRuntimeStatus::SetupRequired(AccessSetupReason::Missing)
+            if !state.access_runtime.lost_its_store().await => {}
         AccessRuntimeStatus::SetupRequired(
-            AccessSetupReason::Uninitialized
+            AccessSetupReason::Missing
+            | AccessSetupReason::Uninitialized
             | AccessSetupReason::MigrationRequired { .. }
             | AccessSetupReason::ProofPending,
         ) => {
@@ -337,6 +340,52 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["status"], "ready");
         assert!(body.get("degraded").is_none());
+    }
+
+    /// Accounts were set up here and their store is gone: that is not the
+    /// normal state of an installation that never enabled access control.
+    #[tokio::test]
+    async fn ready_reports_an_access_store_that_went_missing() {
+        let directory = crate::access::test_support::secure_tempdir();
+        let path = directory.path().canonicalize().unwrap().join("access.db");
+        let owner = || {
+            let identity = labby_auth::VerifiedIdentity::local_credential(
+                labby_auth::Authenticator::StaticBearer,
+                "static-bearer:primary",
+            )
+            .unwrap();
+            crate::access::BootstrapOwnerInput::new(identity, "Local", "Default").unwrap()
+        };
+        let start =
+            || async { Arc::new(crate::access::AccessRuntime::initialize(path.clone()).await) };
+        let ready_with = |runtime: &Arc<crate::access::AccessRuntime>| {
+            ready_body(ready_state_without_stash().with_access_runtime(Arc::clone(runtime)))
+        };
+
+        // Any number of starts without accounts stays plain ready.
+        for _ in 0..2 {
+            assert_eq!(ready_with(&start().await).await.1["status"], "ready");
+        }
+        let runtime = start().await;
+        runtime.bootstrap_owner(owner()).await.unwrap();
+        assert_eq!(ready_with(&runtime).await.1["status"], "ready");
+        drop(runtime);
+        for suffix in ["", "-wal", "-shm"] {
+            drop(std::fs::remove_file(format!("{}{suffix}", path.display())));
+        }
+
+        let runtime = start().await;
+        let (status, body) = ready_with(&runtime).await;
+        assert_eq!(status, StatusCode::OK, "degraded keeps serving");
+        assert_eq!(
+            body,
+            serde_json::json!({"status": "degraded", "degraded": ["access_setup_pending"]})
+        );
+        assert!(!path.exists(), "a start must not create the store");
+
+        // Setting up accounts again ends the state without a restart.
+        runtime.bootstrap_owner(owner()).await.unwrap();
+        assert_eq!(ready_with(&runtime).await.1["status"], "ready");
     }
 
     #[tokio::test]
