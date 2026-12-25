@@ -1,10 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import React, { act } from 'react'
+import { AhpClient, InMemoryTransport } from '@microsoft/agent-host-protocol/client'
 import { installTestDom } from '../../lib/testing/dom-install.ts'
 import { __setBrowserSessionStateForTests } from '../../lib/auth/session-store.ts'
 import { OPEN_PHOENIX_EVENT } from '../../lib/command-palette-events.ts'
 import { installPhoenixTestHost, phoenixTestHost } from '../../lib/testing/phoenix-test-host.ts'
+import { PhoenixAgentHost, type AgentHostClient } from '../../lib/api/phoenix-agent-host.ts'
 installTestDom()
 Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
 Object.defineProperty(globalThis, 'NodeFilter', { configurable: true, value: window.NodeFilter })
@@ -111,6 +113,92 @@ test('Phoenix says why it is unavailable: no agent account, or an agent host it 
     assert.match(await shown(), /This Labby does not run the agent host/)
   } finally {
     phoenixTestHost.status = originalStatus
+    globalThis.fetch = originalFetch
+    __setBrowserSessionStateForTests({ status: 'unauthenticated' })
+  }
+})
+
+test('Phoenix without an agent account links to the page that adds one, for as long as that is the reason', async () => {
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
+  const originalFetch = globalThis.fetch
+  const original = { ...phoenixTestHost }
+  let agents: object[] = [{ provider: 'claude', displayName: 'Claude', description: '', models: [] }]
+  let accounts = async (): Promise<string[]> => []
+  const hosts: PhoenixAgentHost[] = []
+  // Phoenix's own client, on a host that only says which agents it has.
+  const connect = () => {
+    const host = new PhoenixAgentHost(async () => {
+      const [near, far] = InMemoryTransport.pair()
+      void (async () => {
+        for (let frame = await far.recv(); frame; frame = await far.recv()) {
+          const { id, method } = JSON.parse(frame.kind === 'text' ? frame.text : '{}')
+          if (id === undefined) continue
+          const result = method === 'initialize' ? { protocolVersion: '1.1.0', serverSeq: 0, snapshots: [{ resource: 'ahp-root://', fromSeq: 0, state: { agents } }] } : { items: [] }
+          void far.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
+        }
+      })()
+      const client = new AhpClient(near)
+      client.connect()
+      return client as unknown as AgentHostClient
+    }, () => accounts())
+    hosts.push(host)
+    Object.assign(phoenixTestHost, { status: () => host.status(), models: () => host.models(), list: () => host.list() })
+  }
+  connect()
+  const { PhoenixAvailability } = await import('./console-global-tools.tsx')
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
+  const view = await renderClient(<PhoenixAvailability />)
+  const panel = () => document.querySelector('[aria-label="Phoenix session"]')
+  const toggle = async () => {
+    await act(async () => openPhoenix())
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+  }
+  const links = () => [...panel()?.querySelectorAll('.phoenix-unavailable a') ?? []].map((link) => [link.textContent, link.getAttribute('href')])
+  try {
+    await toggle()
+    assert.match(panel()?.textContent ?? '', /You have no Claude or Codex account.*Add one in Settings, Agent accounts, then reopen Phoenix\./)
+    assert.doesNotMatch(panel()?.textContent ?? '', /agent_host\./, 'the panel names no API action')
+    assert.deepEqual(links(), [['Open Agent accounts', '/settings/accounts']])
+
+    // Following it leaves the page to the settings.
+    const link = panel()?.querySelector('.phoenix-unavailable a'); assert.ok(link)
+    link.addEventListener('click', (event) => event.preventDefault())
+    await act(async () => { link.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event) })
+    assert.equal(panel(), null)
+
+    // The host went away meanwhile: the reason is another one, and so is the link.
+    const { status } = phoenixTestHost
+    phoenixTestHost.status = async () => { throw new Error('socket refused') }
+    globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'not found' }), { status: 404 })) as typeof fetch
+    await toggle()
+    assert.match(panel()?.textContent ?? '', /This Labby does not run the agent host/)
+    assert.deepEqual(links(), [['View agents', '/agents']])
+    phoenixTestHost.status = status
+    await toggle()
+
+    // With an account added, the next opening has a composer.
+    accounts = async () => ['claude']
+    await toggle()
+    assert.ok(panel()?.querySelector('textarea[aria-label="Message Phoenix"]'))
+    await toggle()
+
+    accounts = async () => { throw new Error('database is locked') }
+    await toggle()
+    assert.match(panel()?.textContent ?? '', /could not read your agent accounts: database is locked/)
+    assert.deepEqual(links(), [['View agents', '/agents']])
+    await toggle()
+
+    // An account does not help a host that has no agent to run with it.
+    agents = []
+    accounts = async () => []
+    connect()
+    await toggle()
+    assert.match(panel()?.textContent ?? '', /has no agents to run/)
+    assert.deepEqual(links(), [['View agents', '/agents']])
+  } finally {
+    await view.unmount()
+    for (const host of hosts) await host.shutdown()
+    Object.assign(phoenixTestHost, original)
     globalThis.fetch = originalFetch
     __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   }

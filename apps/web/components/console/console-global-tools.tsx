@@ -605,6 +605,7 @@ export function PhoenixAvailability() {
   const contextWindow = phoenixContextWindow(events) ?? selectedModel?.contextWindow
   const contextUsage = usedTokens !== undefined && contextWindow ? Math.min(100, Math.max(0, Math.round(usedTokens / contextWindow * 100))) : undefined
   const contextLabel = contextUsage === undefined ? undefined : `Context usage ${contextUsage}% (${usedTokens?.toLocaleString()} / ${contextWindow?.toLocaleString()} tokens)`
+  const wayOut = !error && status?.needsAccount ? { href: '/settings/accounts/', label: 'Open Agent accounts' } : { href: '/agents', label: 'View agents' }
   if (!open) return null
   return <aside ref={panelRef} tabIndex={-1} data-phoenix-panel aria-label="Phoenix session" className="orbit-glass phoenix-panel outline-none" onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && !isComposing(event)) { event.preventDefault(); if (threadMenuOpen || settingsOpen || modelMenuOpen) { setThreadMenuOpen(false); setSettingsOpen(false); setModelMenuOpen(false) } else void closePanel() } }}>
     <header className="phoenix-head">
@@ -645,7 +646,7 @@ export function PhoenixAvailability() {
         </div>
       </form>
     </> : <>
-      <div className="phoenix-unavailable"><h3>Session execution is unavailable</h3><p>{error ?? status?.reason ?? "Phoenix runs on this Labby's agent host. Sign in as an administrator to use it."}</p><Link href="/agents" onClick={() => setOpen(false)} className="inline-flex items-center gap-1 self-start rounded-md py-1 text-xs font-semibold text-aurora-accent-strong hover:underline focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">View agents<ArrowUpRight size={13}/></Link></div>
+      <div className="phoenix-unavailable"><h3>Session execution is unavailable</h3><p>{error ?? status?.reason ?? "Phoenix runs on this Labby's agent host. Sign in as an administrator to use it."}</p><Link href={wayOut.href} onClick={() => setOpen(false)} className="inline-flex items-center gap-1 self-start rounded-md py-1 text-xs font-semibold text-aurora-accent-strong hover:underline focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">{wayOut.label}<ArrowUpRight size={13}/></Link></div>
       <div className="phoenix-composer"><p className="phoenix-meta">Messaging becomes available when the agent host is connected.</p></div>
     </>}
   </aside>
