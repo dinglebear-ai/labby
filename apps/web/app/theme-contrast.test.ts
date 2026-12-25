@@ -152,3 +152,27 @@ test('finished setup steps and switch thumbs use a colour that is defined', () =
   const known = new Set([...globals.matchAll(/(--[\w-]+)\s*:/g), ...settings.matchAll(/(--[\w-]+)\s*:/g)].map((match) => match[1]))
   assert.deepEqual([...new Set(used)].filter((name) => !known.has(name)), [])
 })
+
+test('light: coloured text reads at 4.5:1 on hovered rows, navigation and badges tinted with its own colour', () => {
+  const BADGE_TINT = 0.15 // the strongest tint behind coloured text, e.g. bg-aurora-success/15
+  for (const color of ['--aurora-accent-primary', '--aurora-accent-strong', '--aurora-success', '--aurora-warn', '--aurora-error', '--aurora-accent-pink', '--aurora-accent-pink-strong', '--aurora-protocol', '--aurora-protocol-strong']) {
+    const text = hex(light, color)
+    for (const surface of ['--aurora-hover-bg', '--aurora-nav-bg']) {
+      const ratio = contrast(text, hex(light, surface))
+      assert.ok(ratio >= 4.5, `${color} on ${surface}: ${ratio.toFixed(2)}`)
+    }
+    for (const surface of SURFACES) {
+      const ratio = contrast(text, over(text, BADGE_TINT, hex(light, surface)))
+      assert.ok(ratio >= 4.5, `${color} on its tint over ${surface}: ${ratio.toFixed(2)}`)
+    }
+  }
+})
+
+test('the send icon in Phoenix reads on its fill in both themes', () => {
+  const phoenix = read('./orbit/phoenix.css')
+  for (const [selector, theme] of [['.phoenix-send', dark], ['.light .phoenix-send', light]] as const) {
+    const ink = rule(phoenix, selector).match(/[^-]color: (#[0-9a-f]{6})/)?.[1]
+    const ratio = contrast(hex({ ink: ink! }, 'ink'), hex(theme, '--aurora-accent-pink'))
+    assert.ok(ratio >= 4.5, `${selector}: ${ratio.toFixed(2)}`)
+  }
+})

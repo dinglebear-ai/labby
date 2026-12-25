@@ -328,21 +328,22 @@
   --console-section-label: #4a6872;
   --console-workspace-label: #4a6872;
   --console-context-text: #4a6872;
-  /* Accent and status text reads at 4.5:1 or more on page, panel and control surfaces. */
-  --aurora-accent-primary: #0269a1;
-  --aurora-accent-strong: #016097;
+  /* Accent and status text reads at 4.5:1 or more on page, panel, control and hovered surfaces,
+     and on a badge tinted with 15% of its own colour. */
+  --aurora-accent-primary: #026398;
+  --aurora-accent-strong: #015a8d;
   --aurora-accent-deep: #01579b;
-  --aurora-warn: #856513;
+  --aurora-warn: #775a11;
   --aurora-error: #9c3545;
-  --aurora-success: #297465;
+  --aurora-success: #256a5c;
   /* Light accents and status colours are dark, so what sits on them is white. */
   --primary-foreground: #ffffff;
   --sidebar-primary-foreground: #ffffff;
   --info-foreground: #ffffff;
   --success-foreground: #ffffff;
   --destructive-foreground: #ffffff;
-  --aurora-focus-ring: rgba(2, 105, 161, 0.34);
-  --aurora-active-glow: 0 0 0 1px rgba(2, 105, 161, 0.18), 0 0 16px rgba(2, 105, 161, 0.08);
+  --aurora-focus-ring: rgba(2, 99, 152, 0.34);
+  --aurora-active-glow: 0 0 0 1px rgba(2, 99, 152, 0.18), 0 0 16px rgba(2, 99, 152, 0.08);
   --aurora-shadow-medium: 0 12px 24px rgba(0, 0, 0, 0.08);
   --aurora-shadow-strong: 0 20px 38px rgba(0, 0, 0, 0.12);
   --aurora-highlight-medium: inset 0 1px 0 rgba(255, 255, 255, 0.7);
@@ -350,11 +351,11 @@
   --aurora-hover-bg: #dcedf2;
 
   /* Light remaps for the accent extensions and console scrim ramp. */
-  --aurora-accent-pink: #b84372;
-  --aurora-accent-pink-strong: #a13a64;
+  --aurora-accent-pink: #9e3a62;
+  --aurora-accent-pink-strong: #99375f;
   --aurora-accent-pink-deep: #9c3560;
-  --aurora-protocol: #a8540e;
-  --aurora-protocol-strong: #934908;
+  --aurora-protocol: #944a0c;
+  --aurora-protocol-strong: #8c4608;
   --usage-input: #c25f10;
   --usage-cached: #0288d1;
   --usage-output: #b84372;

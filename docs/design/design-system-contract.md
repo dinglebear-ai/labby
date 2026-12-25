@@ -295,8 +295,8 @@ These are the only place in Labby where saturated/neon color and decorative grad
 ### Status Guidance
 
 Artifact protocol identity uses `--aurora-protocol` (`#ff9645` dark,
-`#a8540e` light) for tints and `--aurora-protocol-strong` (`#ffb066` dark,
-`#934908` light) for foregrounds. This is the protocol orange for MCP-family
+`#944a0c` light) for tints and `--aurora-protocol-strong` (`#ffb066` dark,
+`#8c4608` light) for foregrounds. This is the protocol orange for MCP-family
 kinds and must not be substituted for operational warning gold.
 Artifact icon tiles use a 10% identity tint with a 30% border; foreground and
 tint tones are deliberately separate for blue capabilities and rose authored
