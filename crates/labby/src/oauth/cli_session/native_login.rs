@@ -117,6 +117,13 @@ where
             &mut std::io::stderr().lock(),
             theme,
         )?;
+        tracing::info!(
+            surface = "cli",
+            service = "auth",
+            action = "login",
+            browser_opened = browser.is_ok(),
+            "sign-in link shown; waiting for approval"
+        );
         loop {
             if let Some(code) = session.poll().await? {
                 manager
@@ -135,7 +142,7 @@ where
     .await;
     let result = match result {
         Ok(result) => result,
-        Err(_) => Err(anyhow::anyhow!("CLI sign-in timed out after five minutes")),
+        Err(_) => Err(Failure::TimedOut.into()),
     };
     // Await normal failure cleanup. The drop guard remains armed until it succeeds
     // so cancellation while cleaning up still gets a best-effort cleanup task.

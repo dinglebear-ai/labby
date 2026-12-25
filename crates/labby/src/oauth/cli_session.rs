@@ -9,18 +9,22 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
+use failure::{Doing, Failure};
 use labby_auth::config::AuthConfig;
 use labby_auth::upstream::runtime::build_upstream_oauth_runtime_with_redirect;
 use labby_runtime::gateway_config::{UpstreamConfig, UpstreamOauthRegistration};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+pub(crate) mod failure;
 mod native_login;
 mod profile_store;
 #[cfg(test)]
 pub(crate) mod test_support;
 
 const SUBJECT: &str = "gateway";
+/// What the lock file says while somebody signs in.
+const SIGNING_IN: &str = "signing-in";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SessionProfile {
@@ -64,25 +68,36 @@ fn default_registration(
     }
     ensure!(
         supports_dynamic,
-        "server advertises no automatic client registration; use --client-id"
+        "the server takes no new clients by itself; ask its owner for a client id and pass it with --client-id"
     );
     Ok(UpstreamOauthRegistration::Dynamic)
 }
 
 pub(crate) fn server_url(raw: &str) -> Result<Url> {
-    let url = Url::parse(raw).context("invalid Labby server URL")?;
-    ensure!(
-        url.scheme() == "https" && url.host_str().is_some(),
-        "CLI sign-in requires an HTTPS Labby server"
-    );
-    ensure!(
-        url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url.path() == "/",
-        "CLI sign-in requires a server origin without credentials, a path, query, or fragment"
-    );
+    let refused = |why: &str| {
+        failure::with_next(
+            "invalid_param",
+            labby_runtime::agent_error::AgentRecoveryAction::ReviseAndRetry,
+            format!("{why}."),
+            "Use the server's own address, such as `--server https://labby.example`. For a Labby at another kind of address, set LABBY_MCP_HTTP_TOKEN instead of signing in.".into(),
+        )
+    };
+    let url = Url::parse(raw)
+        .map_err(|error| refused(&format!("The server is not a web address: {error}")))?;
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return Err(refused("Browser sign-in needs an https address").into());
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        return Err(refused(
+            "Browser sign-in needs only the server's address, with no path, query or password in it",
+        )
+        .into());
+    }
     Ok(url)
 }
 
@@ -161,18 +176,40 @@ fn upstream(server: &Url, registration: &UpstreamOauthRegistration) -> Result<Up
     }))?)
 }
 
-async fn lock_profile(path: &Path) -> Result<std::fs::File> {
-    let lock = labby_auth::util::open_restricted_lock_file(&path.join("session.lock"))?;
+/// Hold this saved sign-in alone. The holder leaves its process id and what it
+/// does in the lock file, so a command that waits in vain can name it.
+async fn lock_profile(path: &Path, doing: Doing) -> Result<std::fs::File> {
+    let mut lock = labby_auth::util::open_restricted_lock_file(&path.join("session.lock"))?;
     for _ in 0..100 {
         match lock.try_lock() {
-            Ok(()) => return Ok(lock),
+            Ok(()) => {
+                let word = match doing {
+                    Doing::SigningIn => SIGNING_IN,
+                    Doing::Using => "using",
+                };
+                // Best effort: it only words another command's error.
+                drop(
+                    lock.set_len(0)
+                        .and_then(|()| write!(lock, "{} {word}", std::process::id())),
+                );
+                return Ok(lock);
+            }
             Err(std::fs::TryLockError::WouldBlock) => {
                 tokio::time::sleep(Duration::from_millis(100)).await
             }
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
     }
-    anyhow::bail!("another CLI sign-in or credential refresh is running for this server")
+    let mut holder = String::new();
+    // Not readable while it is locked on Windows.
+    drop((&lock).take(64).read_to_string(&mut holder));
+    let mut words = holder.split_whitespace();
+    let pid = words.next().and_then(|pid| pid.parse().ok());
+    let doing = match words.next() {
+        Some(SIGNING_IN) => Doing::SigningIn,
+        _ => Doing::Using,
+    };
+    Err(Failure::Busy { doing, pid }.into())
 }
 
 fn private_key(path: &Path, create: bool) -> Result<String> {
@@ -186,10 +223,7 @@ fn private_key(path: &Path, create: bool) -> Result<String> {
         file.sync_all()?;
     }
     // The restricted opener rejects links, unexpected owners and unsafe ancestors.
-    ensure!(
-        key_path.try_exists()?,
-        "CLI credential encryption key is missing; sign in again"
-    );
+    ensure!(key_path.try_exists()?, "its encryption key is missing");
     let mut file = labby_auth::util::open_restricted_lock_file(&key_path)?;
     ensure!(
         file.metadata()?.len() == 44,
@@ -299,13 +333,39 @@ pub(crate) async fn login_with_output(
     selection: Option<UpstreamOauthRegistration>,
     format: crate::output::OutputFormat,
 ) -> Result<()> {
+    let started = std::time::Instant::now();
+    let origin = failure::shown(server);
+    tracing::info!(surface = "cli", service = "auth", action = "login", %origin, "sign-in started");
+    match login_to_profile(server, selection, format).await {
+        Ok(()) => {
+            tracing::info!(surface = "cli", service = "auth", action = "login", %origin,
+                elapsed_ms = started.elapsed().as_millis(), "signed in");
+            Ok(())
+        }
+        Err(error) => {
+            let error = failure::of_login(server, &error);
+            // The command prints the error itself; this target stays off its console.
+            tracing::warn!(target: "labby::cli::audit", surface = "cli", service = "auth",
+                action = "login", %origin,
+                elapsed_ms = started.elapsed().as_millis(), kind = error.kind(),
+                error = error.user_message(), "sign-in failed");
+            Err(error.into())
+        }
+    }
+}
+
+async fn login_to_profile(
+    server: &Url,
+    selection: Option<UpstreamOauthRegistration>,
+    format: crate::output::OutputFormat,
+) -> Result<()> {
     let path = profile_path(server)?;
     let root = crate::installation::InstallationPaths::resolve()?;
     root.prepare_root()?;
     crate::installation::InstallationPaths::from_root(root.root().join("cli-sessions"))?
         .prepare_root()?;
     crate::installation::InstallationPaths::from_root(&path)?.prepare_root()?;
-    let _lock = lock_profile(&path).await?;
+    let _lock = lock_profile(&path, Doing::SigningIn).await?;
     let key = private_key(&path, true)?;
     login_locked(&path, &key, server, selection, format).await
 }
@@ -320,7 +380,7 @@ async fn login_locked(
     let metadata =
         labby_auth::upstream::manager::discover_published_metadata(server.join("mcp")?.as_str())
             .await?
-            .context("server does not publish OAuth metadata")?;
+            .ok_or(Failure::NoBrowserSignIn)?;
     let previous = previous_profile_for_login(path)?;
     let selection = native_login::preserve_client_selection(
         server,
@@ -371,7 +431,7 @@ async fn login_locked(
     if matches!(selection, UpstreamOauthRegistration::Dynamic) {
         ensure!(
             metadata.registration_endpoint.is_some(),
-            "server disables dynamic registration; use --client-metadata-url or --client-id"
+            "the server takes no new clients by itself; pass --client-metadata-url or --client-id"
         );
     }
     let runtime = super::upstream_stdio::build_stdio_upstream_oauth_runtime_with_theme(
@@ -484,7 +544,9 @@ pub(crate) async fn logout(server: &Url) -> Result<bool> {
         return Ok(false);
     }
     crate::installation::InstallationPaths::from_root(&path)?;
-    let _lock = lock_profile(&path).await?;
+    let _lock = lock_profile(&path, Doing::Using)
+        .await
+        .map_err(|error| failure::of_saved(&server, &error))?;
     if read_profile(&path)?.is_none() {
         return Ok(false);
     }
@@ -515,7 +577,17 @@ pub(crate) async fn token(server: &Url) -> Result<Option<String>> {
 pub(crate) async fn token_for_root(root: &Path, server: &Url) -> Result<Option<String>> {
     let server = server_url(server.as_str())?;
     let path = profile_path_for_root(root, &server)?;
-    token_at_profile(&path, &server).await
+    let token = token_at_profile(&path, &server).await;
+    token.map_err(|error| saved_unusable(&server, &error))
+}
+
+/// Say, also in the log, why the sign-in saved for `server` cannot be used.
+fn saved_unusable(server: &Url, error: &anyhow::Error) -> anyhow::Error {
+    let error = failure::of_saved(server, error);
+    // Whoever asked reports the error itself; this target stays off the console.
+    tracing::warn!(target: "labby::cli::audit", service = "auth", action = "saved_session", origin = %failure::shown(server),
+        kind = error.kind(), error = error.user_message(), "a saved sign-in could not be used");
+    error.into()
 }
 
 async fn token_at_profile(path: &Path, server: &Url) -> Result<Option<String>> {
@@ -533,7 +605,9 @@ pub(crate) async fn auth_client_for_root(
     http_client: reqwest::Client,
 ) -> Result<Option<rmcp::transport::auth::AuthClient<reqwest::Client>>> {
     let server = server_url(server.as_str())?;
-    client_at_profile(&profile_path_for_root(root, &server)?, &server, http_client).await
+    client_at_profile(&profile_path_for_root(root, &server)?, &server, http_client)
+        .await
+        .map_err(|error| saved_unusable(&server, &error))
 }
 
 async fn client_at_profile(
@@ -545,10 +619,11 @@ async fn client_at_profile(
         return Ok(None);
     }
     crate::installation::InstallationPaths::from_root(path)?.prepare_root()?;
-    let _lock = lock_profile(path).await?;
+    let _lock = lock_profile(path, Doing::Using).await?;
     let key = private_key(path, false)?;
-    let profile =
-        read_profile(path)?.context("CLI session profile is missing; run labby auth login")?;
+    let profile = read_profile(path)?;
+    // A sign-in that never finished, or one that was signed out, leaves the folder.
+    let profile = profile.ok_or_else(|| failure::not_signed_in(server))?;
     let mut config = upstream(server, &profile.registration)?;
     config.name = profile.upstream_name;
     let runtime = build_upstream_oauth_runtime_with_redirect(
@@ -564,10 +639,9 @@ async fn client_at_profile(
         .get(&config.name)
         .context("CLI OAuth manager unavailable")?
         .clone();
-    ensure!(
-        manager.has_credentials(SUBJECT).await?,
-        "no valid CLI session; run labby auth login again"
-    );
+    if !manager.has_credentials(SUBJECT).await? {
+        return Err(rmcp::transport::auth::AuthError::AuthorizationRequired.into());
+    }
     let client = manager.build_auth_client_with(SUBJECT, http_client).await?;
     // Startup refresh is covered by the profile lock above. Subsequent SDK
     // refreshes must use that same cross-process lock through the durable store.
@@ -867,6 +941,53 @@ mod tests {
             Some("operator-server-other")
         );
         assert!(!clear_profile_credentials(dir.path(), &store).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_never_finished_is_not_a_broken_one() {
+        let root = tempfile::tempdir().unwrap();
+        let server = server_url("https://labby.example").unwrap();
+        let path = profile_path_for_root(root.path(), &server).unwrap();
+        crate::installation::InstallationPaths::from_root(&path)
+            .unwrap()
+            .prepare_root()
+            .unwrap();
+        private_key(&path, true).unwrap();
+        let error = client_at_profile(&path, &server, reqwest::Client::new())
+            .await
+            .err()
+            .unwrap();
+        let error = failure::of_saved(&server, &error);
+        assert_eq!(error.kind(), "auth_required");
+        assert!(error.user_message().contains("not signed in"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_that_waits_in_vain_names_what_holds_the_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        for held in [Doing::SigningIn, Doing::Using] {
+            let holder = lock_profile(dir.path(), held).await.unwrap();
+            let error = lock_profile(dir.path(), Doing::Using).await.unwrap_err();
+            assert!(matches!(
+                error.downcast_ref(),
+                Some(Failure::Busy { doing, pid: Some(pid) })
+                    if *doing == held && *pid == std::process::id()
+            ));
+            drop(holder);
+        }
+        // Left by a Labby that wrote nothing into it.
+        let holder =
+            labby_auth::util::open_restricted_lock_file(&dir.path().join("session.lock")).unwrap();
+        holder.set_len(0).unwrap();
+        holder.try_lock().unwrap();
+        let error = lock_profile(dir.path(), Doing::Using).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref(),
+            Some(Failure::Busy {
+                doing: Doing::Using,
+                pid: None
+            })
+        ));
     }
 
     #[test]

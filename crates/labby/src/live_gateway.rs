@@ -299,11 +299,7 @@ pub async fn detect(
         // Keep the OAuth refresh future out of every CLI command's stack frame.
         token = Box::pin(crate::oauth::cli_session::token(base_url))
             .await
-            .map_err(|_| ToolError::Sdk {
-                sdk_kind: "auth_failed".to_owned(),
-                message: "Saved CLI sign-in is unavailable; run labby auth login for this server"
-                    .to_owned(),
-            })?;
+            .map_err(|error| saved_cli_error(base_url, &error))?;
         token.is_some()
     } else {
         false
@@ -313,7 +309,7 @@ pub async fn detect(
         gateway.saved_cli_session = if saved_cli_session {
             Some(
                 crate::installation::InstallationPaths::resolve()
-                    .map_err(|_| saved_cli_auth_error())?
+                    .map_err(|error| ToolError::internal_message(error.to_string()))?
                     .root()
                     .to_path_buf(),
             )
@@ -348,12 +344,12 @@ pub(crate) async fn detect_bound_bearer_target(
     })
 }
 
-fn saved_cli_auth_error() -> ToolError {
-    ToolError::Sdk {
-        sdk_kind: "auth_failed".to_owned(),
-        message: "Saved CLI sign-in is unavailable; run labby auth login for this server"
-            .to_owned(),
-    }
+/// The saved sign-in says itself why it cannot be used.
+fn saved_cli_error(server: &Url, error: &anyhow::Error) -> ToolError {
+    error
+        .downcast_ref::<ToolError>()
+        .cloned()
+        .unwrap_or_else(|| crate::oauth::cli_session::failure::not_signed_in(server))
 }
 
 /// Select only the encrypted OAuth profile under this protected installation.
@@ -365,8 +361,8 @@ pub(crate) async fn detect_bound_saved_cli_target(
     let base_url = normalize_explicit_target(server)?;
     let token = crate::oauth::cli_session::token_for_root(root, &base_url)
         .await
-        .map_err(|_| saved_cli_auth_error())?
-        .ok_or_else(saved_cli_auth_error)?;
+        .map_err(|error| saved_cli_error(&base_url, &error))?
+        .ok_or_else(|| crate::oauth::cli_session::failure::not_signed_in(&base_url))?;
     let mut gateway = detect_bound_bearer_target(server, token).await?;
     gateway.saved_cli_session = Some(root.to_path_buf());
     Ok(gateway)
@@ -788,18 +784,34 @@ fn probe_status_error(
 }
 
 fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool) -> ToolError {
+    use crate::oauth::cli_session::failure::{how_to_get_in, with_next};
+
     let suppression = if explicit {
         "; local fallback suppressed"
     } else {
         ""
     };
+    let server = sanitized_origin(base_url);
+    let unauthorized = match failure.kind {
+        "auth_required" => Some(format!("You are not signed in to {server}{suppression}.")),
+        "auth_failed" => Some(format!(
+            "{server} refused the sign-in or token this command sent{suppression}."
+        )),
+        _ => None,
+    };
+    if let Some(message) = unauthorized {
+        return with_next(
+            failure.kind,
+            labby_runtime::agent_error::AgentRecoveryAction::Reauthenticate,
+            message,
+            how_to_get_in(base_url),
+        );
+    }
     ToolError::Sdk {
         sdk_kind: failure.kind.to_string(),
         message: format!(
             "configured Labby server {} failed during {:?}: {}{suppression}",
-            sanitized_origin(base_url),
-            failure.stage,
-            failure.message
+            server, failure.stage, failure.message
         ),
     }
 }
@@ -1405,11 +1417,7 @@ impl LiveGateway {
                 self.client.clone(),
             )
             .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Saved CLI sign-in is unavailable; run labby auth login for this server"
-                )
-            })?;
+            .ok_or_else(|| crate::oauth::cli_session::failure::not_signed_in(&self.base_url))?;
             // Let the SDK read/refresh the saved session on every request.
             transport_config.auth_header = None;
             let worker = StreamableHttpClientWorker::new(client, transport_config);

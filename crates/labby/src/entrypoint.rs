@@ -442,6 +442,7 @@ fn cli_error_value(command: &str, error: &anyhow::Error, fallback_kind: &str) ->
     let agent_error = if let Some(tool_error) =
         error.downcast_ref::<crate::dispatch::error::ToolError>()
     {
+        tool_error.merge_contract_context(&mut context);
         let message = contextual_tool_error_message(error, tool_error);
         if message != tool_error.user_message() {
             context.cause = Some(labby_runtime::agent_error::sanitize_error_text(
