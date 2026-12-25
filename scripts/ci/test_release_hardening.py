@@ -92,7 +92,7 @@ def restored_caches(steps: list[dict], gated_off: bool = False) -> list[str]:
         inputs = {
             key: "" if gated_off and re.fullmatch(
                 r"\$\{\{ " + re.escape(CACHE_GATE) + r" && '[^']*' \|\| '' \}\}", value) else value
-            for key, value in step.get("with", {}).items()
+            for key, value in (step.get("with") or {}).items()
         }
         if use.startswith("./"):
             action = yaml.load((ROOT / use / "action.yml").read_text(), Loader=yaml.BaseLoader)
