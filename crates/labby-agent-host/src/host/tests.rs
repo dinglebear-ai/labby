@@ -708,7 +708,7 @@ async fn restarted_with_a_chat() -> (TestHost, Provider, Client, String) {
 }
 
 #[tokio::test]
-async fn a_message_sent_while_history_loads_keeps_the_agent() {
+async fn a_message_sent_while_history_loads_goes_out_after_it() {
     let (_host, provider, mut alice, chat) = restarted_with_a_chat().await;
     let gate = provider.hold_starts();
     alice.call("subscribe", json!({"channel": chat})).await;
@@ -719,7 +719,109 @@ async fn a_message_sent_while_history_loads_keeps_the_agent() {
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
     let mut calls = provider.calls();
     calls.retain(|call| !call.starts_with("extras"));
-    assert_eq!(calls, [r#"start s1 /tmp/work Some("acp-s1") default"#]);
+    let start = r#"start s1 /tmp/work Some("acp-s1") default"#;
+    assert_eq!(calls, [start, "close s1", start]);
+}
+
+/// What the agent starts by itself while it is being stopped has nobody left to
+/// end it.
+#[tokio::test]
+async fn work_the_agent_starts_while_it_stops_ends_with_it() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/slow1").await;
+    let host = Host::new(
+        Limits::default(),
+        store,
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c2").await;
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/slow1"}))
+        .await;
+    let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
+    let chat = chat.as_str().unwrap().to_owned();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, "close slow1").await;
+    let dispatcher = host.dispatcher();
+    let mut own = turn("own");
+    own["message"]["origin"]["kind"] = json!("agent");
+    dispatcher
+        .dispatch(&chat, serde_json::from_value(own).unwrap())
+        .unwrap();
+    assert!(dispatcher.chat_state(&chat).unwrap().active_turn.is_some());
+    provider_saw(&provider, "closed slow1").await;
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+}
+
+#[tokio::test]
+async fn opening_many_chats_leaves_room_for_a_message() {
+    let store = Store::default();
+    let now = jiff::Timestamp::now();
+    let ids = ["r1", "r2", "r3", "r4", "r5"];
+    for id in ids {
+        let record = SessionRecord {
+            id: SessionId::new(id),
+            owner: OwnerId::new("alice"),
+            provider: ProviderKind::Claude,
+            account: None,
+            provider_session_id: Some(format!("acp-{id}")),
+            working_directories: vec!["/srv/repo".into()],
+            title: None,
+            created_at: now,
+            updated_at: now,
+        };
+        store.0.lock().unwrap().insert(SessionId::new(id), record);
+    }
+    let limits = Limits {
+        max_running_sessions: 3,
+        ..Limits::default()
+    };
+    let provider = Provider::default();
+    let host = Host::new(
+        limits,
+        store,
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let gate = provider.hold_starts();
+    let mut chats = Vec::new();
+    for id in ids {
+        let channel = format!("ahp-session:/{id}");
+        let snapshot = alice.call("subscribe", json!({"channel": channel})).await;
+        let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
+        let chat = chat.as_str().unwrap().to_owned();
+        // Twice, as two windows do: it is read once.
+        for _ in 0..2 {
+            alice.call("subscribe", json!({"channel": chat})).await;
+        }
+        chats.push(chat);
+    }
+    let starts = || {
+        let calls = provider.calls();
+        calls
+            .iter()
+            .filter(|call| call.starts_with("start"))
+            .count()
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(starts(), 2, "{:?}", provider.calls());
+    // Its history waits for a permit; its message does not.
+    alice.dispatch(&chats[4], 1, turn("t1")).await;
+    provider_saw(&provider, r#"start r5 /srv/repo Some("acp-r5") default"#).await;
+    gate.add_permits(20);
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    for id in &ids[..4] {
+        provider_saw(&provider, &format!("close {id}")).await;
+    }
+    assert_eq!(starts(), 5, "{:?}", provider.calls());
 }
 
 #[tokio::test]

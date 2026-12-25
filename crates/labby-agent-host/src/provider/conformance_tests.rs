@@ -1194,6 +1194,7 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
         "on": {"session/load": {"result": {}, "updates": [
             said("user_message_chunk", "what is up"),
             said("agent_message_chunk", "the sky"),
+            {"sessionUpdate": "session_info_update", "title": "Sky talk"},
         ]}},
     });
     let (spec, transcript) = mock_agent(dir.path(), &profile);
@@ -1204,6 +1205,7 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
     agent.runtime.shutdown().await;
 
     let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    let before = listed(&mut agent).await;
     open_chat(&mut agent).await;
     let (dispatcher, chat) = (agent.dispatcher.clone(), agent.chat.clone());
     let turns = || dispatcher.chat_state(&chat).unwrap().turns;
@@ -1223,6 +1225,11 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
     eventually(|| asked("session/close") == 1).await;
     assert_eq!((asked("session/load"), asked("session/prompt")), (1, 0));
 
+    // The title is news, but looking at a chat is no change to it.
+    let after = listed(&mut agent).await;
+    assert_eq!(after["title"], "Sky talk");
+    assert_eq!(after["modifiedAt"], before["modifiedAt"]);
+
     // A message goes on from there, and shows the earlier ones once.
     let started = json!({
         "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-22T00:00:00Z",
@@ -1233,6 +1240,14 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
     assert_eq!(turns().len(), 2);
     assert_eq!((asked("session/load"), asked("session/prompt")), (2, 1));
     agent.runtime.shutdown().await;
+}
+
+/// The one session as the host lists it.
+async fn listed(agent: &mut CustomAgent) -> Value {
+    let list = agent
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    list["result"]["items"][0].clone()
 }
 
 /// Send one message and return its ended turn, as JSON text.
