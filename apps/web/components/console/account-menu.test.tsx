@@ -122,9 +122,12 @@ async function openMenu(name: 'AccountMenu' | 'WorkspaceSwitcher') {
   )
   const trigger = view.container.querySelector<HTMLButtonElement>('button[aria-expanded]')
   assert.ok(trigger)
-  const press = (key: string) => act(async () => {
-    document.activeElement?.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
-  })
+  /** Resolves to whether the menu took the key away from the page. */
+  const press = async (key: string, init: KeyboardEventInit = {}) => {
+    const event = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    await act(async () => { (document.activeElement ?? document.body).dispatchEvent(event) })
+    return event.defaultPrevented
+  }
   await act(async () => { trigger.focus(); trigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
   assert.equal(trigger.getAttribute('aria-expanded'), 'true')
   return {
@@ -174,6 +177,24 @@ for (const name of ['AccountMenu', 'WorkspaceSwitcher'] as const) {
     assert.equal(focused(), 0)
     await menu.press('ArrowUp')
     assert.equal(focused(), enabled.length - 1)
+    await menu.press('Home')
+    assert.equal(focused(), 0)
+
+    // Combined with a modifier an arrow is the browser's or the system's.
+    assert.equal(await menu.press('ArrowDown', { altKey: true }), false)
+    assert.equal(focused(), 0)
+    // Safari keeps focus on the body when a button is clicked.
+    await act(async () => { (document.activeElement as HTMLElement).blur() })
+    assert.equal(document.activeElement === document.body, true)
+    assert.equal(await menu.press('ArrowUp'), true)
+    assert.equal(focused(), enabled.length - 1)
+
+    // A key on something else in the page is not the menu's.
+    const outside = new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+    document.getElementById('elsewhere')?.dispatchEvent(outside)
+    assert.equal(outside.defaultPrevented, false)
+    await menu.press('Escape')
+    assert.equal(await menu.press('ArrowDown'), false, 'a closed menu takes no keys')
     await menu.close()
   })
 

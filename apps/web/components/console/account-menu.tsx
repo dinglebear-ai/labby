@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import { BookOpen, Check, ChevronsUpDown, Lock, LogOut, Moon, Settings, Sun } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
@@ -40,16 +41,27 @@ function switchWorkspace(selection: { teamId?: string | null; projectId?: string
   }
 }
 
+/** A held Escape repeats. Until another key is pressed, the repeats belong to the press that closed the menu. */
+function ignoreHeldEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && event.repeat) event.preventDefault()
+  else window.removeEventListener('keydown', ignoreHeldEscape, true)
+}
+
 /**
  * Open state and keyboard behaviour shared by the two top-bar menus. Escape
  * and arrow keys are taken in the capture phase: the shell listens for Escape
- * on the same window, and an open menu has to come first.
+ * on the same window, and an open menu has to come first. Going to another page
+ * or moving focus elsewhere closes the menu, so it never holds keys that belong
+ * to a field or dialog.
  */
 function useTopbarMenu() {
   const [open, setOpen] = React.useState(false)
   const rootRef = React.useRef<HTMLDivElement>(null)
   const triggerRef = React.useRef<HTMLButtonElement>(null)
   const menuId = React.useId()
+  const pathname = usePathname()
+
+  React.useEffect(() => setOpen(false), [pathname])
 
   React.useEffect(() => {
     if (!open) return
@@ -59,11 +71,14 @@ function useTopbarMenu() {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
+        window.addEventListener('keydown', ignoreHeldEscape, true)
         triggerRef.current?.focus()
         setOpen(false)
         return
       }
-      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !rootRef.current?.contains(event.target as Node)) return
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      // Safari leaves focus on the body when a button is clicked.
+      if (!rootRef.current || (event.target !== document.body && !rootRef.current.contains(event.target as Node))) return
       const rows = [...rootRef.current.querySelectorAll<HTMLElement>('[data-menurow="1"]:not([disabled])')]
       if (!rows.length) return
       event.preventDefault()
@@ -159,6 +174,8 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
           id={menuId}
           role="menu"
           aria-label="Account"
+          // The rows show shell keys (⌘,), so those keep working from inside.
+          data-shell-keys
           data-anim="menu"
           style={{
             position: 'fixed',
