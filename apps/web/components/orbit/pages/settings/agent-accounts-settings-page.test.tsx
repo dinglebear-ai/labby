@@ -7,6 +7,7 @@ import { installTestDom } from '@/lib/testing/dom-install'
 installTestDom()
 Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: window.HTMLInputElement })
 Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 
 const originalFetch = globalThis.fetch
 test.afterEach(() => {
@@ -20,11 +21,21 @@ type Reply = (call: Call) => Response
 const claude = { id: 'id-1', provider: 'claude', label: 'personal', is_default: true, created_at: '2026-12-01T09:00:00Z' }
 const codex = { id: 'id-2', provider: 'codex', label: 'work', is_default: false, created_at: '2026-12-02T09:00:00Z' }
 
-async function open(reply: Reply) {
+/** What the server has as pools. */
+let pools: unknown[] = []
+test.beforeEach(() => { pools = [] })
+
+async function open(reply: Reply, usageReply: (call: Call) => Response | Promise<Response> = (call) => Response.json({ account_id: call.params.account_id, windows: [], message: 'not known yet' }), poolsFailOnce = false) {
   const calls: Call[] = []
   globalThis.fetch = async (url, init) => {
     const call = { url: String(url), ...JSON.parse(String(init?.body)) } as Call
     calls.push(call)
+    if (call.action === 'agent_host.accounts.usage') return usageReply(call)
+    if (call.action === 'agent_host.pools.list') {
+      if (!poolsFailOnce) return Response.json(pools)
+      poolsFailOnce = false
+      return Response.json({ kind: 'internal_error', message: 'no pools now' }, { status: 500 })
+    }
     return reply(call)
   }
   const { renderClient } = await import('@/lib/testing/dom-test-utils')
@@ -249,5 +260,179 @@ test('a gateway without agent sessions says so and offers no form', async () => 
   try {
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /does not run agent sessions/)
     assert.equal(document.querySelector('form'), null)
+  } finally { await page.unmount() }
+})
+
+test('each account shows its own plan use, and one that cannot be read says so', async () => {
+  const resets = new Date(Date.now() + 86_400_000).toISOString()
+  const page = await open(
+    () => Response.json([claude, codex]),
+    (call) => call.params.account_id === codex.id
+      ? Response.json({
+          account_id: codex.id,
+          windows: [
+            { name: '5-hour', used_percent: 100, limit_reached: true, resets_at: resets, read_at: new Date().toISOString() },
+            { name: 'Weekly', used_percent: null, limit_reached: false, resets_at: null, read_at: '2026-01-01T00:00:00Z' },
+          ],
+        })
+      : Response.json({ kind: 'internal_error', message: 'no answer from the host' }, { status: 500 }),
+  )
+  try {
+    const [first, second] = [...page.container.querySelectorAll('[aria-label^="Plan use of "]')].map((item) => item.textContent ?? '')
+    assert.match(first, /Plan use: .*no answer from the host/)
+    assert.doesNotMatch(first, /%/)
+    assert.match(second, /5-hour: limit reached, resets /)
+    assert.doesNotMatch(second, /0%/)
+    assert.match(second, /Weekly: use not given \(as of /)
+    assert.ok(page.container.querySelector('[aria-label="Plan use of Codex work"]'))
+  } finally { await page.unmount() }
+})
+
+test('a new login does not show the old one\u2019s plan use, and only what changed is read again', async () => {
+  let answer: (() => void) | undefined
+  let used = 80
+  const reading = (id: string, percent: number) => Response.json({
+    account_id: id,
+    windows: [{ name: 'Weekly', used_percent: percent, limit_reached: false, resets_at: null, read_at: new Date().toISOString() }],
+  })
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([claude, codex])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ expires_at: new Date(Date.now() + 600_000).toISOString(), sign_in_id: 's-9', provider: 'codex', url: 'https://codex.example/device', user_code: 'ABCD-12345', needs_code: false })
+    if (call.action === 'agent_host.accounts.sign_in_finish') return Response.json({ status: 'done', account: codex })
+    return Response.json(codex)
+  }, (call) => {
+    const id = call.params.account_id
+    if (id !== codex.id || used === 80) return reading(id, 80)
+    return new Promise((resolve) => { answer = () => resolve(reading(id, used)) })
+  })
+  const reads = (id: string) => page.calls.filter((call) => call.action === 'agent_host.accounts.usage' && call.params.account_id === id).length
+  const shown = () => page.container.querySelector('[aria-label="Plan use of Codex work"]')?.textContent
+  try {
+    assert.match(shown() ?? '', /80% used/)
+    await page.click('Make Codex work the default')
+    assert.deepEqual([reads(claude.id), reads(codex.id)], [1, 1])
+    used = 5
+    await page.click('Sign in to Codex work again')
+    for (let tries = 0; !answer && tries < 200; tries += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    assert.equal(shown(), undefined)
+    await act(async () => { answer?.(); await new Promise((resolve) => setTimeout(resolve, 20)) })
+    assert.match(shown() ?? '', /5% used/)
+    assert.deepEqual([reads(claude.id), reads(codex.id)], [1, 2])
+
+    // Coming back later reads again; coming straight back does not.
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    assert.equal(reads(claude.id), 1)
+    const now = Date.now
+    Date.now = () => now() + 120_000
+    try {
+      await act(async () => { window.dispatchEvent(new Event('focus')); await new Promise((resolve) => setTimeout(resolve, 20)) })
+    } finally { Date.now = now }
+    assert.equal(reads(claude.id), 2)
+  } finally { await page.unmount() }
+})
+
+test('accounts of one agent are grouped, and one is picked', async () => {
+  const second = { ...claude, id: 'id-3', label: 'second', is_default: false }
+  const pool = { id: 'p-1', provider: 'claude', label: 'main', accounts: ['id-3', 'id-1'], active: 'id-3', switch_at_limit: false }
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([claude, second, codex])
+    pools = call.action === 'agent_host.pools.remove' ? [] : [pool]
+    return Response.json(pool)
+  })
+  const box = (id: string) => document.getElementById(`agent-pool-${id}`) as HTMLButtonElement | null
+  const check = (id: string) => act(async () => box(id)!.click())
+  const sent = (action: string) => page.calls.filter((call) => call.action === `agent_host.pools.${action}`).map((call) => call.params)
+  try {
+    await page.click('New pool')
+    // Only the agent's own accounts are offered.
+    assert.equal(box('id-2'), null)
+    await page.type('agent-pool-label', ' main ')
+    assert.equal(page.button('Create pool')?.disabled, true)
+    await check('id-3')
+    await check('id-1')
+    await page.click('Create pool')
+    assert.deepEqual(sent('create'), [{ label: 'main', account_ids: ['id-3', 'id-1'] }])
+    assert.match(page.container.textContent ?? '', /Claude · second, personal/)
+    assert.equal(document.querySelector('[aria-label="Active account of Claude pool main"]')?.textContent, 'second')
+
+    // An account is in one pool at most.
+    await page.click('New pool')
+    assert.equal(box('id-1')?.disabled, true)
+    await page.click('Cancel')
+    await page.click('Edit Claude pool main')
+    await check('id-3')
+    await page.click('Save pool')
+    assert.deepEqual(sent('update'), [{ pool_id: 'p-1', label: 'main', account_ids: ['id-1'] }])
+
+    // Moving chats at a limit is off until it is turned on here.
+    await page.click('Edit Claude pool main')
+    const move = document.getElementById('agent-pool-switch') as HTMLButtonElement
+    assert.equal(move.getAttribute('aria-checked'), 'false')
+    await act(async () => move.click())
+    pool.switch_at_limit = true
+    await page.click('Save pool')
+    assert.deepEqual(sent('update')[1], { pool_id: 'p-1', label: 'main', switch_at_limit: true })
+    assert.match(page.container.textContent ?? '', /moves chats at a limit/)
+    await page.click('Remove Claude pool main')
+    assert.deepEqual(sent('remove'), [{ pool_id: 'p-1' }])
+    assert.equal(page.button('Edit Claude pool main'), undefined)
+  } finally { await page.unmount() }
+})
+
+test('a pool that could not be made says why and keeps what was filled in', async () => {
+  const page = await open((call) => call.action === 'agent_host.accounts.list'
+    ? Response.json([claude])
+    : Response.json({ kind: 'conflict', message: 'a pool named `main` already exists' }, { status: 409 }))
+  try {
+    await page.click('New pool')
+    await page.type('agent-pool-label', 'main')
+    await act(async () => document.getElementById('agent-pool-id-1')!.click())
+    await page.click('Create pool')
+    assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /already exists/)
+    assert.equal((document.getElementById('agent-pool-label') as HTMLInputElement).value, 'main')
+  } finally { await page.unmount() }
+})
+
+test('an open pool form keeps up with what happens around it', async () => {
+  const second = { ...claude, id: 'id-3', label: 'second', is_default: false }
+  const main = { id: 'p-1', provider: 'claude', label: 'main', accounts: ['id-1', 'id-3'], active: 'id-1', switch_at_limit: false }
+  const other = { id: 'p-2', provider: 'codex', label: 'other', accounts: ['id-2'], active: 'id-2', switch_at_limit: false }
+  let listed = [claude, second, codex]
+  let failing = true
+  pools = [main, other]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json(listed)
+    if (call.action === 'agent_host.accounts.remove') { listed = [second, codex]; return Response.json(claude) }
+    if (call.action === 'agent_host.pools.remove') { pools = [main]; return Response.json(other) }
+    if (failing) { failing = false; return Response.json({ kind: 'internal_error', message: 'try later' }, { status: 500 }) }
+    return Response.json(main)
+  })
+  const sent = () => page.calls.filter((call) => call.action === 'agent_host.pools.update').map((call) => call.params)
+  try {
+    await page.click('Edit Claude pool main')
+    await page.type('agent-pool-label', 'new name')
+    // Work on another pool leaves the form alone.
+    await page.click('Remove Codex pool other')
+    assert.equal((document.getElementById('agent-pool-label') as HTMLInputElement).value, 'new name')
+    // A rename sends no accounts, and one that failed can be sent again.
+    await page.click('Save pool')
+    assert.deepEqual(sent(), [{ pool_id: 'p-1', label: 'new name' }])
+    assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /try later/)
+    // An account that is removed meanwhile is no longer asked for.
+    await page.click('Remove Claude personal')
+    await page.click('Remove account')
+    await page.click('Save pool')
+    assert.deepEqual(sent()[1], { pool_id: 'p-1', label: 'new name', account_ids: ['id-3'] })
+    assert.equal(document.getElementById('agent-pool-label'), null)
+  } finally { await page.unmount() }
+})
+
+test('a pool list that loads after a failure takes the message away', async () => {
+  const page = await open((call) => call.action === 'agent_host.accounts.list' ? Response.json([claude, codex]) : Response.json(codex), undefined, true)
+  try {
+    assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /no pools now/)
+    await page.click('Make Codex work the default')
+    assert.equal(document.querySelector('[role=alert]'), null)
+    assert.ok(page.button('New pool'))
   } finally { await page.unmount() }
 })

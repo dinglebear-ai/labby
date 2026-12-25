@@ -14,23 +14,30 @@ import {
   cancelAgentSignIn,
   checkAgentAccount,
   listAgentAccounts,
+  readAgentAccountUsage,
   removeAgentAccount,
   setDefaultAgentAccount,
   startAgentSignIn,
   type AgentAccount,
+  type AgentAccountUsage,
   type AgentProvider,
   type AgentSignIn,
   type AgentSignInFor,
 } from '@/lib/api/agent-accounts-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
+import { AgentPoolsCard } from './agent-pools-card'
 import { AgentSignInSteps } from './agent-sign-in'
+import { AgentUsageLines } from './agent-usage-lines'
 import { SettingsPageHead } from './settings-nav'
 
 const PROVIDER_NAMES: Record<AgentProvider, string> = { claude: 'Claude', codex: 'Codex' }
 
 /** A Claude and a Codex account can share a name, so both parts are said. */
 const named = (account: AgentAccount): string => `${PROVIDER_NAMES[account.provider]} ${account.label}`
+
+/** Coming back to the page reads plan use again once it is this old. */
+const USAGE_FRESH_MS = 60_000
 
 type Notice = { ok: boolean; text: string }
 
@@ -48,7 +55,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
   const [label, setLabel] = useState('')
   // A Claude token, or Codex's command to run on the host, instead of the sign-in.
   const [byHand, setByHand] = useState(false)
-  const [signIn, setSignIn] = useState<{ start: AgentSignIn; name: string }>()
+  const [signIn, setSignIn] = useState<{ start: AgentSignIn; name: string; accountId?: string }>()
   const [hasToken, setHasToken] = useState(false)
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string>()
@@ -56,11 +63,23 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
   const [copied, setCopied] = useState<string>()
   const [busy, setBusy] = useState<string>()
   const [notices, setNotices] = useState<Record<string, Notice>>({})
+  const [usage, setUsage] = useState<Record<string, AgentAccountUsage>>({})
   const [removing, setRemoving] = useState<AgentAccount>()
   // The token stays in its field, out of React state, and is cleared once saved.
   const token = useRef<HTMLInputElement>(null)
   // Only the newest list counts, so a slow older one never brings back a removed account.
   const latestLoad = useRef(0)
+
+  // When each account's plan use was last asked for. Only the newest answer counts.
+  const usageAsked = useRef<Record<string, { at: number }>>({})
+
+  const readUsage = useCallback((id: string): void => {
+    const asked = { at: Date.now() }
+    usageAsked.current[id] = asked
+    readAgentAccountUsage(id)
+      .catch((reason: unknown): AgentAccountUsage => ({ account_id: id, windows: [], message: getErrorMessage(reason, 'could not be read') }))
+      .then((read) => { if (usageAsked.current[id] === asked) setUsage((all) => ({ ...all, [id]: read })) })
+  }, [])
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
     const turn = ++latestLoad.current
@@ -69,17 +88,36 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
       if (signal?.aborted || turn !== latestLoad.current) return
       setAccounts(listed)
       setLoadError(undefined)
+      // Each on its own, so a slow or failing one holds up no other. Asking
+      // Codex starts it, so only accounts that are new here are read.
+      for (const { id } of listed) if (!usageAsked.current[id]) readUsage(id)
     } catch (reason) {
       if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
       setLoadError(loadFailure(reason))
     }
-  }, [])
+  }, [readUsage])
 
   useEffect(() => {
     const controller = new AbortController()
     void load(controller.signal)
     return () => controller.abort()
   }, [load])
+
+  useEffect(() => {
+    const onFocus = (): void => {
+      for (const { id } of accounts ?? []) {
+        if (Date.now() - (usageAsked.current[id]?.at ?? 0) > USAGE_FRESH_MS) readUsage(id)
+      }
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [accounts, readUsage])
+
+  /** Read plan use again after a sign-in, which can be to another login. */
+  function forgetUsage(id: string): void {
+    setUsage((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)))
+    readUsage(id)
+  }
 
   async function add(event: React.FormEvent): Promise<void> {
     event.preventDefault()
@@ -117,7 +155,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
     setAddError(undefined)
     setLoginCommand(undefined)
     try {
-      setSignIn({ start: await startAgentSignIn(wanted), name })
+      setSignIn({ start: await startAgentSignIn(wanted), name, accountId: 'account_id' in wanted ? wanted.account_id : undefined })
       // The form makes way for the steps, and its token goes with it.
       setHasToken(false)
     } catch (reason) {
@@ -169,18 +207,20 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
               key={account.id}
               label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null}</>}
               description={`${PROVIDER_NAMES[account.provider]} · added ${new Date(account.created_at).toLocaleDateString()}`}
-              meta={notice ? (
-                <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
+              meta={<>
+                <AgentUsageLines name={named(account)} usage={usage[account.id]} />
+                {notice ? <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
                   {notice.ok ? <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-aurora-success" /> : <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />}
                   {notice.text}
-                </p>
-              ) : undefined}
+                </p> : null}
+              </>}
               control={
                 <>
                   <OrbitButton
                     aria-label={`Check ${named(account)}`}
                     disabled={busy !== undefined}
                     onClick={() => void run(account, async () => {
+                      readUsage(account.id)
                       const health = await checkAgentAccount(account.id)
                       return { ok: health.ready, text: health.message }
                     })}
@@ -209,6 +249,8 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
         })}
       </SettingsCard>
 
+      {accounts?.length ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} /> : null}
+
       {signIn ? (
         <SettingsCard title={`Sign in to ${signIn.name}`}>
           <AgentSignInSteps
@@ -219,12 +261,14 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
               setSignIn(undefined)
               setLabel('')
               setNotices((all) => ({ ...all, [account.id]: { ok: true, text: `Signed in to ${named(account)}.` } }))
+              forgetUsage(account.id)
               void load()
             }}
             onFailed={(message) => {
               setSignIn(undefined)
               setAddError(message)
               // The account can be there even so, when only the answer was lost.
+              if (signIn.accountId) forgetUsage(signIn.accountId)
               void load()
             }}
             onCancel={() => cancelSignIn(signIn.start.sign_in_id)}

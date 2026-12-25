@@ -213,13 +213,18 @@ impl Core {
         // The person's own instructions and MCP servers hold for the session.
         let mut extras = SessionExtras {
             mcp_servers: session.extras.mcp_servers.clone(),
+            stopped_mcp_servers: session.extras.stopped_mcp_servers.clone(),
             system_prompt: session.extras.system_prompt.clone(),
             ..SessionExtras::default()
         };
         if provider == agent.provider {
             // They are one agent's, and can be what it must not do.
             extras.agent_options = agent.extras.agent_options.clone();
-            extras.approve_mcp_servers = agent.extras.approve_mcp_servers.clone();
+        }
+        if provider.as_str() == session.state.provider {
+            // They name the session's servers. A source chat that was moved in
+            // can have others of the same name.
+            extras.approve_mcp_servers = session.extras.approve_mcp_servers.clone();
         }
         match (&p.source, from) {
             (Some(ChatSource::Fork(source)), Some(from)) => {
@@ -227,6 +232,7 @@ impl Core {
                 let copied = self.fork_point(&from.session, cursor, instructed)?;
                 own_directories = from.state.working_directories.clone();
                 extras.mcp_servers = copied.extras.mcp_servers;
+                extras.stopped_mcp_servers = copied.extras.stopped_mcp_servers;
                 extras.system_prompt = copied.extras.system_prompt;
                 extras.agent_options = copied.extras.agent_options;
                 extras.approve_mcp_servers = copied.extras.approve_mcp_servers;
@@ -381,12 +387,11 @@ impl Core {
             at.clone(),
             at,
             None,
-            Some(chat.session),
+            extras.clone(),
         );
         self.dress_chat(&uri, &extras);
         if let Some(entry) = self.sessions.get_mut(&uri) {
             entry.renamed = Some(entry.state.title.clone()).filter(|title| !title.is_empty());
-            entry.extras = extras;
         }
         let message = p.initial_message.as_ref().map(to_value);
         self.enqueue(
@@ -457,6 +462,7 @@ impl Core {
         };
         let chat = entry.state.default_chat.clone().unwrap_or_default();
         if let Some(message) = message {
+            self.leave_archive(&chat);
             self.commit_internal(
                 &chat,
                 action(json!({
@@ -710,9 +716,24 @@ impl Core {
 
     // ── Folders ────────────────────────────────────────────────────────
 
-    /// Why a session must keep a folder: a chat runs in it by its own choice.
+    /// Why a session must keep a folder, as a chat runs in it by its own choice,
+    /// or cannot have another, as the agent of one of its chats takes no more.
     pub(super) fn folder_refusal(&self, uri: &str, action: &StateAction) -> Option<String> {
         let gone = match action {
+            StateAction::SessionWorkingDirectorySet(_) => {
+                let one_only = self.children(uri).into_iter().find_map(|child| {
+                    self.reopen_of(&child, action)?;
+                    let provider = &self.sessions[&child].state.provider;
+                    let mut agents = self.root.agents.iter();
+                    let agent = agents.find(|agent| agent.provider == *provider)?;
+                    let can = agent.capabilities.as_ref();
+                    can.is_none_or(|can| can.multiple_working_directories.is_none())
+                        .then(|| provider.clone())
+                });
+                return one_only.map(|agent| {
+                    format!("the {agent} agent of another chat works in one folder only, as far as this host knows; close or move that chat first")
+                });
+            }
             StateAction::SessionWorkingDirectoryRemoved(gone) => &gone.directory,
             StateAction::SessionWorkingDirectoryReplaced(gone) => &gone.directory,
             _ => return None,
@@ -750,8 +771,22 @@ impl Core {
             if self.sessions[&child].extras.own_directories {
                 continue;
             }
-            if let Err(error) = self.commit(&child, change.clone(), Source::Client, None, None) {
-                tracing::warn!(surface = "agent_host", error, "a folder not passed on");
+            let reopen = self.reopen_of(&child, change);
+            match self.commit(&child, change.clone(), Source::Client, None, None) {
+                // Its agent takes them when it opens its session.
+                Ok(_) => {
+                    if let Some(reopen) = reopen {
+                        self.reopen(&child, reopen);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        session = child,
+                        error,
+                        "a chat's agent did not get its session's folder change"
+                    );
+                }
             }
         }
     }
@@ -855,7 +890,7 @@ impl Core {
     }
 
     /// Keep an entry's extras. The receiver hears whether that worked.
-    fn save(&self, uri: &str) -> oneshot::Receiver<bool> {
+    fn save(&mut self, uri: &str) -> oneshot::Receiver<bool> {
         let (kept, answer) = oneshot::channel();
         self.enqueue(uri, Job::PersistExtras(Some(kept)));
         answer
@@ -961,6 +996,7 @@ impl Core {
         }
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.extras.first_closed = true;
+            entry.extras.replies.clear();
         }
         self.enqueue(uri, Job::PersistExtras(None));
         self.enqueue(uri, Job::Detach);

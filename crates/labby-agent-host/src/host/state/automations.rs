@@ -334,7 +334,7 @@ impl Core {
             .collect();
         subscribers.extend(from.filter(|from| !subscribers.contains(from)));
         for conn in subscribers {
-            self.send(conn, message.clone());
+            self.send_on(conn, AUTOMATIONS_URI, message.clone(), None);
         }
         self.seq
     }

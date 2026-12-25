@@ -231,3 +231,37 @@ async fn a_cancelled_turns_call_is_not_approved() {
         json!({"outcome": {"outcome": "cancelled"}})
     );
 }
+
+/// Codex offers the permission profiles of its configuration as modes,
+/// such as `permission-profile:reviewer`, which can extend `:read-only`.
+#[tokio::test]
+async fn a_permission_profile_labby_does_not_know_is_not_approved() {
+    let f = codex("permission-profile:reviewer", approving()).await;
+    f.update(mcp_call("c1", "labby")).await;
+    asks(&f, 1, question("acp-s1", "c1")).await;
+    waits(&f, 0);
+}
+
+/// A client's change shows in the state before the session's queue
+/// gets to it.
+#[tokio::test]
+async fn read_only_counts_as_soon_as_the_state_shows_it() {
+    let f = codex("workspace-write", approving()).await;
+    f.update(mcp_call("c1", "labby")).await;
+    let change = json!({"channel": SESSION, "clientSeq": 90,
+        "action": {"type": "session/configChanged", "config": {"mode": "read-only"}}});
+    f.conn
+        .inbound
+        .send(json!({"jsonrpc": "2.0", "method": "dispatchAction", "params": change}).to_string())
+        .await
+        .unwrap();
+    for _ in 0..1000 {
+        if f.setting("mode") == "read-only" {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(f.setting("mode"), "read-only");
+    asks(&f, 1, question("acp-s1", "c1")).await;
+    waits(&f, 0);
+}

@@ -27,7 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "macros"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "macros", "net"] }
 tracing.workspace = true
 uuid.workspace = true
 
@@ -43,8 +43,9 @@ cap-std = "4.0"
 globset = { version = "0.4", default-features = false }
 notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
 
-# For the tests that read the log.
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+# For the tests that read the log.
 tracing-subscriber.workspace = true
 
 [lints]
