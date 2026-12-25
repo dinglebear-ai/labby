@@ -44,29 +44,30 @@ class ProductDocsServiceIndexTests(unittest.TestCase):
         self.assertEqual(MODULE.service_names_from_table(text, "Missing"), set())
 
 
-class ProductDocsProvisioningPackageTests(unittest.TestCase):
+class ProductDocsProvisioningGuideTests(unittest.TestCase):
     PLAN = (
         "packages:\n  # A comment.\n  sets:\n"
-        "    - action: install\n      packages:\n        - git\n        - libcap-ng0\n"
         "    - action: remove\n      packages:\n        - retired\n"
+        "    - action: install\n      packages:\n        - git\n        - libcap-ng0\n"
         "\nactions:\n  - action: |-\n        - not-a-package\n"
+        "      # LABBY_SUPPLY: uv\n      # LABBY_SUPPLY: mise_installer\n"
     )
+    TRUST = "\n### What Provisioning Trusts\n\n| `uv` | The archive |\n| mise | The script |\n"
+    PAGE = "docs/runtime/HOST_GATEWAY.md"
+    PLAN_PATH = ".config/provision/labby-host.yaml"
 
-    def failures(self, host: str, plan: str = PLAN) -> list[str]:
+    def failures(self, host: str, plan: str = PLAN, trust: str = TRUST) -> list[str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for path, text in (
-                (".config/provision/labby-host.yaml", plan),
-                ("docs/runtime/HOST_GATEWAY.md", host),
-            ):
+            for path, text in ((self.PLAN_PATH, plan), (self.PAGE, host + trust)):
                 (root / path).parent.mkdir(parents=True)
                 (root / path).write_text(text, encoding="utf-8")
             failures: list[str] = []
             with patch.object(MODULE, "ROOT", root):
-                MODULE.validate_provisioning_packages(failures)
+                MODULE.validate_provisioning_guide(failures)
         return failures
 
-    def test_matching_floor_is_accepted_across_line_breaks(self) -> None:
+    def test_matching_page_is_accepted_across_line_breaks(self) -> None:
         self.assertEqual(
             self.failures("the apt package\nfloor (`git` and\n`libcap-ng0`); not `adb`\n"), []
         )
@@ -76,17 +77,71 @@ class ProductDocsProvisioningPackageTests(unittest.TestCase):
         self.assertEqual(
             self.failures("the package floor (`git`, `retired`); `libcap-ng0`, `adb`\n"),
             [
-                "docs/runtime/HOST_GATEWAY.md: package floor omits libcap-ng0",
-                "docs/runtime/HOST_GATEWAY.md: package floor lists retired, which is not in the plan",
+                f"{self.PAGE}: package floor omits libcap-ng0",
+                f"{self.PAGE}: package floor lists retired, which is not in the plan",
             ],
+        )
+
+    def test_yaml_spelling_does_not_hide_a_package(self) -> None:
+        for spelling in ("        - jq  # JSON", '        - "jq"', "        - 'jq'", "      - jq"):
+            with self.subTest(spelling=spelling):
+                plan = self.PLAN.replace("        - git\n", f"        - git\n{spelling}\n")
+                self.assertEqual(
+                    self.failures("package floor (`git`, `libcap-ng0`); `adb`\n", plan),
+                    [f"{self.PAGE}: package floor omits jq"],
+                )
+        plan = self.PLAN.replace("    - action: remove", '    - action: "install"')
+        self.assertEqual(
+            self.failures("package floor (`git`, `libcap-ng0`); `adb`\n", plan),
+            [f"{self.PAGE}: package floor omits retired"],
         )
 
     def test_unreadable_lists_fail_instead_of_passing(self) -> None:
         self.assertEqual(
             self.failures("`adb`\n", "packages: {}\n"),
-            [".config/provision/labby-host.yaml: no install packages found"],
+            [
+                f"{self.PLAN_PATH}: no install packages found",
+                f"{self.PLAN_PATH}: no LABBY_SUPPLY pins found",
+            ],
         )
         self.assertEqual(len(self.failures("`git`, `libcap-ng0`, `adb`\n")), 2)
+        plan = self.PLAN.replace(
+            "    - action: remove\n",
+            "    - action: install\n      packages: [jq]\n    - action: remove\n",
+        )
+        self.assertEqual(
+            self.failures("package floor (`git`, `libcap-ng0`); `adb`\n", plan),
+            [f"{self.PLAN_PATH}: an install set has no readable packages"],
+        )
+
+    def test_missing_android_note_is_reported(self) -> None:
+        self.assertEqual(
+            self.failures("package floor (`git`, `libcap-ng0`)\n"),
+            [f"{self.PAGE}: the opt-in Android packages (`adb`) are not described"],
+        )
+
+    def test_pinned_tool_missing_from_the_trust_table_is_named(self) -> None:
+        host = "package floor (`git`, `libcap-ng0`); `adb`\n"
+        # Neither prose, a longer word, nor another section's table counts.
+        trust = (
+            "\n### What Provisioning Trusts\n\nmise\n\n| `uv` | premise, mises |\n"
+            "\n## Next\n\n| mise |\n"
+        )
+        self.assertEqual(
+            self.failures(host, trust=trust),
+            [f"{self.PAGE}: trust table omits mise_installer"],
+        )
+        self.assertEqual(len(self.failures(host, trust="")), 2)
+
+    def test_docs_check_includes_the_guide(self) -> None:
+        def report(failures: list[str]) -> None:
+            failures.append("stubbed guide failure")
+
+        output = io.StringIO()
+        with patch.object(MODULE, "validate_provisioning_guide", report):
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                self.assertEqual(MODULE.main(), 1)
+        self.assertIn("stubbed guide failure", output.getvalue())
 
 
 class ProductDocsCrateReadmeTests(unittest.TestCase):

@@ -359,16 +359,19 @@ def validate_install_config_deployment_contracts(failures: list[str]) -> None:
         )
 
 
-def validate_provisioning_packages(failures: list[str]) -> None:
-    """Compare the documented root package floor with the provisioning plan's."""
+def validate_provisioning_guide(failures: list[str]) -> None:
+    """Compare the documented package floor and trust table with the provisioning plan."""
     plan_path = ".config/provision/labby-host.yaml"
-    plan = (ROOT / plan_path).read_text(encoding="utf-8").split("\nactions:\n", 1)[0]
-    planned = {
-        package
-        for package_set in plan.split("    - action: ")[1:]
-        if package_set.startswith("install\n")
-        for package in re.findall(r"(?m)^ {8}- (\S+)$", package_set)
-    }
+    plan = (ROOT / plan_path).read_text(encoding="utf-8")
+    planned: set[str] = set()
+    # The scripts under `actions:` start with `- action: |-`, so they match no install set.
+    for package_set in re.split(r"(?m)^ *- action: ", plan)[1:]:
+        if re.match(r"[\"']?install\b", package_set):
+            # A quoted name or a trailing comment must not hide a package.
+            packages = re.findall(r"(?m)^ +- [\"']?([^\s\"'#]+)", package_set)
+            if not packages:
+                failures.append(f"{plan_path}: an install set has no readable packages")
+            planned.update(packages)
     if not planned:
         failures.append(f"{plan_path}: no install packages found")
 
@@ -382,6 +385,16 @@ def validate_provisioning_packages(failures: list[str]) -> None:
         failures.append(f"{host_path}: package floor lists {package}, which is not in the plan")
     if "`adb`" not in host:
         failures.append(f"{host_path}: the opt-in Android packages (`adb`) are not described")
+
+    # Pins are named for the tool, with an optional suffix such as `_installer`.
+    pins = re.findall(r"(?m)^ *# LABBY_SUPPLY: (\S+)$", plan)
+    if not pins:
+        failures.append(f"{plan_path}: no LABBY_SUPPLY pins found")
+    trust = host.partition("\n### What Provisioning Trusts\n")[2].partition("\n#")[0]
+    table = "\n".join(line for line in trust.splitlines() if line.startswith("|")).lower()
+    for pin in pins:
+        if not re.search(rf"\b{re.escape(pin.split('_', 1)[0])}\b", table):
+            failures.append(f"{host_path}: trust table omits {pin}")
 
 
 def generated_cli_help() -> dict[tuple[str, ...], str]:
@@ -596,7 +609,7 @@ def main() -> int:
     validate_instruction_budgets(failures)
     validate_auth_bypass_guidance(failures)
     validate_install_config_deployment_contracts(failures)
-    validate_provisioning_packages(failures)
+    validate_provisioning_guide(failures)
     validate_shipped_skill_cli_examples(failures)
     validate_documented_cli_commands(failures)
     validate_documented_just_recipes(failures)

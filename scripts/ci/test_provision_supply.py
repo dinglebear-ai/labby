@@ -54,7 +54,7 @@ class ProvisionSupply(unittest.TestCase):
                                         env=env, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_documented_root_packages_match_the_plan(self):
+    def test_provisioning_guide_matches_the_plan(self):
         # docs-check runs this for a change to the page; CI routes a change to
         # the plan alone here.
         spec = importlib.util.spec_from_file_location(
@@ -62,7 +62,7 @@ class ProvisionSupply(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         failures = []
-        module.validate_provisioning_packages(failures)
+        module.validate_provisioning_guide(failures)
         self.assertEqual(failures, [])
 
     def test_downloads_are_pinned_and_bounded(self):
