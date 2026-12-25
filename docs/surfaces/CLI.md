@@ -1,7 +1,7 @@
 ---
 title: "CLI Surface"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # CLI Surface
@@ -163,6 +163,8 @@ Finite structured operations honor `--json`. Failures that prevent a result are 
 Human errors report the stable error kind, complete command path, origin, side-effect classification, and recovery guidance. Runtime failures include a request ID. The same existing error contract drives JSON output. Unknown or possible side effects are never relabeled as safely unexecuted.
 
 Command-boundary logs record request ID, command path, elapsed time, outcome, and error/recovery classifications. They do not record raw argv, source code, parameter payloads, or raw error strings. Existing redactors handle sensitive details and bounded previews. Use `-v` for diagnostic events, `-vv` for trace detail, and `--quiet` to suppress console chatter. Explicit log filter configuration remains authoritative. An unavailable file-log sink does not panic or corrupt the structured error response.
+
+`setup`, `config`, `state`, `auth login`, and `auth owner link` refuse a mistake in their input before they change anything: a bad or missing option, a path that cannot be used, or an environment variable that the command needs. Every command does so for a relative `LABBY_HOME`. The error then has the kind `invalid_param` and `side_effects` `none_expected`, and its message names the option, path, or variable to correct. An `internal_error` with unknown side effects is left for failures that Labby cannot attribute to the input. Branch on the kind, not on the exit status: the status is only promised to be nonzero.
 
 ```bash
 labby logs --lines 50

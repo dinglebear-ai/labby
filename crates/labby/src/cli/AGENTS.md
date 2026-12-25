@@ -11,6 +11,7 @@ CLI code parses arguments, invokes shared dispatch/runtime behavior, and renders
 - admin authorization and destructive classification are separate concepts
 - preserve typed errors; use `anyhow` only at the outer CLI boundary where appropriate
 - use current `labby ...` command examples, never the retired `lab ...` binary name
+- refuse mistyped input with `crate::config::cli::invalid` and name the option, path, or variable; a plain `bail!` reaches the caller as `internal_error` with unknown side effects. Do this only while nothing has been changed
 
 The generated `docs/generated/cli-help.md` file is the authoritative command/flag snapshot.
 

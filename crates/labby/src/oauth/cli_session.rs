@@ -157,19 +157,24 @@ async fn choose_registration(
     default_registration(server, available, metadata.registration_endpoint.is_some())
 }
 
+fn check_client_metadata_url(raw: &str) -> Result<()> {
+    let url = Url::parse(raw).context("invalid client metadata URL")?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() != "/",
+        "client metadata must have a public HTTPS URL without credentials, query or fragment"
+    );
+    Ok(())
+}
+
 fn upstream(server: &Url, registration: &UpstreamOauthRegistration) -> Result<UpstreamConfig> {
-    if let UpstreamOauthRegistration::ClientMetadataDocument { url: raw } = registration {
-        let url = Url::parse(raw).context("invalid client metadata URL")?;
-        ensure!(
-            url.scheme() == "https"
-                && url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && url.path() != "/",
-            "client metadata must have a public HTTPS URL without credentials, query or fragment"
-        );
+    if let UpstreamOauthRegistration::ClientMetadataDocument { url } = registration {
+        check_client_metadata_url(url)?;
     }
     Ok(serde_json::from_value(serde_json::json!({
         "name": "operator-server", "url": server.join("mcp")?.as_str(),
@@ -369,6 +374,12 @@ async fn login_to_profile(
     selection: Option<UpstreamOauthRegistration>,
     format: crate::output::OutputFormat,
 ) -> Result<()> {
+    // Refuse a mistyped option before anything is saved or sent.
+    if let Some(UpstreamOauthRegistration::ClientMetadataDocument { url }) = &selection {
+        check_client_metadata_url(url).map_err(|error| {
+            crate::config::cli::invalid(format!("--client-metadata-url: {error:#}"))
+        })?;
+    }
     let path = profile_path(server)?;
     let root = crate::installation::InstallationPaths::resolve()?;
     root.prepare_root()?;

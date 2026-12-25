@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{SetupArgs, SetupAuthArg, SetupDeploymentArg, SetupOauthArg, SetupRoleArg};
+use crate::config::cli::invalid;
 use crate::config::env_merge::{self, EnvEntry, MergeRequest};
 use crate::output::{OutputFormat, print};
 
@@ -101,7 +102,9 @@ pub(super) async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<Exi
         bail!("ChatGPT sandbox setup requires a gateway-enabled Labby build");
     }
     if args.skip_deps {
-        bail!("--skip-deps is only valid with --provision or ChatGPT sandbox setup");
+        bail!(invalid(
+            "--skip-deps is only valid with --provision or --chatgpt"
+        ));
     }
     run_standard(args, interactive, format).await
 }
@@ -151,12 +154,12 @@ pub(super) async fn configure_only(
     interactive: bool,
 ) -> Result<serde_json::Value> {
     if args.role != Some(SetupRoleArg::Server) {
-        bail!("--config-only requires --role server");
+        bail!(invalid("--config-only requires --role server"));
     }
     if !args.clients.is_empty() {
-        bail!(
-            "configuration-only setup does not register external clients; use client setup or an explicit server deployment"
-        );
+        bail!(invalid(
+            "configuration-only setup does not register external clients; leave out --clients, or use --role client or an explicit server --deployment"
+        ));
     }
     let mut plan = collect_plan(args, interactive)?;
     let paths = crate::installation::InstallationPaths::resolve()?;
@@ -327,7 +330,9 @@ fn collect_plan(args: &SetupArgs, interactive: bool) -> Result<SetupPlan> {
             0 => SetupRoleArg::Server,
             _ => SetupRoleArg::Client,
         },
-        None => bail!("non-interactive setup requires --role server|client"),
+        None => bail!(invalid(
+            "non-interactive setup requires --role server|client"
+        )),
     };
 
     let invoking_user = std::env::var("SUDO_USER")
@@ -458,18 +463,19 @@ fn collect_server_plan(
     let deployment = args.deployment.unwrap_or(SetupDeploymentArg::Native);
 
     let host = match args.host.as_deref() {
-        Some(value) => validate_host(value)?,
+        Some(value) => validate_host(value).map_err(refused_host)?,
         None if advanced && !args.config_only => validate_host(
             &Input::<String>::with_theme(theme)
                 .with_prompt("Listen address")
                 .default(DEFAULT_HOST.to_string())
                 .interact_text()?,
-        )?,
+        )
+        .map_err(refused_host)?,
         None => DEFAULT_HOST.to_string(),
     };
     let port = match args.port {
         Some(port) if port > 0 => port,
-        Some(_) => bail!("port must be between 1 and 65535"),
+        Some(_) => bail!(invalid("--port must be between 1 and 65535")),
         None if advanced && !args.config_only => Input::<u16>::with_theme(theme)
             .with_prompt("Port")
             .default(DEFAULT_PORT)
@@ -528,7 +534,9 @@ fn collect_server_plan(
                 args.oauth,
                 Some(SetupOauthArg::Google | SetupOauthArg::Authelia)
             ) {
-                bail!("--auth bearer cannot be combined with --oauth google|authelia");
+                bail!(invalid(
+                    "--auth bearer cannot be combined with --oauth google|authelia"
+                ));
             }
             SetupOauthArg::None
         }
@@ -536,7 +544,9 @@ fn collect_server_plan(
             Some(SetupOauthArg::Google) => SetupOauthArg::Google,
             Some(SetupOauthArg::Authelia) => SetupOauthArg::Authelia,
             Some(SetupOauthArg::None) => {
-                bail!("--auth oauth|both requires --oauth google|authelia")
+                bail!(invalid(
+                    "--auth oauth|both requires --oauth google|authelia"
+                ))
             }
             None if interactive => match Select::with_theme(theme)
                 .with_prompt("OAuth provider")
@@ -547,7 +557,9 @@ fn collect_server_plan(
                 1 => SetupOauthArg::Authelia,
                 _ => SetupOauthArg::Google,
             },
-            None => bail!("OAuth authentication requires --oauth google|authelia"),
+            None => bail!(invalid(
+                "OAuth authentication requires --oauth google|authelia"
+            )),
         },
     };
 
@@ -610,7 +622,10 @@ fn collect_server_plan(
                 interactive,
                 theme,
             )?;
-            validate_https_url(&issuer_url, "Authelia issuer URL")?;
+            validate_https_url(
+                &issuer_url,
+                "Authelia issuer URL (LABBY_AUTHELIA_ISSUER_URL)",
+            )?;
             let client_id = prompt_required(
                 "Authelia client ID",
                 "LABBY_AUTHELIA_CLIENT_ID",
@@ -677,16 +692,18 @@ fn collect_client_plan(
     invoking_user: Option<String>,
 ) -> Result<SetupPlan> {
     if args.auth.is_some() {
-        bail!(
+        bail!(invalid(
             "--auth configures server authentication topology; client mode selects browser OAuth or bearer with --oauth"
-        )
+        ))
     }
     let raw_url = match args.server_url.as_deref() {
         Some(value) => value.to_string(),
         None if interactive => Input::<String>::with_theme(theme)
             .with_prompt("Labby server URL")
             .interact_text()?,
-        None => bail!("client setup requires --server-url in non-interactive mode"),
+        None => bail!(invalid(
+            "client setup requires --server-url in non-interactive mode"
+        )),
     };
     let server = crate::oauth::cli_session::server_url(&raw_url)?;
     let server_url = server.as_str().trim_end_matches('/').to_string();
@@ -724,9 +741,9 @@ fn collect_client_plan(
                     .with_prompt("Bearer token")
                     .allow_empty_password(false)
                     .interact()?,
-                None => bail!(
+                None => bail!(invalid(
                     "bearer client setup requires LABBY_MCP_HTTP_TOKEN in non-interactive mode"
-                ),
+                )),
             },
         )
     } else {
@@ -754,9 +771,9 @@ fn collect_client_plan(
 
 fn validate_client_browser_mode(auth: ClientAuth, no_browser: bool) -> Result<()> {
     if no_browser && matches!(auth, ClientAuth::OAuth) {
-        bail!(
+        bail!(invalid(
             "OAuth client setup requires browser authorization; omit --no-browser or use --oauth none with LABBY_MCP_HTTP_TOKEN for bearer authentication"
-        );
+        ));
     }
     Ok(())
 }
@@ -779,9 +796,12 @@ fn required_public_url(
             .with_prompt("Public browser / OAuth URL")
             .with_initial_text(default)
             .interact_text()?,
-        None => bail!("OAuth setup requires --public-url in non-interactive mode"),
+        None => bail!(invalid(
+            "OAuth setup requires --public-url in non-interactive mode"
+        )),
     };
-    validate_public_url(&value)?;
+    validate_public_url(&value)
+        .map_err(|reason| invalid(format!("--public-url is not usable: {reason}")))?;
     Ok(value.trim_end_matches('/').to_string())
 }
 
@@ -796,26 +816,31 @@ fn print_google_oauth_setup_guidance(public_url: &str) {
     );
 }
 
-fn validate_public_url(raw: &str) -> Result<()> {
-    let url = url::Url::parse(raw).context("public URL is not a valid URL")?;
+/// Why `raw` cannot be the public URL. The caller names where the value came from.
+fn validate_public_url(raw: &str) -> std::result::Result<(), String> {
+    let url =
+        url::Url::parse(raw).map_err(|error| format!("public URL is not a valid URL: {error}"))?;
     let loopback = matches!(url.host(), Some(url::Host::Ipv4(v)) if v.is_loopback())
         || matches!(url.host(), Some(url::Host::Ipv6(v)) if v.is_loopback())
         || matches!(url.host(), Some(url::Host::Domain(v)) if v.eq_ignore_ascii_case("localhost"));
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-        bail!("public OAuth URL must use HTTPS except for loopback development origins");
+        return Err(
+            "public OAuth URL must use HTTPS except for loopback development origins".into(),
+        );
     }
     if !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        bail!("public OAuth URL must not contain credentials, query, or fragment");
+        return Err("public OAuth URL must not contain credentials, query, or fragment".into());
     }
     Ok(())
 }
 
 fn validate_https_url(raw: &str, label: &str) -> Result<()> {
-    let url = url::Url::parse(raw).with_context(|| format!("{label} is not a valid URL"))?;
+    let url = url::Url::parse(raw)
+        .map_err(|error| invalid(format!("{label} is not a valid URL: {error}")))?;
     if url.scheme() != "https"
         || url.host().is_none()
         || !url.username().is_empty()
@@ -823,19 +848,26 @@ fn validate_https_url(raw: &str, label: &str) -> Result<()> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        bail!("{label} must be an HTTPS URL without credentials, query, or fragment");
+        bail!(invalid(format!(
+            "{label} must be an HTTPS URL without credentials, query, or fragment"
+        )));
     }
     Ok(())
 }
 
-fn validate_host(raw: &str) -> Result<String> {
+fn refused_host(reason: &str) -> crate::dispatch::error::ToolError {
+    invalid(format!("--host is not usable: {reason}"))
+}
+
+/// Why `raw` cannot be the listen address. The caller names where the value came from.
+fn validate_host(raw: &str) -> std::result::Result<String, &'static str> {
     let host = raw.trim();
     if host.is_empty()
         || host.contains('/')
         || host.contains("http://")
         || host.contains("https://")
     {
-        bail!("listen address must be a host or IP, not a URL");
+        return Err("listen address must be a host or IP, not a URL");
     }
     Ok(host.to_string())
 }
@@ -850,7 +882,7 @@ fn prompt_required(
         return Ok(value);
     }
     if !interactive {
-        bail!("{label} is required; set {env_key}");
+        bail!(invalid(format!("{label} is required; set {env_key}")));
     }
     Ok(Input::<String>::with_theme(theme)
         .with_prompt(label)
@@ -876,7 +908,7 @@ fn prompt_secret(
         return Ok(value);
     }
     if !interactive {
-        bail!("{label} is required; set {env_key}");
+        bail!(invalid(format!("{label} is required; set {env_key}")));
     }
     Ok(Password::with_theme(theme)
         .with_prompt(label)
@@ -893,9 +925,9 @@ fn requires_root(plan: &SetupPlan) -> bool {
 fn reject_unsupported_privileged_root(plan: &SetupPlan) -> Result<()> {
     if requires_root(plan) && std::env::var_os("LABBY_HOME").is_some_and(|value| !value.is_empty())
     {
-        bail!(
+        bail!(invalid(
             "native Linux service setup uses /home/labby/.labby for server state and cannot safely write an invoking-user custom LABBY_HOME while elevated; use the default invoking-user state root or configure the client separately as that user"
-        );
+        ));
     }
     Ok(())
 }
@@ -1271,7 +1303,8 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
 
     if plan.preserve.host {
         if let Some(host) = value("LABBY_MCP_HTTP_HOST", config.mcp.host.clone()) {
-            plan.host = validate_host(&host)?;
+            plan.host = validate_host(&host)
+                .map_err(|reason| anyhow::anyhow!("existing server setting: {reason}"))?;
         }
     }
     if plan.preserve.port {
@@ -1291,7 +1324,8 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
         if let Some(url) =
             value("LABBY_PUBLIC_URL", auth.public_url.clone()).filter(|url| !url.is_empty())
         {
-            validate_public_url(&url)?;
+            validate_public_url(&url)
+                .map_err(|reason| anyhow::anyhow!("existing server setting: {reason}"))?;
             plan.public_url = Some(url);
         }
     }

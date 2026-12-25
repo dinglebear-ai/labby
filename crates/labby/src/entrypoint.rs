@@ -435,6 +435,19 @@ fn sanitize_json_string_values(value: &mut Value) {
     }
 }
 
+/// Whether the installation root setting itself was refused. Every command
+/// resolves the root before it works on it, so nothing was changed.
+fn names_unusable_root(error: &anyhow::Error) -> bool {
+    use crate::installation::InstallationError;
+
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<InstallationError>(),
+            Some(InstallationError::RelativeRoot(_) | InstallationError::HomeUnavailable)
+        )
+    })
+}
+
 fn cli_error_value(command: &str, error: &anyhow::Error, fallback_kind: &str) -> Value {
     let mut context = AgentErrorContext {
         command: Some(command.to_string()),
@@ -466,6 +479,11 @@ fn cli_error_value(command: &str, error: &anyhow::Error, fallback_kind: &str) ->
         // The parsed object comes from an untrusted error string, so every
         // extracted piece (kind, message, leftover extra values) is sanitized
         // before it reaches the JSON error envelope.
+        let fallback_kind = if names_unusable_root(error) {
+            "invalid_param"
+        } else {
+            fallback_kind
+        };
         let rendered = labby_runtime::agent_error::sanitize_error_text(&format!("{error:#}"), 4096);
         let parsed = serde_json::from_str::<Value>(&error.to_string()).ok();
         let (kind, message, extra) = match parsed {

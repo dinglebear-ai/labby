@@ -123,6 +123,55 @@ pub fn redact_home(path: &str) -> String {
     path.to_string()
 }
 
+/// The error for an option or environment variable that names a file or folder
+/// Labby cannot use. `input` is spelled as the caller writes it (`--bundle`).
+///
+/// A path that is missing, unreadable or refused by a check is the caller's to
+/// correct, so the error is `invalid_param`. Any other I/O failure, such as a
+/// failing disk, is no input mistake and stays unclassified. Use this only for
+/// checks that run before the operation changes anything.
+pub(crate) fn path_input_error(
+    input: &str,
+    path: &std::path::Path,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    use std::io::ErrorKind;
+
+    let named = format!("{input} {}", path.display());
+    let caller_can_correct = error.downcast_ref::<std::io::Error>().is_none_or(|error| {
+        // `Other` is what Labby's own file checks return; the operating system
+        // never does.
+        matches!(
+            error.kind(),
+            ErrorKind::NotFound
+                | ErrorKind::PermissionDenied
+                | ErrorKind::NotADirectory
+                | ErrorKind::IsADirectory
+                | ErrorKind::InvalidInput
+                | ErrorKind::InvalidData
+                | ErrorKind::Other
+        ) || is_symlink_refusal(error)
+    });
+    if caller_can_correct {
+        crate::config::cli::invalid(format!("{named}: {error:#}")).into()
+    } else {
+        error.context(named)
+    }
+}
+
+/// Whether a file was not opened because its path is a symbolic link.
+fn is_symlink_refusal(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(nix::libc::ELOOP)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 /// Read an environment variable, returning `None` if absent or empty.
 pub fn env_non_empty(name: &str) -> Option<String> {
     ENV_OVERRIDE
@@ -345,6 +394,33 @@ pub fn create_db_file_0600(path: &std::path::PathBuf) {
 
 #[cfg(test)]
 mod test_home;
+
+#[cfg(test)]
+mod path_input_tests {
+    use super::*;
+    use std::io::ErrorKind;
+    use std::path::Path;
+
+    #[test]
+    fn a_wrong_path_is_invalid_input_and_a_failing_disk_is_not() {
+        let refused = |error| path_input_error("--bundle", Path::new("/backup"), error);
+        for mistake in [
+            anyhow::Error::from(std::io::Error::from(ErrorKind::NotFound)),
+            anyhow::Error::from(std::io::Error::from(ErrorKind::NotFound)).context("open"),
+            anyhow::Error::from(std::io::Error::other("not a regular file")),
+            anyhow::anyhow!("symlink path rejected"),
+        ] {
+            let error = refused(mistake);
+            let error = error.downcast_ref::<ToolError>().expect("typed error");
+            assert_eq!(error.kind(), "invalid_param");
+            assert!(error.user_message().starts_with("--bundle /backup: "));
+        }
+
+        let disk = refused(std::io::Error::from(ErrorKind::StorageFull).into());
+        assert!(disk.downcast_ref::<ToolError>().is_none());
+        assert!(format!("{disk:#}").starts_with("--bundle /backup: "));
+    }
+}
 
 #[cfg(test)]
 mod telemetry_count_tests {

@@ -19,6 +19,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::json;
 
+use crate::config::cli::invalid;
 use crate::output::theme::CliTheme;
 use crate::output::{OutputFormat, print};
 
@@ -417,7 +418,9 @@ fn install_self() -> Result<PathBuf> {
 
 pub async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<ExitCode> {
     if (args.config_only || args.chatgpt) && args.command.is_some() {
-        anyhow::bail!("--config-only and --chatgpt cannot be combined with a setup subcommand");
+        anyhow::bail!(invalid(
+            "--config-only and --chatgpt cannot be combined with a setup subcommand"
+        ));
     }
     if args.bootstrap_static_owner {
         let paths = crate::installation::InstallationPaths::resolve()?;
@@ -444,7 +447,9 @@ pub async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<ExitCode> 
         return Ok(ExitCode::SUCCESS);
     }
     if args.skip_deps && !args.chatgpt && args.role.is_some() {
-        anyhow::bail!("--skip-deps is only valid with --provision or ChatGPT sandbox setup");
+        anyhow::bail!(invalid(
+            "--skip-deps is only valid with --provision or --chatgpt"
+        ));
     }
 
     onboarding::run(args, format).await
@@ -452,7 +457,9 @@ pub async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<ExitCode> 
 
 async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode> {
     if args.command.is_some() {
-        anyhow::bail!("--provision cannot be combined with a setup subcommand");
+        anyhow::bail!(invalid(
+            "--provision cannot be combined with a setup subcommand"
+        ));
     }
     let mut yes = args.yes;
     let plan = crate::dispatch::setup::provision::provision_plan_text(args.skip_deps);
@@ -631,7 +638,7 @@ async fn run_setup_proxy(args: SetupProxyArgs, format: OutputFormat) -> Result<(
         io::stdin().read_line(&mut token)?;
         let token = token.trim().to_string();
         if token.is_empty() {
-            anyhow::bail!("--bearer-token-stdin received an empty token");
+            anyhow::bail!(invalid("--bearer-token-stdin received an empty token"));
         }
         Some(token)
     } else {
@@ -684,7 +691,28 @@ fn apply_proxy_setup_overrides(
     if let Some(grace) = args.shutdown_grace_ms {
         preferences.shutdown_grace_ms = grace;
     }
-    preferences.validate().map_err(anyhow::Error::from)
+    preferences.validate().map_err(invalid_proxy_setting)
+}
+
+/// Name the option behind a refused proxy setting. Nothing is saved before the
+/// settings are valid.
+fn invalid_proxy_setting(error: crate::proxy::config::ProxyConfigError) -> anyhow::Error {
+    use crate::proxy::config::ProxyConfigError as Refused;
+
+    let options = match &error {
+        Refused::InvalidPath { .. } => "--path",
+        Refused::InvalidPortRange { .. } => "--port-range-start and --port-range-end",
+        Refused::PrivilegedPortRange { .. } => "--port-range-start",
+        Refused::InvalidFixedPort | Refused::InvalidFunnelPort { .. } => "--port",
+        Refused::TailnetAuthRequiresTailscale | Refused::FunnelRequiresOauth => {
+            "--exposure and --auth"
+        }
+        Refused::EmptyBearerTokenEnv => "--bearer-token-env",
+        Refused::InvalidEnvName { .. } => "--bearer-token-env and --inherit-env",
+        Refused::MissingOauthScopes | Refused::InvalidOauthScope => "--oauth-scope",
+        Refused::InvalidShutdownGrace { .. } => "--shutdown-grace",
+    };
+    invalid(format!("{error}. Check {options}.")).into()
 }
 
 fn parse_proxy_setup_port(value: &str) -> Result<crate::proxy::config::ProxyPortPreference> {
@@ -693,10 +721,9 @@ fn parse_proxy_setup_port(value: &str) -> Result<crate::proxy::config::ProxyPort
     }
     let port = value
         .parse::<u16>()
-        .map_err(|_| anyhow::anyhow!("--port must be `random` or an integer from 1 to 65535"))?;
-    if port == 0 {
-        anyhow::bail!("--port must not be zero");
-    }
+        .ok()
+        .filter(|port| *port > 0)
+        .ok_or_else(|| invalid("--port must be `random` or an integer from 1 to 65535"))?;
     Ok(crate::proxy::config::ProxyPortPreference::Fixed(port))
 }
 
@@ -721,7 +748,9 @@ fn prompt_proxy_preferences(
         "tailscale" => ProxyExposure::Tailscale,
         "funnel" => ProxyExposure::Funnel,
         "local" => ProxyExposure::Local,
-        _ => anyhow::bail!("exposure must be `tailscale`, `funnel`, or `local`"),
+        _ => anyhow::bail!(invalid(
+            "exposure must be `tailscale`, `funnel`, or `local`"
+        )),
     };
     let auth = prompt_value(
         input,
@@ -739,7 +768,9 @@ fn prompt_proxy_preferences(
         "bearer" => ProxyAuthMode::Bearer,
         "oauth" => ProxyAuthMode::Oauth,
         "none" => ProxyAuthMode::None,
-        _ => anyhow::bail!("auth must be `tailnet`, `bearer`, `oauth`, or `none`"),
+        _ => anyhow::bail!(invalid(
+            "auth must be `tailnet`, `bearer`, `oauth`, or `none`"
+        )),
     };
     preferences.path = prompt_value(input, output, "MCP path", &preferences.path)?;
     let default_port = preferences
@@ -753,27 +784,36 @@ fn prompt_proxy_preferences(
         &default_port,
     )?)?;
     if preferences.port.fixed().is_none() {
-        preferences.port_range_start = prompt_value(
+        preferences.port_range_start = prompt_port(
             input,
             output,
             "Random port range start",
-            &preferences.port_range_start.to_string(),
-        )?
-        .parse()?;
-        preferences.port_range_end = prompt_value(
+            preferences.port_range_start,
+        )?;
+        preferences.port_range_end = prompt_port(
             input,
             output,
             "Random port range end",
-            &preferences.port_range_end.to_string(),
-        )?
-        .parse()?;
+            preferences.port_range_end,
+        )?;
     }
-    preferences.validate().map_err(anyhow::Error::from)?;
+    preferences.validate().map_err(invalid_proxy_setting)?;
     writeln!(
         output,
         "Proxy defaults selected; secrets will not be displayed."
     )?;
     Ok(preferences)
+}
+
+fn prompt_port(
+    input: &mut impl io::BufRead,
+    output: &mut impl Write,
+    label: &str,
+    default: u16,
+) -> Result<u16> {
+    prompt_value(input, output, label, &default.to_string())?
+        .parse()
+        .map_err(|_| invalid(format!("{label} must be an integer from 1024 to 65535")).into())
 }
 
 fn prompt_value(
@@ -787,7 +827,9 @@ fn prompt_value(
     let mut answer = String::new();
     let read = input.read_line(&mut answer)?;
     if read == 0 {
-        anyhow::bail!("config proxy set input ended before configuration was complete");
+        anyhow::bail!(invalid(
+            "config proxy set input ended before configuration was complete"
+        ));
     }
     let answer = answer.trim();
     Ok(if answer.is_empty() {

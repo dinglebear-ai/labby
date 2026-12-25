@@ -187,7 +187,9 @@ impl LifecycleOwner {
 pub enum InstallationError {
     #[error("neither LABBY_HOME nor HOME is set to an absolute installation root")]
     HomeUnavailable,
-    #[error("Labby installation root must be absolute: {0}")]
+    #[error(
+        "Labby installation root must be absolute, not `{0}`; set LABBY_HOME (or --state-root, where a command takes it) to an absolute path"
+    )]
     RelativeRoot(PathBuf),
     #[error("failed to canonicalize Labby installation root {path}: {source}")]
     CanonicalizeRoot { path: PathBuf, source: io::Error },

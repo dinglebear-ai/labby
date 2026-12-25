@@ -1,7 +1,7 @@
 ---
 title: "Durable-State Disaster Recovery"
 created: "2026-09-04"
-updated: "2026-09-04"
+updated: "2026-12-25"
 ---
 
 # Durable-State Disaster Recovery
@@ -34,6 +34,10 @@ missing, insecure, wrong, or the manifest was modified. Losing the key makes
 the bundle unverifiable and unrestorable. Rotate it by retaining the old key
 for its existing retention window and using the new key for new exports; never
 overwrite the only key that authenticates retained backups.
+
+An unusable recovery key setting, a `--bundle` that is not a backup folder, and
+an `--output` that already exists are refused as `invalid_param`, naming the
+option or variable, before the installation is locked or anything is written.
 
 The backup bundle itself must also be stored outside `LABBY_HOME`. Export,
 verify, and restore resolve existing path ancestors and reject both direct and
