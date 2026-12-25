@@ -740,7 +740,8 @@ async fn connect_http_upstream_once<H: ClientHandler>(
     // Wrap in BodyCappedHttpClient so both the OAuth and non-OAuth paths
     // enforce the streaming response-size cap (P-H4).
     let capped =
-        http_client::BodyCappedHttpClient::new(base_client, max_transport_response_bytes());
+        http_client::BodyCappedHttpClient::new(base_client, max_transport_response_bytes())
+            .for_upstream(&config.name);
 
     // OAuth path: when the upstream declares oauth config, build an AuthClient.
     if config.oauth.is_some() {
