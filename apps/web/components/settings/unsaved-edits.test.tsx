@@ -443,3 +443,21 @@ test('an edit made after a kept one was saved is typed over the saved value', as
   const later = await open(t, settings(saved))
   assert.deepEqual([later.box('web.name').value, later.alerts()], ['Garden', []])
 })
+
+test('of the edits kept when a page is left during a save, only the ones typed after it began stay', async (t) => {
+  signIn()
+  let finish = () => {}
+  t.mock.method(setupApi, 'settingsConfigUpdate', () => new Promise((resolve) => { finish = () => resolve({ state: stateWith(STORED) }) }))
+  const page = await open(t, settings(stateWith(STORED)))
+  await page.type('mcp.allowed_hosts', 'NAS.lan')
+  await page.pressConfirm()
+  await page.press('Save changes')
+  await page.type('web.name', 'Home')
+  await page.leave()
+  finish()
+  await settle()
+  // The server stores the host in its own spelling.
+  const back = await open(t, settings(stateWith({ ...STORED, 'mcp.allowed_hosts': ['nas.lan'] })))
+  assert.deepEqual([back.box('mcp.allowed_hosts').value, back.box('web.name').value], ['nas.lan', 'Home'])
+  assert.deepEqual(back.alerts(), [])
+})
