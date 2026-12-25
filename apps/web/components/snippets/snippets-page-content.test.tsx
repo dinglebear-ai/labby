@@ -1202,3 +1202,57 @@ test('run columns of the previous authority are dropped when the browser authori
     __setBrowserSessionStateForTests({ status: 'loading' })
   }
 })
+
+test('a changed snippet draft asks before it is discarded, in the builder and in the editor', async () => {
+  const snippet = { name: 'mine', description: 'Mine', tags: [], inputs: {}, source: 'user', path: '/snippets/mine.md', shadowed: false }
+  const body = '---\nname: mine\n---\n\nasync () => ({ ok: true })'
+  const { unmount } = await remediationPage((async (_input, init) => {
+    const { action } = JSON.parse(String(init?.body ?? '{}')) as { action?: string }
+    if (action === 'snippets.list') return Response.json({ snippets: [snippet] })
+    if (action === 'snippets.get') return Response.json({ ...snippet, body, content_digest: 'sha256:1' })
+    return Response.json([])
+  }) as typeof fetch)
+  const click = async (name: string) => act(async () => { buttonNamed(name).click(); await new Promise((resolve) => setTimeout(resolve, 10)) })
+  const dialogs = () => document.querySelectorAll('[role="dialog"]').length
+  const confirmation = () => document.querySelector('[role="alertdialog"]')
+  const field = <T extends HTMLInputElement | HTMLTextAreaElement>(id: string) => document.querySelector<T>(`#${id}`)!
+  const escape = async () => act(async () => {
+    (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  try {
+    await waitFor(() => assert.match(document.body.textContent ?? '', /mine/))
+    await click('New snippet')
+    await escape()
+    assert.equal(dialogs(), 0, 'an untouched builder closes at once')
+
+    await click('New snippet')
+    await click('Use this pattern')
+    await act(async () => { reactChange(field<HTMLInputElement>('snippet-name'), 'draft-one') })
+    await escape()
+    assert.ok(confirmation())
+    await click('Keep editing')
+    assert.equal(field<HTMLInputElement>('snippet-name').value, 'draft-one')
+    await click('Back')
+    await click('Cancel')
+    assert.ok(confirmation())
+    await click('Discard changes')
+    assert.equal(dialogs(), 0)
+    await click('New snippet')
+    await click('Use this pattern')
+    assert.equal(field<HTMLInputElement>('snippet-name').value, '', 'a discarded draft does not come back')
+    await escape()
+    assert.equal(dialogs(), 0)
+
+    await waitFor(() => assert.equal(buttonNamed('Edit').disabled, false))
+    await click('Edit')
+    await escape()
+    assert.equal(dialogs(), 0)
+    await click('Edit')
+    await act(async () => { reactChange(field<HTMLTextAreaElement>('snippet-edit-body'), 'async () => 1') })
+    await escape()
+    assert.ok(confirmation())
+    await click('Discard changes')
+    assert.equal(dialogs(), 0)
+  } finally { await unmount() }
+})
