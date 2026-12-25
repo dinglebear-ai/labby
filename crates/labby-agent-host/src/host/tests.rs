@@ -13,7 +13,7 @@ use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountLaunch, AccountResolver, McpEndpoint, OwnerId, ProviderEvent, ProviderKind,
     ProviderRuntime, Result, SecretValue, SessionExtras, SessionId, SessionRecord, SessionStore,
-    StartSession, StartedSession,
+    StartSession, StartedSession, StoredSession,
 };
 
 #[derive(Default, Clone)]
@@ -139,6 +139,13 @@ impl ProviderRuntime for Provider {
                 request.extras.system_prompt.is_some()
             ));
         }
+        if !request.extras.agent_options.is_empty() {
+            let options = Value::Object(request.extras.agent_options.clone());
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("options {} {options}", request.session_id));
+        }
         if let Some(fork) = &request.fork {
             let (session, from) = (&request.session_id, &fork.provider_session_id);
             let instructed = request.extras.instructions_delivered;
@@ -214,9 +221,7 @@ impl ProviderRuntime for Provider {
     }
     async fn set_title(
         &self,
-        _: ProviderKind,
-        account: &AccountLaunch,
-        id: &str,
+        StoredSession { account, id, .. }: StoredSession<'_>,
         title: &str,
     ) -> Result<Option<String>> {
         let account = &account.account_id;
@@ -236,16 +241,24 @@ impl ProviderRuntime for Provider {
             .offers_unknown
             .load(std::sync::atomic::Ordering::SeqCst)
     }
-    async fn delete_session(&self, _: ProviderKind, _: &AccountLaunch, id: &str) -> Result<bool> {
-        self.0.lock().unwrap().push(format!("delete {id}"));
+    async fn delete_session(&self, session: StoredSession<'_>) -> Result<bool> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("delete {}", session.id));
+        if !session.options.is_empty() {
+            let options = Value::Object(session.options.clone());
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("deleted with {options}"));
+        }
         self.pass_gate().await;
         Ok(true)
     }
     async fn set_archived(
         &self,
-        _: ProviderKind,
-        account: &AccountLaunch,
-        id: &str,
+        StoredSession { account, id, .. }: StoredSession<'_>,
         archived: bool,
     ) -> Result<bool> {
         let account = &account.account_id;
@@ -1512,6 +1525,8 @@ async fn create_session_resumes_adds_servers_and_reports_unknown_settings() {
         json!({"sessionId": 5}),
         json!({"mcpServers": {"name": "x"}}),
         json!({"systemPrompt": "text"}),
+        json!({"agentOptions": ["Read"]}),
+        json!({"agentOptions": {"resume": "old-1"}}),
     ] {
         let refused = alice
             .call(
@@ -2135,6 +2150,7 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
                 "_meta": {"acp": {
                     "mcpServers": [{"name": "browser", "command": "agent-browser", "args": [], "env": []}],
                     "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]},
+                    "agentOptions": {"allowedTools": ["Read"]},
                 }},
             }),
         )
@@ -2198,10 +2214,15 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
         2,
         "{calls:?}"
     );
+    let options = r#"options s1 {"allowedTools":["Read"]}"#;
+    assert_eq!(calls.iter().filter(|c| *c == options).count(), 2);
 
     // Disposal removes them.
     again
-        .call("disposeSession", json!({"channel": "ahp-session:/s1"}))
+        .call(
+            "disposeSession",
+            json!({"channel": "ahp-session:/s1", "_meta": {"acp": {"delete": true}}}),
+        )
         .await;
     for _ in 0..100 {
         if kept(&store).is_none() {
@@ -2210,6 +2231,9 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(kept(&store).is_none());
+    // The agent is asked in the process that these options select.
+    let deleted = r#"deleted with {"allowedTools":["Read"]}"#;
+    assert!(provider.calls().iter().any(|call| call == deleted));
 }
 
 #[derive(Default)]
@@ -2441,5 +2465,9 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 
 mod archive;
 mod manage;
+#[cfg(unix)]
+mod resources;
 mod tcp;
+#[cfg(unix)]
+mod terminals;
 mod windows;

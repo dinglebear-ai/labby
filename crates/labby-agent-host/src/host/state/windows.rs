@@ -134,6 +134,7 @@ impl Core {
         old: Option<&SubInfo>,
     ) -> Option<Value> {
         let inc = self.visible_inc(conn, uri)?;
+        let owner = self.owner_of(conn)?;
         // The client has the channel's state once it applied the snapshot the
         // subscription began with, which is the floor. Zero can also be what a
         // client says that applied nothing.
@@ -141,6 +142,7 @@ impl Core {
             *applied > 0
                 && *applied <= self.seq
                 && self.ring.covers(*applied)
+                && !self.missed_terminals(&owner, uri, *applied)
                 && old.is_some_and(|old| old.inc == inc && *applied >= old.floor)
         });
         let missed =
@@ -304,5 +306,12 @@ impl Core {
             let client_seq = params["clientSeq"].as_i64().unwrap_or_default();
             self.dispatch_client(conn, channel, client_seq, &params["action"]);
         }
+    }
+
+    /// The text that waits on all windows, in bytes.
+    #[cfg(test)]
+    pub(in crate::host) fn waiting_on_windows(&self) -> usize {
+        let waiting = |entry: &super::ConnEntry| entry.windows.waiting();
+        self.conns.values().map(waiting).sum()
     }
 }
