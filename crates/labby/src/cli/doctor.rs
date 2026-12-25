@@ -14,7 +14,6 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
-use crate::dispatch::clients::ServiceClients;
 use crate::dispatch::doctor::{
     Finding, Report, Severity, run_auth_checks_with_config, run_system_checks,
 };
@@ -94,7 +93,6 @@ async fn run_full_audit(
     config: &crate::config::LabConfig,
 ) -> Result<ExitCode> {
     use tokio::sync::mpsc;
-    let clients = Arc::new(ServiceClients::from_env());
     let (tx, mut rx) = mpsc::channel(64);
     let public_relay = load_optional_public_relay_manager().await;
     let (resolved_auth, auth_config_error) = match crate::config::resolve_auth_for_config(config) {
@@ -103,11 +101,12 @@ async fn run_full_audit(
         Err(error) => (None, Some(format!("{error:#}"))),
     };
 
+    let config = config.clone();
     tokio::spawn(async move {
-        crate::dispatch::doctor::service::stream_audit_full_with_relay_and_auth(
-            clients,
+        crate::dispatch::doctor::service::stream_command_audit(
             public_relay,
             resolved_auth,
+            config,
             tx.clone(),
         )
         .await;

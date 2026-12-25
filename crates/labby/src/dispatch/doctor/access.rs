@@ -19,8 +19,17 @@ pub(crate) async fn check_access_store() -> Report {
         }
     };
 
+    // Another user's private store looks insecure from here whatever its state.
+    let owner = path.parent().and_then(super::state_files::foreign_owner);
     let health = tokio::task::spawn_blocking(move || inspect(path)).await;
     let finding = match health {
+        Ok(AccessHealth {
+            status: AccessHealthStatus::Insecure,
+            ..
+        }) if owner.is_some() => finding(
+            Severity::Warn,
+            "Access store belongs to another user; run this check as the user that runs Labby.",
+        ),
         Ok(health) => project(health),
         Err(_) => finding(
             Severity::Fail,
