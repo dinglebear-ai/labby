@@ -120,17 +120,17 @@ impl Dispatcher {
         self.lock().agent_titled(uri, title, replayed);
     }
 
-    /// Whether a client's title for the session has yet to reach its agent.
     /// The chat shows all that its agent has.
     pub(crate) fn shows_all(&self, uri: &str) {
         self.lock().set_partial(uri, false);
     }
 
-    #[cfg(test)]
+    /// Whether the session's agent is going back to where a client cut it.
     pub(crate) fn is_rewinding(&self, uri: &str) -> bool {
         self.lock().is_rewinding(uri)
     }
 
+    /// Whether a client's title for the session has yet to reach its agent.
     #[cfg(test)]
     pub(crate) fn is_renaming(&self, uri: &str) -> bool {
         self.lock().is_renaming(uri)
@@ -1567,6 +1567,7 @@ async fn run_session<S, P, A, M>(
                 if let StateAction::SessionConfigChanged(change) = &**action
                     && inner.dispatcher.lock().starts_anew(&uri) =>
             {
+                inner.mapper.settings_kept(&session, &change.config);
                 inner.dispatcher.lock().keep_settings(&uri, &change.config);
             }
             Job::Action { channel, action } => {

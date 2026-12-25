@@ -570,6 +570,37 @@ async fn a_copy_that_does_not_start_leaves_the_whole_history() {
     }
 }
 
+/// One set after the cut is newer than one that the old session never answered.
+#[tokio::test]
+async fn the_last_setting_goes_to_the_new_session() {
+    let model = json!({"configId": "model", "name": "Model", "type": "select",
+        "currentValue": "a", "options": [{"value": "a", "name": "A"},
+            {"value": "b", "name": "B"}, {"value": "c", "name": "C"}]});
+    let mut first = exchange(1, &[]);
+    first.as_array_mut().unwrap().remove(3);
+    let profile = json!({
+        "setup": {"configOptions": [model]},
+        "prompts": [first],
+        "on": {"session/set_config_option": {"steps": [["wait_for", "session/close"]]}},
+    });
+    let mut agent = after(1, profile).await;
+    // Keeps the process, and with it the request, when the first one closes.
+    let other = json!({"channel": "ahp-session:/other", "provider": "helper",
+        "workingDirectories": ["file:///tmp"]});
+    let answer = agent.call("createSession", other).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    eventually(|| agent.sent("session/new").len() == 2).await;
+    assert_eq!(agent.set(json!({"model": "b"})).await, None);
+    eventually(|| agent.sent("session/set_config_option").len() == 1).await;
+    assert_eq!(act(&mut agent, cut(None)).await, None);
+    eventually(|| shown(&agent).is_empty()).await;
+    assert_eq!(agent.set(json!({"model": "c"})).await, None);
+    assert_eq!(act(&mut agent, turn("t2")).await, None);
+    eventually(|| agent.sent("session/set_config_option").len() >= 2).await;
+    let sent = agent.sent("session/set_config_option");
+    assert_eq!(sent[1]["value"], "c", "{sent:?}");
+}
+
 /// The first message after a cut of the whole chat can fail and be edited too.
 #[tokio::test]
 async fn a_message_whose_new_session_failed_can_be_cut() {
@@ -884,8 +915,7 @@ async fn a_copy_that_did_not_last_leaves_no_cursor() {
     assert_eq!(act(&mut agent, cut(Some("t2"))).await, None);
     eventually(|| agent.sent("session/resume").len() == 1).await;
     eventually(|| shown(&agent) == ["t1", "t2", "t3"]).await;
-    let left = offered(&agent);
-    assert!(left.iter().all(|cursor| known.contains(cursor)), "{left:?}");
+    eventually(|| offered(&agent) == known).await;
 }
 
 /// Nor does the host go by the old ones when the agent cannot tell what is in

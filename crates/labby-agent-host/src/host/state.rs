@@ -1396,7 +1396,6 @@ impl Core {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn is_rewinding(&self, uri: &str) -> bool {
         self.sessions.get(uri).is_some_and(|entry| entry.rewinding)
     }

@@ -222,6 +222,15 @@ pub trait Mapper<P>: Send + Sync + 'static {
         serde_json::Map::new()
     }
 
+    /// The host keeps these settings for the agent's next start. They are newer
+    /// than what [`Self::session_detached`] returned.
+    fn settings_kept(
+        &self,
+        _session: &SessionId,
+        _settings: &serde_json::Map<String, serde_json::Value>,
+    ) {
+    }
+
     /// The host ended a turn itself, before its prompt went out.
     fn turn_failed(&self, _session: &SessionId, _turn_id: &str) {}
 
