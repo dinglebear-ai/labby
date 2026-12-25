@@ -119,6 +119,28 @@ impl SignInGate for IdentityMoveGate {
     ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
         Box::pin(self.check(identity.clone(), email.to_owned()))
     }
+
+    fn is_administrator<'a>(
+        &'a self,
+        identity: &'a VerifiedIdentity,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, AuthError>> + Send + 'a>> {
+        Box::pin(async {
+            self.access
+                .manages_platform(identity.clone())
+                .await
+                .map_err(|error| {
+                    tracing::warn!(
+                        surface = "api",
+                        service = "auth",
+                        error = ?error,
+                        "could not look up whether a person is a platform administrator"
+                    );
+                    AuthError::Server(
+                        "accounts are unavailable right now; try signing in again".into(),
+                    )
+                })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -310,6 +332,67 @@ mod tests {
             .admit(&arriving("owner-new"), "owner@corp.example")
             .await
             .unwrap();
+    }
+
+    /// Admission makes nobody an administrator; the store does, and takes it
+    /// back.
+    #[tokio::test]
+    async fn the_store_knows_the_platform_administrators() {
+        use crate::access::test_support::browser;
+        let (directory, store, owner) = fixture().await;
+        for (subject, role) in [
+            ("member", crate::access::AllowedUserRole::Member),
+            ("admin", crate::access::AllowedUserRole::Admin),
+        ] {
+            store
+                .provision_allowlisted(
+                    browser(subject),
+                    format!("{subject}@corp.example"),
+                    role,
+                    crate::access::AllowlistAdmission::ConfiguredAdminEmail,
+                )
+                .await
+                .unwrap();
+        }
+        let access = AccessRuntime::initialize(directory.path().join("access.db")).await;
+        let gate = gate(access, false);
+        for (who, administrator) in [
+            (owner.clone(), true),
+            (browser("admin"), true),
+            (browser("member"), false),
+            (browser("stranger"), false),
+            // The same subject at another login is somebody else.
+            (arriving("owner-subject"), false),
+        ] {
+            assert_eq!(
+                gate.is_administrator(&who).await.unwrap(),
+                administrator,
+                "{who:?}"
+            );
+        }
+        store
+            .execute_test_statement(
+                "UPDATE platform_administrators SET status='revoked',revoked_at=11 WHERE principal_id='bootstrap-owner'",
+            )
+            .await
+            .unwrap();
+        assert!(!gate.is_administrator(&owner).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn without_a_readable_store_nobody_is_called_an_administrator() {
+        let blocked = AccessRuntime::blocked_for_test(AccessBlockedReason::Locked);
+        let answer = gate(blocked, false).is_administrator(&arriving("x")).await;
+        assert!(matches!(answer, Err(AuthError::Server(_))), "{answer:?}");
+        // Before the owner exists there is nobody to ask about.
+        let directory = crate::access::test_support::secure_tempdir();
+        let access = AccessRuntime::initialize(directory.path().join("access.db")).await;
+        assert!(
+            !gate(access, false)
+                .is_administrator(&arriving("x"))
+                .await
+                .unwrap()
+        );
     }
 
     /// The very first owner signs in before there is a store.

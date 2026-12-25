@@ -1067,6 +1067,19 @@ async fn authorization_code_grant(
             "google provider credential is unavailable; reauthorization required".to_string(),
         ));
     }
+    if !crate::authorize::may_still_hold_scope(&state, &row.subject, &row.scope).await? {
+        warn!(
+            grant_type = "authorization_code",
+            client_id = %fingerprint(&row.client_id),
+            auth_code_id = %auth_code_id,
+            subject_id = %fingerprint(&row.subject),
+            kind = "invalid_grant",
+            "oauth token rejected: the subject may no longer hold the administrative scope of the code"
+        );
+        return Err(AuthError::InvalidGrant(
+            "administrative scope is no longer permitted; sign in again without it".to_string(),
+        ));
+    }
 
     let refresh_token = random_token(24)?;
     let created_at = now_unix();

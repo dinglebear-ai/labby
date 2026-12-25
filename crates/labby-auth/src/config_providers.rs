@@ -96,15 +96,6 @@ impl InboundProviderKind {
     pub(crate) const fn admits_by_email_domain(self) -> bool {
         matches!(self, Self::Authelia | Self::Oidc)
     }
-
-    /// Whether only configured administrators may be granted `:admin` scopes.
-    #[cfg(feature = "http-axum")]
-    pub(crate) const fn reserves_admin_scope(self) -> bool {
-        match self {
-            Self::Linear | Self::Oidc => true,
-            Self::Google | Self::Authelia => false,
-        }
-    }
 }
 
 /// Public-client registration at an OpenID Connect issuer. There is no secret:

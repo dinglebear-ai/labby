@@ -296,8 +296,8 @@ impl Default for AuthConfig {
             default_data_dir: base_dir,
             session_cookie_name: DEFAULT_SESSION_COOKIE_NAME.to_string(),
             // Advertise least-privilege discovery plus the explicit execution
-            // and administrative scopes. Allowed users may still receive
-            // `lab:admin` through the authorization policy; an omitted scope
+            // and administrative scopes. Only administrators are granted
+            // `lab:admin` (`authorize::may_hold_scope`); an omitted scope
             // starts at `lab:read` and never silently gains execution.
             scopes_supported: vec![
                 DEFAULT_SCOPE.to_string(),
@@ -348,21 +348,6 @@ impl AuthConfig {
         } else {
             self.refresh_token_ttl
         }
-    }
-
-    /// Whether `email` may hold `scope` when signed in through `kind`.
-    #[cfg(feature = "http-axum")]
-    pub(crate) fn scope_allowed(
-        &self,
-        kind: InboundProviderKind,
-        email: &str,
-        scope: &str,
-    ) -> bool {
-        !kind.reserves_admin_scope()
-            || self.is_admin_email(email)
-            || !scope
-                .split_whitespace()
-                .any(|scope| scope.ends_with(":admin"))
     }
 
     pub fn inbound_provider_fingerprint(&self) -> Result<String, AuthError> {
