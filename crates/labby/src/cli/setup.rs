@@ -472,7 +472,7 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
         io::stdin().read_line(&mut answer)?;
         yes = matches!(answer.trim(), "y" | "Y" | "yes" | "YES");
         if !yes {
-            anyhow::bail!("setup --provision cancelled");
+            return Err(crate::cli::helpers::cancelled_by_user("`setup --provision`").into());
         }
     }
     let outcome = crate::dispatch::setup::provision::provision(
