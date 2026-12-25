@@ -1536,14 +1536,21 @@ fn legacy_auth_store_with(
     })
 }
 
-/// The settings that configure each inbound provider and make it a candidate
-/// when none is selected.
-const fn provider_settings(
+/// Every setting that belongs to one inbound provider alone. The loader ignores
+/// those of a provider that is not selected, and setup clears them when it
+/// switches to another.
+pub(crate) const fn provider_settings(
     provider: labby_auth::config::InboundProviderKind,
 ) -> &'static [&'static str] {
     use labby_auth::config::InboundProviderKind as Kind;
     match provider {
-        Kind::Google => &["LABBY_GOOGLE_CLIENT_ID", "LABBY_GOOGLE_CLIENT_SECRET"],
+        Kind::Google => &[
+            "LABBY_GOOGLE_CLIENT_ID",
+            "LABBY_GOOGLE_CLIENT_SECRET",
+            "LABBY_GOOGLE_CALLBACK_URL",
+            "LABBY_GOOGLE_CALLBACK_PATH",
+            "LABBY_GOOGLE_SCOPES",
+        ],
         Kind::Authelia => &[
             "LABBY_AUTHELIA_ISSUER_URL",
             "LABBY_AUTHELIA_CLIENT_ID",
@@ -5228,6 +5235,31 @@ future = "keep"
         let google = resolve(vec![("LABBY_AUTH_PROVIDER".into(), "google".into())]);
         assert_eq!(google.oidc, None);
         assert_eq!(google.google.client_id, "old-google");
+    }
+
+    /// Setup clears a provider that is no longer used by this list, so a
+    /// documented setting that is missing here would be left behind.
+    #[test]
+    fn provider_settings_hold_every_documented_variable_of_each_provider() {
+        let reference = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/generated/env-reference.md"),
+        )
+        .expect("generated environment reference");
+        for provider in auth_config::InboundProviderKind::ALL {
+            let prefix = format!("LABBY_{}_", provider.as_str().to_ascii_uppercase());
+            let documented: std::collections::BTreeSet<&str> = reference
+                .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+                .filter(|word| word.starts_with(&prefix))
+                .collect();
+            assert!(!documented.is_empty(), "{prefix}* is documented");
+            for key in documented {
+                assert!(
+                    provider_settings(provider).contains(&key),
+                    "{key} is a setting of {}",
+                    provider.as_str()
+                );
+            }
+        }
     }
 
     #[test]
