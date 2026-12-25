@@ -319,12 +319,20 @@ export async function invokeWebMcp(toolName, input, callId, expectedCatalog, tra
     const tool = tools.find((candidate) => candidate?.name === toolName);
     if (!tool) throw new Error("tool_not_found");
 
-    const result = await executeTool.call(
-      context,
-      tool,
-      JSON.stringify(input ?? {}),
-      {signal: state.controller.signal}
-    );
+    let result;
+    try {
+      result = await executeTool.call(
+        context,
+        tool,
+        JSON.stringify(input ?? {}),
+        {signal: state.controller.signal}
+      );
+    } catch (error) {
+      if (!transportEnvelope || state.cancelled) throw error;
+      // The tool ran, so its own wording must not select one of the kinds
+      // that this bridge uses for a call that never reached the page tool.
+      throw new Error("tool_failed");
+    }
     let value = result;
     if (typeof result === "string") {
       if (result.length > 131_072) throw new Error("result_too_large");
