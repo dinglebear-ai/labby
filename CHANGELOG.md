@@ -193,6 +193,9 @@ identifiers were removed. Commit links remain the authoritative historical recor
   already done for invalid JSON, so that server changes and reloads work again
   on the next attempt instead of failing until the file is deleted by hand.
 
+- **access:** repeating a Team suspend or activate, or a member role, suspend, or
+  remove that is already in place, now succeeds for an authorized caller instead
+  of answering `forbidden`. The repeat records no epoch, revision, or audit change.
 
 ### Licensing
 
