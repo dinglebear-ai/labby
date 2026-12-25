@@ -356,6 +356,33 @@ impl SignedIn {
         }
     }
 
+    /// Refuse to open a connection for a sign-in that is over, although its
+    /// access token has yet to expire.
+    async fn admit(&self) -> Result<(), ApiError> {
+        let (sdk_kind, message) = match self.ask().await {
+            EventAuthorityDecision::Current => return Ok(()),
+            EventAuthorityDecision::Revoked => (
+                "auth_failed",
+                "Labby did not open the agent host: you signed out, or are no administrator here any more. Sign in again",
+            ),
+            EventAuthorityDecision::RefreshRequired => (
+                "service_unavailable",
+                "Labby did not open the agent host, because it could not check your sign-in: open the connection again",
+            ),
+        };
+        tracing::warn!(
+            surface = "api",
+            service = accounts::SERVICE,
+            kind = sdk_kind,
+            reason = message,
+            "refused an agent host connection"
+        );
+        Err(ApiError::new(ToolError::Sdk {
+            sdk_kind: sdk_kind.to_owned(),
+            message: message.to_owned(),
+        }))
+    }
+
     /// Where a renewal would turn a suspended person away, so does this. It
     /// only looks: the sign-in gate itself can also move an account.
     async fn not_suspended(&self, email: String) -> EventAuthorityDecision {
@@ -424,6 +451,7 @@ async fn upgrade(
     }
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    signed_in.admit().await?;
     let gate = accounts::automations::AdministratorGate::new(
         Arc::clone(&state.access_runtime),
         state.oauth_state.clone(),
@@ -472,6 +500,7 @@ async fn peer_upgrade(
         .max_frame_size(MAX_MESSAGE_BYTES);
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity.clone()).await?;
+    signed_in.admit().await?;
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     // Linked Labbys do not depend on the devices.
     let devices = accounts::devices::installation_devices()
@@ -869,8 +898,35 @@ mod tests {
         assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
         address("owner@corp.example").await;
         assert_eq!(named.check().await, EventAuthorityDecision::Current);
+        assert!(named.admit().await.is_ok());
+
+        // The access token itself still has minutes to go.
         store.revoke_refresh_token("made-up").await.unwrap();
         assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
+        let refused = named.admit().await.unwrap_err().error;
+        assert_eq!(refused.kind(), "auth_failed");
+        assert!(refused.user_message().contains("signed out"));
+        // Both routes ask before they open anything.
+        let Proof::Grant(grant) = &named.proof else {
+            unreachable!("checked above");
+        };
+        let router = axum::Router::new()
+            .route("/", get(upgrade))
+            .route("/peers/{name}", get(peer_upgrade))
+            .layer(Extension(grant.clone()))
+            .layer(Extension(unreadable().1))
+            .with_state(named.state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        for path in ["", "peers/other"] {
+            let refused = tokio_tungstenite::connect_async(format!("ws://{address}/{path}")).await;
+            let Err(tokio_tungstenite::tungstenite::Error::Http(refused)) = refused else {
+                panic!("a sign-in that is over opened /{path}");
+            };
+            assert_eq!(refused.status(), 401, "/{path}");
+        }
+        server.abort();
         assert_eq!(unnamed.check().await, EventAuthorityDecision::Current);
         assert_eq!(named.ended().await, SIGNED_OUT);
     }
