@@ -1628,7 +1628,8 @@ async fn read_history<S, P, A, M>(
             entry.reading = false;
             return;
         }
-        entry.kept_settings = entry.state.config.clone().map(|config| config.values);
+        let config = entry.state.config.clone();
+        entry.kept_settings = Some(config.map(|config| config.values).unwrap_or_default());
         entry.record.clone()
     };
     let failed = match record {
@@ -1660,7 +1661,7 @@ async fn read_history<S, P, A, M>(
         let mut core = inner.dispatcher.lock();
         let kept = core.sessions.get_mut(uri).and_then(|entry| {
             entry.reading = false;
-            entry.kept_settings.take()
+            entry.kept_settings.take().filter(|kept| !kept.is_empty())
         });
         // What the agent started with is not what the session goes on with.
         let now = core.session_state(uri).and_then(|state| state.config);

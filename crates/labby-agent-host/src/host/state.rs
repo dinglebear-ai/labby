@@ -103,8 +103,8 @@ pub(super) struct SessionEntry {
     /// That history is being read, or about to be. Reading is no change to the
     /// session, so it keeps the time of its last one.
     pub(super) reading: bool,
-    /// The settings to go back to once that history is read: those from before,
-    /// with what clients changed since.
+    /// Set while an agent runs only to read it: the settings to go back to
+    /// then, those from before with what clients changed since.
     pub(super) kept_settings: Option<Map<String, Value>>,
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
@@ -2226,8 +2226,12 @@ impl Core {
             entry.unread = false;
             entry.reopens = reopens;
             entry.last_activity = Instant::now();
-            if record.is_some() {
-                entry.record = record;
+            if let Some(mut record) = record {
+                // It can have changed while the agent started.
+                if let Some(now) = &entry.record {
+                    record.updated_at = record.updated_at.max(now.updated_at);
+                }
+                entry.record = Some(record);
             }
             if entry.renamed.is_some() {
                 // It waited for an agent to run.
@@ -2577,7 +2581,12 @@ impl Core {
         };
         entry.attached = false;
         entry.exits += 1;
-        self.end_work(uri, None, "providerExited", reason);
+        if entry.kept_settings.is_some() {
+            // It only read the history. What was sent meanwhile is for the next.
+            self.end_own_work(uri);
+        } else {
+            self.end_work(uri, None, "providerExited", reason);
+        }
         self.settle_archive(uri);
     }
 
