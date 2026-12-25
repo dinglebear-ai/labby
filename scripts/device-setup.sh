@@ -188,9 +188,11 @@ install_labby() {
     installer="$TMP/labby-install.sh"
     # It checks what it downloads against the provenance GitHub signed.
     labby_installer >"$installer" || stop "download_failed the installer of Labby did not arrive"
-    LABBY_INSTALL_DIR="$DIR/bin" LABBY_INSTALL_VERSION="v${1#v}" LABBY_INSTALL_CHANNEL="$2" LABBY_INSTALL_NO_SETUP=1 sh "$installer" ||
+    LABBY_INSTALL_DIR="$DIR/bin" LABBY_INSTALL_VERSION="v${1#v}" LABBY_INSTALL_CHANNEL="$2" LABBY_INSTALL_NO_SETUP=1 sh "$installer" || {
+        # The installer runs the program before it activates it.
+        [ $? != 3 ] || stop "unsupported Labby ${1#v} does not run on the device; its system libraries may be too old"
         stop "download_failed Labby ${1#v} could not be installed. Check that the device reaches github.com and has 1.3 GB of free space, then try again; the log of the Labby you are adding it from says more"
-    "$LABBY" --version >/dev/null || stop "unsupported Labby ${1#v} does not run on the device; its system libraries may be too old"
+    }
 }
 
 install_node() {
