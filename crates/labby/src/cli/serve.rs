@@ -1463,6 +1463,8 @@ async fn run_http(
     let code_mode_shutdown = state.gateway_manager.clone();
     #[cfg(feature = "gateway")]
     let agent_events = state.agent_events.clone();
+    #[cfg(feature = "gateway")]
+    let agent_host = (state.config.clone(), Arc::clone(&state.access_runtime));
     // ── Single-master lock ────────────────────────────────────────────────────
     // Only one HTTP master instance may run per device at a time. Exits
     // immediately with a clear error if the lock is already held by another
@@ -1546,6 +1548,8 @@ async fn run_http(
     effective_mcp_config.host = Some(host.to_string());
     effective_mcp_config.port = Some(port);
     #[cfg(feature = "gateway")]
+    let agent_host_auth = auth_state.clone().map(Arc::new);
+    #[cfg(feature = "gateway")]
     let router = build_http_router(
         state,
         bearer_token,
@@ -1583,6 +1587,22 @@ async fn run_http(
         #[cfg(unix)]
         peer_auth_enabled,
     };
+    // The agent host is mounted only with credentials configured.
+    #[cfg(feature = "gateway")]
+    if bearer_token_configured || agent_host_auth.is_some() {
+        let (config, access) = agent_host;
+        let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
+            access,
+            agent_host_auth.clone(),
+            bearer_token_configured,
+        );
+        crate::dispatch::agent_host::resume_installation_host(
+            &config.agent_host,
+            agent_host_auth.as_ref(),
+            gate,
+        )
+        .await;
+    }
     let hosted_listener = async move {
         match transport {
             Transport::Http => {

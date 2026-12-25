@@ -373,13 +373,19 @@ async fn an_owner_who_may_no_longer_start_agents_gets_no_runs() {
     let at = next_of(&rig.entry("alice", |_| true).await);
     rig.gate.0.lock().unwrap().push("alice");
     rig.host.tick_automations(at).await;
-    let entry = rig.entry("alice", |_| true).await;
-    assert_eq!(entry["runs"], json!([]));
-    run(&mut alice, "r1").await;
     let entry = rig.entry("alice", last_is("failed")).await;
     let error = &entry["runs"][0]["lifecycle"]["error"];
     assert_eq!(error["errorType"], "ownerNotAllowed");
+    run(&mut alice, "r1").await;
+    rig.entry("alice", |entry| {
+        last_is("failed")(entry) && entry["runs"][0]["origin"]["kind"] == "manual"
+    })
+    .await;
     assert_eq!(rig.starts(), 0);
+    let title = json!({"type": "automation/updateRequested", "resource": A,
+        "changes": {"title": "New"}});
+    alice.dispatch(CATALOGUE, 2, title).await;
+    assert!(refusal(&mut alice, 2).await.contains("administrator"));
 }
 
 #[tokio::test]

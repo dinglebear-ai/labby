@@ -261,15 +261,6 @@ async fn claim<S, P, A, M>(
         }
         return Ok(());
     };
-    if let Err(why) = automations.gate.admits(&record.owner).await {
-        tracing::warn!(
-            surface = "agent_host",
-            action = "automation.claim",
-            why,
-            "an automation is due but its owner may not start agents now"
-        );
-        return Ok(());
-    }
     let run = new_run(
         next.owner.clone(),
         next.resource.clone(),
@@ -406,7 +397,15 @@ pub(super) async fn dispatch<S, P, A, M>(
         (opened, owner)
     };
     let origin = (opened.origin.clone(), conn);
+    // An automation that could never run is not accepted.
+    let admitted = match &opened.parsed {
+        StateAction::AutomationCreateRequested(_) | StateAction::AutomationUpdateRequested(_) => {
+            automations.gate.admits(&owner).await
+        }
+        _ => Ok(()),
+    };
     let outcome = match &opened.parsed {
+        _ if admitted.is_err() => admitted.map(|()| 0),
         StateAction::AutomationCreateRequested(create) => {
             let record = change(inner, automations, &owner, None, |_, agents| {
                 if automation_id_of(&create.resource).is_none() {

@@ -32,6 +32,7 @@ use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
 
+pub mod automations;
 pub mod mcp_tokens;
 
 /// Service name.
@@ -380,6 +381,7 @@ static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 pub async fn installation_host(
     preferences: &AgentHostPreferences,
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
 ) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
         let accounts = installation_accounts().await?;
@@ -425,7 +427,7 @@ pub async fn installation_host(
         let host = Host::with_agents(
             Limits::default(),
             agents,
-            store,
+            store.clone(),
             Arc::clone(&runtime),
             accounts,
             AcpMapper::new(events),
@@ -438,13 +440,32 @@ pub async fn installation_host(
         if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
         }
-        // Both tasks end when the host is dropped, which is never while Labby runs.
+        // Without its automations the host still serves chats, and says to its
+        // clients that it has none.
+        if let Err(error) = host.start_automations(store, Arc::new(gate)).await {
+            tracing::error!(service = SERVICE, kind = error.kind(), error = %error, "agent host automations could not be loaded and do not run");
+        }
+        // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
         Ok((host.connector(), tokens, runtime))
     })
     .await
     .map(|(connector, tokens, _)| (connector.clone(), tokens.clone()))
+}
+
+/// Start the installation's agent host if it was ever used, so its automations
+/// run without anyone connected.
+pub async fn resume_installation_host(
+    preferences: &AgentHostPreferences,
+    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
+) {
+    let used = crate::installation::InstallationPaths::resolve()
+        .is_ok_and(|paths| paths.root().join("agent-host/sessions.sqlite3").is_file());
+    if used && let Err(error) = installation_host(preferences, oauth, gate).await {
+        tracing::warn!(service = SERVICE, error = %error, "automations wait until a client connects");
+    }
 }
 
 /// Stop the installation host's adapters and the tools they started, if the

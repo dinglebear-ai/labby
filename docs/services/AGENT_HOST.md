@@ -1,7 +1,7 @@
 ---
 title: "Agent Host"
 created: "2026-12-19"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Agent host
@@ -18,7 +18,8 @@ owner's tools.
 
 Status: in development. The runtime lives in `crates/labby-agent-host`. The
 host core serves `GET /v1/agent-host` (a WebSocket, `lab:admin`, same-origin
-for browsers). The first connection starts the installation's host: its
+for browsers). The first connection, or Labby itself once there is a session
+index, starts the installation's host: its
 session index in `<root>/agent-host/sessions.sqlite3`, the owner's accounts,
 and the adapters `[agent_host]` configures (see
 [Configuration](../runtime/CONFIG.md#supported-sections)). An adapter that
@@ -115,7 +116,7 @@ Everything lives under `<root>/agent-host/`:
 
 | Path | Holds |
 | --- | --- |
-| `sessions.sqlite3` | the session index |
+| `sessions.sqlite3` | the session index, and the [automations](#automations) and their runs |
 | `accounts.sqlite3` | accounts and the sealed Claude tokens |
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
@@ -128,6 +129,9 @@ The limits are fixed in code:
 | Running agents | 20 | `N agents are running, the limit; close a session before starting another` |
 | New sessions | 10 a minute | `N sessions were created in the last 60s; wait before creating more` |
 | Idle stop | 30 minutes, checked every 5 | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
+| Automations | 100 for each owner, 50 triggers and 256 KiB each | the change is refused with the reason |
+| Runs started by a schedule | half of the running agents and of the new sessions a minute | the run waits as `pending`, so people can still start sessions |
+| Runs a client asks for | as many waiting or running for each owner as agents can run | `runAutomation` answers Conflict |
 | `listSessions` page | 100 sessions | the default and largest page |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
@@ -210,7 +214,8 @@ installation's account file and its sealer.
 | --- | --- | --- |
 | `host` | connections, channels, sequence numbers, subscriptions, replay after reconnect | uses `SessionStore`, `ProviderRuntime`, `AccountResolver` |
 | `provider` | adapter processes per account, ACP connections, agent-to-client requests | `ProviderRuntime` |
-| `store` | the session index in SQLite | `SessionStore` |
+| `host/automations` | schedules, what a definition may say and when it is due; `host/server/automations.rs` runs it | uses `OwnerGate`, which the product crate's `dispatch/agent_host/automations.rs` implements |
+| `store` | the session index, automations and runs in SQLite | `SessionStore` |
 | `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker | `AccountResolver` |
 | `map` | AHP to ACP and back, steering, elicitation, history replay, verbatim passthrough | `Mapper` (`AcpMapper`) |
 | `mcp_token` | when a session's MCP endpoint is minted and revoked; the product crate's `dispatch/agent_host/mcp_tokens.rs` mints and checks it | `McpTokens` |
@@ -467,11 +472,50 @@ settings share one 30 second limit, since Stop waits behind them.
 
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
-session index is at version 3 since these agents exist, and an older Labby
+session index is at version 3 since these agents exist, and at version 4 since
+there are automations, and an older Labby
 refuses to open it, and also refuses a configuration with such a table: to go
 back, remove the `[agent_host.<name>]` tables and move
 `agent-host/sessions.sqlite3` aside, which drops the session list but not the
 agents' own history.
+
+## Automations
+
+An automation starts a session with a set message, on a schedule or when a
+client asks. Its owner's clients create, change, remove and run it on the
+`ahp-automations://` channel, and follow or cancel each run on the run's own.
+
+- **Schedules** are the five cron fields that AHP names, in a named time zone.
+  A time the clocks skip has no run, and one they repeat has one. When both day
+  fields are limited, either one matching is enough. There are no event
+  triggers, so `listAutomationTriggerDefinitions` is empty.
+- **One occurrence makes at most one run**, and so does one `requestId`. Both
+  are written to `sessions.sqlite3` before a session starts. A run that was
+  going on when Labby stopped has failed (`hostRestarted`) and is not started
+  again. One that had not started yet starts after the restart.
+- **Missed occurrences**, by a minute or more, make one run together, marked
+  `catchUp`, or none with the misfire policy `skip`. An automation has one
+  scheduled run at a time: an occurrence during it waits, or is skipped by the
+  same policy. A run that waits for a person's answer goes on until it has one.
+- **Who may.** Creating, changing and running need the same as a connection:
+  the owner must still be a configured administrator, or the static token while
+  Labby accepts it. This is checked before every run. A run of someone who no
+  longer is one fails with `ownerNotAllowed` and starts nothing. Other
+  credentials, such as a Unix peer's or a project's, cannot have automations.
+- **A run ends** with its session's first turn: completed, failed or
+  cancelled. Removing the automation or the session stops it. Its agent stops
+  30 seconds after it when nobody watches the session, which stays in the list
+  and goes on like any other. An agent that cannot open a session again keeps
+  running for the usual idle time and stops then, which ends that conversation.
+- **Permissions are not relaxed.** An automation that should not wait for a
+  person has to choose a mode for that in its `session.config`.
+- **Labby's tools** come from the owner's OAuth connection to this process, so
+  a run after a restart has none until that client connected again.
+- **Refused, with the reason:** a model or custom agent (name the model in
+  `session.config`), customizations, event triggers, and more than one working
+  directory where the agent takes one.
+- **History** keeps the last 100 ended runs of each automation. An entry shows
+  25 until `fetchAutomationRuns` asks for more.
 
 ## Contract
 
@@ -522,8 +566,8 @@ agents' own history.
   Labby redacts known secret shapes in adapter output before forwarding or
   logging it.
 - **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,
-  session and chat channels; terminal, changeset, canvas, annotation and
-  automation channels are not served. ACP is on protocol v1, and on the v2
+  session, chat and automation channels; terminal, changeset, canvas and
+  annotation channels are not served. ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
@@ -571,7 +615,7 @@ the release commit of the `ahp` crates the host uses (`AHP_RELEASE` in
 tests fail if the download fails. Two tests run them on the host rather than
 on the SDK:
 
-- `host::ahp_fixtures` puts each root, session and chat reducer fixture's
+- `host::ahp_fixtures` puts each root, session, chat and automation reducer fixture's
   initial state on a channel, applies its actions through the host's commit
   path, and checks that the host accepts each one (an unknown action type is
   refused, which leaves the state alone), adds no action of its own, and ends
@@ -582,8 +626,8 @@ on the SDK:
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures for the channel
-kinds the host does not serve (terminals, changesets, canvases, annotations,
-automations) are left out.
+kinds the host does not serve (terminals, changesets, canvases, annotations)
+are left out.
 
 Pools of lent logins and sharing with linked Labbys are later phases and are not
 part of this contract yet.
