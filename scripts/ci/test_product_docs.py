@@ -400,10 +400,81 @@ class ProductDocsInstructionTests(unittest.TestCase):
 
 
 class ProductDocsSnippetExampleTests(unittest.TestCase):
+    GUIDE = "docs/snippets/README.md"
+    TABLE = (
+        "\n## Built-in Snippet Upstreams\n\n| Snippet | Upstream namespaces |\n| --- | --- |\n"
+        "| [pulse](pulse.md) | `time`, `log-store` |\n| [hosts](hosts.md) | `shell`, twice |\n\n## Next\n"
+    )
+    ADD = "```bash\nlabby snippet add hello --code 'async () => 1'\n```\n"
+
+    def failures(self, readme: str = "", table: str = TABLE) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pages = {
+                "README.md": readme,
+                "docs/dev/CODE_MODE.md": "",
+                self.GUIDE: table,
+                "docs/snippets/pulse.md": (
+                    "---\nname: pulse\ntools: [\"time::now\", 'log-store::search']\ntags: [a]\n---\n"
+                    'await callTool("undeclared::tool")\n'
+                ),
+                "docs/snippets/pulse.test.json": "{}",
+                "docs/snippets/hosts.md": "---\nname: hosts\ntools:\n  - shell::Bash\n  - shell::Read\n---\n",
+            }
+            for name, text in pages.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            found: list[str] = []
+            with patch.object(MODULE, "ROOT", root):
+                MODULE.validate_snippet_examples(found)
+            return found
+
     def test_introductory_examples_use_shipped_or_documented_snippets(self) -> None:
         failures: list[str] = []
         MODULE.validate_snippet_examples(failures)
         self.assertEqual(failures, [], "\n".join(failures))
+
+    def test_built_in_created_and_unsaved_snippets_are_accepted(self) -> None:
+        for example in (
+            "`labby snippet get pulse` and `labby --json snippet test pulse --live`",
+            "`labby snippet run <name>`, `labby snippet list` and `labby snippet test --all`",
+            "`labby snippet validate draft --file draft.md` and `labby snippet validate draft --code=x`",
+            "`codemode.run(name, input)` and `codemode.run('pulse')`",
+            self.ADD + "`labby snippet run hello --param name=Ada` and `codemode.run(\"hello\", {})`",
+        ):
+            with self.subTest(example=example):
+                self.assertEqual(self.failures(example), [])
+
+    def test_unknown_snippet_names_are_reported_with_their_line(self) -> None:
+        for example in (
+            "`labby snippet get hello`",
+            "`labby snippet run --json hello`",
+            "`labby --json snippet test hello`",
+            "`labby snippet validate hello`",
+            "`codemode.run('hello', {})`",
+            '{ "code": "async () => codemode.run(\\"hello\\", {})" }',
+        ):
+            with self.subTest(example=example):
+                self.assertEqual(
+                    self.failures(f"Intro.\n\n{example}\n"),
+                    ["README.md:3: snippet 'hello' is neither built in nor created earlier on the page"],
+                )
+
+    def test_a_snippet_must_be_created_before_its_first_use(self) -> None:
+        found = self.failures("`labby snippet run hello`\n" + self.ADD + "`labby snippet run hello`\n")
+        self.assertEqual([failure.split(": ")[0] for failure in found], ["README.md:1"])
+
+    def test_upstream_table_matches_the_built_in_declarations(self) -> None:
+        for before, after, snippet in (
+            ("`time`, ", "", "pulse"),
+            ("`shell`", "`shell`, `extra`", "hosts"),
+            ("| [hosts](hosts.md) | `shell`, twice |\n", "", "hosts"),
+            ("| [hosts]", "| [retired](retired.md) | `shell` |\n| [hosts]", "retired"),
+        ):
+            with self.subTest(snippet=snippet, after=after):
+                found = self.failures(table=self.TABLE.replace(before, after))
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(f"for {snippet!r}", found[0])
 
 
 class ProductDocsJustRecipeTests(unittest.TestCase):

@@ -483,7 +483,8 @@ labby snippet validate hello-snippet
 labby snippet run hello-snippet
 ```
 
-The run returns `{"greeting":"Hello, world!"}`.
+The run prints `greeting : Hello, world!` under `result`. Add `--json` for
+machine-readable output, or `--param name=Ada` to pass an input.
 
 To run it through MCP Code Mode, create it in the Labby home used by that
 gateway and call:

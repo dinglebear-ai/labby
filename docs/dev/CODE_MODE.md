@@ -448,8 +448,8 @@ values stay inside one sandbox execution.
 
 Snippet metadata appears in `codemode.search()` and `codemode.describe()` for
 trusted-local or `lab:admin` callers. Snippets are listed as `kind: "snippet"`.
-Create this example in the Labby home used by your Code Mode gateway. It needs
-no upstream tools.
+The example below needs no upstream tools. If the Labby home used by your Code
+Mode gateway has no `hello-snippet` yet, create it there:
 
 ```bash
 labby snippet add hello-snippet --code 'async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })'

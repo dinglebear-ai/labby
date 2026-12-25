@@ -35,7 +35,8 @@ The filename stem is the stable id. If frontmatter is present, `name` must match
 ## Built-in Snippet Upstreams
 
 The four built-ins ship with Labby. Live runs need the following configured
-upstreams and access to the tools declared in each snippet:
+upstreams and access to the tools declared in each snippet. Offline
+`labby snippet test` runs need none of them.
 
 | Snippet | Upstream namespaces |
 | --- | --- |
@@ -185,12 +186,16 @@ async (input) => {
 The returned value must be JSON-serializable. The sandbox has `callTool` and, when proxy generation succeeds, `codemode`. The host validates `callTool` params against the upstream tool input schema before dispatching the call.
 
 CLI execution passes repeated `--param key=value` flags as the `input` object.
-Create and run an example that needs no upstream tools:
+The next example needs no upstream tools. Skip the first command if you already
+have `hello-snippet`, because `snippet add` refuses an existing name without
+`--force`:
 
 ```bash
 labby snippet add hello-snippet --code 'async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })'
-labby snippet run hello-snippet --param name=world
+labby snippet run hello-snippet --param name=Ada
 ```
+
+The run prints `greeting : Hello, Ada!` under `result`.
 
 MCP and API callers pass the same shape through `params`:
 
@@ -287,7 +292,7 @@ They can run a snippet in the same sandbox with:
 
 ```js
 async () => {
-  const result = await codemode.run("hello-snippet", { name: "world" });
+  const result = await codemode.run("hello-snippet", { name: "Ada" });
   await writeArtifact("greeting.json", JSON.stringify(result, null, 2), {
     contentType: "application/json"
   });
@@ -544,8 +549,8 @@ a reachable host. The Docker primitive exercises a discovered container whose
 inspect stage fails, verifying that the failure survives into the result. The
 fleet orchestration fixture supplies synthetic child outputs and checks its
 artifact content; it does not execute those child workflows itself. The child
-primitives have their own fixtures. Axon coverage includes discovery, source
-selection, evidence calls, and a checked synthetic Markdown artifact.
+primitives have their own fixtures. The pulse fixture answers its six
+independent upstream calls.
 
 These synthetic scenarios validate workflow behavior and output contracts. They
 do not establish current upstream schemas, SSH reachability, registry access,
