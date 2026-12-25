@@ -84,3 +84,27 @@ test("a cancellation tombstone prevents a later invocation from starting", async
   assert.equal(getToolsCalls, 0);
   delete globalThis.document;
 });
+
+test("a throwing page tool is reported as failed whatever its error says", async () => {
+  const tool = {name: "act", inputSchema: {}};
+  const catalog = stableStringify(normalizeTools([tool]));
+  let acted = 0;
+  for (const thrown of [
+    new Error("stale_catalog"), new Error("tool_not_found"), new Error("webmcp_unavailable"),
+    new Error("browser_call_capacity_exhausted: reload this page before invoking another tool"),
+    new Error("No tab with id"), new Error("x".repeat(100_000)), "tool_not_found", undefined
+  ]) {
+    for (const executeTool of [
+      async () => { acted += 1; throw thrown; },
+      () => { acted += 1; throw thrown; }
+    ]) {
+      globalThis.document = {modelContext: {getTools: async () => [tool], executeTool}};
+      assert.deepEqual(
+        await invokeWebMcp("act", {}, `throwing-${acted}`, catalog, true),
+        {__webby_execution_v1__: true, ok: false, error: "tool_failed"}
+      );
+    }
+  }
+  assert.equal(acted, 16);
+  delete globalThis.document;
+});
