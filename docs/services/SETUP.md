@@ -157,6 +157,8 @@ its rollback receipt under `<install-dir>/.labby-install/`. Manual, automatic,
 and direct installer entry points share one process-level transaction lock. The
 installer flushes each activation boundary before advancing the journal and
 retains only the current and immediately previous verified executable artifacts.
+If a write fails, for example on a full disk, the installer exits with an error
+and keeps the installed version and its rollback copy.
 
 To disable automatic updates while keeping the server:
 
