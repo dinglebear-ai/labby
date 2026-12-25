@@ -113,6 +113,11 @@ const metricsDown: Respond = (action, params) => action === 'gateway.list' ? [se
 /** The registry and servers answer; usage does not. */
 const usageDown: Respond = (action) => action === 'gateway.list' ? [server('github')] : action === 'gateway.clients.list' ? [client] : undefined
 
+/** Everything answers. */
+const allUp: Respond = (action, params) => action === 'gateway.usage.metrics' ? (isTimeline(params) ? timeline : isEdges(params) ? edges : usage)
+  : action === 'gateway.usage.calls' ? { calls: [], total: 0, filtered: 0, next_cursor: null, facets: usage.facets }
+    : metricsDown(action, params)
+
 test('Devices keeps the agents and calls it read when only server metrics fail', async () => {
   const page = await mount(devicesMap, metricsDown)
   assert.match(page.query('.orbit-hero')?.textContent ?? '', /^1 agenton 1 device · reaching 1 servers · 7 calls/)
@@ -155,10 +160,14 @@ test('Activity shows unknown calls beside its clients when the hour could not be
   const page = await mount(activityMap, usageDown)
   assert.equal(page.query('[data-client] small')?.textContent, '—')
   // The timeline answers, the hour it names does not: the total is known, the hour's calls are not.
-  const partial = await mount(activityMap, (action, params) => action === 'gateway.usage.metrics' && isTimeline(params) ? timeline : usageDown(action, params))
+  const partial = await mount(activityMap, (action, params) => action !== 'gateway.usage.metrics' ? usageDown(action, params)
+    : isTimeline(params) ? timeline : new Error(isEdges(params) ? 'the hour is not readable' : 'totals are not readable'))
   assert.equal(partial.query('.orbit-timeline-total')?.textContent, '7')
   assert.equal(partial.query('[data-client] small')?.textContent, '—')
-  assert.match(partial.query('[role="alert"]')?.textContent ?? '', /call counts could not be read/)
+  assert.match(partial.query('[role="alert"]')?.textContent ?? '', /call counts could not be read.*the hour is not readable/)
+  await partial.retry(allUp)
+  assert.equal(partial.query('[role="alert"]')?.textContent, undefined)
+  assert.equal(partial.query('[data-client] small')?.textContent, '7')
 })
 
 test('a server whose usage could not be read is not said to have no calls', async () => {
@@ -194,11 +203,6 @@ test('an hour that could not be read is not called steady or empty', async () =>
   assert.match(page.text(), /Usage for this hour is unavailable/)
 })
 
-/** Everything answers. */
-const allUp: Respond = (action, params) => action === 'gateway.usage.metrics' ? (isTimeline(params) ? timeline : isEdges(params) ? edges : usage)
-  : action === 'gateway.usage.calls' ? { calls: [], total: 0, filtered: 0, next_cursor: null, facets: usage.facets }
-    : metricsDown(action, params)
-
 test('Retry on each map brings back what the gateway then answers', async () => {
   for (const map of [homeMap, devicesMap, activityMap]) {
     const page = await mount(map, () => undefined)
@@ -216,6 +220,37 @@ test('a gateway that has not answered yet is unknown, neither empty nor failed',
     assert.equal(page.query('[role="alert"]')?.textContent, undefined)
     assert.doesNotMatch(page.text(), /No servers configured|No clients in the last hour|\b0 (of|servers|agents|calls)/)
   }
+})
+
+test('an inspector and Host wait for a server list that is still being read', async () => {
+  const pending: Respond = () => new Promise(() => {})
+  const waiting = await mount(inspector('ServerInspector', 'github'), pending)
+  assert.match(waiting.text(), /Loading.*Reading from the gateway/)
+  assert.doesNotMatch(waiting.text(), /no longer|could not be read/)
+  const host = await mount(async () => {
+    const { HostPage } = await import('./pages/observe/host-page.tsx')
+    return <HostPage />
+  }, pending)
+  assert.match(host.text(), /Processes—Loading servers…/)
+  assert.doesNotMatch(host.text(), /could not be read|0 stale/)
+})
+
+test('a server that is gone from a list that was read is said to be gone', async () => {
+  const page = await mount(inspector('ServerInspector', 'removed'), allUp)
+  assert.match(page.text(), /This server is no longer configured/)
+})
+
+test('Activity scrubs between the hours its timeline names', async () => {
+  const page = await mount(activityMap, allUp)
+  const slider = page.query('[role="slider"]')!
+  const key = (name: string) => act(async () => { slider.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true }) as unknown as Event) })
+  assert.equal(slider.getAttribute('aria-valuenow'), '1')
+  await key('ArrowLeft')
+  assert.equal(slider.getAttribute('aria-valuenow'), '0')
+  await key('ArrowLeft')
+  assert.equal(slider.getAttribute('aria-valuenow'), '0')
+  await key('ArrowRight')
+  assert.equal(slider.getAttribute('aria-valuenow'), '1')
 })
 
 test('the Overview sheet gives the reason the server list could not be read', async () => {
