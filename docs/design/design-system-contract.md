@@ -231,6 +231,11 @@ All new page and component styling should use semantic Aurora tokens rather than
 - `--aurora-accent-primary: #29b6f6`
 - `--aurora-accent-strong: #67cbfa`
 - `--aurora-accent-deep: #1c7fac`
+- `--aurora-accent-text: #bfe7fb` (light: `--aurora-accent-strong`): text and icons on a faint accent fill, such as a primary action in the command palette
+
+In light mode the accent, status, pink and protocol colours are dark enough to read at 4.5:1 on every surface, on `--aurora-hover-bg`, and on a badge tinted with up to 15% of the same colour. `apps/web/app/theme-contrast.test.ts` checks it. Text on a solid accent or status fill takes the matching `*-foreground` token: dark ink in dark mode, white in light mode.
+
+Lifted fills of shared controls, tiles and rows are `--aurora-fill-control`, `-selected`, `-recessed`, `-stat`, `-toolbar`, `-row`, `-row-hover` and `-row-disabled`, each with a light value. Use them (`bg-(image:--aurora-fill-control)`) instead of a gradient with fixed dark stops, which leaves light-mode text unreadable.
 
 ### Opacity Scale
 

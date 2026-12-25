@@ -5,6 +5,11 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
+import { AURORA_MESSAGE_SURFACE, AURORA_STAT_PANEL, controlTone, pillTone } from '../components/aurora/tokens'
+import { DetailIconButton } from '../components/gateway/gateway-detail-chrome'
+import { EmptyState } from '../components/gateway/empty-state'
+import { AURORA_GATEWAY_DISABLED_ROW, AURORA_GATEWAY_ROW, gatewayActionTone } from '../components/gateway/gateway-theme'
+import { GatewayTableSkeleton } from '../components/gateway/table-skeleton'
 import { Checkbox } from '../components/ui/checkbox'
 import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group'
 
@@ -174,5 +179,101 @@ test('the send icon in Phoenix reads on its fill in both themes', () => {
     const ink = rule(phoenix, selector).match(/[^-]color: (#[0-9a-f]{6})/)?.[1]
     const ratio = contrast(hex({ ink: ink! }, 'ink'), hex(theme, '--aurora-accent-pink'))
     assert.ok(ratio >= 4.5, `${selector}: ${ratio.toFixed(2)}`)
+  }
+})
+
+/** The colour stops of a `linear-gradient(...)` token, each laid over the base it is drawn on. */
+function stops(theme: Record<string, string>, name: string, base: Rgb): Rgb[] {
+  const value = theme[name]
+  assert.match(value ?? '', /^linear-gradient\(/, `${name} is a gradient, got ${value}`)
+  const found = [...value.matchAll(/rgba\((\d+), (\d+), (\d+), ([\d.]+)\)|var\((--[\w-]+)\)/g)]
+  assert.equal(found.length, 2, `${name} has two stops`)
+  return found.map(([, r, g, b, alpha, token]) => (token ? hex(theme, token) : over([Number(r), Number(g), Number(b)], Number(alpha), base)))
+}
+
+test('text on the shared control, tile and row fills reads at 4.5:1 in both themes', () => {
+  const inherited = '--aurora-text-primary'
+  const shared: Array<[string, string, string[]]> = [
+    ['control', gatewayActionTone(), ['--aurora-error', '--aurora-accent-strong', '--aurora-text-muted']],
+    ['accent control', gatewayActionTone('accent'), [inherited]],
+    ['plain control', controlTone(), []],
+    ['message', AURORA_MESSAGE_SURFACE, [inherited, '--aurora-text-muted']],
+    ['active pill', pillTone(true), []],
+    ['inactive pill', pillTone(false), []],
+    ['stat', AURORA_STAT_PANEL, [inherited, '--aurora-success', '--aurora-error', '--aurora-text-muted']],
+    ['row', AURORA_GATEWAY_ROW, [inherited, '--aurora-text-muted']],
+    ['disabled row', AURORA_GATEWAY_DISABLED_ROW, []],
+  ]
+  for (const [name, classes, placed] of shared) {
+    const fills = [...classes.matchAll(/bg-\(image:(--[\w-]+)\)/g)].map((match) => match[1])
+    assert.ok(fills.length > 0, `${name} takes its fill from the theme: ${classes}`)
+    const own = classes.match(/(?:^| )text-(aurora-[\w-]+)/)?.[1]
+    for (const [themeName, theme] of Object.entries({ dark, light })) {
+      for (const fill of fills) {
+        for (const behind of stops(theme, fill, hex(theme, '--aurora-panel-medium'))) {
+          for (const text of own ? [`--${own}`, ...placed] : placed) {
+            const ratio = contrast(hex(theme, text), behind)
+            assert.ok(ratio >= 4.5, `${themeName} ${name}: ${text} on ${fill}: ${ratio.toFixed(2)}`)
+          }
+        }
+      }
+    }
+  }
+})
+
+test('the server list has no fill fixed to the dark theme around its text', () => {
+  const empty = renderToStaticMarkup(createElement(EmptyState, { title: 'None', description: 'None yet', action: { label: 'Add', onClick() {} } }))
+  const skeleton = renderToStaticMarkup(createElement(GatewayTableSkeleton, {}))
+  const filters = read('../components/gateway/gateway-filters.tsx')
+  for (const source of [empty, skeleton, filters]) assert.doesNotMatch(source, /bg-\[[^\]]*rgba?\(\d/)
+})
+
+test('selected and primary controls of the palette and the server page read at 4.5:1 in both themes', () => {
+  const palette = read('../components/palette/palette-styles.tsx')
+  const color = (selector: string, property: string) => rule(palette, `[data-palette] ${selector}`).match(new RegExp(`\\n  ${property}: ([^;]+);`))?.[1] ?? ''
+  const detail = renderToStaticMarkup(createElement(DetailIconButton, { tone: 'accent' })).match(/text-\[(var\(--[\w-]+\))\]/)?.[1] ?? ''
+  for (const [name, theme] of Object.entries({ dark, light })) {
+    const token = (value: string) => hex({ ...theme, value }, 'value')
+    const accent = hex(theme, '--aurora-accent-primary')
+    // The palette's primary button and the server page's accent button: at rest and at their strongest hover tint.
+    const tints = [0.09, 0.16].map((tint) => over(accent, tint, hex(theme, '--aurora-panel-strong')))
+    const pairs: Array<[string, Rgb, Rgb]> = [
+      ['selected pill', token(color(".pal-pill[aria-pressed='true']", 'color')), token(color(".pal-pill[aria-pressed='true']", 'background'))],
+      ...tints.flatMap((fill): Array<[string, Rgb, Rgb]> => [
+        ['primary button', token(color(".pal-btn[data-primary='1']", 'color')), fill],
+        ['server page button', token(detail), fill],
+      ]),
+    ]
+    for (const [place, text, fill] of pairs) {
+      const ratio = contrast(text, fill)
+      assert.ok(ratio >= 4.5, `${name} ${place}: ${ratio.toFixed(2)}`)
+    }
+    const thumb = contrast(token(color(".pal-switch[aria-checked='true'] .pal-switch-thumb", 'background')), accent)
+    assert.ok(thumb >= 3, `${name} switch thumb: ${thumb.toFixed(2)}`)
+  }
+})
+
+test('map connections, packets, note dots and one-colour client logos stand out by 3:1 in both themes', () => {
+  const AT_REST = Number(rule(globals, '.orbit-edge').match(/stroke-opacity: ([\d.]+)/)?.[1])
+  for (const [name, theme] of Object.entries({ dark, light })) {
+    const page = hex(theme, '--aurora-page-bg')
+    const marks: Array<[string, string, number]> = [
+      ['.orbit-edge.client', 'stroke', AT_REST], ['.orbit-edge.ok', 'stroke', AT_REST], ['.orbit-edge.warn', 'stroke', AT_REST],
+      ['.orbit-particle.client', 'fill', 1], ['.orbit-particle.ok', 'fill', 1], ['.orbit-particle.warn', 'fill', 1],
+      ['.orbit-map-note-dot', 'background', 1], ['.orbit-map-note-dot.error', 'background', 1], ['.orbit-map-note-dot.warn', 'background', 1], ['.orbit-map-note-dot.pink', 'background', 1],
+    ]
+    for (const [selector, property, alpha] of marks) {
+      const value = rule(globals, selector).match(new RegExp(`${property}: (#[0-9a-f]{6}|var\\(--[\\w-]+\\))`))?.[1] ?? ''
+      const ratio = contrast(over(hex({ ...theme, value }, 'value'), alpha, page), page)
+      assert.ok(ratio >= 3, `${name} ${selector}: ${ratio.toFixed(2)}`)
+    }
+  }
+  const logo = rule(globals, '.orbit-client-logo')
+  const [disc, ink] = ['background', '--orbit-logo-ink'].map((name) => logo.match(new RegExp(`\\n  ${name}: (#[0-9a-f]{6});`))?.[1] ?? '')
+  assert.ok(contrast(hex({ disc }, 'disc'), hex({ ink }, 'ink')) >= 3)
+  assert.match(globals, /\.orbit-client-logo \.mono \{[^}]*background: var\(--orbit-logo-ink\)/)
+  // Phoenix drops the disc, so there the logo takes the theme's own ink.
+  for (const [body] of read('./orbit/phoenix.css').matchAll(/[^}]*orbit-client-logo[^}]*\{[^}]*background: none[^}]*\}/g)) {
+    assert.match(body, /--orbit-logo-ink: var\(--aurora-text-primary\)/)
   }
 })

@@ -28,7 +28,7 @@ export function EmptyState({
 }: EmptyStateProps) {
   return (
     <div className={cn(AURORA_STRONG_PANEL, 'flex flex-col items-center justify-center px-4 py-16 text-center', className)}>
-      <div className="flex size-14 items-center justify-center rounded-full border border-aurora-border-strong bg-[linear-gradient(180deg,rgba(18,40,56,0.96),rgba(14,31,44,0.98))] shadow-[0_10px_18px_rgba(0,0,0,0.16),var(--aurora-highlight-medium)]">
+      <div className="flex size-14 items-center justify-center rounded-full border border-aurora-border-strong bg-(image:--aurora-fill-control) shadow-[0_10px_18px_rgba(0,0,0,0.16),var(--aurora-highlight-medium)]">
         {icon || <Cable className="size-6 text-aurora-accent-strong" />}
       </div>
       <p className={cn(AURORA_MUTED_LABEL, 'mt-5')}>Upstream servers</p>

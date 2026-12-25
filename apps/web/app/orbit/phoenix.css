@@ -292,7 +292,7 @@
 .phoenix-agent-button[data-state='open'] > svg { transform: rotate(180deg); }
 .phoenix-agent-button > span:not([aria-hidden]) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.4; }
 
-.phoenix-agent-button :is(.orbit-client-logo, .phoenix-agent-monogram), .phoenix-agent-tiles .orbit-client-logo { border: 0; background: none; box-shadow: none; }
+.phoenix-agent-button :is(.orbit-client-logo, .phoenix-agent-monogram), .phoenix-agent-tiles .orbit-client-logo { --orbit-logo-ink: var(--aurora-text-primary); border: 0; background: none; box-shadow: none; }
 .phoenix-agent-button .orbit-client-logo { width: 16px !important; height: 16px !important; }
 
 .phoenix-agent-monogram {

@@ -338,7 +338,7 @@ const GHOST_BUTTON_CLASS =
 const ACCENT_BUTTON_CLASS =
   'grid place-items-center shrink-0 cursor-pointer ' +
   'border border-[color-mix(in_srgb,var(--aurora-accent-primary)_55%,var(--aurora-border-strong))] ' +
-  'bg-[color-mix(in_srgb,var(--aurora-accent-primary)_9%,var(--aurora-panel-strong))] text-[rgb(191,231,251)] ' +
+  'bg-[color-mix(in_srgb,var(--aurora-accent-primary)_9%,var(--aurora-panel-strong))] text-[var(--aurora-accent-text)] ' +
   'hover:bg-[color-mix(in_srgb,var(--aurora-accent-primary)_16%,var(--aurora-panel-strong))] ' +
   'disabled:cursor-not-allowed disabled:opacity-45 ' +
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aurora-accent-primary)]/40'
