@@ -20,10 +20,26 @@ def protected_paths(paths: list[str]) -> list[str]:
     return sorted(path for path in paths if path.startswith(PROTECTED_PREFIXES))
 
 
-def fetch_pull_request_files(repo: str, pr_number: int, token: str) -> list[str]:
+def touched_paths(item: object) -> list[str]:
+    """Return every path one pull-request file entry changes.
+
+    A renamed file is listed under its new path; the path it left is in
+    `previous_filename`. A copy leaves its source unchanged.
+    """
+    entry = item if isinstance(item, dict) else {}
+    paths = [entry.get("filename")]
+    if entry.get("status") == "renamed":
+        paths.append(entry.get("previous_filename"))
+    if not all(isinstance(path, str) for path in paths):
+        raise RuntimeError("GitHub pull-request files response has an entry without its paths")
+    return paths
+
+
+def fetch_pull_request_paths(repo: str, pr_number: int, token: str) -> list[str]:
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     repo_path = urllib.parse.quote(repo, safe="/")
-    files: list[str] = []
+    paths: list[str] = []
+    file_count = 0
     page = 1
     while True:
         url = f"{api}/repos/{repo_path}/pulls/{pr_number}/files?per_page=100&page={page}"
@@ -40,15 +56,16 @@ def fetch_pull_request_files(repo: str, pr_number: int, token: str) -> list[str]
             payload = json.load(response)
         if not isinstance(payload, list):
             raise RuntimeError("GitHub pull-request files response was not a list")
-        page_files = [item.get("filename") for item in payload if isinstance(item, dict)]
-        files.extend(path for path in page_files if isinstance(path, str))
-        if len(files) >= MAX_PR_FILES:
+        for item in payload:
+            paths.extend(touched_paths(item))
+        file_count += len(payload)
+        if file_count >= MAX_PR_FILES:
             raise RuntimeError(
                 f"pull request reaches GitHub's {MAX_PR_FILES}-file API cap; "
                 "cannot prove protected paths are absent"
             )
         if len(payload) < 100:
-            return files
+            return paths
         page += 1
 
 
@@ -70,7 +87,7 @@ def main() -> int:
         return 2
 
     try:
-        protected = protected_paths(fetch_pull_request_files(args.repo, args.pr_number, token))
+        protected = protected_paths(fetch_pull_request_paths(args.repo, args.pr_number, token))
     except (OSError, RuntimeError, urllib.error.URLError) as exc:
         print(f"protected-docs: failed to inspect pull request files: {exc}", file=sys.stderr)
         return 2
