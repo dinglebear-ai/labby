@@ -1,5 +1,4 @@
 {
-  "action/chat/inputAnswerChanged/refused-invalid": "\"chat/inputAnswerChanged\" was accepted",
   "action/chat/toolCallComplete/ok": "the agent was never offered the client's tool",
   "action/chat/toolCallContentChanged/ok": "the agent was never offered the client's tool",
   "action/chat/toolCallResultConfirmed/ok": "the agent was never offered the client's tool",
