@@ -1402,12 +1402,102 @@ SH
     fi
 }
 
-test_first_run_setup_forwards_options_and_propagates_failure
-test_failed_journal_retirement_preserves_backups
-if [ "${LABBY_TEST_FUNCTION:-}" = test_pinned_verifier_bootstrap_handles_missing_old_and_corrupt_bytes ]; then
-    test_pinned_verifier_bootstrap_handles_missing_old_and_corrupt_bytes
+# Install v1.0.0 and v2.0.0, and set the variables the failure cases share.
+prepare_upgraded_home() {
+    case_root="$test_root/$1" fixtures="$test_root/$1/fixtures"
+    fake_bin="$test_root/$1/fake-bin" home="$test_root/$1/home"
+    metadata="$home/bin/.labby-install"
+    mkdir -p "$fixtures" "$home"
+    make_release "$fixtures" v1.0.0 release-v1
+    make_release "$fixtures" v2.0.0 release-v2
+    make_fake_tools "$fake_bin" "$fixtures"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1
+    cp "$metadata/receipt" "$case_root/receipt.before"
+    cp "$metadata/previous-receipt" "$case_root/previous.before"
+}
+
+assert_upgraded_home_unchanged() {
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "$1 changed the installed binary"
+    cmp "$case_root/receipt.before" "$metadata/receipt" || fail "$1 changed the receipt"
+    cmp "$case_root/previous.before" "$metadata/previous-receipt" || fail "$1 changed the previous receipt"
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 2 ] || fail "$1 changed the retained artifacts"
+    [ ! -e "$metadata/activation-journal" ] || fail "$1 left staged files behind"
+    [ ! -e "$metadata/transaction-lock" ] || fail "$1 left the transaction lock behind"
+}
+
+test_failed_write_stops_before_activation() {
+    local case_root fixtures fake_bin home metadata tool step
+    prepare_upgraded_home failed-write
+    make_release "$fixtures" v3.0.0 release-v3
+    # Like a full disk: leave a partial destination and report the error.
+    for tool in tar install cp; do
+        cat >"$fake_bin/$tool" <<'EOF'
+#!/bin/sh
+destination=
+for argument do destination=$argument; done
+[ "${0##*/}" != tar ] || destination="$destination/labby"
+case "$destination" in
+    $LABBY_TEST_FAIL_WRITE) printf partial >"$destination"; echo "${0##*/}: No space left on device" >&2; exit 1 ;;
+esac
+exec "/usr/bin/${0##*/}" "$@"
+EOF
+        [ -x "/usr/bin/$tool" ] || sed -i.bak "s#/usr/bin/#/bin/#" "$fake_bin/$tool"
+        chmod 755 "$fake_bin/$tool"
+    done
+    for step in '*/labby' '*/artifacts/*' '*/new-binary' '*/new-previous' '*/old-binary' '*/old-receipt' '*/old-previous' '*/old-channel'; do
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 \
+            LABBY_TEST_FAIL_WRITE="$step" >"$case_root/out" 2>"$case_root/err"; then
+            fail "a failed write to $step was reported as success"
+        fi
+        assert_contains "$case_root/err" "No space left on device"
+        assert_contains "$case_root/err" "install.sh: cannot"
+        assert_upgraded_home_unchanged "a failed write to $step"
+    done
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "rollback was lost after failed writes"
+}
+
+test_failed_recovery_copy_keeps_a_complete_binary() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home failed-recovery
+    make_release "$fixtures" v3.0.0 release-v3
+    cat >"$fake_bin/mv" <<'EOF'
+#!/bin/sh
+destination=
+for argument do destination=$argument; done
+case "$destination" in */.labby-update-channel) exit 9 ;; esac
+exec /bin/mv "$@"
+EOF
+    cat >"$fake_bin/install" <<'EOF'
+#!/bin/sh
+destination=
+for argument do destination=$argument; done
+case "$3" in */old-binary) printf partial >"$destination"; exit 1 ;; esac
+exec /usr/bin/install "$@"
+EOF
+    chmod 755 "$fake_bin/mv" "$fake_bin/install"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "failed activation and recovery reported success"
+    fi
+    assert_contains "$case_root/err" "activation recovery FAILED"
+    [ "$("$home/bin/labby")" = release-v3 ] || fail "failed recovery left a partial binary"
+    rm "$fake_bin/mv" "$fake_bin/install"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "later recovery did not restore the prior binary"
+    cmp "$case_root/receipt.before" "$metadata/receipt" || fail "later recovery did not restore the receipt"
+}
+
+# Run one test by name while working on it.
+if [ -n "${LABBY_TEST_FUNCTION:-}" ]; then
+    case "$LABBY_TEST_FUNCTION" in test_*) "$LABBY_TEST_FUNCTION" ;; *) fail "unknown test: $LABBY_TEST_FUNCTION" ;; esac
     exit
 fi
+
+test_first_run_setup_forwards_options_and_propagates_failure
+test_failed_journal_retirement_preserves_backups
+test_failed_write_stops_before_activation
+test_failed_recovery_copy_keeps_a_complete_binary
 
 test_installers_share_a_process_level_transaction_lock
 test_artifact_retention_keeps_only_current_and_rollback
