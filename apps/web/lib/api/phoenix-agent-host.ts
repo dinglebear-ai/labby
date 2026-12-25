@@ -124,6 +124,8 @@ export class PhoenixAgentHost {
   private readonly subscribing = new Map<string, Promise<void>>()
   /** Bumped by every connect, so a replaced socket's late events are ignored. */
   private generation = 0
+  /** Bumped by every shutdown, so a connection still being made then is closed as well. */
+  private shutdowns = 0
   private readonly listeners = new Set<() => void>()
   private readonly rejected = new Map<string, string>()
   // Sessions another client closed: nothing more is said on them.
@@ -180,7 +182,21 @@ export class PhoenixAgentHost {
   // A dropped socket is replaced on the next call, and every channel Phoenix
   // had open is subscribed again; the fresh snapshots replace the old state.
   private async connect(): Promise<AgentHostClient> {
+    const shutdowns = this.shutdowns
     const client = await this.open()
+    try {
+      await this.startOn(client, () => {
+        if (shutdowns !== this.shutdowns) throw new Error('Phoenix closed its agent host connection')
+      })
+    } catch (reason) {
+      void client.shutdown().catch(() => undefined)
+      throw reason
+    }
+    return client
+  }
+
+  private async startOn(client: AgentHostClient, checkWanted: () => void): Promise<void> {
+    checkWanted()
     this.generation += 1
     this.mirror = new AhpStateMirror()
     this.chats.clear()
@@ -194,12 +210,12 @@ export class PhoenixAgentHost {
     this.removed.clear()
     void this.pump(client, this.generation, client.attachSubscription(ROOT))
     const result = await client.initialize({ clientId: uuid(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS, initialSubscriptions: [ROOT] })
+    checkWanted()
     for (const snapshot of result.snapshots ?? []) this.applySnapshot(snapshot)
     this.subscribed.add(ROOT)
     this.client = client
     // A channel that fails here stays unsubscribed, so the next read of it subscribes again.
     for (const uri of channels.slice(1)) await this.subscribeOnce(client, uri).catch(() => undefined)
-    return client
   }
 
   private applySnapshot(snapshot: Snapshot) {
@@ -579,6 +595,7 @@ export class PhoenixAgentHost {
   }
 
   async shutdown(): Promise<void> {
+    this.shutdowns += 1
     const client = this.client
     this.client = undefined
     this.subscribed.clear()

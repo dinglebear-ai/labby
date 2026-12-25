@@ -466,3 +466,25 @@ test('choices that change during a chat are read again', async () => {
   await settle()
   assert.equal(host.subscribes.length, reads)
 })
+
+test('a connection that fails its handshake, or comes after Phoenix let the host go, is closed', async () => {
+  const closed: string[] = []
+  const client = (name: string, initialize: () => Promise<unknown>) => ({
+    connectionState: { status: 'connected' },
+    initialize,
+    attachSubscription: () => (async function* () {})(),
+    shutdown: async () => { closed.push(name) },
+  }) as unknown as AgentHostClient
+  const refused = new PhoenixAgentHost(async () => client('refused', async () => { throw new Error('no common protocol version') }), async () => [])
+  await assert.rejects(refused.status(), /no common protocol version/)
+  assert.deepEqual(closed, ['refused'])
+
+  let answer!: () => void
+  const late = new PhoenixAgentHost(async () => client('late', () => new Promise((resolve) => { answer = () => resolve({ protocolVersion: '1.1.0', serverSeq: 0, snapshots: [] }) })), async () => [])
+  const opening = late.status()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await late.shutdown()
+  answer()
+  await assert.rejects(opening, /closed its agent host connection/)
+  assert.deepEqual(closed, ['refused', 'late'])
+})
