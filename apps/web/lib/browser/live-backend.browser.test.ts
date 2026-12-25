@@ -190,6 +190,7 @@ async function removeProtectedRouteThroughUi(page: Page, name: string) {
   const panel = page.locator('[data-protected-routes-panel]')
   const removeButton = panel.getByRole('button', { name: `Remove protected route ${name}` })
   await removeButton.click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove route', exact: true }).click()
   // Removing a just-staged add cancels it outright; removing an already
   // mounted route instead leaves a restart-required tombstone.
   await assert.doesNotReject(removeButton.waitFor({ state: 'hidden', timeout: 10_000 }))
