@@ -224,6 +224,9 @@ export function GatewayMap({
   const [hovered, setHovered] = React.useState<string | null>(null)
   /** The pointer is on a client or the core: hold the orbit so it is easy to click. */
   const [holding, setHolding] = React.useState(false)
+  // Escape closes the inspector in the shell; the node it described is let go with it.
+  const closed = shell !== null && !shell.inspector
+  React.useEffect(() => { if (closed) setSelected(null) }, [closed])
   const glow = useGlowId()
   const drift = useOrbitDrift(Boolean(hovered ?? selected) || holding)
   const layout = React.useMemo(
