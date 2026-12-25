@@ -21,6 +21,15 @@ CREATE TABLE accounts (
 CREATE UNIQUE INDEX accounts_one_default ON accounts (owner, provider) WHERE is_default = 1;
 ";
 
+/// The Codex accounts that were removed, whose homes must not come back. Rows
+/// stay: an id is never used again. Created without a new schema version, for
+/// the reason given at [`super::pools::SCHEMA`].
+const REMOVED_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS removed_codex_accounts (
+    account_id TEXT PRIMARY KEY NOT NULL
+);
+";
+
 const COLUMNS: &str = "id, owner, provider, label, is_default, created_at, sealed";
 
 /// A row as written by [`insert`].
@@ -38,7 +47,8 @@ pub(super) struct StoredAccount {
     pub(super) sealed: Option<Vec<u8>>,
 }
 
-pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
+/// Bring the file up to date. `true` when it had nothing in it yet.
+pub(super) fn migrate(connection: &mut Connection) -> Result<bool> {
     // Read the version under the write lock, so two first opens of one new
     // file cannot both create the schema.
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -56,8 +66,9 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
         }
     }
     tx.execute_batch(super::pools::SCHEMA)?;
+    tx.execute_batch(REMOVED_SCHEMA)?;
     tx.commit()?;
-    Ok(())
+    Ok(version == 0)
 }
 
 /// Insert an account. The first account for an owner and provider becomes
@@ -212,8 +223,37 @@ pub(super) fn remove(
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let account = owned(&tx, owner, id)?;
     tx.execute("DELETE FROM accounts WHERE id = ?1", [id.as_str()])?;
+    if account.provider == ProviderKind::Codex && !account.machine_login {
+        tx.execute(
+            "INSERT OR IGNORE INTO removed_codex_accounts (account_id) VALUES (?1)",
+            [id.as_str()],
+        )?;
+    }
     tx.commit()?;
     Ok(account)
+}
+
+/// Whether `id` was a Codex account with a home of its own, and is gone.
+pub(super) fn was_removed(connection: &mut Connection, id: &AccountId) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM removed_codex_accounts WHERE account_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
+        [id.as_str()],
+        |row| row.get(0),
+    )?)
+}
+
+/// The ids of all accounts there are, and of the Codex accounts that were
+/// removed.
+pub(super) fn known(connection: &mut Connection) -> Result<(Vec<String>, Vec<AccountId>)> {
+    let ids = |query: &str| -> rusqlite::Result<Vec<String>> {
+        let mut statement = connection.prepare(query)?;
+        statement.query_map([], |row| row.get(0))?.collect()
+    };
+    let accounts = ids("SELECT id FROM accounts")?;
+    let removed = ids("SELECT account_id FROM removed_codex_accounts
+         WHERE account_id NOT IN (SELECT id FROM accounts)")?;
+    Ok((accounts, removed.into_iter().map(AccountId::new).collect()))
 }
 
 pub(super) fn no_account(id: &AccountId) -> AgentHostError {

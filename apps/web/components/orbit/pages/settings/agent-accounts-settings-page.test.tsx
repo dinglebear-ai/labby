@@ -428,6 +428,20 @@ test('a pool that could not be made says why and keeps what was filled in', asyn
   } finally { await page.unmount() }
 })
 
+test('removing any account says that running chats go on until their agent stops', async () => {
+  const machine = { ...codex, id: 'id-9', label: 'here', machine_login: true }
+  const page = await open(() => Response.json([claude, codex, machine]))
+  try {
+    for (const name of ['Claude personal', 'Codex work', 'Codex here']) {
+      await page.click(`Remove ${name}`)
+      const dialog = document.querySelector('[role=alertdialog], [role=dialog]')?.textContent ?? ''
+      assert.match(dialog, new RegExp(`Remove ${name}\\?`))
+      assert.match(dialog, /Chats that are running go on with the login until their agent stops/)
+      await page.click('Cancel')
+    }
+  } finally { await page.unmount() }
+})
+
 test('an open pool form keeps up with what happens around it', async () => {
   const second = { ...claude, id: 'id-3', label: 'second', is_default: false }
   const main = { id: 'p-1', provider: 'claude', label: 'main', accounts: ['id-1', 'id-3'], active: 'id-1', switch_at_limit: false }

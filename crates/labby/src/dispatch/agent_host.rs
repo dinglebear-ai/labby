@@ -215,7 +215,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.remove",
-        description: "Remove an account, its sealed token and its Codex home. Its chats stay in the list but can no longer go on. The history in a Codex home goes with it; Claude keeps its own, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again",
+        description: "Remove an account, its sealed token and its Codex home. Its chats stay in the list. Those that are running go on with the login until their agent stops; after that none can go on. The history in a Codex home goes with it, and what a running agent writes there later is deleted when the last one stops; Claude keeps its own, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again",
         destructive: true,
         requires_admin: true,
         params: &[ACCOUNT_ID],
@@ -843,7 +843,8 @@ pub async fn installation_host(
             ..defaults
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
-        let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
+        let runtime = AcpProviderRuntime::new(config, events.clone());
+        let runtime = Arc::new(runtime.with_accounts(Accounts::clone(&accounts)));
         let usage = installation_usage(preferences).await;
         let host = Host::with_agents(
             preferences.limits(),

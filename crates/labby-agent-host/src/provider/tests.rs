@@ -547,10 +547,7 @@ fn pid_of(runtime: &AcpProviderRuntime, session: &str) -> u64 {
 }
 
 #[cfg(unix)]
-fn spawn_prompt(
-    runtime: &Arc<AcpProviderRuntime>,
-    session: &str,
-) -> tokio::task::JoinHandle<Result<Value>> {
+fn spawn_prompt(runtime: &Arc<AcpProviderRuntime>, session: &str) -> JoinHandle<Result<Value>> {
     let runtime = Arc::clone(runtime);
     let session = SessionId::new(session);
     tokio::spawn(async move {

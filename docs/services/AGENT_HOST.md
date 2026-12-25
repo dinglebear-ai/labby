@@ -93,11 +93,17 @@ An account belongs to the sign-in that added it. A command that uses the
 server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
 a person who signs in does not see it, and says so.
 
-Removing an account keeps its chats in the list, but they can no longer go on once
-their agent stops:
+Removing an account keeps its chats in the list. A chat whose agent is running goes
+on with the login until that agent stops: when nobody has used it for the
+[idle time](#files-and-limits), when the chat is taken out of the list, or when Labby
+stops. After that none of the account's chats can go on:
 
 - **Codex**: their history in the account's `CODEX_HOME` goes with it. A chat that
-  a [pool](#pools) moved here keeps its copy with the account it came from.
+  a [pool](#pools) moved here keeps its copy with the account it came from. An
+  agent that still runs can write its login and more in that folder again, so Labby
+  deletes the folder once more when the last agent on the account has stopped. If
+  Labby itself was stopped before that, it does so when it starts. The log says when
+  there was something to delete, or that it could not be deleted.
 - **Claude**: it keeps their history, but Labby can no longer delete it there, also
   not after the login is added again: that is a new account, and nothing proves
   that it is the same login. A client can delete them first, with
@@ -107,6 +113,12 @@ their agent stops:
   is in no pool then, and not the default, until you say so again. An automation
   that names it works again. While Labby finds the login in another folder than
   when it was added, the account is refused, since other chats are there.
+
+At its start Labby also looks for folders in `codex/` that belong to no account and to
+none it remembers removing, such as one that an older Labby left. It deletes the login
+in them, `auth.json`, and keeps the rest, which can be the chats of accounts that a
+lost `accounts.sqlite3` had. It deletes nothing there when it cannot read that file or
+has just made a new one.
 
 ### This machine's own login
 
@@ -204,7 +216,7 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.accounts.sign_in_finish` | `sign_in_id`, `code` (Claude only) | hands over the code, or waits up to 20 seconds for approval; answers `{"status": "waiting"}` or `{"status": "done", "account": ...}` |
 | `agent_host.accounts.sign_in_cancel` | `sign_in_id` | stops a sign-in that is still waiting |
 | `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only), `machine_login` | adds an account, or with `machine_login` `true` [this machine's own login](#this-machines-own-login); a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
-| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive), so that its chats can no longer go on; this machine's own login stays, and gets them back when it is added again |
+| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive); chats that are running go on with the login until their agent stops, and after that none of its chats can go on; this machine's own login stays, and gets them back when it is added again |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
 | `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
@@ -359,7 +371,7 @@ Everything lives under `<root>/agent-host/`:
 | Path | Holds |
 | --- | --- |
 | `sessions.sqlite3` | the session index, and the [automations](#automations) and their runs |
-| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens |
+| `accounts.sqlite3` | accounts, pools, the sealed Claude tokens, and the ids of removed Codex accounts, whose folders must not come back |
 | `usage.sqlite3` | what each turn used, see [Token use](#token-use) |
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
@@ -662,7 +674,7 @@ installation's account file and its sealer.
 | `provider` | adapter processes per account, ACP connections, agent-to-client requests | `ProviderRuntime` |
 | `host/automations` | schedules, what a definition may say and when it is due; `host/server/automations.rs` runs it | uses `OwnerGate`, which the product crate's `dispatch/agent_host/automations.rs` implements |
 | `store` | the session index, automations and runs in SQLite | `SessionStore` |
-| `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker | `AccountResolver` |
+| `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker, and clearing the Codex homes of removed accounts, for which `provider` says when an agent on one has stopped | `AccountResolver` |
 | `map` | AHP to ACP and back, steering, elicitation, history replay, verbatim passthrough | `Mapper` (`AcpMapper`) |
 | `host::resources` | [session files](#session-files): what a request may reach, the file requests, file watching | uses `cap-std`, `notify` and `globset` |
 | `mcp_token` | when a session's MCP endpoint is minted and revoked; the product crate's `dispatch/agent_host/mcp_tokens.rs` mints and checks it | `McpTokens` |

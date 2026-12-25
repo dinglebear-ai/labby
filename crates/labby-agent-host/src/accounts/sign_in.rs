@@ -729,7 +729,7 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
             .await;
         if matches!(kept, Err(AgentHostError::NotFound(_))) {
             // Removed just now, so the login must not stay either.
-            tokio::fs::remove_dir_all(&home).await.ok();
+            accounts.clear_removed(&id_kept).await;
         }
         // It can be another person's plan now.
         accounts.claude_reports.forget(&id_kept);

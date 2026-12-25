@@ -1531,7 +1531,7 @@ Commands:
   list     List your accounts, defaults first. Tokens are never shown
   add      Add a Claude or Codex account by signing in to it in your browser
   login    Sign in again to an account you have, such as after its login expired
-  remove   Remove an account with its stored token or Codex login. Its chats can no longer go on
+  remove   Remove an account with its stored token or Codex login
   default  Use an account for its provider's sessions that name none
   check    Check whether a session can start under an account
   usage    Show how much of its plan an account has used and when each limit resets
@@ -1720,9 +1720,9 @@ Options:
 ## `labby auth account remove`
 
 ```text
-Remove an account with its stored token or Codex login. Its chats can no longer go on.
+Remove an account with its stored token or Codex login.
 
-The history in a Codex account's folder goes with it. Claude keeps it, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again.
+Chats that are running go on with the login until their agent stops. After that none of the account's chats can go on. The history in a Codex account's folder goes with it. Claude keeps it, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again.
 
 Usage: labby auth account remove [OPTIONS] <ACCOUNT>
 
