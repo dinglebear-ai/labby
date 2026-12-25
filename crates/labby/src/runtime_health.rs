@@ -3,8 +3,9 @@
 //! `labby serve` keeps running when an optional subsystem (for example the
 //! Skill Library behind the Artifact services) fails to start. Without a
 //! durable record, that state is visible only in one startup log line while
-//! probes stay green. Startup records each degradation here once; `/ready`
-//! projects the stable codes and `doctor system.checks` projects the detail.
+//! probes stay green. Startup records each degradation here once, and the
+//! checks that keep running (log file, state storage) record and clear theirs;
+//! `/ready` projects the stable codes and `doctor system.checks` projects the detail.
 //!
 //! Codes are stable, public-safe identifiers. Details are operator-facing
 //! error chains built from configuration and startup errors; callers must not
@@ -35,6 +36,15 @@ pub(crate) const GATEWAY_IMPORT_DEGRADED: &str = "gateway_import_degraded";
 pub(crate) const OPENAPI_PROVIDER_DEGRADED: &str = "openapi_provider_degraded";
 /// Nested stdio recursion protection intentionally suppressed upstream spawning.
 pub(crate) const STDIO_UPSTREAM_RUNTIME_SUPPRESSED: &str = "stdio_upstream_runtime_suppressed";
+/// Log records cannot be written to the log directory.
+pub(crate) const LOG_FILE_UNAVAILABLE: &str = "log_file_unavailable";
+/// The installation root does not accept writes, for example on a full disk.
+pub(crate) const STATE_STORAGE_UNWRITABLE: &str = "state_storage_unwritable";
+/// The auth store is unusable in bearer mode, so browser sign-in is off.
+pub(crate) const BROWSER_SESSIONS_UNAVAILABLE: &str = "browser_sessions_unavailable";
+/// The durable agent inbox failed to open, so agent notifications are off.
+#[cfg(feature = "gateway")]
+pub(crate) const AGENT_NOTIFICATIONS_UNAVAILABLE: &str = "agent_notifications_unavailable";
 /// First-run bootstrap failed while the daemon continued serving.
 pub(crate) const BOOTSTRAP_DEGRADED: &str = "bootstrap_degraded";
 /// First-run bootstrap could not reload its generated environment file.
@@ -70,6 +80,14 @@ impl SubsystemHealth {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(code, detail);
+    }
+
+    /// Remove a degradation that is over.
+    pub(crate) fn clear_degraded(&self, code: &'static str) {
+        self.degraded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(code);
     }
 
     /// Stable degraded codes, sorted. Safe for public probes.

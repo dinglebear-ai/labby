@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::redact_home;
+use crate::installation::InstallationPaths;
 
 #[derive(Debug, Clone)]
 pub(super) struct LogFile {
@@ -11,18 +13,64 @@ pub(super) struct LogFile {
     pub modified_unix_ms: Option<u128>,
 }
 
-pub(super) fn log_dir() -> PathBuf {
-    if let Ok(path) = std::env::var("LABBY_LOG_DIR")
-        && !path.trim().is_empty()
-    {
-        return PathBuf::from(path);
-    }
+/// Where this server process writes its log files. Unset in a one-shot command.
+static SERVER_LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-    crate::config::config_toml_path()
-        .ok()
-        .and_then(|path| crate::config::load_toml(&[path]).ok())
-        .and_then(|config| config.log.dir)
+/// Decide where this process writes its log files: `LABBY_LOG_DIR` (from the
+/// environment, else from the installation's `.env`), then `[log].dir`, then
+/// the default. Called before `.env` is loaded.
+pub(crate) fn log_dir_to_write(configured: Option<&Path>) -> PathBuf {
+    log_dir_from_env()
+        .or_else(log_dir_from_dotenv)
+        .or_else(|| configured.map(Path::to_path_buf))
         .unwrap_or_else(default_log_dir)
+}
+
+/// Have this server process read back the logs it writes, whatever other log
+/// directories exist or `[log].dir` becomes while it runs.
+pub(crate) fn keep_server_log_dir(configured: Option<&Path>) {
+    drop(SERVER_LOG_DIR.set(log_dir_to_write(configured)));
+}
+
+/// Where the log files to read are. A command run beside the packaged service
+/// has no `LABBY_LOG_DIR`, while that service writes to `$LABBY_HOME/logs`, so
+/// logs found there come before the default directory.
+pub(super) fn log_dir() -> PathBuf {
+    if let Some(dir) = SERVER_LOG_DIR.get() {
+        return dir.clone();
+    }
+    log_dir_from_env()
+        .or_else(|| {
+            crate::config::config_toml_path()
+                .ok()
+                .and_then(|path| crate::config::load_toml(&[path]).ok())
+                .and_then(|config| config.log.dir)
+        })
+        .or_else(service_log_dir)
+        .unwrap_or_else(default_log_dir)
+}
+
+fn log_dir_from_env() -> Option<PathBuf> {
+    std::env::var("LABBY_LOG_DIR")
+        .ok()
+        .filter(|dir| !dir.trim().is_empty())
+        .map(PathBuf::from)
+}
+
+fn log_dir_from_dotenv() -> Option<PathBuf> {
+    let dotenv = InstallationPaths::resolve().ok()?.dotenv();
+    dotenvy::from_path_iter(dotenv)
+        .ok()?
+        .map_while(Result::ok)
+        .find(|(key, value)| key == "LABBY_LOG_DIR" && !value.trim().is_empty())
+        .map(|(_, dir)| PathBuf::from(dir))
+}
+
+fn service_log_dir() -> Option<PathBuf> {
+    let dir = InstallationPaths::resolve().ok()?.root().join("logs");
+    log_files(&dir)
+        .is_ok_and(|files| !files.is_empty())
+        .then_some(dir)
 }
 
 pub(super) fn display_path(path: &Path) -> String {
@@ -88,10 +136,8 @@ pub(super) fn log_files(dir: &Path) -> Result<Vec<LogFile>, ToolError> {
 }
 
 fn default_log_dir() -> PathBuf {
-    std::env::var("HOME").map_or_else(
-        |_| std::env::temp_dir().join("labby").join("logs"),
-        |home| PathBuf::from(home).join(".local/share/labby/logs"),
-    )
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    Path::new(&home.unwrap_or_else(|| "/".into())).join(".local/share/labby/logs")
 }
 
 fn looks_like_lab_log(path: &Path) -> bool {
@@ -129,6 +175,27 @@ mod tests {
             crate::dispatch::server_logs::oversized_log_files_in(&dir.path().join("missing"), 1)
                 .is_err(),
             "an unreadable directory is an error, not an empty list"
+        );
+    }
+
+    #[test]
+    fn a_day_split_over_several_files_counts_as_one_day() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("lab.2026-12-06.log", 90),
+            ("lab.2026-12-07.log", 60),
+            ("lab.2026-12-07.1.log", 60),
+        ] {
+            std::fs::File::create(dir.path().join(name))
+                .unwrap()
+                .set_len(bytes)
+                .unwrap();
+        }
+        let days = crate::dispatch::server_logs::oversized_log_files_in(dir.path(), 100).unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(
+            (days[0].name.as_str(), days[0].bytes),
+            ("lab.2026-12-07.log", 120)
         );
     }
 
