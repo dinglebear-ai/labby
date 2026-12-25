@@ -44,6 +44,7 @@ pub mod durable_state;
 mod entrypoint;
 #[allow(dead_code)]
 pub(crate) mod file_stash;
+pub(crate) mod http_connections;
 pub mod installation;
 pub(crate) mod integration_identity;
 #[cfg(feature = "gateway")]
