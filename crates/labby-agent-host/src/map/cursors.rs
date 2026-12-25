@@ -40,6 +40,8 @@ struct Cursor {
     depth: Option<(Reverse<usize>, (usize, bool))>,
     /// The methods that take it now.
     capabilities: Map<String, Value>,
+    /// It is from before the agent stopped last, and not announced again since.
+    old: bool,
 }
 
 /// Whether some method takes a cursor with these capabilities.
@@ -94,6 +96,7 @@ impl Cursors {
                 place: None,
                 depth: None,
                 capabilities: Map::new(),
+                old: false,
             });
             self.0.len() - 1
         });
@@ -101,7 +104,10 @@ impl Cursors {
             return false;
         };
         let anchor = field(update, "anchor");
-        if cursor.anchor.is_null() && anchor.is_object() {
+        // Another session of the agent can use an id again, for another point.
+        let anew = cursor.anchor.is_null() || (cursor.old && place.is_some());
+        if anew && anchor.is_object() {
+            cursor.old = false;
             cursor.anchor = anchor.clone();
             cursor.place = place;
             cursor.depth = depth.map(|depth| (Reverse(0), depth));
@@ -142,6 +148,19 @@ impl Cursors {
                 entry
             })
             .collect()
+    }
+
+    /// The agent stopped. Its next session can name its positions anew.
+    pub(super) fn age(&mut self) {
+        for cursor in &mut self.0 {
+            cursor.old = true;
+        }
+    }
+
+    /// The session goes on in another one of its agent, which has only the
+    /// cursors that it announced itself.
+    pub(super) fn forget_old(&mut self) {
+        self.0.retain(|cursor| !cursor.old);
     }
 
     /// Where a cursor of the session's own conversation is.
@@ -246,11 +265,17 @@ impl Cursors {
     /// place there.
     pub(super) fn place_like(&mut self, before: &Self) {
         for cursor in &mut self.0 {
-            let same = before.0.iter().find(|old| {
-                old.place.is_some()
-                    && old.child == cursor.child
-                    && (old.id == cursor.id || old.anchor == cursor.anchor)
-            });
+            let mut known = before
+                .0
+                .iter()
+                .filter(|old| old.place.is_some() && old.child == cursor.child);
+            // The same id can be another point in a copy, and one anchor can
+            // have several cursors.
+            let same = known
+                .clone()
+                .find(|old| old.id == cursor.id && old.anchor == cursor.anchor)
+                .or_else(|| known.clone().find(|old| old.anchor == cursor.anchor))
+                .or_else(|| known.find(|old| old.id == cursor.id));
             if let Some(same) = same {
                 cursor.place.clone_from(&same.place);
                 cursor.depth = same.depth;

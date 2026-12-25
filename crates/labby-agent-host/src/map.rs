@@ -422,6 +422,7 @@ impl Live {
             // The replay that was to name them again was cut off.
             self.cursors = std::mem::take(&mut self.replaced_cursors);
         }
+        self.cursors.age();
         *self = Self {
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),

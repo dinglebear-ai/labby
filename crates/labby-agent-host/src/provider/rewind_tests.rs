@@ -731,6 +731,122 @@ async fn work_of_the_agent_until_it_went_back_goes_too() {
     }
 }
 
+/// The same for an agent that goes on in a copy, which does not have what the
+/// agent says while it stops.
+#[tokio::test]
+async fn work_of_the_agent_until_its_copy_took_over_goes_too() {
+    let refused = json!({"error": {"code": -32602, "message": "compacted since"}});
+    let forked = json!({"result": {"sessionId": "s-2"}});
+    for (fork, waiting) in [(&forked, false), (&forked, true), (&refused, false)] {
+        let go = Signals::new();
+        let profile = json!({
+            "capabilities": {"session": {"fork": {}}},
+            "prompts": {"s-1": only_forks(&exchanges(2)), "s-2": only_forks(&exchanges(3))},
+            "on": {
+                "session/close": {"steps": [go.wait("go"), state("running"), says("background")]},
+                "session/fork": fork,
+            },
+        });
+        let mut agent = after(2, profile).await;
+        assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
+        if waiting {
+            assert_eq!(act(&mut agent, turn("t3")).await, None);
+        }
+        go.give("go");
+        let chat = || {
+            let state = agent.dispatcher.chat_state(&agent.chat).unwrap();
+            serde_json::to_value(state).unwrap().to_string()
+        };
+        if *fork == refused {
+            // The agent still has it, and nothing is left running.
+            eventually(|| shown(&agent).len() == 3).await;
+            assert_eq!(shown(&agent)[..2], ["t1", "t2"]);
+            assert!(chat().contains("background"));
+        } else {
+            let left: &[&str] = if waiting { &["t1", "t3"] } else { &["t1"] };
+            eventually(|| shown(&agent) == left && !chat().contains("background")).await;
+        }
+        assert_eq!(act(&mut agent, turn("t4")).await, None);
+        eventually(|| shown(&agent).last().unwrap() == "t4").await;
+    }
+}
+
+/// A copy can count its cursors anew. Those from before it are then other
+/// points, or none.
+#[tokio::test]
+async fn a_copy_has_only_the_cursors_it_announced() {
+    let end = |id: &str, message: &str| {
+        json!(["update", {"sessionUpdate": "cursor_update", "cursorId": id,
+            "capabilities": {"fork": {}},
+            "anchor": {"type": "agent_message", "messageId": message, "position": "after"}}])
+    };
+    let said = |n: usize, id: &str| {
+        let mut steps = exchange(n, &[end(id, &format!("m{n}"))]);
+        steps.as_array_mut().unwrap().remove(3);
+        steps
+    };
+    let over = json!(["update", {"sessionUpdate": "replay_complete"}]);
+    let told = json!([
+        user("u1"),
+        says("m1"),
+        user("u2"),
+        says("m2"),
+        end("c1", "m2"),
+        over
+    ]);
+    for replay in [json!([]), told] {
+        let tells = replay != json!([]);
+        let profile = json!({
+            "capabilities": {"session": {"fork": {}}},
+            "prompts": {
+                "s-1": [said(1, "c1"), said(2, "c2"), said(3, "c3")],
+                "s-2": [said(4, "c2")],
+            },
+            "resumed": {"s-2": replay},
+            "on": {"session/fork": {"result": {"sessionId": "s-2"}}},
+        });
+        let mut agent = after(3, profile).await;
+        assert_eq!(act(&mut agent, cut(Some("t2"))).await, None);
+        assert_eq!(act(&mut agent, turn("t4")).await, None);
+        eventually(|| shown(&agent) == ["t1", "t2", "t4"]).await;
+        let mut points = vec![("c2".to_owned(), json!({"turnId": "t4"}))];
+        if tells {
+            points.insert(0, ("c1".to_owned(), json!({"turnId": "t2"})));
+        }
+        eventually(|| offered(&agent) == points).await;
+        assert!(act(&mut agent, cut(Some("t1"))).await.is_some());
+    }
+}
+
+/// Nor does the host go by the old ones when the agent cannot tell what is in
+/// the copy.
+#[tokio::test]
+async fn a_copy_that_tells_no_history_keeps_no_cursor() {
+    let says_end = |n: usize| {
+        let end = json!({"sessionUpdate": "cursor_update", "cursorId": format!("c{n}"),
+            "capabilities": {"fork": {}},
+            "anchor": {"type": "agent_message", "messageId": format!("m{n}"), "position": "after"}});
+        json!({"updates": [says(&format!("m{n}"))[1], end], "result": {"stopReason": "end_turn"}})
+    };
+    let profile = json!({
+        "initialize": {"protocolVersion": 1, "agentCapabilities": {
+            "sessionCapabilities": {"fork": {}, "close": {}}}},
+        "on": {
+            "session/prompt": [says_end(1), says_end(2), says_end(3)],
+            "session/fork": {"result": {"sessionId": "s-2"}},
+        },
+    });
+    let script = super::conformance_tests::MOCK_AGENT;
+    let agent = CustomAgent::start_as(script, profile, false).await;
+    let mut agent = answered(agent, 3).await;
+    assert_eq!(offered(&agent).len(), 3);
+    assert_eq!(act(&mut agent, cut(Some("t2"))).await, None);
+    eventually(|| offered(&agent).is_empty()).await;
+    assert_eq!(shown(&agent), ["t1", "t2"]);
+    assert_eq!(agent.sent("session/fork")[0]["cursorId"], "c2");
+    assert!(act(&mut agent, cut(Some("t1"))).await.is_some());
+}
+
 #[tokio::test]
 async fn a_cursor_after_all_of_a_turn_can_be_cut_at_once_it_is_over() {
     let end = json!(["update", {"sessionUpdate": "cursor_update", "cursorId": "end",
@@ -1084,6 +1200,10 @@ async fn a_session_on_its_way_back_is_not_forked() {
         "_meta": {"acp": {"fork": {"session": CustomAgent::SESSION}}}});
     assert_eq!(act(&mut agent, cut(Some("t1"))).await, None);
     let refused = agent.call("createSession", fork.clone()).await;
+    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("still going back"), "{refused}");
+    let delete = json!({"channel": CustomAgent::SESSION, "_meta": {"acp": {"delete": true}}});
+    let refused = agent.call("disposeSession", delete).await;
     let why = refused["error"]["message"].as_str().unwrap_or_default();
     assert!(why.contains("still going back"), "{refused}");
     go.give("go");

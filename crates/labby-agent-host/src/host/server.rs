@@ -1742,7 +1742,33 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (inc, record) = inner.dispatcher.lock().deletable(conn, uri)?;
+    let (inc, record) = {
+        let mut core = inner.dispatcher.lock();
+        let found = core.deletable(conn, uri)?;
+        core.set_deleting(uri, found.0, true);
+        found
+    };
+    let deleted = delete_with_agent(inner, uri, record).await;
+    let mut core = inner.dispatcher.lock();
+    match deleted {
+        Ok(()) => core.dispose_deleted(uri, inc),
+        Err(_) => core.set_deleting(uri, inc, false),
+    }
+    deleted
+}
+
+/// Delete the agent's session of an index row, if it has one.
+async fn delete_with_agent<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    record: Option<SessionRecord>,
+) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
     if let Some((record, agent_session)) =
         record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
     {
@@ -1778,7 +1804,6 @@ where
             ));
         }
     }
-    inner.dispatcher.lock().dispose_deleted(uri, inc);
     Ok(())
 }
 
@@ -2052,9 +2077,9 @@ async fn let_go<S, P, A, M>(
 }
 
 /// Go back with an agent that cannot cut its own session: go on in a copy of it
-/// that ends at the cut, or in a new one when nothing stays. The agent keeps the
-/// session as it was, and the index names it until the other one runs, so
-/// whatever stops this halfway leaves the whole history.
+/// that ends at the cut, or in a new one when nothing stays, which starts with
+/// the next message. The agent keeps the session as it was. The index names it
+/// until the copy runs, so whatever stops this halfway leaves the whole history.
 async fn go_on_before<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
@@ -2071,28 +2096,59 @@ where
         let entry = core.sessions.get(uri);
         entry.and_then(|entry| entry.record.clone())
     };
-    let Some((account, provider_session_id)) =
-        record.and_then(|record| Some((record.account, record.provider_session_id?)))
-    else {
+    let Some(mut record) = record else {
         return Err("the session has not started yet".to_owned());
     };
+    let Some(provider_session_id) = record.provider_session_id.take() else {
+        return Err("the session has not started yet".to_owned());
+    };
+    let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
     let reason = "the session went back to an earlier point";
     let_go(inner, uri, &rewind.chat, "wentBack", reason).await;
-    let fork = (rewind.how == GoBack::Fork).then(|| ForkPoint {
+    // What it said until then goes with it, and must not end up in the copy.
+    inner.mapper.caught_up(&session).await;
+    inner.mapper.session_detached(&inner.dispatcher, &session);
+    inner.dispatcher.lock().end_own_work(uri);
+    // The agent session it was resumed from is free again.
+    let free = |core: &mut Core| core.resumed.retain(|_, (held, _)| held != uri);
+    if rewind.how == GoBack::New {
+        if let Err(error) = inner.store.put_session(&record).await {
+            inner.dispatcher.lock().settle_archive(uri);
+            return Err(error.to_string());
+        }
+        let mut core = inner.dispatcher.lock();
+        core.start_anew(uri);
+        free(&mut core);
+        return Ok(());
+    }
+    // Kept before the copy is, so that a Labby that stops in between does not
+    // leave it without its instructions.
+    let removed = rewind.removed_ids();
+    let instructed = inner.provider.instructed_in(&session);
+    let stay = instructed.is_some_and(|turn| !removed.contains(&turn));
+    let told = {
+        let mut core = inner.dispatcher.lock();
+        let entry = core.sessions.get(uri);
+        let told = entry.is_some_and(|entry| entry.extras.instructions_delivered);
+        if !stay {
+            core.instructions_due(uri);
+        }
+        told && !stay
+    };
+    let fork = ForkPoint {
         provider_session_id,
         cursor_id: Some(rewind.cursor_id.clone()),
-    });
-    match attach(inner, uri, account, None, fork, false).await {
+    };
+    match attach(inner, uri, record.account, None, Some(fork), false).await {
         Ok((_, asked)) => {
-            // The agent session it was resumed from is free again.
-            {
-                let mut core = inner.dispatcher.lock();
-                core.resumed.retain(|_, (held, _)| held != uri);
-            }
+            free(&mut inner.dispatcher.lock());
             restore_settings(inner, uri, asked).await;
             Ok(())
         }
         Err(NotStarted { message, .. }) => {
+            if told {
+                instructions_delivered(inner, uri, &session).await;
+            }
             inner.dispatcher.lock().settle_archive(uri);
             Err(message)
         }
@@ -2305,6 +2361,9 @@ where
         .then(|| inner.workspaces.get())
         .flatten()
         .and_then(|root| workspace_of(root, &id));
+    if created_at.is_some() && resume.is_none() {
+        inner.dispatcher.lock().title_again(uri);
+    }
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
     let outcome = launch(
@@ -2375,6 +2434,9 @@ where
                     "could not remove a session that did not start from the index"
                 ),
             }
+        } else {
+            // The row can name a copy that the session did not go on in.
+            inner.dispatcher.lock().enqueue(uri, Job::Persist);
         }
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err("the agent exited while starting".into());
