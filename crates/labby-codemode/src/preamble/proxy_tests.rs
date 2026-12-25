@@ -228,14 +228,17 @@ fn eval_proxy(tools: &[CatalogDescriptor], script: &str) -> serde_json::Value {
     serde_json::from_str(&result).expect("json")
 }
 
-/// Names that also exist on `Object.prototype`.
-const INHERITED_NAMES: [&str; 6] = [
+/// Names that JavaScript objects already know or treat specially.
+const INHERITED_NAMES: [&str; 9] = [
     "__proto__",
     "constructor",
     "prototype",
     "hasOwnProperty",
     "toString",
+    "valueOf",
     "__defineGetter__",
+    "then",
+    "toJSON",
 ];
 
 #[test]
@@ -300,4 +303,80 @@ fn tools_named_like_object_members_stay_ordinary_properties() {
             "tool {raw}"
         );
     }
+}
+
+#[test]
+fn one_catalog_can_hold_every_object_member_name() {
+    let mut tools = Vec::new();
+    for namespace in INHERITED_NAMES {
+        for tool in INHERITED_NAMES {
+            tools.push(descriptor(namespace, tool));
+        }
+    }
+    let names = INHERITED_NAMES.map(|raw| (raw, namespace_segment(raw), tool_name_to_snake(raw)));
+    let names_json = serde_json::to_string(&names).unwrap();
+    let value = eval_proxy(
+        &tools,
+        &format!(
+            "(() => {{\n\
+               const names = {names_json}, wrong = [];\n\
+               for (const [rawSpace, space] of names) {{\n\
+                 if (Object.getPrototypeOf(codemode[space]) !== Object.prototype) wrong.push(space);\n\
+                 for (const [rawTool, , tool] of names) {{\n\
+                   const id = rawSpace + '::' + rawTool;\n\
+                   for (const s of [rawSpace, space]) for (const t of [rawTool, tool])\n\
+                     if (codemode[s][t]() !== id) wrong.push([s, t]);\n\
+                 }}\n\
+               }}\n\
+               if (Object.getPrototypeOf(codemode) !== Object.prototype) wrong.push('codemode');\n\
+               if (Object.keys({{}}).length || ({{}}).ping) wrong.push('Object.prototype');\n\
+               return {{ wrong, checked: names.length }};\n\
+             }})()"
+        ),
+    );
+    assert_eq!(
+        value,
+        serde_json::json!({"wrong": [], "checked": INHERITED_NAMES.len()})
+    );
+}
+
+/// Every helper the runtime installs on `codemode` outlives an upstream of
+/// the same name, whose own helpers sit under the suffixed key.
+#[test]
+fn upstreams_never_replace_a_built_in_helper() {
+    let discovery = generate_discovery_js(&[], 0.5, &[]).expect("discovery");
+    let sandbox = crate::sandbox::javascript();
+    let runtime = crate::js::Runtime::new(crate::js::Config::default()).expect("runtime");
+    let eval = |script: String| -> serde_json::Value {
+        let json: String = runtime
+            .context()
+            .with(|cx| cx.eval::<String, _>(script))
+            .expect("script");
+        serde_json::from_str(&json).expect("json")
+    };
+    let built_ins: Vec<String> = serde_json::from_value(eval(format!(
+        "globalThis.callTool = (id) => id;\n{sandbox}\n{discovery}\n\
+         globalThis.before = Object.assign({{}}, codemode);\n\
+         JSON.stringify(Object.keys(codemode));"
+    )))
+    .expect("names");
+    for known in ["search", "describe", "batch", "sandbox"] {
+        assert!(built_ins.contains(&known.to_owned()), "{built_ins:?}");
+    }
+
+    let tools: Vec<_> = built_ins
+        .iter()
+        .map(|name| descriptor(name, "ping"))
+        .collect();
+    let js = proxy(&tools).expect("proxy");
+    let value = eval(format!(
+        "{js}\n\
+         JSON.stringify(Object.keys(before).map(name =>\n\
+           [name, codemode[name] === before[name], codemode[name + '_']?.ping()]));"
+    ));
+    let expected: Vec<_> = built_ins
+        .iter()
+        .map(|name| serde_json::json!([name, true, format!("{name}::ping")]))
+        .collect();
+    assert_eq!(value, serde_json::json!(expected));
 }
