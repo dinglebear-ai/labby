@@ -188,9 +188,9 @@ impl Core {
                 "action": {"type": "changeset/cleared"},
                 "serverSeq": self.seq,
             });
-            let message = notification("action", envelope);
+            let message = Arc::new(notification("action", envelope));
             for conn in changeset.subs {
-                self.send_on(conn, &uri, message.clone(), None);
+                self.send_on(conn, &uri, Arc::clone(&message), None);
                 if let Some(conn) = self.conns.get_mut(&conn) {
                     conn.forget(&uri);
                 }

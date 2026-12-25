@@ -34,7 +34,7 @@ use tokio::sync::mpsc;
 
 use self::place::{Closed, Fence, Last, Place, failed, id_of, step};
 use super::dispatchable::file_uri;
-use super::server::{Dispatcher, params, reply};
+use super::server::{Dispatcher, answers_taken, params, reply};
 use super::state::{ConnId, Grant, RpcError, canvases, rpc_error};
 
 /// Most bytes of a file in one answer. A linked Labby's relay takes frames of
@@ -103,6 +103,9 @@ pub(super) fn serve(files: Files, conn: ConnId) -> mpsc::Sender<Call> {
     let (sender, mut calls) = mpsc::channel::<Call>(QUEUE);
     tokio::spawn(async move {
         while let Some(call) = calls.recv().await {
+            if !answers_taken(&files.dispatcher, conn).await {
+                return;
+            }
             loop {
                 let waiting = files.dispatcher.lock().waiting(conn);
                 match waiting {

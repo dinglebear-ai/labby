@@ -20,6 +20,29 @@ pub(super) use labby_gateway::upstream::agent_host_peer::open_peer;
 /// The most a side is waited for to take its close.
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
+/// The most a side is waited for to take a message, however small.
+const WRITE_LIMIT: Duration = Duration::from_mins(1);
+/// The slowest a side can take a large message, in bytes a second.
+const SLOWEST: usize = 32 << 10;
+
+/// Whether a message of this many bytes was written before its side was waited
+/// for too long. One that does not read would otherwise hold it for ever.
+pub(super) async fn sent<E>(bytes: usize, write: impl Future<Output = Result<(), E>>) -> bool {
+    let seconds = u64::try_from(bytes / SLOWEST).unwrap_or(u64::MAX);
+    let limit = WRITE_LIMIT.saturating_add(Duration::from_secs(seconds));
+    if let Ok(written) = tokio::time::timeout(limit, write).await {
+        return written.is_ok();
+    }
+    tracing::warn!(
+        surface = "api",
+        service = crate::dispatch::agent_host::SERVICE,
+        bytes,
+        seconds = limit.as_secs(),
+        "closing an agent host connection that does not take a message"
+    );
+    false
+}
+
 /// Copy text frames both ways until either side closes, or what the peer was
 /// opened with has ENDED, which gives the code and reason; a close on one side closes the other. The peer's own
 /// close is passed on; any other tells the client whether to open it again.
@@ -41,8 +64,9 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
         loop {
             match client_source.next().await {
                 Some(Ok(Message::Text(text))) => {
+                    let bytes = text.len();
                     let text = tungstenite::Message::Text(text.as_str().into());
-                    if peer_sink.send(text).await.is_err() {
+                    if !sent(bytes, peer_sink.send(text)).await {
                         return lost();
                     }
                 }
@@ -60,8 +84,9 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
         loop {
             match peer_source.next().await {
                 Some(Ok(tungstenite::Message::Text(text))) => {
+                    let bytes = text.len();
                     let text = Message::Text(text.as_str().into());
-                    if client_sink.send(text).await.is_err() {
+                    if !sent(bytes, client_sink.send(text)).await {
                         return ("client", None);
                     }
                 }
@@ -220,5 +245,49 @@ mod tests {
             Some(Ok(tungstenite::Message::Close(_)))
         ));
         assert_eq!(relayed.end().await, (None, "client"));
+    }
+
+    /// A side that never reads, and a large message to one that does.
+    #[tokio::test]
+    async fn a_side_that_does_not_read_is_not_waited_for_forever() {
+        let mut relayed = Relayed::new().await;
+        let peer = &mut relayed.peer;
+        let much = async {
+            loop {
+                if peer.send(text(&"x".repeat(1000))).await.is_err() {
+                    break;
+                }
+            }
+        };
+        // Until the sockets between them are full.
+        tokio::time::timeout(Duration::from_secs(3), much)
+            .await
+            .unwrap_err();
+        assert!(relayed.ended_by.try_recv().is_err());
+        tokio::time::pause();
+        tokio::time::sleep(WRITE_LIMIT + CLOSE_LIMIT + Duration::from_secs(1)).await;
+        assert_eq!(relayed.ended_by.try_recv(), Ok("client"));
+
+        let mut relayed = Relayed::new().await;
+        for _ in 0..200 {
+            relayed.client.send(text(&"x".repeat(1000))).await.unwrap();
+        }
+        tokio::time::sleep(WRITE_LIMIT + CLOSE_LIMIT + Duration::from_secs(1)).await;
+        assert_eq!(relayed.ended_by.recv().await, Some("peer"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_message_has_longer_to_arrive() {
+        let slow = async {
+            tokio::time::sleep(WRITE_LIMIT * 2).await;
+            Ok::<_, ()>(())
+        };
+        assert!(sent(4 << 20, slow).await);
+        let slow = async {
+            tokio::time::sleep(WRITE_LIMIT * 2).await;
+            Ok::<_, ()>(())
+        };
+        assert!(!sent(1000, slow).await);
+        assert!(!sent(1000, async { Err(()) }).await);
     }
 }

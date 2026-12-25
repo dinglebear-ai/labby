@@ -36,6 +36,9 @@ pub struct Limits {
     pub list_sessions: usize,
     /// Messages queued for one connection before it is dropped as too slow.
     pub outbound_queue: usize,
+    /// The bytes of those messages before it is dropped as too slow, besides
+    /// answers. While more answers than this wait, its requests wait too.
+    pub outbound_bytes: usize,
     /// How long a disconnected client stays among a session's active clients.
     pub active_client_grace: Duration,
 }
@@ -55,6 +58,7 @@ impl Default for Limits {
             dedupe_window: 256,
             list_sessions: 100,
             outbound_queue: 4096,
+            outbound_bytes: 16 << 20,
             active_client_grace: Duration::from_secs(30),
         }
     }

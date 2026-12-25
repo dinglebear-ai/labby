@@ -515,7 +515,9 @@ code:
 | `listSessions` page | 100 sessions | the default and largest page |
 | Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
-| Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
+| Client queue | 4,096 messages, or 16 MiB of text besides answers and one larger message | a client that falls this far behind is disconnected and must reconnect |
+| Answers a client has yet to take | 16 MiB | its further requests wait until it reads; the answer that passes the limit, such as a large snapshot, still goes out |
+| Writing one message to a client, or to the other side of a relay | a minute, and a second more for each 32 KiB | the connection is closed |
 | Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
 | Forwarded connections | 64 for an owner, over all their clients | a further `createTcpConnection` fails until one is closed |
 | Forwarded connection steps | 10 seconds to open, 30 for the client to subscribe, 10 to write the rest after a close | the connection is refused, closed or reset |

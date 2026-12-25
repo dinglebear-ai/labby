@@ -748,7 +748,8 @@ async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future
     let (mut sink, mut source) = socket.split();
     let writer = async {
         while let Some(message) = outbound.recv().await {
-            if sink.send(Message::Text(message.into())).await.is_err() {
+            let bytes = message.len();
+            if !peers::sent(bytes, sink.send(Message::Text(message.into()))).await {
                 break;
             }
         }
@@ -1293,5 +1294,39 @@ mod tests {
         };
         assert_eq!(u16::from(frame.code), close_code::AGAIN);
         assert_eq!(frame.reason.as_str(), "this client fell behind");
+    }
+
+    /// Its messages would wait in memory for as long as it stays connected.
+    #[tokio::test]
+    async fn a_client_that_does_not_read_loses_its_socket() {
+        let (inbound, mut from_client) = tokio::sync::mpsc::channel(1);
+        let (to_client, outbound) = tokio::sync::mpsc::channel::<String>(1);
+        let connection = Connection {
+            inbound,
+            outbound: outbound.into(),
+            dropped: Arc::default(),
+        };
+        let once = Arc::new(std::sync::Mutex::new(Some(connection)));
+        let route = axum::routing::any(move |upgrade: WebSocketUpgrade| async move {
+            let connection = once.lock().unwrap().take().unwrap();
+            upgrade.on_upgrade(|socket| pump(socket, connection, std::future::pending()))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, axum::Router::new().route("/", route)).await
+        });
+        let (_silent, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let more = async { while to_client.send("x".repeat(1 << 20)).await.is_ok() {} };
+        // Until the socket is full.
+        tokio::time::timeout(std::time::Duration::from_secs(3), more)
+            .await
+            .unwrap_err();
+        assert!(!to_client.is_closed());
+        tokio::time::pause();
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        assert!(to_client.is_closed());
+        assert!(from_client.recv().await.is_none());
+        server.abort();
     }
 }
