@@ -78,6 +78,26 @@ impl SessionStore for Store {
     }
 }
 
+/// Wait until the stored extras are as `wanted` says.
+async fn keeps_extras(store: &Store, id: &str, wanted: impl Fn(&SessionExtras) -> bool) {
+    let id = SessionId::new(id);
+    for _ in 0..200 {
+        if store.1.lock().unwrap().get(&id).is_some_and(&wanted) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(store.1.lock().unwrap().get(&id).is_some_and(&wanted));
+}
+
+impl Store {
+    /// As if the session had a message, and so a history.
+    fn had_a_message(&self, id: &str) {
+        let mut extras = self.1.lock().unwrap();
+        extras.entry(SessionId::new(id)).or_default().unprompted = false;
+    }
+}
+
 #[derive(Default, Clone)]
 struct Provider(Arc<Mutex<Vec<String>>>, Arc<StartControl>);
 
@@ -206,6 +226,13 @@ impl ProviderRuntime for Provider {
             },
             result: modes_result(&request.session_id, &request.cwd),
             reopens: !request.session_id.as_str().starts_with("once"),
+            takes_directories: true,
+            mcp_servers: (request.mcp_servers.iter().map(|server| server.name.clone()))
+                .chain(
+                    (request.extras.mcp_servers.iter())
+                        .map(|one| one["name"].as_str().unwrap().to_owned()),
+                )
+                .collect(),
         })
     }
     async fn request(&self, _: &SessionId, _: &str, _: Value) -> Result<Value> {
@@ -364,6 +391,10 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     async fn client_action(&self, context: MapContext<'_, P>, channel: &str, action: &StateAction) {
         let kind = super::dispatchable::type_of(action);
         self.0.lock().unwrap().push(kind);
+        if matches!(action, StateAction::ChatTurnStarted(_)) {
+            let uri = context.dispatcher.session_uri(context.session);
+            context.dispatcher.prompted(&uri);
+        }
         if let StateAction::ChatTurnStarted(start) = action
             && start.message.text != "keep going"
         {
@@ -383,6 +414,13 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     }
     fn confirmed(&self, _: &SessionId) -> serde_json::Map<String, Value> {
         serde_json::Map::new()
+    }
+    fn is_working(&self, _: &SessionId) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "working")
     }
 }
 
@@ -404,6 +442,8 @@ struct Client {
     conn: Connection,
     next_id: i64,
     seen: Vec<Value>,
+    /// How long to wait for each message.
+    patience: Duration,
 }
 
 impl Client {
@@ -412,6 +452,7 @@ impl Client {
             conn: host.connect(OwnerId::new(owner)),
             next_id: 0,
             seen: Vec::new(),
+            patience: Duration::from_secs(5),
         }
     }
 
@@ -420,7 +461,7 @@ impl Client {
     }
 
     async fn next(&mut self) -> Value {
-        let text = tokio::time::timeout(Duration::from_secs(5), self.conn.outbound.recv())
+        let text = tokio::time::timeout(self.patience, self.conn.outbound.recv())
             .await
             .expect("message in time")
             .expect("connection open");
@@ -783,6 +824,7 @@ async fn restarted_with_a_chat(id: &str) -> (TestHost, Provider, Client, String)
     alice.initialize("c1").await;
     let session = format!("ahp-session:/{id}");
     ready_session(&mut alice, &session).await;
+    store.had_a_message(id);
     let host = Host::new(
         Limits::default(),
         store,
@@ -1718,6 +1760,8 @@ async fn a_session_keeps_its_own_folder_across_a_restart() {
     assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
     let notes = root.path().join("7331").join("notes.txt");
     std::fs::write(&notes, "work").unwrap();
+    first.dispatcher().prompted("ahp-session:/s1");
+    keeps_extras(&store, "s1", |extras| !extras.unprompted).await;
 
     let restarted = Host::new(
         Limits::default(),
@@ -2030,6 +2074,10 @@ async fn create_session_resumes_adds_servers_and_reports_unknown_settings() {
         json!({"systemPrompt": "text"}),
         json!({"agentOptions": ["Read"]}),
         json!({"agentOptions": {"resume": "old-1"}}),
+        json!({"approveMcpServers": "labby"}),
+        json!({"approveMcpServers": [5]}),
+        // Claude has `allowedTools` for this.
+        json!({"mcpServers": [{"name": "x", "command": "x"}], "approveMcpServers": ["x"]}),
     ] {
         let refused = alice
             .call(
@@ -2691,6 +2739,8 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(kept(&store).unwrap().instructions_delivered);
+    host.dispatcher().prompted("ahp-session:/s1");
+    keeps_extras(&store, "s1", |extras| !extras.unprompted).await;
 
     // A new host over the same store starts the agent with them again, to
     // read the history and for the message.
@@ -2801,6 +2851,104 @@ async fn each_start_gets_a_labby_mcp_endpoint_revoked_when_the_session_ends() {
         *tokens.calls.lock().unwrap(),
         vec!["issue alice s1".to_owned(), "revoke s1".to_owned()]
     );
+}
+
+#[tokio::test]
+async fn only_servers_the_session_gets_can_be_approved() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let create = |id: &str, acp: Value| {
+        json!({"channel": format!("ahp-session:/{id}"), "provider": "codex",
+            "workingDirectories": ["file:///tmp/work"], "_meta": {"acp": acp}})
+    };
+    host.set_mcp_tokens(Arc::new(Tokens::default()));
+    let unknown = json!({"approveMcpServers": ["labby", "github"]});
+    let refused = alice.call("createSession", create("s1", unknown)).await;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+
+    let given = json!({"approveMcpServers": ["labby", "browser"],
+        "mcpServers": [{"name": "browser", "command": "x", "args": [], "env": []}]});
+    let created = alice.call("createSession", create("s1", given)).await;
+    assert!(created.get("error").is_none(), "{created}");
+    let dispatcher = host.dispatcher();
+    let started = |uri: String| {
+        let dispatcher = dispatcher.clone();
+        async move {
+            for _ in 0..200 {
+                let state = dispatcher.session_state(&uri).unwrap();
+                if state.lifecycle == ahp_types::state::SessionLifecycle::Ready {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    started("ahp-session:/s1".into()).await;
+    // A copy takes the approvals over, but never for another server of the
+    // same name, and not when it brings its own.
+    for (id, more, labby, browser) in [
+        ("s2", json!({}), true, true),
+        (
+            "s3",
+            json!({"mcpServers": [{"name": "browser", "command": "other"}]}),
+            true,
+            false,
+        ),
+        ("s4", json!({"approveMcpServers": []}), false, false),
+    ] {
+        let mut acp = more;
+        acp["fork"] = json!({"session": "ahp-session:/s1"});
+        let uri = format!("ahp-session:/{id}");
+        let forked = alice
+            .call(
+                "createSession",
+                json!({"channel": uri, "_meta": {"acp": acp}}),
+            )
+            .await;
+        assert!(forked.get("error").is_none(), "{forked}");
+        started(uri.clone()).await;
+        assert_eq!(dispatcher.approves_mcp_server(&uri, "labby"), labby, "{id}");
+        assert_eq!(
+            dispatcher.approves_mcp_server(&uri, "browser"),
+            browser,
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_labby_server_the_host_did_not_give_is_not_approved() {
+    for tokens in [
+        None,
+        Some(Tokens {
+            refuse: true,
+            ..Tokens::default()
+        }),
+    ] {
+        let (host, _, provider, _) = host(Limits::default());
+        if let Some(tokens) = tokens {
+            host.set_mcp_tokens(Arc::new(tokens));
+        }
+        let mut alice = Client::new(&host, "alice");
+        alice.initialize("c1").await;
+        let created = alice
+            .call(
+                "createSession",
+                json!({"channel": "ahp-session:/s1", "provider": "codex",
+                    "workingDirectories": ["file:///tmp/work"],
+                    "_meta": {"acp": {"approveMcpServers": ["labby"]}}}),
+            )
+            .await;
+        // A client can't know whether this Labby gives its server.
+        assert!(created.get("error").is_none(), "{created}");
+        provider_saw(&provider, "extras s1 0 servers, prompt false").await;
+        assert!(
+            !host
+                .dispatcher()
+                .approves_mcp_server("ahp-session:/s1", "labby")
+        );
+    }
 }
 
 #[tokio::test]
@@ -2972,6 +3120,7 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
     );
 }
 
+mod annotations;
 mod archive;
 mod authenticate;
 #[cfg(unix)]
@@ -2982,9 +3131,13 @@ mod manage;
 mod move_chat;
 mod official;
 mod paging;
+mod pools;
+mod reopen;
 #[cfg(unix)]
 mod resources;
 mod settings_search;
+mod tcp;
+mod telemetry;
 #[cfg(unix)]
 mod terminals;
 
@@ -3028,6 +3181,7 @@ async fn an_agents_updates_reach_the_account_it_runs_under() {
         conn: host.connect(OwnerId::new("alice")),
         next_id: 0,
         seen: Vec::new(),
+        patience: Duration::from_secs(5),
     };
     alice.initialize("c1").await;
     for (session, account) in [("s1", "personal"), ("s2", "work")] {
@@ -3082,6 +3236,7 @@ async fn an_agent_that_starts_again_reports_with_its_new_start() {
         conn: host.connect(OwnerId::new("alice")),
         next_id: 0,
         seen: Vec::new(),
+        patience: Duration::from_secs(5),
     };
     alice.initialize("c1").await;
     ready_session(&mut alice, "ahp-session:/modes3").await;
@@ -3128,4 +3283,74 @@ async fn an_agent_that_starts_again_reports_with_its_new_start() {
         since_restart(),
         "its reports still count as the first agent's"
     );
+}
+mod windows;
+
+#[tokio::test]
+async fn a_client_that_asks_hears_how_a_start_goes() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let mut phone = Client::new(&host, "alice");
+    phone.initialize("c2").await;
+    let frames = |client: &Client| -> Vec<Value> {
+        let all = client.seen.iter();
+        let own = all.filter(|m| m["method"] == "root/progress");
+        own.map(|m| m["params"].clone()).collect()
+    };
+    let create = |uri: &str| {
+        json!({"channel": uri, "provider": "claude", "progressToken": uri,
+            "workingDirectories": ["file:///tmp/work"]})
+    };
+    // One that works, one that fails, and one disposed before it is ready.
+    alice.call("createSession", create("ahp-session:/s1")).await;
+    alice.wait(|m| m["params"]["total"] == 1).await;
+    provider.fail_next_resume("gone");
+    let mut refused = create("ahp-session:/s2");
+    refused["_meta"] = json!({"acp": {"sessionId": "gone"}});
+    alice.call("createSession", refused).await;
+    alice
+        .wait(|m| m["params"]["total"] == 1 && m["params"]["progressToken"] == "ahp-session:/s2")
+        .await;
+    let gate = provider.hold_starts();
+    alice.call("createSession", create("ahp-session:/s3")).await;
+    assert_eq!(frames(&alice).len(), 5);
+    alice
+        .call("disposeSession", json!({"channel": "ahp-session:/s3"}))
+        .await;
+    gate.add_permits(4);
+    let mut expected = Vec::new();
+    for uri in ["ahp-session:/s1", "ahp-session:/s2", "ahp-session:/s3"] {
+        expected.push(
+            json!({"channel": "ahp-root://", "progressToken": uri, "progress": 0,
+            "message": "Starting the agent"}),
+        );
+        expected.push(
+            json!({"channel": "ahp-root://", "progressToken": uri, "progress": 1,
+            "total": 1}),
+        );
+    }
+    assert_eq!(frames(&alice), expected);
+    // Nobody else hears of it, nor does a client that did not ask.
+    ready_session(&mut phone, "ahp-session:/s4").await;
+    assert_eq!(frames(&phone), [Value::Null; 0]);
+    // A token used twice at once stands for the first start only, and a client
+    // that reconnected meanwhile still hears of its end.
+    let gate = provider.hold_starts();
+    alice.call("createSession", create("ahp-session:/s5")).await;
+    let mut twice = create("ahp-session:/s6");
+    twice["progressToken"] = json!("ahp-session:/s5");
+    alice.call("createSession", twice).await;
+    assert_eq!(frames(&alice).len(), 7);
+    let mut again = Client::new(&host, "alice");
+    let back = json!({"channel": "ahp-root://", "clientId": "c1", "lastSeenServerSeq": 0,
+        "subscriptions": ["ahp-session:/s6"]});
+    again.call("reconnect", back).await;
+    gate.add_permits(8);
+    again.wait(|m| action_of(m, "session/ready")).await;
+    again.wait(|m| m["method"] == "root/progress").await;
+    again.call("ping", json!({"channel": "ahp-root://"})).await;
+    let ended = frames(&again);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["progressToken"], "ahp-session:/s5");
 }

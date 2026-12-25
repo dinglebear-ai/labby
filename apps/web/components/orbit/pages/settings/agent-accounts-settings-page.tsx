@@ -26,6 +26,7 @@ import {
 } from '@/lib/api/agent-accounts-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
+import { AgentPoolsCard } from './agent-pools-card'
 import { AgentSignInSteps } from './agent-sign-in'
 import { AgentUsageLines } from './agent-usage-lines'
 import { SettingsPageHead } from './settings-nav'
@@ -252,6 +253,8 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
           )
         })}
       </SettingsCard>
+
+      {accounts?.length ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} /> : null}
 
       {signIn ? (
         <SettingsCard title={`Sign in to ${signIn.name}`}>

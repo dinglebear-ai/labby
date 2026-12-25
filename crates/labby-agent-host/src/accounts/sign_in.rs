@@ -563,6 +563,11 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
         }
         // It can be another person's plan now.
         accounts.claude_reports.forget(&id_kept);
+        accounts
+            .refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id_kept);
         return kept;
     };
     let row = store::NewAccount {

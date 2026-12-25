@@ -257,6 +257,8 @@ pub struct StartSession {
     pub account: AccountLaunch,
     /// Adapter working directory.
     pub cwd: PathBuf,
+    /// More folders the agent may work in, for one that takes them.
+    pub additional_directories: Vec<PathBuf>,
     /// MCP servers for `session/new`.
     pub mcp_servers: Vec<McpEndpoint>,
     /// Adapter session id to resume instead of creating a new one.
@@ -299,6 +301,9 @@ pub struct ForkPoint {
 pub struct SessionExtras {
     /// ACP `McpServer` objects, sent beside the host's own.
     pub mcp_servers: Vec<Value>,
+    /// The names of the MCP servers, the host's own included, that a client
+    /// stopped: the agent is started without them.
+    pub stopped_mcp_servers: Vec<String>,
     /// ACP `systemPrompt`. An agent that does not advertise
     /// `sessionCapabilities.systemPrompt` gets an `append` prompt's text at
     /// the start of the session's first prompt instead.
@@ -307,6 +312,10 @@ pub struct SessionExtras {
     /// SDK's for Claude, `config.toml` keys for Codex. Only those that
     /// `check_agent_options` lets through.
     pub agent_options: serde_json::Map<String, Value>,
+    /// The MCP servers whose tool calls the host approves for a client that
+    /// asked for it, so that the agent goes on while no client is connected.
+    /// `None` when the client did not say.
+    pub approve_mcp_servers: Option<Vec<String>>,
     /// A prompt has carried the `systemPrompt`'s text to an agent that takes
     /// none, so a restarted host does not send it again.
     pub instructions_delivered: bool,
@@ -325,6 +334,11 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// The agent opened the session as a new one and has had no message in it
+    /// since, so it may have kept nothing of it.
+    pub unprompted: bool,
+    /// The comments clients left on files in the session.
+    pub annotations: Vec<ahp_types::state::Annotation>,
     /// For a chat beside a session's first: the URI of the session that lists it.
     pub parent: Option<String>,
     /// The first chat's URI, kept once others can name it.
@@ -340,6 +354,38 @@ pub struct SessionExtras {
     /// What a side chat's agent is told of the chat it was opened from. It goes
     /// with the instructions, and counts as delivered with them.
     pub context: Option<String>,
+    /// Replies whose words the agent may not have, oldest first: one that runs,
+    /// and those that were cut off.
+    pub replies: Vec<KeptReply>,
+}
+
+/// A reply as far as Labby has to give it back after a restart.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KeptReply {
+    /// The turn's id in the chat. The agent does not know it.
+    pub turn_id: String,
+    /// The end of the message it answers, to know the agent's copy of it by.
+    pub asked: String,
+    /// That message had attachments, which the agent's copy has as text too.
+    pub attached: bool,
+    /// How many earlier messages that the agent got could be taken for it.
+    pub nth: usize,
+    /// How many later ones could.
+    pub later: usize,
+    /// It was cut off before, and went on.
+    pub goes_on: bool,
+    /// When it started, as an ISO 8601 timestamp.
+    pub started_at: String,
+    /// How long it ran, in milliseconds. None while it runs, and after a kill,
+    /// which leaves no time to say so.
+    pub duration: Option<i64>,
+    /// The person stopped it, not Labby.
+    pub stopped: bool,
+    /// The texts it had by then, after its last tool call.
+    pub words: Vec<String>,
+    /// The ends of the texts above those.
+    pub above: Vec<String>,
 }
 
 impl SessionExtras {
@@ -347,19 +393,24 @@ impl SessionExtras {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.mcp_servers.is_empty()
+            && self.stopped_mcp_servers.is_empty()
             && self.system_prompt.is_none()
             && self.agent_options.is_empty()
+            && self.approve_mcp_servers.is_none()
             && self.settings.is_empty()
             && self.config.is_none()
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && !self.unprompted
+            && self.annotations.is_empty()
             && self.parent.is_none()
             && self.chat.is_none()
             && !self.first_closed
             && self.chats.is_empty()
             && self.origin.is_none()
             && self.context.is_none()
+            && self.replies.is_empty()
     }
 }
 
@@ -368,14 +419,18 @@ impl fmt::Debug for SessionExtras {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionExtras")
             .field("mcp_servers", &self.mcp_servers.len())
+            .field("stopped_mcp_servers", &self.stopped_mcp_servers.len())
             .field("system_prompt", &self.system_prompt.is_some())
             .field("agent_options", &self.agent_options.len())
+            .field("approve_mcp_servers", &self.approve_mcp_servers)
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
             .field("config", &self.config.is_some())
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("unprompted", &self.unprompted)
+            .field("annotations", &self.annotations.len())
             .field("parent", &self.parent)
             .field("chat", &self.chat)
             .field("chats", &self.chats.len())
@@ -383,6 +438,7 @@ impl fmt::Debug for SessionExtras {
             .field("own_directories", &self.own_directories)
             .field("first_closed", &self.first_closed)
             .field("context", &self.context.is_some())
+            .field("replies", &self.replies.len())
             .finish()
     }
 }
@@ -397,6 +453,10 @@ pub struct StartedSession {
     pub result: Value,
     /// Whether the adapter can open the session again after it stops.
     pub reopens: bool,
+    /// Whether the adapter takes more folders than its working directory.
+    pub takes_directories: bool,
+    /// The names of the MCP servers the adapter was given.
+    pub mcp_servers: Vec<String>,
 }
 
 /// Something an adapter sent the host, kept as raw ACP JSON-RPC parts.
@@ -719,6 +779,21 @@ pub trait SessionStore: Send + Sync {
     }
 }
 
+/// What becomes of a chat whose account has reached its limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitReached {
+    /// The owner's name for the account.
+    pub account: String,
+    /// The owner's name for the pool it is in.
+    pub pool: String,
+    /// The account the chat goes on under, and its name. `None` when no other
+    /// one of the pool can take it.
+    pub next: Option<(AccountId, String)>,
+    /// Without a `next`: the name of the account that can be tried again first,
+    /// and when, if that is known.
+    pub first_free: Option<(String, jiff::Timestamp)>,
+}
+
 /// Chooses the account a session runs under. Implemented by accounts; the
 /// host calls it before [`ProviderRuntime::start`].
 pub trait AccountResolver: Send + Sync {
@@ -745,6 +820,28 @@ pub trait AccountResolver: Send + Sync {
     /// runs under `account` and began to start at `began`. They can say how
     /// much of its plan is left. Called for every update, so it must not block.
     fn note_update(&self, _account: &AccountId, _began: Instant, _params: &Value) {}
+
+    /// A turn under `account` was refused at a limit of its plan. Its agent
+    /// began to start at `began`. `None` leaves the chat where it is.
+    fn after_limit(
+        &self,
+        _owner: &OwnerId,
+        _account: &AccountId,
+        _began: Instant,
+    ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
+        async { Ok(None) }
+    }
+
+    /// Let the agent find `session`, its own id for a stopped session, when it
+    /// starts under `to` instead of `from`.
+    fn copy_session(
+        &self,
+        _from: &AccountLaunch,
+        _to: &AccountId,
+        _session: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
 }
 
 impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
@@ -767,6 +864,24 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
 
     fn note_update(&self, account: &AccountId, began: Instant, params: &Value) {
         (**self).note_update(account, began, params);
+    }
+
+    fn after_limit(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+        began: Instant,
+    ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
+        (**self).after_limit(owner, account, began)
+    }
+
+    fn copy_session(
+        &self,
+        from: &AccountLaunch,
+        to: &AccountId,
+        session: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        (**self).copy_session(from, to, session)
     }
 }
 
