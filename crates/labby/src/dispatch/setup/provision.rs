@@ -271,7 +271,7 @@ fn build_plan(skip_deps: bool) -> Vec<ProvisionAction> {
     actions.push(ProvisionAction {
         privilege: Privilege::Root,
         label: Cow::Borrowed(
-            "write /etc/systemd/system/labby.service and systemctl enable --now labby",
+            "write /etc/systemd/system/labby.service and systemctl enable --now labby (installs this binary as /usr/local/bin/labby if absent)",
         ),
         kind: ActionKind::HostService,
     });
@@ -379,7 +379,7 @@ impl ProvisionAction {
             }
             ActionKind::HostService => {
                 drop(run_checked("systemctl", &["reset-failed", "labby.service"]).await);
-                super::host_service::install().await?;
+                super::host_service::provision().await?;
             }
         }
         Ok(())
@@ -1052,6 +1052,7 @@ files:
         assert!(!text.contains("install node"));
         assert!(text.contains("useradd labby"));
         assert!(text.contains("systemctl enable --now labby"));
+        assert!(text.contains("installs this binary as /usr/local/bin/labby if absent"));
     }
 
     #[tokio::test]
