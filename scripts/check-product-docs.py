@@ -588,24 +588,58 @@ def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
                     )
 
 
+def rust_product_code(text: str) -> str:
+    """Drop comment lines and top-level unit-test modules, wherever they stand in the file."""
+    text = re.sub(r"(?m)^\s*//.*$", "", text)
+    return re.sub(r"(?ms)^#\[cfg\(test\)\]\n(?:#\[[^\n]*\n)*mod \w+ \{.*?^\}", "", text)
+
+
+def undeclared_degradation_codes() -> list[str]:
+    """Find degradations recorded or built outside the files the code tables are read from."""
+    failures = []
+    source = ROOT / "crates/labby/src"
+    constants = set(
+        re.findall(
+            r"\bconst (\w+):", rust_product_code((source / "runtime_health.rs").read_text(encoding="utf-8"))
+        )
+    )
+    for path in sorted(source.rglob("*.rs")):
+        if path.stem.endswith("tests") or "tests" in path.relative_to(source).parts:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "record_degraded(" not in text and "ConfigProblem {" not in text:
+            continue
+        name = path.relative_to(ROOT).as_posix()
+        code = rust_product_code(text)
+        for argument in re.findall(r"\.record_degraded\(\s*([^,]+?)\s*,", code):
+            if argument != "problem.code" and argument.rsplit("::", 1)[-1] not in constants:
+                failures.append(
+                    f"{name}: record_degraded({argument}) must use a constant from runtime_health.rs"
+                )
+        if path != source / "composition/config_check.rs" and re.search(
+            r"(?<!struct )\bConfigProblem \{\s*\w+:", code
+        ):
+            failures.append(f"{name}: build ConfigProblem only in composition/config_check.rs")
+    return failures
+
+
 def readiness_and_config_codes() -> tuple[set[str], set[str]]:
     """Read the codes `/ready` can return and the doctor-only ones from the Rust sources."""
     sources = {}
     for name in ("runtime_health", "api/health", "composition/config_check", "dispatch/doctor/system"):
         text = (ROOT / f"crates/labby/src/{name}.rs").read_text(encoding="utf-8")
-        text = re.sub(r"(?m)^\s*//.*$", "", text)
-        sources[name] = re.split(r"(?m)^#\[cfg\(test\)\]\n(?:#.*\n)*mod ", text)[0]
+        sources[name] = rust_product_code(text)
     health = sources["runtime_health"] + sources["api/health"]
     ready = set(re.findall(r'const \w+: &(?:\'static )?str\s*=\s*"([a-z0-9_]+)"', health))
     ready.update(re.findall(r'degraded\.push\(\s*"([a-z0-9_]+)"', health))
 
     # `labby serve` records the non-fatal runtime guard problems for `/ready`.
     config = sources["composition/config_check"]
-    guards = re.search(r"(?ms)^fn validate_runtime_guards\(.*?^}", config)
-    ready.update(
-        re.findall(r'code: "([a-z0-9_]+)",\s*fatal: false', guards.group() if guards else "")
-    )
-    doctor = set(re.findall(r'code: "([a-z0-9_]+)"', config))
+    guards = re.search(r"(?ms)^(?:pub(?:\([^)]*\))? )?fn validate_runtime_guards\(.*?^}", config)
+    for problem in (guards.group() if guards else "").split("ConfigProblem {")[1:]:
+        if re.search(r"\bfatal:\s*false\b", problem):
+            ready.update(re.findall(r'\bcode:\s*"([a-z0-9_]+)"', problem))
+    doctor = set(re.findall(r'\bcode:\s*"([a-z0-9_]+)"', config))
     doctor.update(re.findall(r'"capability:([a-z0-9_]+)"', sources["dispatch/doctor/system"]))
     return ready, doctor - ready
 
@@ -615,6 +649,7 @@ def validate_readiness_codes(failures: list[str]) -> None:
     reference = "docs/services/DOCTOR.md"
     text = (ROOT / reference).read_text(encoding="utf-8")
     ready, config = readiness_and_config_codes()
+    failures.extend(undeclared_degradation_codes())
     for heading, emitted in (("Readiness codes", ready), ("Configuration codes", config)):
         documented = service_names_from_table(text, heading)
         for code in sorted(emitted - documented):
@@ -622,7 +657,9 @@ def validate_readiness_codes(failures: list[str]) -> None:
         for code in sorted(documented - emitted):
             failures.append(f"{reference}: {heading} table lists `{code}`, which Labby never emits")
 
-    doctor = (ROOT / "crates/labby/src/dispatch/doctor/system.rs").read_text(encoding="utf-8")
+    doctor = rust_product_code(
+        (ROOT / "crates/labby/src/dispatch/doctor/system.rs").read_text(encoding="utf-8")
+    )
     known = {f"capability:{code}" for code in ready | config}
     known.update(f"{prefix}:<code>" for prefix in re.findall(r'check: format!\("(\w+):\{', doctor))
     known.update(re.findall(r'"(config:[^"{}]+)"', doctor))

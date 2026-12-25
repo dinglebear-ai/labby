@@ -49,14 +49,18 @@ configuration findings.
 ## Readiness codes
 
 The public `/ready` probe reports only codes, without detail, in its `degraded`
-list. These are all the codes for a degraded process. Each one except `access_setup_pending` and
-`access_blocked` is recorded once at startup, stays until the process restarts,
-and has a `capability:<code>` finding in the serving process.
+list. These are all the codes for a degraded process. Each one except
+`access_setup_pending` and `access_blocked` is recorded once at startup, stays
+until the process restarts, and has a `capability:<code>` finding in the serving
+process. Those two show the state of the access store that the process holds: it
+is read at startup and again only when owner setup runs in that process, so a
+store that is repaired or damaged later changes `/ready` only after a restart.
+`access.check` inspects the store on disk at the time of the call.
 
 | Code | Meaning |
 | --- | --- |
-| `access_blocked` | The access store is insecure, corrupt, newer-schema, locked, read-only, or unavailable. Checked on each probe; see `access.check`. |
-| `access_setup_pending` | The access store exists but is uninitialized, or a prepared owner bootstrap or migration has not completed. Checked on each probe; see `access.check`. |
+| `access_blocked` | The access store is insecure, corrupt, newer-schema, locked, read-only, or unavailable. See `access.check`. |
+| `access_setup_pending` | The access store exists but is uninitialized, or a prepared owner bootstrap or migration has not completed. See `access.check`. |
 | `access_unavailable` | The access store was blocked, or its path could not be resolved, at startup. |
 | `actor_key_unavailable` | The actor-key secret could not be loaded, so activity records carry no actor key. |
 | `artifacts_unavailable` | Skill Library startup failed; Artifact services answer `service_unavailable`. |
@@ -69,7 +73,7 @@ and has a `capability:<code>` finding in the serving process.
 | `host_allowlist_wildcard_ignored` | The allowed MCP hosts contain `*`, which Labby ignores. |
 | `host_validation_disabled` | `LABBY_HOST_VALIDATION_DISABLED=1` turns off DNS-rebinding protection. |
 | `oauth_relay_unavailable` | The public OAuth callback relay registry did not load. |
-| `openapi_provider_degraded` | At least one configured OpenAPI spec was omitted or only partly loaded. |
+| `openapi_provider_degraded` | At least one configured OpenAPI spec was omitted, only partly loaded, or has no allowed operation. |
 | `remote_host_not_allowed` | Labby binds a non-loopback address but no non-loopback host is allowed. |
 | `stdio_upstream_runtime_suppressed` | A nested stdio process does not start upstreams. Such a process has no `/ready`; doctor inside it reports the code. |
 | `task_routes_unavailable` | The task route store did not open, so MCP task creation is refused. |
@@ -77,15 +81,19 @@ and has a `capability:<code>` finding in the serving process.
 
 ## Configuration codes
 
-These codes appear only as doctor findings, never in `/ready`:
+These codes appear only as doctor findings, never in `/ready`. Doctor shows one
+finding per code; `labby setup check` lists every problem. When `config.toml`
+cannot be loaded, the `labby doctor` command stops with that error instead of
+reporting findings, so `config_invalid` for such a file comes from a serving
+process whose configuration broke after it started:
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
 | `startup_config` | OK | The configuration validations passed. |
 | `config_invalid` | failure | `config.toml` could not be located, loaded, or validated; `labby serve` exits. |
 | `gateway_feature_required` | failure | Protected MCP routes are configured but this build has no gateway feature; `labby serve` exits. |
-| `artifact_source_disabled` | warning | One `[[artifacts.sources]]` entry was rejected and is disabled on every path. |
-| `config_key_ignored` | warning | `config.toml` holds a key that Labby does not read. |
+| `artifact_source_disabled` | warning | At least one `[[artifacts.sources]]` entry was rejected and is disabled on every path. |
+| `config_key_ignored` | warning | `config.toml` holds at least one key that Labby does not read. |
 
 The offline validations can also warn with `artifacts_unavailable` and the
 host and gateway codes above.
@@ -99,6 +107,7 @@ host and gateway codes above.
 | `ready` | OK | No action required. |
 | `missing` | warning | Run the explicit owner-bootstrap workflow before enabling access enforcement. |
 | `uninitialized` | warning | Initialize or migrate the store and complete owner bootstrap before enforcement. |
+| `prepared` | warning | Start Labby and consume the one-time owner-bootstrap proof. |
 | `insecure` | failure | Secure the state directory, database, and any SQLite sidecars. |
 | `corrupt` | failure | Restore or explicitly repair the store before enforcement. |
 | `newer_schema` | failure | Upgrade Labby to a version that supports the store schema. |

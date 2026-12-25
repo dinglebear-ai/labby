@@ -239,13 +239,14 @@ class ProductDocsReadinessCodeTests(unittest.TestCase):
     HEALTH = "crates/labby/src/api/health.rs"
     CONFIG = "crates/labby/src/composition/config_check.rs"
     SYSTEM = "crates/labby/src/dispatch/doctor/system.rs"
+    SERVE = "crates/labby/src/cli/serve.rs"
 
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         for name in (
-            self.DOCTOR, self.RUNTIME, self.HEALTH, self.CONFIG, self.SYSTEM,
+            self.DOCTOR, self.RUNTIME, self.HEALTH, self.CONFIG, self.SYSTEM, self.SERVE,
             "docs/services/SETUP.md", "docs/runtime/HOST_GATEWAY.md",
         ):
             target = self.root / name
@@ -272,17 +273,56 @@ class ProductDocsReadinessCodeTests(unittest.TestCase):
 
     def test_new_codes_need_a_documentation_row(self) -> None:
         constant = 'pub(crate) const ARTIFACTS_UNAVAILABLE: &str ='
-        guard = 'code: "host_validation_disabled",'
+        guard = 'problems.push(ConfigProblem {\n            code: "host_validation_disabled",'
+        problem = 'problems.push(ConfigProblem {{ code: "new_code", fatal: {}, message: String::new() }});\n        '
         for name, old, new, heading in (
             (self.RUNTIME, constant, f'pub(crate) const NEW: &str =\n    "new_code";\n{constant}', "Readiness"),
             (self.HEALTH, "    degraded\n}", '    degraded.push("new_code".to_owned());\n    degraded\n}', "Readiness"),
-            (self.CONFIG, guard, f'code: "new_code",\n            fatal: false,\n{guard}', "Readiness"),
-            (self.CONFIG, guard, f'code: "new_code",\n            fatal: true,\n{guard}', "Configuration"),
+            (self.CONFIG, guard, problem.format("false") + guard, "Readiness"),
+            (self.CONFIG, guard, problem.format("true") + guard, "Configuration"),
         ):
             with self.subTest(name=name, heading=heading):
                 self.assertEqual(
                     self.failures_after(name, old, new),
                     [f"{self.DOCTOR}: {heading} codes table omits `new_code`"],
+                )
+
+    def test_reformatted_sources_give_the_same_codes(self) -> None:
+        constant = 'pub(crate) const ARTIFACTS_UNAVAILABLE: &str = "artifacts_unavailable";'
+        guard = 'code: "host_validation_disabled",\n            fatal: false,'
+        for name, old, new in (
+            (self.RUNTIME, constant, constant.replace("= ", "=\n    ")),
+            (self.RUNTIME, constant, constant.replace("&str", "&'static str")),
+            (self.CONFIG, guard, 'fatal: false,\n            code: "host_validation_disabled",'),
+            (self.CONFIG, guard, 'code:\n                "host_validation_disabled", fatal:  false,'),
+            (self.CONFIG, "fn validate_runtime_guards(", "pub(crate) fn validate_runtime_guards("),
+        ):
+            with self.subTest(new=new):
+                self.assertEqual(self.failures_after(name, old, new), [])
+
+    def test_product_code_after_a_unit_test_module_is_read(self) -> None:
+        old = "/// Render an error and every"
+        module = '#[cfg(test)]\nmod early {\n    const A: &str = "test_code";\n}\n'
+        self.assertEqual(
+            self.failures_after(self.RUNTIME, old, f'{module}const LATE: &str = "late_code";\n{old}'),
+            [f"{self.DOCTOR}: Readiness codes table omits `late_code`"],
+        )
+
+    def test_codes_are_declared_where_the_check_reads_them(self) -> None:
+        call = "health.record_degraded(crate::runtime_health::ARTIFACTS_UNAVAILABLE, detail.clone());"
+        for new, expected in (
+            ('health.record_degraded(\n                "new_code",\n                detail.clone(),\n            );',
+             'record_degraded("new_code") must use a constant from runtime_health.rs'),
+            ("health.record_degraded(crate::other::NEW_CODE, detail.clone());",
+             "record_degraded(crate::other::NEW_CODE) must use a constant from runtime_health.rs"),
+            ("health.record_degraded(ARTIFACTS_UNAVAILABLE, detail.clone());", None),
+            ('let extra = ConfigProblem {\n    code: "new_code",\n    fatal: false,\n};',
+             "build ConfigProblem only in composition/config_check.rs"),
+        ):
+            with self.subTest(new=new):
+                self.assertEqual(
+                    self.failures_after(self.SERVE, call, new),
+                    [] if expected is None else [f"{self.SERVE}: {expected}"],
                 )
 
     def test_codes_in_comments_and_unit_tests_are_not_emitted(self) -> None:
