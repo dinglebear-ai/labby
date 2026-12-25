@@ -424,6 +424,32 @@ async fn a_changeset_waits_for_the_credit_of_a_window() {
     desk.shows("two.txt").await;
 }
 
+/// The replay ring does not hold what changed in a changeset.
+#[tokio::test]
+async fn a_changeset_on_a_window_starts_over_when_it_changed_meanwhile() {
+    let mut desk = Desk::new().await;
+    desk.write("a.txt", "changed\n");
+    desk.shows("a.txt").await;
+    let mut away = Client::new(&desk.host, "alice");
+    away.initialize("c2").await;
+    let changeset = desk.changeset.clone();
+    let offer = json!({"receive": {"windowBytes": 65536, "maxFrameBytes": 65536}});
+    let wants = json!({"channel": changeset, "flowControl": offer});
+    away.call("subscribe", wants).await;
+    let first = away.wait(|m| m["method"] == "channel/snapshot").await;
+    let applied = first["params"]["snapshot"]["fromSeq"].clone();
+    drop(away);
+    desk.write("one.txt", "n");
+    desk.shows("one.txt").await;
+    let mut back = Client::new(&desk.host, "alice");
+    let item = json!({"channel": changeset, "flowControl": offer, "lastAppliedServerSeq": applied});
+    let params = json!({"channel": "ahp-root://", "clientId": "c2", "lastSeenServerSeq": applied,
+        "subscriptions": [changeset], "windows": {"items": [item]}});
+    let answer = back.call("reconnect", params).await;
+    let kept = &answer["result"]["windows"]["items"][0];
+    assert_eq!(kept["recovery"], "snapshot", "{answer}");
+}
+
 #[tokio::test]
 async fn another_owner_sees_no_changeset() {
     let mut desk = Desk::new().await;

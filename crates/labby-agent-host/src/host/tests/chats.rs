@@ -1299,4 +1299,15 @@ async fn comments_and_telemetry_are_of_the_session_that_lists_the_chat() {
     assert!(started.to_string().contains(r#"{"stringValue":"s1"}"#));
     let told = |m: &&Value| m.to_string().contains("session ready");
     assert_eq!(logs.seen.iter().filter(told).count(), 0);
+
+    // A comment stays, and can change, when its chat is gone.
+    let gone = rig.alice.call("disposeChat", json!({"channel": two})).await;
+    assert!(gone.get("error").is_none(), "{gone}");
+    let mut done = note;
+    done["resolved"] = json!(true);
+    let set = json!({"type": "annotations/set", "annotation": done});
+    rig.alice.dispatch("ahp-annotations:/s1", 3, set).await;
+    let mine = |m: &Value| m["params"]["origin"]["clientSeq"] == 3;
+    let taken = rig.alice.wait(mine).await;
+    assert!(taken["params"].get("rejectionReason").is_none(), "{taken}");
 }

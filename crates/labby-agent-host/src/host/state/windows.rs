@@ -8,7 +8,7 @@ use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rp
 use serde_json::{Value, json};
 
 use super::{ConnId, Core, RpcError, SubInfo, notification, rpc_error};
-use crate::host::dispatchable::{Kind, kind_of};
+use crate::host::dispatchable::{Kind, kind_of, session_id_of};
 use crate::host::window::{HOST_RECEIVE, Incoming, MOST_JOINED, Pushed, Received, Window, size};
 
 /// What each windowed subscription of a `reconnect` goes on with, `None` for
@@ -32,7 +32,9 @@ pub(super) fn resume_offers(
     for item in &windows.items {
         let channel = &item.channel;
         if !subscriptions.contains(channel) {
-            return Err(invalid(format!("{channel} is not in subscriptions")));
+            return Err(invalid(format!(
+                "{channel} is in windows but not in subscriptions; add it there"
+            )));
         }
         let window = Window::accept(channel, &item.flow_control.receive)
             .map_err(|why| invalid(why.to_owned()))?;
@@ -41,7 +43,9 @@ pub(super) fn resume_offers(
             .and_then(|seq| u64::try_from(seq).ok());
         let offer = window.map(|window| Offer { window, applied });
         if offers.insert(channel.clone(), offer).is_some() {
-            return Err(invalid(format!("{channel} is in windows twice")));
+            return Err(invalid(format!(
+                "{channel} is in windows twice; name it once"
+            )));
         }
     }
     Ok(offers)
@@ -86,11 +90,11 @@ impl Core {
         let entry = self.conns.get(&conn);
         let full = entry.and_then(|entry| match window {
             Some(_) if !entry.windows.has_room(channel) => {
-                Some("the snapshots of earlier subscribe requests still wait for credit")
+                Some("the snapshots of earlier subscribe requests still wait for credit; send channel/credit for them first")
             }
             // It would have to pass the window, or be lost.
             None if entry.windows.waits(channel) => {
-                Some("data on the channel still waits for credit; give it before ending the window")
+                Some("data on the channel still waits for credit; send channel/credit for it before ending the window")
             }
             _ => None,
         });
@@ -283,9 +287,11 @@ impl Core {
                 self.data(conn, method, &message["params"]);
             }
             Err(reason) => {
+                let session = self.session_id_for_log(channel);
                 tracing::warn!(
                     surface = "agent_host",
                     action = "connection.window",
+                    session,
                     reason,
                     "dropping an AHP client that broke the rules of windowed delivery"
                 );
@@ -308,6 +314,12 @@ impl Core {
         }
     }
 
+    /// The session a channel belongs to, if it is one that clients know of.
+    fn session_id_for_log(&self, channel: &str) -> Option<String> {
+        let session = self.shown_in(&self.session_of(channel)?);
+        session_id_of(&session).map(str::to_owned)
+    }
+
     fn credited(&self, conn: ConnId, channel: &str, params: &Value) {
         let Some(consumed) = params["consumedBytes"].as_u64() else {
             return;
@@ -315,9 +327,11 @@ impl Core {
         if let Some(entry) = self.conns.get(&conn)
             && !entry.windows.credit(channel, consumed)
         {
+            let session = self.session_id_for_log(channel);
             tracing::warn!(
                 surface = "agent_host",
                 action = "connection.window",
+                session,
                 "an AHP client released more than it was sent"
             );
         }

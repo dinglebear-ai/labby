@@ -727,6 +727,8 @@ async fn a_window_on_the_root_starts_over_when_the_number_of_sessions_changed() 
     let root = "ahp-root://";
     // So that nothing comes in frames.
     let wide = (65_536, 65_536);
+    // Position zero would always mean a new snapshot.
+    ready_session(&mut alice, "ahp-session:/s0").await;
     let mut window = Window::open(&mut alice, root, wide).await;
     let snapshot = window.next(&mut alice).await;
     let applied = snapshot["params"]["snapshot"]["fromSeq"].clone();
@@ -739,7 +741,7 @@ async fn a_window_on_the_root_starts_over_when_the_number_of_sessions_changed() 
     assert_eq!(kept["recovery"], "snapshot", "{answer}");
     let snapshot = Window::new(root, wide).next(&mut again).await;
     let state = &snapshot["params"]["snapshot"]["state"];
-    assert_eq!(state["activeSessions"], 1, "{snapshot}");
+    assert_eq!(state["activeSessions"], 2, "{snapshot}");
 }
 
 #[tokio::test]
@@ -925,4 +927,17 @@ async fn a_chat_on_a_window_can_come_in_pages() {
     let item = &answer["result"]["windows"]["items"][0];
     assert_eq!(item["recovery"], "snapshot", "{answer}");
     newest(&Window::new(&chat, limits).next(&mut again).await);
+
+    // A page does not pass the snapshot that still waits for credit.
+    let mut slow = Client::new(&host, "alice");
+    slow.initialize("c3").await;
+    let small = json!({"receive": {"windowBytes": 1, "maxFrameBytes": 1024}});
+    let wants = json!({"channel": chat, "view": {"turns": 3}, "flowControl": small});
+    slow.call("subscribe", wants).await;
+    let more = json!({"channel": chat, "cursor": "t4"});
+    slow.call("fetchTurns", more).await;
+    while let Some(text) = raw(&mut slow).await {
+        assert!(!text.contains("chat/turnsLoaded"), "{text}");
+    }
+    assert!(!slow.seen.iter().any(|m| action_of(m, "chat/turnsLoaded")));
 }

@@ -274,7 +274,10 @@ async fn a_request_that_cannot_work_is_refused_with_the_reason() {
     let answer = create(&mut alice, T1, "127.0.0.1", port).await;
     assert_eq!(code(&answer), -32012);
     let told = answer["error"]["message"].as_str().unwrap();
-    assert_eq!(told, "the host could not open the connection");
+    let why = format!(
+        "nothing listens on port {port} of this host; start the server there and try again"
+    );
+    assert_eq!(told, why);
     let answer = create(&mut alice, T1, "https://localhost", port).await;
     assert_eq!(code(&answer), -32012, "a URL is not a name: {answer}");
 }

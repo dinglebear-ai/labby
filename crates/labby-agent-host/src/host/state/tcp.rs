@@ -135,7 +135,7 @@ async fn open(
     port: u16,
     permit: Arc<OwnedSemaphorePermit>,
 ) -> Result<Destination, RpcError> {
-    let failed = |error: &io::Error| {
+    let failed = |error: &io::Error, why: &str| {
         tracing::info!(
             surface = "agent_host",
             action = "tcp.open",
@@ -143,7 +143,7 @@ async fn open(
             %error,
             "a forwarded connection did not open"
         );
-        open_failed("the host could not open the connection")
+        open_failed(why)
     };
     // Nothing can stop a lookup, so it counts as an open connection until it
     // ends, even when nobody waits for it any more.
@@ -153,7 +153,12 @@ async fn open(
     });
     let found = found.await.map_err(io::Error::other).flatten();
     // `connect` gets the addresses that were checked, never the name.
-    let own = own_addresses(found.map_err(|error| failed(&error))?);
+    let own = own_addresses(found.map_err(|error| {
+        failed(
+            &error,
+            "the host name could not be looked up; use localhost or 127.0.0.1",
+        )
+    })?);
     if own.is_empty() {
         tracing::warn!(
             surface = "agent_host",
@@ -163,12 +168,22 @@ async fn open(
         );
         return Err(rpc_error(
             ahp_codes::PERMISSION_DENIED,
-            "this host forwards only ports of its own machine, such as localhost",
+            "this host forwards only ports of its own machine; use localhost or 127.0.0.1",
         ));
     }
-    let stream = TcpStream::connect(own.as_slice())
-        .await
-        .map_err(|error| failed(&error))?;
+    let stream = TcpStream::connect(own.as_slice()).await.map_err(|error| {
+        let why = if error.kind() == io::ErrorKind::ConnectionRefused {
+            format!(
+                "nothing listens on port {port} of this host; start the server there and try again"
+            )
+        } else {
+            format!(
+                "could not connect to port {port} of this host: {}",
+                error.kind()
+            )
+        };
+        failed(&error, &why)
+    })?;
     // The two ends decide how to group bytes, not the relay.
     drop(stream.set_nodelay(true));
     Ok(Destination {
@@ -192,7 +207,7 @@ impl Job {
     async fn run(self, host: String, port: u16) {
         let opened = timeout(self.waits.open, open(host, port, Arc::clone(&self.permit)))
             .await
-            .unwrap_or_else(|_| Err(open_failed("the destination did not answer in time")));
+            .unwrap_or_else(|_| Err(open_failed("the destination did not answer in time; check that its server runs, then try again")));
         let (uploads, subscribed) = oneshot::channel();
         let (destination, answer) = match opened {
             Ok(destination) => (Some(destination), Ok(uploads)),
@@ -350,7 +365,7 @@ impl Core {
         if entry.tunnels.contains_key(&uri) {
             return Err(rpc_error(
                 ahp_codes::ALREADY_EXISTS,
-                "the channel is already in use",
+                "the channel is already in use; choose another ahp-tcp: URI",
             ));
         }
         let full = || open_failed("too many connections are open; close one first");
@@ -469,20 +484,22 @@ impl Core {
             .get_mut(uri)
             .filter(|tunnel| matches!(tunnel.phase, Phase::Waiting(_) | Phase::Running(_)))
             .ok_or_else(|| {
-                let why = format!("channel not found: {uri}");
+                let why =
+                    format!("channel not found: {uri}; open it with createTcpConnection first");
                 rpc_error(ahp_codes::NOT_FOUND, why)
             })?;
-        let offer = params
-            .flow_control
-            .as_ref()
-            .ok_or_else(|| invalid("a TCP channel needs flowControl"))?;
+        let offer = params.flow_control.as_ref().ok_or_else(|| {
+            invalid("a TCP channel needs flowControl; subscribe with flowControl.receive")
+        })?;
         let window = Window::accept(uri, &offer.receive)
             .map_err(invalid)?
-            .ok_or_else(|| invalid("the channel's URI leaves no room in a frame"))?;
+            .ok_or_else(|| {
+                invalid("the channel's URI leaves no room in a frame; offer a larger maxFrameBytes")
+            })?;
         if !entry.windows.has_room(uri) {
             return Err(rpc_error(
                 rpc_codes::INVALID_REQUEST,
-                "the snapshots of earlier subscribe requests still wait for credit",
+                "the snapshots of earlier subscribe requests still wait for credit; send channel/credit for them first",
             ));
         }
         if matches!(tunnel.phase, Phase::Waiting(_)) {
@@ -498,7 +515,7 @@ impl Core {
                 && subscribed.send(receiver).is_err()
             {
                 self.forget_tunnel(conn, uri);
-                let why = "the channel was closed because nobody subscribed in time";
+                let why = "the channel was closed because nobody subscribed in time; open a new one with createTcpConnection";
                 return Err(rpc_error(ahp_codes::NOT_FOUND, why));
             }
         }
@@ -655,7 +672,9 @@ impl Core {
             }
             Phase::Opening { request } => {
                 task.abort();
-                let error = open_failed("the client closed or used the channel before it was open");
+                let error = open_failed(
+                    "the client closed or used the channel before it was open; wait for the answer to createTcpConnection",
+                );
                 self.send(conn, reply(&request, Err(error)));
             }
             _ => task.abort(),

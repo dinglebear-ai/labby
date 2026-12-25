@@ -29,11 +29,14 @@ pub(super) fn refusal(
 ) -> Option<String> {
     let kept = &entry.extras.annotations;
     if entry.extras_unread {
-        return Some("this session's saved annotations could not be read".to_owned());
+        return Some(
+            "this session's saved annotations could not be read; restart Labby to read them again"
+                .to_owned(),
+        );
     }
     // First, so that nothing below looks at more than this.
     if encoded(action) > MOST_BYTES || grows_too_large(kept, action) {
-        return Some("this session's annotations take no more than 1 MiB together".to_owned());
+        return Some("this session's annotations take no more than 1 MiB together; shorten this one or remove others".to_owned());
     }
     let (origin, range) = match action {
         StateAction::AnnotationsSet(set) => {
@@ -43,10 +46,15 @@ pub(super) fn refusal(
             }
             let mut ids = HashSet::new();
             if !entries.iter().all(|entry| ids.insert(&entry.id)) {
-                return Some("two entries of the annotation have the same id".to_owned());
+                return Some(
+                    "two entries of the annotation have the same id; give each its own".to_owned(),
+                );
             }
             if set.annotation.resolved && !kept.iter().any(|a| a.id == set.annotation.id) {
-                return Some("a new annotation is not resolved yet".to_owned());
+                return Some(
+                    "a new annotation is not resolved yet; set it first, then resolve it"
+                        .to_owned(),
+                );
             }
             (Some(&set.annotation.origin), set.annotation.range.as_ref())
         }
@@ -69,7 +77,7 @@ pub(super) fn refusal(
     // One that is kept stays right when its chat goes or moves.
     if let Some(origin) = origin.filter(|origin| !kept.iter().any(|a| a.origin == **origin)) {
         if origin.session != uri {
-            return Some("the annotation's origin is another session".to_owned());
+            return Some("the annotation's origin is another session; set it on that session's annotations channel".to_owned());
         }
         let chat = origin.chat.as_deref();
         if chat.is_some_and(|chat| chat_of(chat).as_deref() != Some(uri)) {
