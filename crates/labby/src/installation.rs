@@ -8,7 +8,7 @@ pub(crate) mod readiness;
 pub(crate) mod secure_file;
 
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -129,17 +129,27 @@ pub struct InstallationLifecycleLock {
 impl InstallationLifecycleLock {
     /// Acquire the lock for a long-running daemon.
     pub fn acquire_daemon(paths: &InstallationPaths) -> Result<Self, InstallationError> {
-        Self::try_acquire(paths, LifecycleOwner::Daemon)
+        Self::acquire_daemon_as(paths, "labby serve")
+    }
+
+    /// Acquire the lock for a long-running process started as `command`, which
+    /// a refused process reports. Pass no arguments: they may be private.
+    pub(crate) fn acquire_daemon_as(
+        paths: &InstallationPaths,
+        command: &'static str,
+    ) -> Result<Self, InstallationError> {
+        Self::try_acquire(paths, LifecycleOwner::Daemon, command)
     }
 
     /// Acquire the lock for stopped-daemon setup/recovery work.
     pub fn acquire_offline(paths: &InstallationPaths) -> Result<Self, InstallationError> {
-        Self::try_acquire(paths, LifecycleOwner::Offline)
+        Self::try_acquire(paths, LifecycleOwner::Offline, "an offline labby command")
     }
 
     fn try_acquire(
         paths: &InstallationPaths,
         owner: LifecycleOwner,
+        command: &'static str,
     ) -> Result<Self, InstallationError> {
         paths.prepare_root()?;
         let lock_path = paths.lifecycle_lock();
@@ -147,14 +157,19 @@ impl InstallationLifecycleLock {
         let file = open_private_lock_file(&lock_path)?;
         validate_lock_metadata(&lock_path, &file)?;
         let mut lock = fd_lock::RwLock::new(file);
-        let guard = lock
-            .try_write()
-            .map_err(|source| InstallationError::Locked {
+        let locked = lock.try_write().map(|mut guard| {
+            write_lock_holder(&mut guard, command);
+            std::mem::forget(guard);
+        });
+        if let Err(source) = locked {
+            let holder = read_lock_holder(lock.into_inner());
+            return Err(InstallationError::Locked {
                 path: lock_path,
                 owner: owner.as_str(),
+                holder,
                 source,
-            })?;
-        std::mem::forget(guard);
+            });
+        }
         Ok(Self {
             _lock: lock,
             paths: paths.clone(),
@@ -202,10 +217,15 @@ pub enum InstallationError {
     OpenLock { path: PathBuf, source: io::Error },
     #[error("lifecycle lock metadata is insecure: {0}")]
     InsecureLock(PathBuf),
-    #[error("cannot start {owner}; installation lifecycle lock {path} is already held: {source}")]
+    #[error(
+        "cannot start {owner}; installation lifecycle lock {path} is already held{by}: {source}",
+        by = .holder.as_ref().map(|holder| format!(" by {holder}")).unwrap_or_default()
+    )]
     Locked {
         path: PathBuf,
         owner: &'static str,
+        /// The process that holds the lock, when it recorded itself.
+        holder: Option<String>,
         source: io::Error,
     },
 }
@@ -323,6 +343,47 @@ fn open_private_lock_file(path: &Path) -> Result<File, InstallationError> {
             path: path.to_path_buf(),
             source,
         })
+}
+
+const MAX_LOCK_HOLDER_BYTES: u64 = 128;
+
+/// Name this process in the lock file it just locked. The lock counts, not its
+/// contents, so a failed write (a full disk) changes nothing else.
+fn write_lock_holder(file: &mut File, command: &str) {
+    let holder = format!("process {} ({command})\n", std::process::id());
+    drop(
+        file.set_len(0)
+            .and_then(|()| file.rewind())
+            .and_then(|()| file.write_all(holder.as_bytes())),
+    );
+}
+
+/// The process named in a lock file that another process has locked.
+fn read_lock_holder(file: File) -> Option<String> {
+    let mut holder = String::new();
+    file.take(MAX_LOCK_HOLDER_BYTES)
+        .read_to_string(&mut holder)
+        .ok()?;
+    let holder = holder.trim_end();
+    let pid = holder
+        .strip_prefix("process ")?
+        .split_once(' ')?
+        .0
+        .parse::<i32>()
+        .ok()
+        .filter(|pid| *pid > 0)?;
+    // An older Labby holds the lock without naming itself; what a newer one
+    // left in the file is then about a process that ended.
+    #[cfg(unix)]
+    if matches!(
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
+        Err(nix::errno::Errno::ESRCH)
+    ) {
+        return None;
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+    (!holder.contains(char::is_control)).then(|| holder.to_owned())
 }
 
 fn validate_lock_metadata(path: &Path, file: &File) -> Result<(), InstallationError> {
@@ -447,5 +508,34 @@ mod tests {
             InstallationPaths::resolve_with(lookup(&[("LABBY_HOME", link.to_str().unwrap())])),
             Err(InstallationError::InsecureRoot(root)) if root == link
         ));
+    }
+
+    #[test]
+    fn a_refused_process_learns_who_holds_the_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = InstallationPaths::from_root(directory.path().join("root")).unwrap();
+        let own = format!("process {} (labby mcp)", std::process::id());
+        let held = InstallationLifecycleLock::acquire_daemon_as(&paths, "labby mcp").unwrap();
+        let refused = InstallationLifecycleLock::acquire_daemon(&paths).unwrap_err();
+        // Windows locks the contents too, so the holder stays unknown there.
+        if cfg!(unix) {
+            assert!(refused.to_string().contains(&own), "{refused}");
+        }
+        drop(held);
+
+        // Contents without a running process behind them are not reported.
+        for stale in [
+            "",
+            "process 0 (labby mcp)",
+            "process 2147483647 (labby mcp)",
+            "junk",
+        ] {
+            fs::write(paths.lifecycle_lock(), stale).unwrap();
+            let file = File::open(paths.lifecycle_lock()).unwrap();
+            if cfg!(unix) {
+                assert_eq!(read_lock_holder(file), None, "{stale}");
+            }
+        }
+        InstallationLifecycleLock::acquire_offline(&paths).unwrap();
     }
 }

@@ -496,8 +496,24 @@ async fn run_server(
     let installation_paths = crate::installation::InstallationPaths::resolve()
         .context("resolve canonical Labby installation root")?;
     let _installation_lifecycle =
-        crate::installation::InstallationLifecycleLock::acquire_daemon(&installation_paths)
-            .context("acquire Labby daemon lifecycle lock")?;
+        crate::installation::InstallationLifecycleLock::acquire_daemon_as(
+            &installation_paths,
+            if stdio_mode { "labby mcp" } else { "labby serve" },
+        )
+        .map_err(|error| {
+            let held = matches!(
+                error,
+                crate::installation::InstallationError::Locked { .. }
+            );
+            let error = anyhow::Error::new(error).context("acquire Labby daemon lifecycle lock");
+            if held {
+                error.context(
+                    "another Labby process uses this installation; stop it first. A `labby mcp` that found no daemon keeps the installation until its MCP client closes; with LABBY_SERVER_URL set, that client only uses the daemon",
+                )
+            } else {
+                error
+            }
+        })?;
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
         .context("reconcile access-bootstrap prepare journal before serving")?;
