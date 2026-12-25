@@ -150,6 +150,11 @@ so a command they run there can still reach `~/.claude` and `~/.codex`. Give
   done on the machine, with `claude auth login` or `codex login`.
 - The agent program refreshes the login in place, as it does for two terminals
   open at once.
+- Claude Code deletes chats that nobody used for `cleanupPeriodDays` when a
+  session starts, 30 days if the settings do not say. Labby starts its sessions
+  with 36500, over the settings on the machine, so they delete no chats. A
+  Claude started there by hand still does, chats of Labby too: to keep those,
+  set `cleanupPeriodDays` in the machine's own `~/.claude/settings.json`.
 - Labby does not notice when somebody signs in again on the machine. After a
   limit, the time at which a pool says this login can be tried again can then be
   too late, by about 5 hours at most.
