@@ -310,7 +310,8 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             starts(p, "docs/")
             and not starts(p, "docs/archive/", "docs/sessions/", "docs/superpowers/")
         )
-        # The license and default address of plugin manifests are checked there.
+        # `just docs-check` also checks the license every manifest declares and
+        # the address the installer plugin suggests.
         or (
             starts(p, "plugins/labby/", "plugins/install-labby/")
             and p.endswith((".md", "/plugin.json", "/apm.yml"))
@@ -321,6 +322,8 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             ".config/.env.example",
             ".config/config.example.toml",
             "apm.yml",
+            "apps/web/package.json",
+            "packages/labby-mcp/package.json",
             "README.md",
             "CLAUDE.md",
             "AGENTS.md",
@@ -328,6 +331,13 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "crates/labby/tests/ci_changed_paths.rs",
             "scripts/check-doc-links.py",
             "scripts/check-product-docs.py",
+            # Test modules that no other pull request job runs.
+            "scripts/ci/test_agent_instructions.py",
+            "scripts/ci/test_doc_links.py",
+            "scripts/ci/test_microsandbox_skill_paths.py",
+            "scripts/ci/test_native_plugin_generation.py",
+            "scripts/ci/test_product_doc_cli_options.py",
+            "scripts/ci/test_product_docs.py",
             "scripts/ci/changed_paths.py",
             "Justfile",
             # The ACP client dispositions and their checker; the host tests

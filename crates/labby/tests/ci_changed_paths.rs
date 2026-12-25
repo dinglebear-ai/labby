@@ -459,20 +459,47 @@ fn generated_client_plugin_inputs_route_to_drift_check() {
 }
 
 #[test]
-fn plugin_manifests_route_to_the_docs_check_that_validates_them() {
+fn licensed_manifests_route_to_the_docs_check_that_validates_them() {
     for path in [
         "plugins/install-labby/.claude-plugin/plugin.json",
         "plugins/labby/.claude-plugin/plugin.json",
         "plugins/labby/codex/plugin.json",
         "plugins/labby/apm.yml",
         "apm.yml",
+        "apps/web/package.json",
+        "packages/labby-mcp/package.json",
     ] {
         let out = classify("pull_request", &[path]);
         assert_eq!(out["docs_check"], "true", "{path}");
         assert_eq!(out["rust_compile"], "false", "{path}");
     }
-    let connection = classify("pull_request", &["plugins/labby/codex/mcp.json"]);
-    assert_eq!(connection["docs_check"], "false");
+    for path in ["plugins/labby/codex/mcp.json", "apps/chrome/package.json"] {
+        let unlicensed = classify("pull_request", &[path]);
+        assert_eq!(unlicensed["docs_check"], "false", "{path}");
+    }
+}
+
+#[test]
+fn docs_check_test_modules_route_to_the_docs_check_that_runs_them() {
+    let justfile = std::fs::read_to_string(repo_root().join("Justfile")).unwrap();
+    let recipe = justfile
+        .split_once("\ndocs-check:\n")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .expect("docs-check recipe")
+        .0;
+    let mut modules: Vec<_> = recipe
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .filter(|word| word.starts_with("test_") && word.ends_with(".py"))
+        .collect();
+    assert!(modules.len() >= 5, "{modules:?}");
+    // Reached through scripts/tests/bin_link_claude_mds_test.sh.
+    modules.push("test_agent_instructions.py");
+    for module in modules {
+        let path = format!("scripts/ci/{module}");
+        assert!(repo_root().join(&path).is_file(), "{path}");
+        let out = classify("pull_request", &[path.as_str()]);
+        assert_eq!(out["docs_check"], "true", "{path}");
+    }
 }
 
 #[test]

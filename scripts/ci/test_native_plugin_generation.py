@@ -61,7 +61,8 @@ class NativePluginGenerationTest(unittest.TestCase):
         plugin = ROOT / "plugins/install-labby"
         manifest = json.loads((plugin / ".claude-plugin/plugin.json").read_text())
         self.assertEqual(manifest["userConfig"]["server_url"]["default"], address)
-        self.assertIn(f"`{address}`", (plugin / "README.md").read_text())
+        for guide in [plugin / "README.md", ROOT / "docs/PLUGINS.md"]:
+            self.assertIn(f"`{address}`", guide.read_text(), str(guide.relative_to(ROOT)))
 
 
 if __name__ == "__main__":
