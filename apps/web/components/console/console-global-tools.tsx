@@ -178,21 +178,22 @@ export function PhoenixAvailability() {
     return () => { void agentHost.release(watched) }
   }, [agentHost, open, sessionId])
 
-  // A question, or what is wrong with its answer, comes into view once; then the panel stays put while it is answered.
+  // A question, or what is wrong with its answer, comes into view once, and so does an approval when no question waits; then the panel stays put while it is answered.
   const asked = inputs[0] && `${sessionId}:${inputs[0].requestId}`
+  const waiting = asked ?? (approvals[0] && `${sessionId}:${approvals[0].toolCallId}`)
   useEffect(() => {
-    if (asked) scrollRef.current?.querySelector('[data-phoenix-question]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
-  }, [asked, open])
+    if (waiting) scrollRef.current?.querySelector(asked ? '[data-phoenix-question]' : '[data-phoenix-approval]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }, [asked, waiting, open])
   useEffect(() => {
-    if (!asked) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-  }, [asked, messages, sending])
-  // What else waits while a question is answered, in the order the cards show.
+    if (!waiting) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
+  }, [waiting, messages, sending])
+  // What else waits while one is answered, in the order the cards show.
   const [visited, setVisited] = useState<string[]>([])
   const cards = [
     ...approvals.map((approval) => ({ id: `${sessionId}:${approval.toolCallId}`, label: 'New approval request' })),
     ...inputs.map((request) => ({ id: `${sessionId}:${request.requestId}`, label: 'New question' })),
   ]
-  const missed = asked ? cards.findIndex((card) => card.id !== asked && !visited.includes(card.id)) : -1
+  const missed = cards.findIndex((card) => card.id !== waiting && !visited.includes(card.id))
   const showMissed = () => {
     const card = scrollRef.current?.querySelectorAll<HTMLElement>('[data-phoenix-approval]')[missed]
     if (card) {

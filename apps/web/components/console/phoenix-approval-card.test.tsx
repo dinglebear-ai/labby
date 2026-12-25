@@ -39,40 +39,86 @@ async function show(ready: object) {
   return { container, picked, render, fields, box, close, said: () => container.textContent ?? '' }
 }
 
-test('an approval in the panel shows the whole input of the call it asks about', async () => {
+/** Phoenix's panel in a turn that waits for these approvals, read again until the test ends. */
+async function panel(approvals: PhoenixPendingApproval[], confirm: (...answer: unknown[]) => Promise<void>) {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
   const original = { ...phoenixTestHost }
-  const edit = { file_path: '/srv/app/config/settings/production/database.yml', old_string: `${'a\n'.repeat(40)}password: old`, new_string: `${'a\n'.repeat(40)}password: TAILMARK` }
-  const approvals = asked({ confirmationTitle: 'Edit database.yml', toolInput: JSON.stringify(edit) })
-  const answers: unknown[] = []
-  const session = (running: boolean) => ({ session_id: 's1', status: 'ready' as const, messages: [{ role: 'user' as const, text: 'go' }], events: [], approvals, inputs: [], running })
+  const chat = { approvals, reads: 0 }
+  const session = (running: boolean) => ({ session_id: 's1', status: 'ready' as const, messages: [{ role: 'user' as const, text: 'go' }], events: [], approvals: [...chat.approvals], inputs: [], running })
   Object.assign(phoenixTestHost, {
     status: async () => ({ available: true }),
     models: async () => ({ models: [] }),
     list: async () => ({ sessions: [] }),
     start: async () => session(false),
     send: () => new Promise(() => undefined),
-    read: async () => session(true),
-    confirm: async (...answer: unknown[]) => { answers.push(answer) },
+    read: async () => { chat.reads += 1; return session(true) },
+    confirm,
   })
   const { PhoenixAvailability } = await import('./console-global-tools.tsx')
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability/>)
   const settle = (ms = 0) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
-  try {
-    await act(async () => { window.dispatchEvent(new window.Event(OPEN_PHOENIX_EVENT)) })
-    await settle()
-    await act(async () => { document.querySelector<HTMLButtonElement>('.phoenix-suggest button')!.click() })
-    await settle(500)
-    const card = document.querySelector('[aria-label="Approval request"]')!
-    assert.match(card.textContent ?? '', /Edit database\.yml/)
-    for (const value of Object.values(edit)) assert.ok(card.textContent?.includes(value), 'the whole value is on the card')
-    await act(async () => { [...card.querySelectorAll('button')].find((button) => button.textContent === 'Reject')!.click() })
-    assert.deepEqual(answers, [['s1', approvals[0], 'no']])
-  } finally {
+  await act(async () => { window.dispatchEvent(new window.Event(OPEN_PHOENIX_EVENT)) })
+  await settle()
+  await act(async () => { document.querySelector<HTMLButtonElement>('.phoenix-suggest button')!.click() })
+  await settle(500)
+  const cards = () => [...document.querySelectorAll<HTMLElement>('[aria-label="Approval request"]')]
+  const press = (label: string) => act(async () => { [...document.querySelectorAll<HTMLButtonElement>('[data-phoenix-panel] button')].find((button) => button.textContent === label || button.getAttribute('aria-label') === label)!.click() })
+  const close = async () => {
     await view.unmount()
     Object.assign(phoenixTestHost, original)
     __setBrowserSessionStateForTests({ status: 'unauthenticated' })
+  }
+  return { chat, cards, press, settle, close }
+}
+
+test('an approval in the panel shows the whole input of the call it asks about', async () => {
+  const edit = { file_path: '/srv/app/config/settings/production/database.yml', old_string: `${'a\n'.repeat(40)}password: old`, new_string: `${'a\n'.repeat(40)}password: TAILMARK` }
+  const approvals = asked({ confirmationTitle: 'Edit database.yml', toolInput: JSON.stringify(edit) })
+  const answers: unknown[] = []
+  const phoenix = await panel(approvals, async (...answer) => { answers.push(answer) })
+  try {
+    const card = phoenix.cards()[0]
+    assert.match(card.textContent ?? '', /Edit database\.yml/)
+    for (const value of Object.values(edit)) assert.ok(card.textContent?.includes(value), 'the whole value is on the card')
+    await phoenix.press('Reject')
+    assert.deepEqual(answers, [['s1', approvals[0], 'no']])
+  } finally {
+    await phoenix.close()
+  }
+})
+
+test('an approval comes into view once, and the panel stays put while it is read', async () => {
+  const moves: string[] = []
+  const proto = window.HTMLElement.prototype
+  const before = { scrollTo: Object.getOwnPropertyDescriptor(proto, 'scrollTo'), scrollIntoView: Object.getOwnPropertyDescriptor(proto, 'scrollIntoView') }
+  Object.defineProperty(proto, 'scrollTo', { configurable: true, value: () => { moves.push('end') } })
+  Object.defineProperty(proto, 'scrollIntoView', { configurable: true, value: function (this: HTMLElement) { moves.push(this.querySelector('.phoenix-approval-action')?.textContent ?? '') } })
+  const [first] = asked({ confirmationTitle: 'First', toolInput: '{"command":"ls"}' })
+  const phoenix = await panel([first], async () => undefined)
+  try {
+    assert.equal(moves.at(-1), 'First')
+    const arrived = moves.length
+    const reads = phoenix.chat.reads
+    phoenix.chat.approvals = [first, { ...first, toolCallId: 'c2', title: 'Second' }]
+    await phoenix.settle(900)
+    assert.ok(phoenix.chat.reads > reads, 'the turn was read again')
+    assert.equal(phoenix.cards().length, 2)
+    assert.equal(moves.length, arrived, 'nothing moved')
+    await phoenix.press('New approval request')
+    assert.deepEqual(moves.slice(arrived), ['Second'])
+    phoenix.chat.approvals = phoenix.chat.approvals.slice(1)
+    await phoenix.settle(500)
+    assert.deepEqual(moves.slice(arrived), ['Second', 'Second'], 'the next one comes into view after the first is answered')
+    phoenix.chat.approvals = []
+    await phoenix.settle(500)
+    assert.equal(moves.at(-1), 'end', 'the turn is followed again')
+  } finally {
+    await phoenix.close()
+    for (const [name, descriptor] of Object.entries(before)) {
+      if (descriptor) Object.defineProperty(proto, name, descriptor)
+      else Reflect.deleteProperty(proto, name)
+    }
   }
 })
 
