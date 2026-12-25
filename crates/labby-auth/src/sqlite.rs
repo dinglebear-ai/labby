@@ -36,7 +36,10 @@ const UPSTREAM_OAUTH_STATE_MAX_TTL_SECS: i64 = 600;
 const VERIFIED_IDENTITY_ORPHAN_GRACE_SECS: i64 = 600;
 /// Schema version for the `PRAGMA user_version` migration guard.
 /// Increment this whenever a migration step is added to `run_migrations`.
-use crate::util::{ensure_restrictive_permissions, now_unix, set_restrictive_permissions};
+use crate::util::{
+    create_owner_only_file, discard_unfinished_owner_only_file, ensure_restrictive_permissions,
+    now_unix, set_restrictive_permissions,
+};
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 const SQLITE_POOL_SIZE: usize = 4;
@@ -1104,6 +1107,8 @@ fn open_connections(path: &Path, count: usize) -> Result<Vec<Connection>, AuthEr
     init_lock
         .lock()
         .map_err(|error| AuthError::Storage(format!("lock auth database: {error}")))?;
+    // Under the lock no other first open is between creating and filling it.
+    discard_unfinished_owner_only_file(path)?;
     (0..count).map(|_| open_connection(path)).collect()
 }
 
@@ -1121,6 +1126,10 @@ fn open_connection(path: &Path) -> Result<Connection, AuthError> {
     let existed = path.exists();
     if existed {
         ensure_restrictive_permissions(path)?;
+    } else {
+        // SQLite would create the file with the umask's mode. Its sidecars
+        // copy the mode of the database.
+        create_owner_only_file(path)?;
     }
 
     let conn = Connection::open(path).map_err(sqlite_error)?;
@@ -1509,7 +1518,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let path = temp_db_path();
-        std::fs::write(&path, []).unwrap();
+        std::fs::write(&path, b"content").unwrap();
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
         let err = SqliteStore::open(path).await.unwrap_err();
         assert!(err.to_string().contains("permissions"));

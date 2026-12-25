@@ -379,6 +379,57 @@ pub(crate) fn set_restrictive_permissions(path: &Path) -> Result<(), AuthError> 
     harden_secret_file(path)
 }
 
+/// Create `path` empty and readable by its owner only. A file that appeared
+/// meanwhile is left as it is; callers check its permissions afterwards.
+/// A dangling symbolic link creates its target, as `SQLite` does.
+pub(crate) fn create_owner_only_file(path: &Path) -> Result<(), AuthError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(path)
+        .map(drop)
+        .map_err(|error| AuthError::Storage(format!("create `{}`: {error}", path.display())))
+}
+
+/// Remove the empty file that an interrupted first start left with the umask's
+/// permissions, so that the caller can create it again. It is removed rather
+/// than tightened because a process may still hold the old file open. Anything
+/// else is kept for `ensure_restrictive_permissions` to judge: a file with
+/// content, a symbolic link, or a file of another user.
+#[cfg(unix)]
+pub(crate) fn discard_unfinished_owner_only_file(path: &Path) -> Result<(), AuthError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    if !metadata.is_file()
+        || metadata.len() != 0
+        || ensure_restrictive_permissions(path).is_ok()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+    {
+        return Ok(());
+    }
+    std::fs::remove_file(path).map_err(|error| {
+        AuthError::Storage(format!(
+            "remove unfinished file `{}`: {error}",
+            path.display()
+        ))
+    })
+}
+
+/// Windows tightens an existing file in place (`ensure_restrictive_permissions`).
+#[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn discard_unfinished_owner_only_file(_path: &Path) -> Result<(), AuthError> {
+    Ok(())
+}
+
 /// Apply a protected current-user-only DACL without changing object ownership.
 /// Native handle operations work without PowerShell or a loaded user profile.
 #[cfg(windows)]

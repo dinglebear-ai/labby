@@ -35,6 +35,7 @@ Rules:
 - `LABBY_AUTH_ADMIN_EMAIL` must name one or more administrators' verified email addresses; OAuth selects exactly one login (Google, Authelia, Linear or another OpenID Connect login) and fails closed without this admission configuration
 - both files must use restrictive permissions; on Unix, Labby requires they are not group- or world-readable
 - new files are created with `0600` permissions on Unix
+- if the first start is interrupted and leaves an empty `auth.db` readable by others, the next start replaces it; an `auth.db` with content and open permissions is always refused until you check it and run `chmod 600`
 - the SQLite store is opened in WAL mode with a non-zero busy timeout
 - the current auth store opens a small local SQLite pool, so login/code/token traffic is no longer funneled through one in-process mutex lane
 - Provider tokens stay server-side. Google renewable grants require a reusable Google refresh credential; Authelia renews Labby refresh grants through local policy without an IdP refresh token
