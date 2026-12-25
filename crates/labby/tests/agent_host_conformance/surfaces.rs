@@ -958,10 +958,7 @@ async fn windows(report: &Report, peer: &Peer) {
                 (message["method"] == "channel/frame").then(|| message.to_string())
             });
             let frame = frame.ok_or("a long snapshot was not cut into frames")?;
-            ensure(
-                size(&frame) <= 1024,
-                "a frame is longer than the limit",
-            )
+            ensure(size(&frame) <= 1024, "a frame is longer than the limit")
         })
         .await;
     report

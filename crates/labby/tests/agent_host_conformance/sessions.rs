@@ -1502,11 +1502,14 @@ pub(crate) async fn contributing(host: &Host, report: &Report) -> Check {
         })
         .await;
     report
-        .check("action/session/activeClientRemoved/ok-without-tools", async {
-            ensure(listed().await?, "the client was not listed before")?;
-            peer.act(uri, leave(&peer.id)).await?;
-            ensure(!listed().await?, "the client is still listed")
-        })
+        .check(
+            "action/session/activeClientRemoved/ok-without-tools",
+            async {
+                ensure(listed().await?, "the client was not listed before")?;
+                peer.act(uri, leave(&peer.id)).await?;
+                ensure(!listed().await?, "the client is still listed")
+            },
+        )
         .await;
     signing_in(host, report, &peer).await;
     watcher.conforms().await?;

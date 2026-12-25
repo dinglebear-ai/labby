@@ -957,11 +957,9 @@ mod tests {
     #[tokio::test]
     async fn only_people_who_sign_in_are_looked_up() {
         let access = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
-        let machine = VerifiedIdentity::local_credential(
-            Authenticator::StaticBearer,
-            "static-bearer",
-        )
-        .unwrap();
+        let machine =
+            VerifiedIdentity::local_credential(Authenticator::StaticBearer, "static-bearer")
+                .unwrap();
         let owner = agent_owner(&access, "static-bearer", Some(machine)).await;
         assert_eq!(owner.unwrap(), OwnerId::new("static-bearer"));
     }
