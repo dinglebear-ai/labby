@@ -32,6 +32,13 @@ reverse proxy can add a stricter policy, for example one with `frame-ancestors`.
 Browsers enforce every policy they receive, so a proxy cannot loosen this one by
 adding another; it would have to replace the header.
 
+## Action requests
+
+Service action routes accept `{"action": "service.action", "params": {}}`.
+`params` is a JSON object and can be left out or `null`. Any other type returns
+HTTP 422 with `kind: "invalid_param"` and `param: "params"` before the action
+runs.
+
 ## Palette capability routes
 
 Authenticated callers browse compact entries through `GET /v1/palette/catalog` or explicit `GET /v1/palette/search?q=...&limit=...`. Search rows contain a `contractHash` but omit schemas.

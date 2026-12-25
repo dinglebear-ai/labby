@@ -395,6 +395,8 @@ async fn action_impl(
         &action,
     )
     .await?;
+    crate::dispatch::helpers::require_params_object(&request.params)
+        .map_err(|error| ApiError::new(error).with_service_action("stash", &action))?;
     let validated_grantee = if action == "stash.grants.create" {
         let recipient = request
             .params
@@ -1939,6 +1941,46 @@ mod tests {
                 .owned_committed_bytes,
             0
         );
+        runtime.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stash_action_params_must_be_an_object_or_absent() {
+        use http_body_util::BodyExt as _;
+        let (router, _service, _principal, runtime, _temp) = ready_router_fixture().await;
+        for (body, status) in [
+            (r#"{"action":"stash.list"}"#, StatusCode::OK),
+            (r#"{"action":"stash.list","params":null}"#, StatusCode::OK),
+            (
+                r#"{"action":"stash.list","params":"{\"limit\":1}"}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                r#"{"action":"stash.list","params":[]}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/stash")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let actual = response.status();
+            let answer = response.into_body().collect().await.unwrap().to_bytes();
+            let answer = String::from_utf8_lossy(&answer);
+            assert_eq!(actual, status, "{body}: {answer}");
+            if status != StatusCode::OK {
+                assert!(answer.contains("params must be an object"), "{answer}");
+            }
+        }
         runtime.shutdown().await;
     }
 

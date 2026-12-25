@@ -27,6 +27,7 @@ use tracing::Instrument as _;
 use crate::dispatch::error::ToolError;
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::manager::CallbackToolLookup;
+use crate::dispatch::helpers::require_params_object;
 #[cfg(feature = "gateway")]
 use crate::dispatch::upstream::types::UpstreamTool;
 #[cfg(feature = "gateway")]
@@ -58,6 +59,23 @@ use crate::mcp::result_format::{
     error_result_from_envelope, estimate_tokens_args, format_dispatch_result, tool_error_envelope,
 };
 use crate::mcp::server::LabMcpServer;
+
+/// Check the `action` + `params` envelope of one of Labby's own tools.
+///
+/// A missing or `null` field keeps its default; any other type is refused, so
+/// a call never runs with defaults in place of what the caller sent.
+fn require_envelope_types(args: &serde_json::Map<String, Value>) -> Result<(), ToolError> {
+    if args
+        .get("action")
+        .is_some_and(|action| !action.is_null() && !action.is_string())
+    {
+        return Err(ToolError::InvalidParam {
+            message: "action must be a string".to_string(),
+            param: "action".to_string(),
+        });
+    }
+    args.get("params").map_or(Ok(()), require_params_object)
+}
 
 #[cfg(feature = "gateway")]
 async fn synthetic_gateway_authority(
@@ -763,6 +781,8 @@ impl LabMcpServer {
         let upstream_request = Box::new(request.clone());
         let args = request.arguments.unwrap_or_default();
         let atomic_target = self.registry.resolve_atomic_action(&wire_name);
+        // An atomic tool's arguments are the action's own, not an envelope.
+        let has_envelope = atomic_target.is_none();
         let (service, action, params) = match atomic_target {
             Some((service, action)) => (
                 service.name.to_string(),
@@ -1422,6 +1442,18 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
+                if let Err(error) = require_envelope_types(&args) {
+                    self.log_add_server_failure(
+                        &context,
+                        synthetic_action,
+                        "invalid_param",
+                        error.user_message(),
+                        start.elapsed().as_millis(),
+                    )
+                    .await;
+                    let envelope = tool_error_envelope(&service, synthetic_action, &error);
+                    return Ok(error_result_from_envelope(envelope).into());
+                }
                 let auth = auth_context_from_extensions(&context.extensions);
                 let result = match synthetic_action {
                     "open" => Ok(serde_json::json!({
@@ -1599,6 +1631,10 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
+                if let Err(error) = require_envelope_types(&args) {
+                    let envelope = tool_error_envelope(&service, synthetic_action, &error);
+                    return Ok(error_result_from_envelope(envelope).into());
+                }
                 let result = match synthetic_action {
                     "open" | "refresh" => {
                         async {
@@ -1698,6 +1734,10 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
+                if let Err(error) = require_envelope_types(&args) {
+                    let envelope = tool_error_envelope(&service, synthetic_action, &error);
+                    return Ok(error_result_from_envelope(envelope).into());
+                }
                 let setup_action = match synthetic_action {
                     "open" | "schema" => Some("settings.schema"),
                     "state" => Some("settings.state"),
@@ -1954,6 +1994,25 @@ impl LabMcpServer {
                 &format!("action `{action}` for service `{service}` requires `lab:admin` scope"),
                 &serde_json::json!({ "required_scopes": ["lab:admin"] }),
             );
+            return Ok(error_result_from_envelope(envelope).into());
+        }
+
+        // Only Labby's own services have this envelope: an upstream tool's
+        // `action` and `params` are its own and pass through untouched.
+        if svc.is_some()
+            && has_envelope
+            && let Err(error) = require_envelope_types(&args)
+        {
+            tracing::warn!(
+                surface = "mcp",
+                service = %service,
+                action = %action,
+                subject = self.request_subject_log_tag(&context),
+                elapsed_ms = start.elapsed().as_millis(),
+                kind = error.kind(),
+                "builtin action rejected: mistyped action or params"
+            );
+            let envelope = tool_error_envelope(&service, &action, &error);
             return Ok(error_result_from_envelope(envelope).into());
         }
 
