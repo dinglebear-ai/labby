@@ -49,6 +49,7 @@ fn said(error: &str) -> String {
     match (parsed["message"].as_str(), parsed.get("code")) {
         (Some(message), _) => message.to_owned(),
         (None, Some(code)) => format!("error {code}"),
+        (None, None) if parsed.is_object() => "an error without a message".to_owned(),
         (None, None) => error.to_owned(),
     }
 }
@@ -156,6 +157,11 @@ mod tests {
             (sign_in, "Sign in", "Sign in: run /login"),
             (r#"{"code":1,"message":"a: b","data":"b"}"#, "a: b", "a: b"),
             (r#"{"code":1,"data":"mine"}"#, "error 1", "error 1: mine"),
+            (
+                r#"{"data":"d"}"#,
+                "an error without a message",
+                "an error without a message: d",
+            ),
             (r#"{"message":"m","data":{"a":1}}"#, "m", r#"m: {"a":1}"#),
         ] {
             let error = AgentHostError::Provider(error.into());

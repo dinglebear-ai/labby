@@ -604,7 +604,8 @@ impl AcpProviderRuntime {
             return Err(AgentHostError::Provider(error.to_string()));
         }
         let started = self.spawn(key).await;
-        // Again: a start can renew the sign-in and still fail.
+        // Again: a start can renew the sign-in and still fail. A person who signs
+        // in during it waits as well, since the file does not say who wrote it.
         let since = self::signed_in(key).await;
         let mut all = lock(&self.failing);
         match &started {
@@ -750,8 +751,8 @@ impl AcpProviderRuntime {
                 if v2 { "s 1 and 2" } else { " 1" }
             ))),
             // It answered with an error, as one does that has no v2.
-            Ok(Err(AgentHostError::Provider(error))) if v2 => {
-                tracing::debug!(error, "agent refused the ACP v2 initialize");
+            Ok(Err(error @ AgentHostError::Provider(_))) if v2 => {
+                tracing::debug!(%error, "agent refused the ACP v2 initialize");
                 Ok(Launch::Refused)
             }
             Ok(Err(error)) => Ok(Launch::Broken(error)),
@@ -870,23 +871,6 @@ impl AcpProviderRuntime {
             "sessionId".to_owned(),
             Value::String(provider_session_id.clone()),
         );
-        // Routed before sending: session/load replays history before it answers.
-        let fresh = process.register(
-            provider_session_id,
-            request.session_id.clone(),
-            request.owner.clone(),
-        );
-        if !fresh {
-            return Err(AgentHostError::Conflict(format!(
-                "adapter session {provider_session_id} is already open"
-            )));
-        }
-        let route = RouteGuard {
-            process,
-            provider_session_id,
-            session_id: &request.session_id,
-            armed: true,
-        };
         self.check_status(process, request, provider_session_id)
             .await?;
         // ACP: take a session out of the archive before going on with it.
@@ -901,6 +885,31 @@ impl AcpProviderRuntime {
                 "adapter session/unarchive failed"
             );
         }
+        if method == "session/load" {
+            // Before the route: a load that was given up on can still replay.
+            self.history_marker(&request.session_id, HISTORY_STARTED_METHOD, json!({}))
+                .await;
+        }
+        // Routed before sending: session/load replays history before it answers.
+        let fresh = process.register(
+            provider_session_id,
+            request.session_id.clone(),
+            request.owner.clone(),
+        );
+        if !fresh {
+            let failed = json!({"failed": true});
+            self.history_marker(&request.session_id, HISTORY_LOADED_METHOD, failed)
+                .await;
+            return Err(AgentHostError::Conflict(format!(
+                "adapter session {provider_session_id} is already open"
+            )));
+        }
+        let route = RouteGuard {
+            process,
+            provider_session_id,
+            session_id: &request.session_id,
+            armed: true,
+        };
         let result = if method == "session/load" {
             self.load(process, &request.session_id, provider_session_id, params)
                 .await?
@@ -914,7 +923,8 @@ impl AcpProviderRuntime {
         Ok((provider_session_id.clone(), result))
     }
 
-    /// `session/load`: open a session and show its history.
+    /// `session/load`: open a session and show its history, which the caller has
+    /// said begins.
     async fn load(
         &self,
         process: &AdapterProcess,
@@ -922,8 +932,6 @@ impl AcpProviderRuntime {
         provider_session_id: &str,
         params: Map<String, Value>,
     ) -> Result<Value> {
-        self.history_marker(session_id, HISTORY_STARTED_METHOD, json!({}))
-            .await;
         // The reader ends the replay as it reads the answer, between the last
         // replayed update and the first current one.
         let follow = Follow::Replay(session_id.clone(), provider_session_id.to_owned());
@@ -972,6 +980,8 @@ impl AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
+        self.history_marker(&request.session_id, HISTORY_STARTED_METHOD, json!({}))
+            .await;
         let loaded = self.load(process, &request.session_id, &id, params).await;
         let result = match loaded {
             Ok(loaded) => loaded,

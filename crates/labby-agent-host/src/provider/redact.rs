@@ -93,10 +93,7 @@ fn flush_word(out: &mut String, word: &mut String, after_bearer: &mut bool) {
         *after_bearer = is_scheme(word);
     } else {
         out.push_str(&redact_word(word));
-        // "Basic" is also just a word, unless it opens a quoted value.
-        let quoted = word.starts_with(['"', '\'']);
-        *after_bearer = is_scheme(word) && (quoted || !word.eq_ignore_ascii_case("basic"))
-            || names_secret_without_value(word);
+        *after_bearer = is_scheme(word) || names_secret_without_value(word);
     }
     word.clear();
 }
@@ -224,8 +221,6 @@ mod tests {
         let (line, _) = redact_line(r#"{"headers":[{"name":"X-Api-Key","value":"abc123"}]}"#);
         assert!(!line.contains("abc123"), "{line}");
         assert!(line.contains("X-Api-Key"), "{line}");
-        let plain = "a basic example";
-        assert_eq!(redact_text(plain), plain);
     }
 
     #[test]

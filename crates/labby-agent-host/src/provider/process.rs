@@ -1071,7 +1071,6 @@ async fn read_stdout(
                         ..
                     }) = &pending
                         && reply.is_closed()
-                        && outcome.is_ok()
                     {
                         abandoned = Some(opened.clone());
                     }

@@ -1893,7 +1893,38 @@ async fn an_agent_that_takes_no_stop_is_closed_too() {
         .await;
     f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
         .await;
-    f.eventually(|f| f.adapter.calls("close").len() == 1).await;
+    f.eventually(|f| f.acp_meta().get("exited").is_some()).await;
+    f.dispatch(turn("t2")).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+}
+
+/// A second load begins while the first is still open: only its turns show.
+#[tokio::test]
+async fn a_history_that_begins_again_replaces_the_first() {
+    let mut f = Fixture::new().await;
+    f.pump();
+    let send = |method: &str, params: Value| ProviderEvent::Notification {
+        session_id: SessionId::new("s1"),
+        method: method.into(),
+        params,
+    };
+    let said = |text: &str| {
+        json!({"sessionId": "acp-s1", "update": {"sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": text}}})
+    };
+    for (method, params) in [
+        (HISTORY_STARTED_METHOD, json!({})),
+        ("session/update", said("old")),
+        (HISTORY_STARTED_METHOD, json!({})),
+        ("session/update", said("new")),
+        (HISTORY_LOADED_METHOD, json!({})),
+    ] {
+        f.mapper.events.send(send(method, params)).await.unwrap();
+    }
+    f.eventually(|f| !f.chat_state().turns.is_empty()).await;
+    let turns = serde_json::to_string(&f.chat_state().turns).unwrap();
+    assert!(turns.contains("new") && !turns.contains("old"), "{turns}");
 }
 
 /// One that ends it is left as it is.

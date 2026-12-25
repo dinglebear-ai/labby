@@ -2292,7 +2292,10 @@ where
         let failed = |error: crate::AgentHostError| {
             rpc_error(
                 rpc_codes::INTERNAL_ERROR,
-                format!("the agent did not delete the session: {error}"),
+                format!(
+                    "the agent did not delete the session: {}",
+                    error.with_advice()
+                ),
             )
         };
         let account = inner

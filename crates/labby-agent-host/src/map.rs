@@ -3072,11 +3072,14 @@ where
                     };
                     self.send_after(self.cancel_timeout, overdue);
                 }
-                if let Err(error) = context
+                let stop = context
                     .provider
-                    .notify(context.session, "session/cancel", json!({}))
-                    .await
-                {
+                    .notify(context.session, "session/cancel", json!({}));
+                let stopped = tokio::time::timeout(self.cancel_timeout, stop).await;
+                if let Err(error) = stopped.unwrap_or_else(|_| {
+                    let why = "it takes no messages".to_owned();
+                    Err(crate::AgentHostError::Provider(why))
+                }) {
                     undelivered(context.session, "a stop", &error);
                 }
                 self.sync_background(context.dispatcher, context.session);
@@ -3305,6 +3308,9 @@ impl AcpMapper {
                     let cursors = std::mem::take(&mut live.cursors);
                     if live.root.history.replace(begun).is_none() {
                         live.replaced_cursors = cursors;
+                    } else {
+                        // Also what the first one said of its subagents.
+                        live.children = live.children.stopped();
                     }
                 }),
                 CANCEL_OVERDUE_METHOD => {

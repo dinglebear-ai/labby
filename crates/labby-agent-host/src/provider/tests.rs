@@ -2034,7 +2034,7 @@ fn scripted_with_events(
 #[cfg(unix)]
 #[tokio::test]
 async fn a_session_that_opens_too_late_is_closed() {
-    for how in ["load", "resume", "fork"] {
+    for how in ["load", "resume", "fork", "fork whose load fails"] {
         let dir = tempfile::tempdir().unwrap();
         let closed = dir.path().join("closed");
         let mut script = FAKE_ADAPTER
@@ -2047,6 +2047,14 @@ async fn a_session_that_opens_too_late_is_closed() {
                 ),
             )
             .replace("\\\"list\\\":{}", "\\\"list\\\":{},\\\"resume\\\":{},\\\"fork\\\":{}");
+        if how == "fork whose load fails" {
+            // The copy is open all the same.
+            script = script.replace(
+                "      ok \"$id\" '{}' ;;\n    session/prompt)",
+                "      printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":1}}\\n' \"$id\" ;;\n    session/prompt)",
+            );
+            assert!(script.contains("\"error\":{\"code\":1}"));
+        }
         if how == "resume" {
             script = script.replace("\\\"loadSession\\\":true,", "");
         }
@@ -2055,7 +2063,7 @@ async fn a_session_that_opens_too_late_is_closed() {
         let other = start_request("other", ProviderKind::Codex, launch("x", &[]));
         h.start(other).await.unwrap();
         let mut request = start_request("h1", ProviderKind::Codex, launch("x", &[]));
-        if how == "fork" {
+        if how.starts_with("fork") {
             request.fork = Some(ForkPoint {
                 provider_session_id: "s-1".into(),
                 cursor_id: None,
