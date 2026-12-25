@@ -53,7 +53,6 @@
 //! named by the constants below, redacted, so no provider notice is lost.
 
 mod process;
-#[cfg(unix)]
 pub(crate) use process::inherited_env;
 mod redact;
 mod rpc;
