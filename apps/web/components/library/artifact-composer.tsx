@@ -89,6 +89,12 @@ function HighlightedArtifactSource({ content }: { content: string }) {
   })}</>
 }
 const CREATE_DRAFT_SAVE_DELAY_MS = 120
+const CREATE_DRAFT_MAX_BYTES = 1_000_000
+
+function draftTooLarge(raw: string) {
+  return new TextEncoder().encode(raw).length > CREATE_DRAFT_MAX_BYTES
+}
+
 const USE_MOCK_DATA = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
 
 export function createDraftStorageKey(contextIdentity: string) {
@@ -122,7 +128,7 @@ export function createArtifactDownload(kind: ArtifactKind, name: string, source:
 }
 
 function parseStoredDraft(raw: string): StoredCreateDraft | null {
-  if (new TextEncoder().encode(raw).length > 1_000_000) return null
+  if (draftTooLarge(raw)) return null
   try {
     const value = JSON.parse(raw) as Partial<StoredCreateDraft>
     const metadata = value.metadata
@@ -250,6 +256,7 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
         setDraftStatus('credential')
         return
       }
+      if (draftTooLarge(serialized)) { setDraftStatus('error'); return }
       try {
         window.localStorage.setItem(draftStorageKey, serialized)
         setDraftStatus('saved')

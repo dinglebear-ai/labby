@@ -378,6 +378,37 @@ test('keys pressed in the content editor before the next frame keep the caret an
   } finally { await view.unmount(); window.localStorage.clear() }
 })
 
+test('a draft too large to restore is reported as not saved', async () => {
+  const window = installTestDom()
+  Object.defineProperty(globalThis, 'self', { value: window, configurable: true })
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: window.ResizeObserver ?? class { observe() {} unobserve() {} disconnect() {} } })
+  window.localStorage.clear()
+  authenticate()
+  const key = createDraftStorageKey(getBrowserSessionContextIdentity())
+  const view = await renderClient(<ArtifactComposer />)
+  try {
+    const content = view.container.querySelector<HTMLTextAreaElement>('[aria-label="Artifact content"]')!
+    const status = () => view.container.querySelector('[aria-label="Draft save status"]')!.textContent
+    const write = async (value: string) => {
+      await act(async () => setControlValue(window, content, value))
+      await act(async () => { await waitForAutosave() })
+    }
+    await write('## Small')
+    assert.equal(status(), 'Saved locally')
+    // Fewer than a million characters, more than a million bytes.
+    await write('あ'.repeat(400_000))
+    assert.equal(status(), 'Draft could not be saved on this device')
+    assert.match(window.localStorage.getItem(key)!, /## Small/)
+    await write('## Small again')
+    assert.equal(status(), 'Saved locally')
+    assert.match(window.localStorage.getItem(key)!, /## Small again/)
+  } finally {
+    await view.unmount()
+    window.localStorage.clear()
+    __setBrowserSessionStateForTests({ status: 'unauthenticated' })
+  }
+})
+
 test('a validation row opens the part of the draft it is about and focuses the field', async () => {
   const window = installTestDom()
   Object.defineProperty(globalThis, 'self', { value: window, configurable: true })
