@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use super::{CODEX_HOME_ENV, codex};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 
-const CLAUDE_CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
+pub(super) const CLAUDE_CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// What picks another login, or another folder to look for one in. An agent on
 /// the machine's login gets none of these from the adapter's configured

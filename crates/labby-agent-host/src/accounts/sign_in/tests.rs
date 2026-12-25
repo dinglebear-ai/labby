@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::super::tests::{fixture, owner};
-use super::super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV};
+use super::super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV, pools};
 use super::*;
 use crate::AccountResolver as _;
 
@@ -358,6 +358,16 @@ async fn after_signing_in_again_the_old_logins_use_is_not_shown() {
     let old_chat = std::time::Instant::now();
     accounts.note_update(&id, old_chat, &report);
     assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows.len(), 1);
+    let refused = || accounts.refused.lock().unwrap().contains_key(&id);
+    let left_alone = pools::Refused {
+        until: jiff::Timestamp::now() + Duration::from_hours(1),
+        again: 0,
+    };
+    accounts
+        .refused
+        .lock()
+        .unwrap()
+        .insert(id.clone(), left_alone);
     let started = accounts
         .sign_in(&jake, SignInFor::Existing(id.clone()))
         .await
@@ -366,6 +376,7 @@ async fn after_signing_in_again_the_old_logins_use_is_not_shown() {
         .finish_sign_in(&jake, &started.sign_in_id, code("good#state"))
         .await
         .unwrap();
+    assert!(!refused());
     // The chat goes on under the old login, and says so again.
     accounts.note_update(&id, old_chat, &report);
     assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows, []);

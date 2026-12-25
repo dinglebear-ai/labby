@@ -9,7 +9,7 @@ import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
 import { performServiceAction } from './service-action-client.ts'
 import { PhoenixApiError, type PhoenixAttachment, type PhoenixModel, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
 import { agentSettings, changeableSettings, reasonText, type PhoenixSetting, type PhoenixSettingValue, type PhoenixSettings } from './phoenix-agent-settings.ts'
-import { projectAgentHostChat, type AgentHostChat, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
+import { projectAgentHostChat, type AgentHostChat, type PhoenixAnswers, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
 // SessionStatus is a bit set; this is its in-progress bit.
@@ -541,11 +541,11 @@ export class PhoenixAgentHost {
     client.dispatch(chat, action as unknown as StateAction)
   }
 
-  /** Answers a link the agent asked to have opened, or declines any question; Phoenix has no form for answers yet. */
-  async answerInput(sessionId: string, requestId: string, response: 'accept' | 'decline'): Promise<void> {
+  /** Answers a question, says that a link was opened, or declines either. */
+  async answerInput(sessionId: string, requestId: string, response: 'accept' | 'decline', answers?: PhoenixAnswers): Promise<void> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
-    client.dispatch(chat, { type: 'chat/inputCompleted', requestId, response } as unknown as StateAction)
+    client.dispatch(chat, { type: 'chat/inputCompleted', requestId, response, ...(answers ? { answers } : {}) } as unknown as StateAction)
   }
 
   async shutdown(): Promise<void> {

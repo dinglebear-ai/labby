@@ -37,6 +37,14 @@ test('a finished turn reads as the user message, its streamed answer and its too
   assert.deepEqual(view.approvals, [])
 })
 
+test('turns without a start time keep their place and claim no time', () => {
+  const turn = (id: string, startedAt?: string) => ({ id, ...(startedAt ? { startedAt } : {}), state: 'complete', message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: `${id} done` }] })
+  const view = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('old'), turn('now', startedAt), turn('elsewhere')] })
+  const inOrder = [...view.messages].sort((a, b) => (a.created_at_ms ?? 0) - (b.created_at_ms ?? 0))
+  assert.deepEqual(inOrder.map((message) => message.text), ['old', 'old done', 'now', 'now done', 'elsewhere', 'elsewhere done'])
+  assert.deepEqual(view.messages.map((message) => message.time_unknown ?? false), [true, true, false, false, true, true])
+})
+
 test('a running turn exposes its pending approval and question, and no final answer', () => {
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',
@@ -58,6 +66,19 @@ test('a running turn exposes its pending approval and question, and no final ans
   assert.equal(view.approvals[0].title, 'rm -rf build')
   assert.deepEqual(view.approvals[0].options.map((option) => option.kind), ['approve', 'deny'])
   assert.deepEqual(view.inputs, [{ requestId: 'q1', message: 'Which branch?' }])
+})
+
+test('a question that waits brings its choices and what was answered before', () => {
+  const questions = [{ id: 'color', message: 'Which color?', kind: 'single-select', options: [{ id: 'r', label: 'Red' }] }]
+  const answers = { color: { state: 'draft', value: { kind: 'selected', value: 'r' } } }
+  const inputs = (request: object, response?: string) => projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [],
+    activeTurn: { id: 't1', startedAt, message: { text: 'go' }, usage: undefined, responseParts: [{ kind: 'inputRequest', request, response }] },
+  }).inputs
+  assert.deepEqual(inputs({ id: 'q1', questions }), [{ requestId: 'q1', message: '', questions }])
+  assert.deepEqual(inputs({ id: 'q1#1', message: 'Please fix', questions, answers }), [{ requestId: 'q1#1', message: 'Please fix', questions, answers }])
+  assert.deepEqual(inputs({ id: 'q1', questions }, 'accept'), [])
 })
 
 test('only a web address that shows where it goes becomes a link', () => {

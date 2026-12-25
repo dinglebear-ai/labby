@@ -45,9 +45,26 @@ pub struct AccountUsage {
     pub account_id: AccountId,
     /// Its limits. Empty when they are not known: `message` then says why.
     pub windows: Vec<UsageWindow>,
+    /// Whether a limit of the whole account is used up.
+    pub limit_reached: bool,
     /// What the windows do not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+impl AccountUsage {
+    /// When all used-up limits of the whole account have started over, if the
+    /// provider said so for each.
+    pub(super) fn free_from(&self) -> Option<jiff::Timestamp> {
+        let used_up = |window: &&UsageWindow| window.limit_reached && !window.one_model;
+        let resets: Option<Vec<_>> = self
+            .windows
+            .iter()
+            .filter(used_up)
+            .map(|window| window.resets_at)
+            .collect();
+        resets?.into_iter().max()
+    }
 }
 
 /// One limit, such as the weekly one.
@@ -60,22 +77,38 @@ pub struct UsageWindow {
     /// Whether it is used up. Work can still go on where the provider sells
     /// more on top of the plan.
     pub limit_reached: bool,
+    /// Whether it counts for one model only.
+    pub one_model: bool,
     /// When it starts over.
     pub resets_at: Option<jiff::Timestamp>,
     /// When the provider said this.
     pub read_at: jiff::Timestamp,
 }
 
+/// ACP's error code for a prompt that was refused because a quota is used up.
+const QUOTA_EXCEEDED: i64 = -32003;
+
+/// Whether `params`, of how a turn ended, say that it ended at a limit of its
+/// account's plan.
+pub(crate) fn refused_at_limit(params: &Value) -> bool {
+    let error = &params["error"];
+    error["code"] == json!(QUOTA_EXCEEDED)
+        || error.pointer("/data/rateLimit/status") == Some(&json!("rejected"))
+}
+
 /// `(windows, message)`, the parts of [`AccountUsage`] a provider fills.
 pub(super) type Reading = (Vec<UsageWindow>, Option<String>);
 
-/// The last report of each Claude account's windows, by the window's own name.
+/// What was last said of each account's limits. Claude's windows go by their
+/// own names.
 #[derive(Clone, Default)]
 pub(super) struct ClaudeReports(Arc<Mutex<HashMap<AccountId, Reports>>>);
 
 #[derive(Default)]
 struct Reports {
     windows: BTreeMap<&'static str, UsageWindow>,
+    /// What Codex answered last, for when it cannot be asked.
+    codex: Vec<UsageWindow>,
     /// When the account was last signed in to again, or removed. An agent that
     /// began before that runs under the old login.
     since: Option<Instant>,
@@ -134,6 +167,7 @@ impl ClaudeReports {
                 name: (*name).to_owned(),
                 used_percent: window.utilization.and_then(|used| percent(used * 100.0)),
                 limit_reached,
+                one_model: matches!(*kind, "seven_day_opus" | "seven_day_sonnet"),
                 resets_at: Some(resets_at),
                 read_at,
             };
@@ -166,6 +200,51 @@ impl ClaudeReports {
         self.lock().insert(account.clone(), reports);
     }
 
+    /// Whether `account` was signed in to again since an agent began at `began`.
+    pub(super) fn is_old_login(&self, account: &AccountId, began: Instant) -> bool {
+        let since = self.lock().get(account).and_then(|kept| kept.since);
+        since.is_some_and(|since| began < since)
+    }
+
+    /// What Codex answered, which is kept, or why it did not and what it said
+    /// last: the limits of that which have not started over since.
+    pub(super) fn or_last(
+        &self,
+        account: &AccountId,
+        asked: Instant,
+        answer: Result<(Reading, bool), &str>,
+    ) -> (Reading, bool) {
+        let mut reports = self.lock();
+        let kept = reports.entry(account.clone()).or_default();
+        match answer {
+            Ok(((windows, message), hidden)) => {
+                // One about the login before this one is not kept.
+                if kept.since.is_none_or(|since| asked >= since) {
+                    kept.codex.clone_from(&windows);
+                    // Without a limit that cannot be kept, the rest would look
+                    // as if there was use left.
+                    let lost =
+                        |window: &UsageWindow| window.limit_reached && window.resets_at.is_none();
+                    if hidden || windows.iter().any(lost) {
+                        kept.codex.clear();
+                    }
+                }
+                ((windows, message), hidden)
+            }
+            Err(why) => {
+                let now = jiff::Timestamp::now();
+                let mut windows = kept.codex.clone();
+                windows.retain(|window| window.resets_at.is_some_and(|at| at > now));
+                let message = if windows.is_empty() {
+                    why.to_owned()
+                } else {
+                    format!("{why}; this is the last known use")
+                };
+                ((windows, Some(message)), false)
+            }
+        }
+    }
+
     pub(super) fn read(&self, account: &AccountId) -> Reading {
         let now = jiff::Timestamp::now();
         let reports = self.lock();
@@ -187,33 +266,31 @@ impl ClaudeReports {
     }
 }
 
-/// Ask Codex about the account whose home is `home`.
-pub(super) async fn codex(program: &Path, home: &Path) -> Reading {
+/// Ask Codex about the account whose home is `home`. Also says whether Codex
+/// refuses all work for a limit that no window shows. The error is why it is not
+/// known.
+pub(super) async fn codex(program: &Path, home: &Path) -> Result<(Reading, bool), &'static str> {
     if !home.join(super::codex::LOGIN_FILE).is_file() {
-        return (Vec::new(), Some("not signed in".into()));
+        return Err("not signed in");
     }
     match ask_codex(program, home).await {
-        Ok(Ok(answer)) => codex_reading(&answer),
+        Ok(Ok(answer)) => Ok(codex_reading(&answer)),
         Ok(Err(error)) => {
             // Its text is the provider's, so only the code is logged.
             tracing::warn!(code = %error["code"], "codex did not give an account's usage");
-            unknown("Codex could not say; check that the account is still signed in")
+            Err("Codex could not say; check that the account is still signed in")
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            unknown("`codex` is not installed or not on PATH")
+            Err("`codex` is not installed or not on PATH")
         }
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-            unknown("Codex did not answer in time")
+            Err("Codex did not answer in time")
         }
         Err(error) => {
             tracing::warn!(%error, "could not read an account's usage from codex");
-            unknown("could not ask Codex")
+            Err("could not ask Codex")
         }
     }
-}
-
-fn unknown(why: &str) -> Reading {
-    (Vec::new(), Some(why.to_owned()))
 }
 
 /// The result of `account/rateLimits/read`, or the error Codex answered with.
@@ -275,7 +352,7 @@ async fn ask_codex(program: &Path, home: &Path) -> std::io::Result<Result<Value,
 
 /// The windows of Codex's answer. `rateLimitsByLimitId` has all its limits, and
 /// an older Codex sends only `rateLimits`.
-fn codex_reading(answer: &Value) -> Reading {
+fn codex_reading(answer: &Value) -> (Reading, bool) {
     let read_at = jiff::Timestamp::now();
     let mut buckets: Vec<(Option<&str>, &Value)> = match answer["rateLimitsByLimitId"].as_object() {
         Some(all) if !all.is_empty() => all
@@ -309,6 +386,7 @@ fn codex_reading(answer: &Value) -> Reading {
                 name: named(window_name(window["windowDurationMins"].as_u64())),
                 used_percent: percent(used),
                 limit_reached: used >= 100.0,
+                one_model: limit.is_some(),
                 resets_at: window["resetsAt"].as_f64().and_then(unix_seconds),
                 read_at,
             });
@@ -322,6 +400,7 @@ fn codex_reading(answer: &Value) -> Reading {
                 name: named("Spending limit".to_owned()),
                 used_percent: percent(100.0 - left),
                 limit_reached: spent || left <= 0.0,
+                one_model: limit.is_some(),
                 resets_at: spending["resetsAt"].as_f64().and_then(unix_seconds),
                 read_at,
             });
@@ -340,7 +419,8 @@ fn codex_reading(answer: &Value) -> Reading {
             }
         }
     }
-    if account_refused && !account_shown {
+    let hidden = account_refused && !account_shown;
+    if hidden {
         blocked.insert(0, "Codex says this account has reached a limit".to_owned());
     }
     let message = if !blocked.is_empty() {
@@ -350,7 +430,7 @@ fn codex_reading(answer: &Value) -> Reading {
     } else {
         None
     };
-    (windows, message)
+    ((windows, message), hidden)
 }
 
 fn window_name(minutes: Option<u64>) -> String {

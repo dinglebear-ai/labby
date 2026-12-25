@@ -132,6 +132,14 @@ fn a_refused_turn_says_that_the_limit_is_reached() {
     let params = json!({ "error": { "data": { "errorKind": "rate_limit", "rateLimit": limit } } });
     reports.note(&account(), Instant::now(), &params);
     assert!(reports.read(&account()).0[0].limit_reached);
+
+    assert!(refused_at_limit(&params));
+    assert!(refused_at_limit(&json!({ "error": { "code": -32003 } })));
+    let warned = json!({ "status": "allowed_warning" });
+    assert!(!refused_at_limit(
+        &json!({ "error": { "code": -32603, "data": { "rateLimit": warned } } })
+    ));
+    assert!(!refused_at_limit(&json!({ "stopReason": "end_turn" })));
 }
 
 #[test]
@@ -188,7 +196,7 @@ async fn usage_is_the_owners_alone_and_goes_with_the_account() {
 
 #[test]
 fn codex_windows_are_named_by_their_length_and_model() {
-    let (windows, message) = codex_reading(&json!({
+    let ((windows, message), hidden) = codex_reading(&json!({
         "rateLimits": { "primary": { "usedPercent": 1 } },
         "rateLimitsByLimitId": {
             "codex": {
@@ -227,11 +235,20 @@ fn codex_windows_are_named_by_their_length_and_model() {
         message.as_deref(),
         Some("Codex says the limit for Small is reached")
     );
+    // Work with other models goes on.
+    assert!(!hidden);
+    assert_eq!(
+        windows
+            .iter()
+            .map(|window| window.one_model)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
 }
 
 #[test]
 fn a_block_of_the_whole_codex_account_is_not_hidden_by_one_models_limit() {
-    let (_, message) = codex_reading(&json!({
+    let ((_, message), hidden) = codex_reading(&json!({
         "ordinaryUsageAllowed": false,
         "rateLimitsByLimitId": {
             "codex": { "limitName": "Codex", "primary": { "usedPercent": 40 } },
@@ -242,11 +259,12 @@ fn a_block_of_the_whole_codex_account_is_not_hidden_by_one_models_limit() {
         message.as_deref(),
         Some("Codex says this account has reached a limit")
     );
+    assert!(hidden);
 }
 
 #[test]
 fn codex_limits_without_a_name_go_by_their_id_and_keep_their_order() {
-    let (windows, _) = codex_reading(&json!({
+    let ((windows, _), _) = codex_reading(&json!({
         "rateLimitsByLimitId": {
             "b": { "primary": { "usedPercent": -5, "windowDurationMins": 300 } },
             "a": { "primary": { "usedPercent": "odd" }, "secondary": { "usedPercent": 2, "windowDurationMins": 300 } },
@@ -276,6 +294,7 @@ fn a_codex_spending_limit_is_a_limit_too() {
             },
             "spendControlReached": reached,
         }}))
+        .0
     };
     let (windows, message) = read("20", 75, false);
     assert_eq!(
@@ -312,8 +331,9 @@ fn codex_answers_without_windows_say_so() {
             "reached a limit",
         ),
     ] {
-        let (_, message) = codex_reading(&answer);
+        let ((_, message), hidden) = codex_reading(&answer);
         assert!(message.unwrap().contains(says), "{answer}");
+        assert_eq!(hidden, says == "reached a limit", "{answer}");
     }
 }
 
@@ -488,4 +508,90 @@ async fn codex_that_is_not_there_or_not_signed_in_is_said() {
     std::fs::write(login.codex_home.join("auth.json"), "{}").unwrap();
     let usage = accounts.usage(&jake, &account.id).await.unwrap();
     assert!(usage.message.unwrap().contains("not installed"));
+}
+
+/// A reading that fails goes on with the last one, and says so.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_last_known_use_stands_in_when_codex_cannot_say() {
+    let (_dir, accounts, id, home) = answering(r#"cat "$CODEX_HOME/answer""#).await;
+    let jake = owner("user-jake");
+    let resets = in_an_hour();
+    let answer = json!({"id": 2, "result": {"rateLimits": {
+        "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": resets},
+        "secondary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 1},
+    }}});
+    std::fs::write(home.join("answer"), format!("{answer}\n")).unwrap();
+    let read = accounts.usage(&jake, &id).await.unwrap();
+    assert_eq!((read.windows.len(), &read.message), (2, &None));
+
+    std::fs::write(home.join("answer"), "{\"id\":2,\"error\":{\"code\":1}}\n").unwrap();
+    let last = accounts.usage(&jake, &id).await.unwrap();
+    // The weekly one has started over since.
+    assert_eq!(last.windows, read.windows[..1]);
+    assert!(last.limit_reached);
+    assert_eq!(last.free_from().unwrap().as_second(), resets);
+    assert!(
+        last.message
+            .unwrap()
+            .ends_with("this is the last known use")
+    );
+
+    // A limit without a time cannot be kept, so nothing of that answer is.
+    let fails = std::fs::read(home.join("answer")).unwrap();
+    for lost in [
+        json!({"ordinaryUsageAllowed": false, "rateLimits": {
+            "primary": {"usedPercent": 12, "resetsAt": resets}}}),
+        json!({"rateLimits": {"primary": {"usedPercent": 12, "resetsAt": resets},
+            "secondary": {"usedPercent": 100}}}),
+    ] {
+        let answer = json!({"id": 2, "result": lost});
+        std::fs::write(home.join("answer"), format!("{answer}\n")).unwrap();
+        assert!(accounts.usage(&jake, &id).await.unwrap().limit_reached);
+        std::fs::write(home.join("answer"), &fails).unwrap();
+        assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows, []);
+    }
+
+    // Another login can be another plan.
+    let again = Ok(((read.windows.clone(), None), false));
+    accounts.claude_reports.or_last(&id, Instant::now(), again);
+    assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows.len(), 1);
+    accounts.claude_reports.forget(&id);
+    let last = accounts.usage(&jake, &id).await.unwrap();
+    assert_eq!(last.windows, []);
+    assert!(!last.message.unwrap().contains("last known"));
+    // Nor does an answer count that was asked for before that.
+    let asked = Instant::now();
+    accounts.claude_reports.forget(&id);
+    let late = Ok(((read.windows, None), false));
+    accounts.claude_reports.or_last(&id, asked, late);
+    let last = accounts.usage(&jake, &id).await.unwrap();
+    assert_eq!(last.windows, []);
+}
+
+#[test]
+fn an_account_is_free_when_its_last_used_up_limit_starts_over() {
+    let limit = |limit_reached, one_model, resets: Option<i64>| UsageWindow {
+        name: "w".into(),
+        used_percent: None,
+        limit_reached,
+        one_model,
+        resets_at: resets.map(|at| jiff::Timestamp::from_second(at).unwrap()),
+        read_at: jiff::Timestamp::now(),
+    };
+    let free = |windows| {
+        let usage = AccountUsage {
+            account_id: account(),
+            windows,
+            limit_reached: true,
+            message: None,
+        };
+        usage.free_from().map(jiff::Timestamp::as_second)
+    };
+    let (soon, later) = (limit(true, false, Some(5)), limit(true, false, Some(9)));
+    let others = [limit(false, false, Some(20)), limit(true, true, Some(30))];
+    let all = [&[later.clone(), soon.clone()], &others[..]].concat();
+    assert_eq!(free(all), Some(9));
+    assert_eq!(free(vec![soon, limit(true, false, None)]), None);
+    assert_eq!(free(Vec::new()), None);
 }

@@ -18,8 +18,9 @@
 
 mod schema;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
@@ -41,6 +42,8 @@ const COLUMNS: &str = "id, owner, provider, account, provider_session_id, \
 pub struct SqliteSessionStore {
     db: Arc<Mutex<Connection>>,
     sealer: Option<Arc<dyn SecretSealer>>,
+    /// Sessions whose extras had no key to seal them with, as the log says.
+    unsealed: Arc<Mutex<HashSet<String>>>,
 }
 
 impl SqliteSessionStore {
@@ -68,6 +71,7 @@ impl SqliteSessionStore {
         Ok(Self {
             db: Arc::new(Mutex::new(connection)),
             sealer: None,
+            unsealed: Arc::default(),
         })
     }
 
@@ -183,10 +187,12 @@ impl SessionStore for SqliteSessionStore {
 
     async fn put_extras(&self, session_id: &SessionId, extras: &SessionExtras) -> Result<()> {
         let id = session_id.as_str().to_owned();
-        if self.sealer.is_none() && !extras.is_empty() {
+        let unsealed = || self.unsealed.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.sealer.is_none() && !extras.is_empty() && unsealed().insert(id.clone()) {
             tracing::warn!(
                 surface = "agent_host",
-                "no key to seal with, so a restart loses a session's MCP servers, instructions, settings, offered choices and archive state"
+                session = id,
+                "no key to seal with, so a restart loses this session's MCP servers, instructions, settings, offered choices, archive state, annotations and cut off replies; open the index with a sealer to keep them"
             );
         }
         let sealed = match &self.sealer {

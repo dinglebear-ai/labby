@@ -14,15 +14,17 @@
 //!
 //! Each owner has at most one default account per provider. A session that
 //! names no account runs under the default, or under the only account when
-//! there is just one. Team accounts and pools are a later phase.
+//! there is just one. Accounts can be grouped in [`Pool`]s. Team accounts are a
+//! later phase.
 
 mod codex;
 mod machine;
+mod pools;
 mod sign_in;
 mod store;
 mod usage;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -31,13 +33,15 @@ use ahp_types::state::SessionConfigPropertySchema;
 use serde::Serialize;
 
 use crate::{
-    AccountId, AccountLaunch, AccountResolver, AgentHostError, OwnerId, ProviderKind, Result,
-    SecretValue,
+    AccountId, AccountLaunch, AccountResolver, AgentHostError, LimitReached, OwnerId, ProviderKind,
+    Result, SecretValue,
 };
 
 pub use codex::CodexLogin;
 pub(crate) use machine::{OTHER_LOGIN_ENV, is as is_machine_login};
+pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
+pub(crate) use usage::refused_at_limit;
 pub use usage::{AccountUsage, UsageWindow};
 
 /// The session config property that carries the account pick.
@@ -149,6 +153,8 @@ pub struct Accounts {
     sign_ins: sign_in::SignIns,
     claude_reports: usage::ClaudeReports,
     machine: machine::Machine,
+    /// Accounts that refused a turn at a limit their usage does not show.
+    refused: Arc<Mutex<HashMap<AccountId, pools::Refused>>>,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -191,6 +197,7 @@ impl Accounts {
             sign_ins: sign_in::SignIns::default(),
             claude_reports: usage::ClaudeReports::default(),
             machine: machine::Machine::default(),
+            refused: Arc::default(),
         })
     }
 
@@ -405,14 +412,18 @@ impl Accounts {
     /// this is what its chats last reported.
     pub async fn usage(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountUsage> {
         let record = self.owned(owner, account).await?;
-        let (windows, message) = match record.account.provider {
-            ProviderKind::Claude => self.claude_reports.read(account),
+        let asked = Instant::now();
+        let ((windows, message), hidden) = match record.account.provider {
+            ProviderKind::Claude => (self.claude_reports.read(account), false),
             // Asking starts another Codex, which may refresh the login and is
             // stopped when it takes too long. Stopped between the two, it
             // would sign the machine out.
             ProviderKind::Codex if record.account.machine_login => (
-                Vec::new(),
-                Some("not known; Labby does not ask on this machine's own login, but `/status` in Codex shows it".into()),
+                (
+                    Vec::new(),
+                    Some("not known; Labby does not ask on this machine's own login, but `/status` in Codex shows it".into()),
+                ),
+                false,
             ),
             ProviderKind::Codex => {
                 let home = codex::home(&self.codex_root, account)?;
@@ -421,6 +432,7 @@ impl Accounts {
                 // login, and a stop before it is saved signs the account out.
                 tokio::spawn(async move {
                     let reading = usage::codex(&accounts.codex_program, &home).await;
+                    let reading = accounts.claude_reports.or_last(&account, asked, reading);
                     if let Err(gone @ AgentHostError::NotFound(_)) =
                         accounts.owned(&owner, &account).await
                     {
@@ -434,10 +446,14 @@ impl Accounts {
                 .map_err(join_error)??
             }
             // The store holds no accounts for custom agents.
-            ProviderKind::Custom(_) => (Vec::new(), None),
+            ProviderKind::Custom(_) => ((Vec::new(), None), false),
         };
         Ok(AccountUsage {
             account_id: account.clone(),
+            limit_reached: hidden
+                || windows
+                    .iter()
+                    .any(|window| window.limit_reached && !window.one_model),
             windows,
             message,
         })
@@ -465,6 +481,22 @@ impl Accounts {
         if accounts.is_empty() {
             return Ok(None);
         }
+        let mut choices: Vec<_> = accounts
+            .iter()
+            .map(|account| (account.id.as_str().into(), account.label.clone()))
+            .collect();
+        for pool in self.pools(owner).await? {
+            // An empty one could only fail.
+            let Some(active) = accounts
+                .iter()
+                .find(|account| Some(&account.id) == pool.active.as_ref())
+            else {
+                continue;
+            };
+            let label = format!("{} (pool, now {})", pool.label, active.label);
+            choices.push((pool.id.as_str().into(), label));
+        }
+        let (values, labels) = choices.into_iter().unzip();
         Ok(Some(SessionConfigPropertySchema {
             r#type: "string".into(),
             title: "Account".into(),
@@ -473,18 +505,8 @@ impl Accounts {
                 provider.as_str()
             )),
             default,
-            r#enum: Some(
-                accounts
-                    .iter()
-                    .map(|account| account.id.as_str().into())
-                    .collect(),
-            ),
-            enum_labels: Some(
-                accounts
-                    .iter()
-                    .map(|account| account.label.clone())
-                    .collect(),
-            ),
+            r#enum: Some(values),
+            enum_labels: Some(labels),
             enum_descriptions: None,
             read_only: None,
             items: None,
@@ -555,6 +577,43 @@ impl AccountResolver for Accounts {
         self.session_config_property(owner, provider).await
     }
 
+    async fn after_limit(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+        began: Instant,
+    ) -> Result<Option<LimitReached>> {
+        self.next_in_pool(owner, account, began).await
+    }
+
+    async fn copy_session(
+        &self,
+        from: &AccountLaunch,
+        to: &AccountId,
+        session: &str,
+    ) -> Result<()> {
+        if from.env.contains_key(machine::CLAUDE_CONFIG_ENV) {
+            return Err(AgentHostError::InvalidRequest(
+                "this machine's own Claude login keeps its chats in a folder of its own, so this chat cannot go on under another account".into(),
+            ));
+        }
+        // Claude keeps its sessions in one place for all other accounts.
+        let Some(home) = from.env.get(CODEX_HOME_ENV) else {
+            return Ok(());
+        };
+        let from = PathBuf::from(home.expose());
+        let to = codex::home(&self.codex_root, to)?;
+        if !to.is_dir() {
+            return Err(AgentHostError::NotFound(
+                "the next account's Codex home".into(),
+            ));
+        }
+        let session = session.to_owned();
+        tokio::task::spawn_blocking(move || codex::copy_session(&from, &to, &session))
+            .await
+            .map_err(join_error)?
+    }
+
     fn note_update(&self, account: &AccountId, began: Instant, params: &serde_json::Value) {
         self.claude_reports.note(account, began, params);
     }
@@ -580,7 +639,8 @@ impl AccountResolver for Accounts {
             });
         }
         let record = if let Some(requested) = requested {
-            self.owned(owner, requested).await?
+            let picked = self.picked(owner, requested).await?;
+            self.owned(owner, &picked).await?
         } else {
             let (owner, chosen) = (owner.clone(), owner.clone());
             let default = self
