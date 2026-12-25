@@ -500,7 +500,10 @@ Each HTTP download request that reaches the handler writes one terminal
 layer. It does not confirm receipt: the last bytes can still be in HTTP or
 socket buffers when a connection breaks, and a file small enough to fit in those
 buffers is recorded as `success` even if the client left while it was being
-sent. Downloads always return the whole file; `Range` headers are ignored.
+sent. A blob that grew after it was opened is detected only when the extra bytes
+arrive in the same read as the last declared ones. Otherwise the download ends at
+the declared size as a `success`; the extra bytes are never sent. Downloads always
+return the whole file; `Range` headers are ignored.
 A failed MCP `resources/read` carries the same envelope in the JSON-RPC error
 `data`, with the requested URI as `uri` and `resource` and with
 `side_effects: none_expected`:
