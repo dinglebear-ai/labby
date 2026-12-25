@@ -18,7 +18,7 @@ async function waitFor(check: () => void) {
   }
 }
 
-async function setup(answer: (action: string, params: { patch: { expose_tools: string[] } }) => Response | Promise<Response>) {
+async function setup(answer: (action: string, params: { patch: { expose_tools: string[] | null } }) => Response | Promise<Response>) {
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const { ExposurePolicyEditor } = await import('./exposure-policy-editor.tsx')
   const original = globalThis.fetch
@@ -48,7 +48,7 @@ test('a policy that could not be read is not shown as exposing everything', asyn
 })
 
 test('a pattern added while a save runs stays, still to be saved', async () => {
-  let saved = ['read_*']
+  let saved: string[] | null = ['read_*']
   let finish: (() => void) | undefined
   const view = await setup(async (action, params) => {
     if (action === 'gateway.discovered_tools') return Response.json([])
@@ -73,5 +73,21 @@ test('a pattern added while a save runs stays, still to be saved', async () => {
     await act(async () => { finish!(); finish = undefined })
     await waitFor(() => assert.equal(button('Save Changes') === undefined, true))
     assert.deepEqual(saved, ['read_*', 'second', 'third'])
+  } finally { await view.close() }
+})
+
+test('a saved switch to exposing everything leaves nothing to save', async () => {
+  let saved: string[] | null = ['read_*']
+  const view = await setup((action, params) => {
+    if (action === 'gateway.discovered_tools') return Response.json([])
+    if (action === 'gateway.update') saved = params.patch.expose_tools
+    return Response.json({ config: { expose_tools: saved } })
+  })
+  try {
+    await waitFor(() => assert.ok(labelled('Remove read_*')))
+    await act(async () => document.querySelector<HTMLElement>('[role="switch"]')!.click())
+    await act(async () => button('Save Changes')!.click())
+    await waitFor(() => assert.equal(button('Save Changes') === undefined, true))
+    assert.equal(saved, null)
   } finally { await view.close() }
 })
