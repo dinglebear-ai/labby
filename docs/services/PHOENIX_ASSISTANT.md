@@ -29,8 +29,17 @@ that draw nothing or change the direction of text show by their code, such as
 
 An approval or a question comes into view once, and the conversation then stays
 where the operator scrolls it until the answer is given. A button points to another
-one that arrives meanwhile. An answer that could not be sent is reported in the chat
-it belongs to.
+one that arrives meanwhile. An approval goes from the panel while its answer is on
+the way. When the answer could not be sent, or the host refuses it, the approval
+comes back and the reason is reported in the chat it belongs to.
+
+The panel also shows the approvals and questions of the session's other chats, which
+are those of its subagents and any chat that another client added. Each says who asks:
+the subagent by its name, or the chat by its title. The answer goes to the chat that
+asked. They stand with the open chat's own, approvals before questions and each in the
+order they came. They also show while the open chat is idle, since a subagent can go on after the turn that started it.
+Phoenix reads them from the session's `inputNeeded` list, so it does not subscribe to
+the other chats, and it does not show what is said in them.
 
 The open chat is live: a turn that another client of the host starts there shows
 as it runs, with its approvals and questions, and can be steered, stopped and
@@ -143,7 +152,8 @@ The focused suite covers:
 - a conversation that stays put while an approval or a question waits;
 - a chat title that is saved only when it was changed;
 - each unavailable reason in the table above;
-- turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`).
+- turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`);
+- approvals and questions of a subagent, answered in its own chat, refused, during a dropped connection and in an idle chat (same file).
 
 Browser regression coverage should additionally exercise paste, steering while
 streaming, expansion and collapse, keyboard focus, and screenshot comparison

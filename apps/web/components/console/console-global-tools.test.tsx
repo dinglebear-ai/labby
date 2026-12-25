@@ -303,7 +303,7 @@ test('a question keeps what was typed until its answer is sent, in its own chat,
     fail = false
     await submit()
     assert.equal(document.querySelector('[role=alert]'), null)
-    assert.deepEqual(sent, Array(2).fill(['s1', 'q1', 'accept', { c: { state: 'skipped', freeformValues: ['Purple'] } }]))
+    assert.deepEqual(sent, Array(2).fill(['s1', 'q1', 'accept', { c: { state: 'skipped', freeformValues: ['Purple'] } }, undefined]))
     const jump = () => [...document.querySelectorAll<HTMLButtonElement>('[data-phoenix-panel] button')].find((button) => /^New (question|approval)/.test(button.textContent ?? ''))
     assert.equal(jump(), undefined, 'nothing else waits')
     const [first] = inputs

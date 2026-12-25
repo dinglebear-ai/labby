@@ -5,6 +5,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
+import { PhoenixAskedBy } from './phoenix-approval-card'
 import type { PhoenixAnswer, PhoenixAnswers, PhoenixLink, PhoenixPendingInput, PhoenixQuestion } from '@/lib/api/phoenix-agent-host-projection'
 
 /** What is chosen and typed for one question so far. */
@@ -100,6 +101,7 @@ function QuestionForm({ request, problem, onAnswer }: QuestionProps) {
   }
   return <form aria-label="Agent question" data-phoenix-approval="question" data-phoenix-question className="phoenix-approval" onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') event.preventDefault() }}>
     <span className="phoenix-eyebrow">QUESTION</span>
+    <PhoenixAskedBy asker={request.asker}/>
     {request.message && <span className="text-sm font-medium break-words">{request.message}</span>}
     {questions.map((question, index) => <Question key={question.id} question={question} draft={drafts[index]} onChange={(draft) => setDrafts((all) => all.map((each, at) => at === index ? draft : each))}/>)}
     <Problem text={problem}/>
@@ -132,6 +134,7 @@ export function PhoenixAgentQuestion({ request, problem, onAnswer }: QuestionPro
   if (!link) return <QuestionForm request={request} problem={problem} onAnswer={onAnswer}/>
   return <section aria-label="Link from the agent" data-phoenix-approval="link" data-phoenix-question className="phoenix-approval">
     <span className="phoenix-eyebrow">LINK TO OPEN</span>
+    <PhoenixAskedBy asker={request.asker}/>
     <span className="text-sm font-medium break-words">{message}</span>
     <Address link={link}/>
     {link.warning && <span className="text-xs text-aurora-warn">{link.warning}</span>}

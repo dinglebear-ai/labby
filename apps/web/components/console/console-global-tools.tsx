@@ -27,6 +27,9 @@ function PhoenixMark() {
 // An agent streams many small changes; the panel draws them together.
 const REDRAW_MS = 100
 
+/** Two chats of a session can use one id. */
+const askId = (sessionId: string | undefined, ask: PhoenixPendingApproval | PhoenixPendingInput) => [sessionId, ask.asker?.chat, 'toolCallId' in ask ? ask.toolCallId : ask.requestId].join(' ')
+
 export function PhoenixAvailability() {
   const shell = useOptionalConsoleShell()
   const setPhoenixDocked = shell?.setPhoenixDocked
@@ -60,16 +63,20 @@ export function PhoenixAvailability() {
   const composerRef = useRef<HTMLFormElement>(null)
   const agentChoices = useAgentChoices(open ? agentHost : undefined, model, newThreadOnSend ? undefined : sessionId)
   const completions = usePhoenixCompletions(open ? agentHost : undefined, newThreadOnSend ? undefined : sessionId, input, setInput)
-  const [approvals, setApprovals] = useState<PhoenixPendingApproval[]>([])
+  const [listed, setListed] = useState<PhoenixPendingApproval[]>([])
+  // An approval goes from the panel while its answer is on the way, and comes back if the host does not take it.
+  const [answering, setAnswering] = useState<string[]>([])
+  const approvals = listed.filter((approval) => !answering.includes(askId(sessionId, approval)))
   const [inputs, setInputs] = useState<PhoenixPendingInput[]>([])
   const [hostFolder, setHostFolder] = useState(agentHostWorkingFolder)
   const shownRef = useRef<PhoenixSession | undefined>(undefined)
-  const showSession = (current: PhoenixSession) => {
+  const showSession = (current: PhoenixSession, transcript = true) => {
     shownRef.current = current
+    setListed(current.approvals ?? [])
+    setInputs(current.inputs ?? [])
+    if (!transcript) return
     setMessages(current.messages)
     setEvents(current.events ?? [])
-    setApprovals(current.approvals ?? [])
-    setInputs(current.inputs ?? [])
   }
   const panelRef = useRef<HTMLElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -106,7 +113,7 @@ export function PhoenixAvailability() {
   useEffect(() => {
     requestGenerationRef.current += 1
     setStatus(undefined)
-    setApprovals([])
+    setListed([])
     setInputs([])
     setSessionId(undefined)
     setMessages([])
@@ -133,11 +140,11 @@ export function PhoenixAvailability() {
   }, [identity])
 
   // Shows a session, and whether a turn runs there, whoever started it.
-  const follow = useCallback((id: string, current: PhoenixSession, draw = true) => {
+  const follow = useCallback((id: string, current: PhoenixSession, draw: 'all' | 'waiting' | 'nothing' = 'all') => {
     const pending = pendingSend(id)
     // The host does not have this page's message yet, so the panel is ahead of it.
     if (pending?.starting || (pending && current.running === false)) return
-    if (draw) showSession(current)
+    if (draw !== 'nothing') showSession(current, draw === 'all')
     if (current.running !== undefined) setSending(current.running)
   }, [])
 
@@ -198,8 +205,8 @@ export function PhoenixAvailability() {
   }, [agentHost, open, sessionId])
 
   // A question, or what is wrong with its answer, comes into view once, and so does an approval when no question waits; then the panel stays put while it is answered.
-  const asked = inputs[0] && `${sessionId}:${inputs[0].requestId}`
-  const waiting = asked ?? (approvals[0] && `${sessionId}:${approvals[0].toolCallId}`)
+  const asked = inputs[0] && askId(sessionId, inputs[0])
+  const waiting = asked ?? (approvals[0] && askId(sessionId, approvals[0]))
   useEffect(() => {
     if (waiting) scrollRef.current?.querySelector(asked ? '[data-phoenix-question]' : '[data-phoenix-approval]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   }, [asked, waiting, open])
@@ -209,8 +216,8 @@ export function PhoenixAvailability() {
   // What else waits while one is answered, in the order the cards show.
   const [visited, setVisited] = useState<string[]>([])
   const cards = [
-    ...approvals.map((approval) => ({ id: `${sessionId}:${approval.toolCallId}`, label: 'New approval request' })),
-    ...inputs.map((request) => ({ id: `${sessionId}:${request.requestId}`, label: 'New question' })),
+    ...approvals.map((approval) => ({ id: askId(sessionId, approval), label: 'New approval request' })),
+    ...inputs.map((request) => ({ id: askId(sessionId, request), label: 'New question' })),
   ]
   const missed = cards.findIndex((card) => card.id !== waiting && !visited.includes(card.id))
   const showMissed = () => {
@@ -232,8 +239,10 @@ export function PhoenixAvailability() {
     const redraw = () => {
       timer = undefined
       const current = sessionId === sessionIdRef.current ? agentHost.watched(sessionId) : undefined
-      // A transcript cut for an edit stays until the chat itself changes.
-      if (current) follow(sessionId, current, current !== shownRef.current)
+      const shown = shownRef.current
+      if (!current) return
+      // A transcript cut for an edit stays until the chat itself changes, also when a subagent asks.
+      follow(sessionId, current, current === shown ? 'nothing' : current.messages === shown?.messages ? 'waiting' : 'all')
     }
     const stop = agentHost.onChange(() => { timer ??= window.setTimeout(redraw, REDRAW_MS) })
     redraw()
@@ -438,10 +447,16 @@ export function PhoenixAvailability() {
     if (!sessionId) return
     const requestGeneration = requestGenerationRef.current
     setError(undefined)
-    setApprovals((current) => current.filter((entry) => entry.toolCallId !== approval.toolCallId))
-    await agentHost.confirm(sessionId, approval, optionId).catch((reason: unknown) => {
+    const id = askId(sessionId, approval)
+    setAnswering((current) => [...current, id])
+    try {
+      await agentHost.confirm(sessionId, approval, optionId)
+      setListed((current) => current.filter((entry) => askId(sessionId, entry) !== id))
+    } catch (reason) {
       if (requestGeneration === requestGenerationRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that approval')
-    })
+    } finally {
+      setAnswering((current) => current.filter((entry) => entry !== id))
+    }
   }
 
   // Why an answer was not taken, said at its question.
@@ -453,11 +468,11 @@ export function PhoenixAvailability() {
     const requestGeneration = requestGenerationRef.current
     try {
       // The question stays, with what was typed, until the agent host has the answer.
-      await agentHost.answerInput(sessionId, request.requestId, response, answers)
+      await agentHost.answerInput(sessionId, request.requestId, response, answers, request.asker)
       // A dropped connection stops following the turn, which goes on with the answer.
       if (requestGeneration === requestGenerationRef.current) setSending(true)
     } catch (reason) {
-      if (requestGeneration === requestGenerationRef.current) setUnanswered({ id: `${sessionId}:${request.requestId}`, reason: reason instanceof Error ? reason.message : 'Phoenix could not answer that question' })
+      if (requestGeneration === requestGenerationRef.current) setUnanswered({ id: askId(sessionId, request), reason: reason instanceof Error ? reason.message : 'Phoenix could not answer that question' })
     }
   }
 
@@ -535,7 +550,7 @@ export function PhoenixAvailability() {
     setNewThreadOnSend(false)
     setMessages([])
     setEvents([])
-    setApprovals([])
+    setListed([])
     setInputs([])
     setAttachments([])
     setInput('')
@@ -597,8 +612,8 @@ export function PhoenixAvailability() {
       <div ref={scrollRef} role="log" aria-live="polite" className="aurora-scrollbar phoenix-chat">
         {messages.length === 0 && <p className="phoenix-meta">Connected to this Labby's agent host. Ask a question, or start with a suggestion below.</p>}
         <PhoenixConversation messages={messages} events={events} copiedIndex={copiedIndex} onRetry={retryFrom} onCopy={(text, index) => { void copyMessage(text, index) }} onEdit={editFrom}/>
-        {approvals.map((approval) => <PhoenixApprovalCard key={approval.toolCallId} approval={approval} onAnswer={(optionId) => void answerApproval(approval, optionId)}/>)}
-        {inputs.map((request) => <PhoenixAgentQuestion key={`${sessionId}:${request.requestId}`} request={request} problem={unanswered?.id === `${sessionId}:${request.requestId}` ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
+        {approvals.map((approval) => <PhoenixApprovalCard key={askId(sessionId, approval)} approval={approval} onAnswer={(optionId) => void answerApproval(approval, optionId)}/>)}
+        {inputs.map((request) => <PhoenixAgentQuestion key={askId(sessionId, request)} request={request} problem={unanswered?.id === askId(sessionId, request) ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}
       </div>

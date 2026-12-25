@@ -430,6 +430,33 @@ test('a watched chat reads as the same object until it changes, and as nothing o
   assert.equal(phoenix.watched(host.session), undefined)
 })
 
+test('what a subagent waits for changes the watched chat but not its messages, and a subagent at work changes nothing', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  const read = await phoenix.read(host.session)
+  const chat = 'ahp-chat:/worker'
+  const summary = { resource: chat, title: 'cleanup', status: 8, modifiedAt: startedAt, interactivity: 'read-only' }
+  host.action(host.session, { type: 'session/chatAdded', summary })
+  await settle()
+  assert.equal(phoenix.watched(host.session), read)
+  const toolCall = { toolCallId: 'w1', toolName: 'shell', status: 'pending-confirmation', invocationMessage: 'ls', options: [{ id: 'yes', label: 'Allow', kind: 'approve' }] }
+  host.action(host.session, { type: 'session/inputNeededSet', request: { kind: 'toolConfirmation', id: 'n1', chat, turnId: 'wt', toolCall } })
+  await settle()
+  const waiting = phoenix.watched(host.session)!
+  assert.deepEqual(waiting.approvals?.map(({ title, asker }) => [title, asker]), [['ls', { chat, name: 'cleanup', subagent: true }]])
+  assert.equal(waiting.messages, read.messages)
+  assert.equal(phoenix.watched(host.session), waiting)
+  const answers = [phoenix.confirm(host.session, waiting.approvals![0], 'yes'), phoenix.confirm(host.session, waiting.approvals![0], 'yes')]
+  await settle()
+  host.action(host.session, { type: 'session/inputNeededRemoved', id: 'n1' })
+  // The host refuses the second of two answers, once the first one was taken.
+  host.action(chat, host.dispatched[1], 'duplicate of the action accepted')
+  await Promise.all(answers)
+  assert.deepEqual(phoenix.watched(host.session)?.approvals, [])
+  assert.deepEqual(host.subscribes, [host.session, host.chat])
+  host.close()
+})
+
 test('a changed setting goes to the agent, and one it refuses goes back with the reason', async () => {
   const host = await scriptedHost(() => ({ config: { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } } }))
   const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])

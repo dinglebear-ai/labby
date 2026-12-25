@@ -10,7 +10,7 @@ import { performServiceAction } from './service-action-client.ts'
 import { PhoenixApiError, type PhoenixAttachment, type PhoenixModel, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
 import { agentSettings, changeableSettings, reasonText, type PhoenixSetting, type PhoenixSettingValue, type PhoenixSettings } from './phoenix-agent-settings.ts'
 import { phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
-import { projectAgentHostChat, type AgentHostChat, type PhoenixAnswers, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
+import { projectAgentHostChat, projectAgentHostWaits, type AgentHostChat, type AgentHostSession, type PhoenixAnswers, type PhoenixAsker, type PhoenixChatView, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
 // SessionStatus is a bit set; this is its in-progress bit.
@@ -142,7 +142,9 @@ export class PhoenixAgentHost {
   private readonly configSeq = new Map<string, number>()
   private readonly settingViews = new Map<string, { config: unknown; view: PhoenixSettings }>()
   /** What each state of a chat reads as; the reducers never change a state in place. */
-  private readonly views = new WeakMap<ChatState, PhoenixSession>()
+  private readonly views = new WeakMap<ChatState, { view: PhoenixChatView; others?: AgentHostSession; session: PhoenixSession }>()
+  /** Chats that were only answered, whose refusals this connection listens to. */
+  private readonly answered = new Set<string>()
 
   private providers?: Promise<string[]>
   private accountsFailure?: Error
@@ -212,6 +214,7 @@ export class PhoenixAgentHost {
     this.configSeq.clear()
     // A subscribe still pending on the replaced socket must not stand in for this one's.
     this.subscribing.clear()
+    this.answered.clear()
     this.failure = undefined
     this.removed.clear()
     void this.pump(client, this.generation, client.attachSubscription(ROOT))
@@ -231,10 +234,11 @@ export class PhoenixAgentHost {
   }
 
   private applyAction(envelope: ActionEnvelope) {
-    const action = envelope.action as StateAction & { turnId?: string; requestId?: string }
+    const action = envelope.action as StateAction & { turnId?: string; requestId?: string; toolCallId?: string }
     if (envelope.rejectionReason) {
       if (action.type === 'chat/turnStarted' && action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
-      if (action.type === 'chat/inputCompleted' && action.requestId) this.rejected.set(action.requestId, envelope.rejectionReason)
+      if (action.type === 'chat/inputCompleted' && action.requestId) this.rejected.set(`${envelope.channel} ${action.requestId}`, envelope.rejectionReason)
+      if (action.type === 'chat/toolCallConfirmed' && action.toolCallId) this.rejected.set(`${envelope.channel} ${action.toolCallId}`, envelope.rejectionReason)
       if (action.type === 'session/configChanged') this.settingErrors.set(envelope.channel, envelope.rejectionReason)
       this.changed()
       return
@@ -416,18 +420,23 @@ export class PhoenixAgentHost {
 
   private session(sessionId: string, chatUri: string): PhoenixSession {
     const chat = this.chats.get(chatUri)
+    const state = this.mirror.getSession(sessionId)
+    // The session lists what every chat of it waits for, so the others need no subscription. A closed one waits for nothing.
+    const others = !this.removed.has(sessionId) && state?.inputNeeded?.some((request) => request.chat !== chatUri) ? state as unknown as AgentHostSession : undefined
     const known = chat && this.views.get(chat)
-    if (known) return known
-    const view = this.view(chatUri)
-    const provider = this.mirror.getSession(sessionId)?.provider
-    const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals: view.approvals, inputs: view.inputs, running: view.running }
-    if (chat) this.views.set(chat, session)
+    if (known && known.others?.inputNeeded === others?.inputNeeded && known.others?.chats === others?.chats) return known.session
+    const view = known?.view ?? this.view(chatUri)
+    const provider = state?.provider
+    const { approvals, inputs } = others ? projectAgentHostWaits(others, view) : view
+    const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals, inputs, running: view.running }
+    if (chat) this.views.set(chat, { view, others, session })
     return session
   }
 
   /**
    * What a session that was read holds now, without a call to the host: the
-   * same object until its chat changes, and nothing while the connection is down.
+   * same object until its chat, or what a subagent waits for, changes, and
+   * nothing while the connection is down.
    */
   watched(sessionId: string): PhoenixSession | undefined {
     const chat = this.mirror.getSession(sessionId)?.defaultChat
@@ -596,31 +605,47 @@ export class PhoenixAgentHost {
     this.settingViews.delete(sessionId)
   }
 
-  /** Answers a tool call's approval with the option the operator picked. */
+  /**
+   * Sends an answer to the chat that asked, which can be a subagent's, and
+   * resolves once nothing waits for it. Rejects with the reason when the agent
+   * host refuses it.
+   */
+  private async answer(sessionId: string, asker: PhoenixAsker | undefined, id: string, action: object, waits: (session: PhoenixSession) => boolean): Promise<void> {
+    const open = await this.chatOf(sessionId)
+    const client = await this.connection()
+    const chat = asker?.chat ?? open
+    // The host tells a refusal on the chat, also to a client that does not watch it.
+    if (!this.subscribed.has(chat) && !this.answered.has(chat)) {
+      this.answered.add(chat)
+      void this.pump(client, this.generation, client.attachSubscription(chat))
+    }
+    const key = `${chat} ${id}`
+    this.rejected.delete(key)
+    client.dispatch(chat, action as unknown as StateAction)
+    await this.waitFor(() => {
+      const reason = this.rejected.get(key)
+      if (reason) { this.rejected.delete(key); throw new Error(reason) }
+      this.checkOpen(sessionId)
+      return waits(this.session(sessionId, open)) ? undefined : true
+    })
+  }
+
+  /** Answers a tool call's approval with the option the operator picked. Rejects with the reason when the agent host refuses the answer. */
   async confirm(sessionId: string, approval: PhoenixPendingApproval, optionId: string): Promise<void> {
-    const chat = await this.chatOf(sessionId)
     const option = approval.options.find((entry) => entry.id === optionId)
     if (!option) return
-    const client = await this.connection()
-    const base = { type: 'chat/toolCallConfirmed', turnId: approval.turnId, toolCallId: approval.toolCallId, selectedOptionId: option.id }
+    const { asker, toolCallId } = approval
+    const base = { type: 'chat/toolCallConfirmed', turnId: approval.turnId, toolCallId, selectedOptionId: option.id }
     const action = option.kind === 'deny'
       ? { ...base, approved: false, reason: 'denied' }
       : { ...base, approved: true, confirmed: 'user-action' }
-    client.dispatch(chat, action as unknown as StateAction)
+    await this.answer(sessionId, asker, toolCallId, action, ({ approvals }) => approvals?.some((each) => each.toolCallId === toolCallId && each.asker?.chat === asker?.chat) === true)
   }
 
   /** Answers a question, says that a link was opened, or declines either. Rejects with the reason when the agent host refuses the answer. */
-  async answerInput(sessionId: string, requestId: string, response: 'accept' | 'decline', answers?: PhoenixAnswers): Promise<void> {
-    const chat = await this.chatOf(sessionId)
-    const client = await this.connection()
-    this.rejected.delete(requestId)
-    client.dispatch(chat, { type: 'chat/inputCompleted', requestId, response, ...(answers ? { answers } : {}) } as unknown as StateAction)
-    await this.waitFor(() => {
-      const reason = this.rejected.get(requestId)
-      if (reason) { this.rejected.delete(requestId); throw new Error(reason) }
-      this.checkOpen(sessionId)
-      return this.view(chat).inputs.some((request) => request.requestId === requestId) ? undefined : true
-    })
+  async answerInput(sessionId: string, requestId: string, response: 'accept' | 'decline', answers?: PhoenixAnswers, asker?: PhoenixAsker): Promise<void> {
+    const action = { type: 'chat/inputCompleted', requestId, response, ...(answers ? { answers } : {}) }
+    await this.answer(sessionId, asker, requestId, action, ({ inputs }) => inputs?.some((each) => each.requestId === requestId && each.asker?.chat === asker?.chat) === true)
   }
 
   async shutdown(): Promise<void> {

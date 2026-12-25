@@ -31,6 +31,8 @@ const command = (id: string, title: string): Action[] => [
 async function openChat(t: TestContext) {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work', setItem: () => undefined, removeItem: () => undefined } })
   const turns = [finished('t0', 'First')]
+  /** What else the host's snapshot of the session has. */
+  const known: Action = {}
   const log: string[] = []
   const dispatched: Array<{ channel: string; action: Action }> = []
   let seq = 0
@@ -60,7 +62,7 @@ async function openChat(t: TestContext) {
           subscribed += 1
           const uri = String(params.channel)
           const state = uri.startsWith('ahp-session:')
-            ? { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: uri.replace('session', 'chat') }
+            ? { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: uri.replace('session', 'chat'), ...(uri === SESSION ? known : {}) }
             : { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: uri === CHAT ? turns : [] }
           result = { snapshot: { resource: uri, fromSeq: seq, state } }
         }
@@ -99,7 +101,7 @@ async function openChat(t: TestContext) {
   await press('Shared chat')
   await settle(50)
   return {
-    turns, dispatched, log, settle, press, toggle, composer,
+    turns, known, dispatched, log, settle, press, toggle, composer,
     opened: () => opened,
     subscribed: () => subscribed,
     finishCreate: () => finishCreate?.(),
@@ -110,6 +112,12 @@ async function openChat(t: TestContext) {
     tell: (...actions: Action[]) => {
       for (const action of actions) far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel: CHAT, serverSeq: ++seq, action } }))
     },
+    /** The host applies actions of the session. */
+    tellSession: (...actions: Action[]) => {
+      for (const action of actions) far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel: SESSION, serverSeq: ++seq, action } }))
+    },
+    refuse: (rejectionReason: string) => far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { ...dispatched.at(-1), serverSeq: ++seq, rejectionReason } })),
+    askers: () => [...document.querySelectorAll('[data-phoenix-asker]')].map((entry) => entry.textContent),
     begin: (id: string, text: string): Action => ({ type: 'chat/turnStarted', turnId: id, startedAt: '2026-12-19T10:05:00.000Z', message: user(text) }),
     notify: (method: string, params: Action) => far.send(JSON.stringify({ jsonrpc: '2.0', method, params })),
     drop: () => far.close(),
@@ -408,4 +416,161 @@ test('files over the four a message takes are left out with a word about it', as
   await pick(2)
   assert.match(chat.alert() ?? '', /at most four attachments/)
   assert.equal(document.querySelectorAll('[aria-label="Phoenix attachments"] button').length, 4)
+})
+
+const WORKER = 'ahp-chat:/worker'
+const added = (title = 'cleanup', chat = WORKER): Action => ({ type: 'session/chatAdded', summary: { resource: chat, title, status: 1, modifiedAt: startedAt, interactivity: 'read-only' } })
+/** What the host lists in the session when a call or a question of `chat` waits. */
+const needsApproval = (title: string, { chat = WORKER, call = 'w1' } = {}): Action => ({
+  type: 'session/inputNeededSet',
+  request: { kind: 'toolConfirmation', id: `${chat}#tool:${call}`, chat, turnId: 'wt', toolCall: { toolCallId: call, toolName: 'execute', displayName: 'Terminal', status: 'pending-confirmation', invocationMessage: title, confirmationTitle: title, toolInput: JSON.stringify({ command: title }), options: [{ id: 'yes', label: 'Allow', kind: 'approve' }, { id: 'no', label: 'Deny', kind: 'deny' }] } },
+})
+const needsAnswer = (id = 'q1'): Action => ({ type: 'session/inputNeededSet', request: { kind: 'chatInput', id: `${WORKER}#input:${id}`, chat: WORKER, request: { id, questions: [{ id: 'c', message: 'Which branch?', kind: 'text' }] } } })
+const settled = (id: string): Action => ({ type: 'session/inputNeededRemoved', id: `${WORKER}#${id}` })
+
+test('an approval of a subagent shows in the open chat with its name and input, and the answer goes to the subagent', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Clean up'))
+  chat.tellSession(added(), needsApproval('rm -rf old'))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['rm -rf old'])
+  assert.deepEqual(chat.askers(), ['Asked by the subagent cleanup'])
+  assert.equal(document.querySelector('[aria-label="Approval request"] pre')?.textContent, 'rm -rf old')
+  await chat.press('Allow')
+  await chat.settle(20)
+  assert.deepEqual(chat.dispatched.map(({ channel, action }) => [channel, action]), [[WORKER, { type: 'chat/toolCallConfirmed', turnId: 'wt', toolCallId: 'w1', selectedOptionId: 'yes', approved: true, confirmed: 'user-action' }]])
+  chat.tellSession(settled('tool:w1'))
+  await chat.settle(600)
+  assert.deepEqual(chat.approvals(), [])
+  assert.ok(chat.working(), 'the turn it works for goes on')
+  assert.ok(!chat.log.includes(`subscribe ${WORKER}`), 'the session tells enough')
+})
+
+test('a question of a subagent is answered in the open chat, and stays with the reason when the host refuses the answer', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Clean up'))
+  chat.tellSession(added(), needsAnswer())
+  await chat.settle()
+  assert.match(document.querySelector('form[aria-label="Agent question"]')?.textContent ?? '', /Asked by the subagent cleanup.*Which branch\?/)
+  await chat.press('Answer')
+  await chat.settle(20)
+  assert.deepEqual([chat.dispatched.at(-1)!.channel, chat.dispatched.at(-1)!.action.type, chat.dispatched.at(-1)!.action.requestId], [WORKER, 'chat/inputCompleted', 'q1'])
+  chat.refuse('The question c needs an answer.')
+  await chat.settle()
+  assert.match(document.querySelector('form[aria-label="Agent question"] [role=alert]')?.textContent ?? '', /needs an answer/)
+  await chat.press('Decline')
+  await chat.settle(20)
+  chat.tellSession(settled('input:q1'))
+  await chat.settle()
+  assert.equal(document.querySelector('form[aria-label="Agent question"]'), null)
+})
+
+test('a subagent that goes on after the turn is answered while the chat is idle', async (t) => {
+  const chat = await openChat(t)
+  chat.tellSession(added(), needsApproval('rm -rf old'))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['rm -rf old'])
+  assert.equal(chat.working(), false)
+  await chat.press('Deny')
+  assert.deepEqual(chat.approvals(), [])
+  await chat.settle(20)
+  assert.equal(chat.dispatched.at(-1)!.action.approved, false)
+  chat.refuse('not now')
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['rm -rf old'], 'it still waits')
+  assert.match(chat.alert() ?? '', /not now/)
+})
+
+test('calls of two chats with one id are answered apart, in the order they came', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Clean up'))
+  chat.tellSession(added(), needsApproval('from the subagent', { call: 't1-c' }))
+  await chat.settle()
+  chat.tell(...command('t1', 'from the chat'))
+  chat.tellSession(needsApproval('from the chat', { chat: CHAT, call: 't1-c' }))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['from the subagent', 'from the chat'], 'a new one does not push the one being read down')
+  await chat.press('Allow')
+  assert.deepEqual(chat.approvals(), ['from the chat'])
+  await chat.settle(20)
+  chat.tellSession(settled('tool:t1-c'))
+  await chat.settle()
+  await chat.press('Allow')
+  await chat.settle(20)
+  assert.deepEqual(chat.dispatched.map(({ channel }) => channel), [WORKER, CHAT])
+})
+
+test('what subagents wait for is there when a chat is opened, also without a name, and other chats of the session are told apart', async (t) => {
+  const chat = await openChat(t)
+  const two = 'ahp-chat:/two'
+  const list = [needsApproval('a'), needsApproval('b', { chat: 'ahp-chat:/w2' }), needsApproval('c', { chat: 'ahp-chat:/gone' }), needsApproval('d', { chat: two })]
+  Object.assign(chat.known, {
+    chats: [added('clean\u202eup').summary, added('Subagent', 'ahp-chat:/w2').summary, { ...added('Side work', two).summary as Action, interactivity: 'full' }],
+    inputNeeded: [...list.map((entry) => entry.request), { ...needsApproval('e', { call: 'done' }).request as Action, toolCall: { toolCallId: 'done', status: 'pending-result-confirmation' } }, { kind: 'chatInput', id: 'link', chat: WORKER, request: { id: 'l1', message: 'Sign in', url: 'https://example.com/in' } }, { kind: 'later', id: 'x', chat: WORKER }],
+  })
+  await chat.toggle()
+  await chat.settle(50)
+  await chat.toggle()
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['a', 'b', 'c', 'd'])
+  assert.deepEqual(chat.askers(), ['Asked by the subagent clean[U+202E]up', 'Asked by a subagent', 'Asked by another chat of this session', 'Asked in the chat Side work', 'Asked by the subagent clean[U+202E]up'])
+  assert.match(document.querySelector('[aria-label="Approval request"]')?.textContent ?? '', /Hidden characters are shown/)
+  await chat.press('I opened it')
+  await chat.settle(20)
+  assert.deepEqual([chat.dispatched.at(-1)!.channel, chat.dispatched.at(-1)!.action.requestId], [WORKER, 'l1'])
+})
+
+test('a subagent that asks leaves a transcript cut for an edit as it is', async (t) => {
+  const chat = await openChat(t)
+  await chat.press('Edit message')
+  const cut = chat.messages()
+  chat.tellSession(added(), needsApproval('rm -rf old'))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['rm -rf old'])
+  assert.deepEqual(chat.messages(), cut)
+})
+
+test('what a subagent waited for goes when another client closes the session', async (t) => {
+  const chat = await openChat(t)
+  chat.tellSession(added(), needsApproval('rm -rf old'), needsAnswer())
+  await chat.settle()
+  assert.equal(document.querySelectorAll('[data-phoenix-approval]').length, 2)
+  chat.notify('root/sessionRemoved', { channel: 'ahp-root://', session: SESSION })
+  await chat.settle()
+  assert.equal(document.querySelectorAll('[data-phoenix-approval]').length, 0)
+})
+
+test('an answer to a subagent whose connection drops brings the approval back, and can be given again', async (t) => {
+  const chat = await openChat(t)
+  chat.tellSession(added(), needsApproval('rm -rf old'))
+  await chat.settle()
+  await chat.press('Allow')
+  await chat.settle(20)
+  chat.drop()
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['rm -rf old'])
+  assert.match(chat.alert() ?? '', /connection closed/)
+  Object.assign(chat.known, { chats: [added().summary], inputNeeded: [needsApproval('rm -rf old').request] })
+  await chat.press('Allow')
+  await chat.settle(50)
+  assert.equal(chat.opened(), 2)
+  assert.deepEqual(chat.dispatched.map(({ channel }) => channel), [WORKER, WORKER])
+  chat.refuse('not now')
+  await chat.settle()
+  assert.match(chat.alert() ?? '', /not now/, 'also on the new connection')
+})
+
+test('an approval stays away while its answer is on the way, whatever else changes', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Clean up'), ...command('t1', 'ls'))
+  chat.tellSession(added(), needsApproval('rm -rf old'), needsApproval('ls', { chat: CHAT, call: 't1-c' }))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['rm -rf old', 'ls'])
+  await chat.press('Allow')
+  chat.tellSession({ type: 'session/chatUpdated', chat: WORKER, changes: { status: 24 } })
+  await chat.settle(600)
+  assert.deepEqual(chat.approvals(), ['ls'])
+  chat.tellSession(settled('tool:w1'), needsApproval('rm -rf new', { call: 'w2' }))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['ls', 'rm -rf new'])
 })
