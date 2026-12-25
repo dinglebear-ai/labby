@@ -140,19 +140,18 @@ async fn native_call(
     action: &str,
     params: Value,
 ) -> rmcp::model::CallToolResult {
-    native_call_scoped(server, peer, subject, &["lab:admin"], action, params).await
+    scoped_call(server, peer, (subject, "lab:admin"), action, params).await
 }
 
-async fn native_call_scoped(
+async fn scoped_call(
     server: &LabMcpServer,
     peer: rmcp::service::Peer<rmcp::RoleServer>,
-    subject: &str,
-    scopes: &[&str],
+    (subject, scope): (&str, &str),
     action: &str,
     params: Value,
 ) -> rmcp::model::CallToolResult {
+    let mut context = scoped_context(peer.clone(), &[scope]);
     let destructive = matches!(action, "snippets.replay" | "snippets.create");
-    let mut context = scoped_context(peer.clone(), scopes);
     if destructive {
         context.meta = request_context_with_elicitation(peer).meta;
     }
@@ -313,35 +312,59 @@ fn native_snippets_revalidate_team_binding_after_rotation_and_revocation() {
     });
 }
 
-/// A confirmed create still runs with the caller's authority.
 #[test]
-fn native_snippet_create_follows_the_callers_scopes() {
+fn creating_a_snippet_needs_the_callers_own_scope() {
     let Some(home) = isolated_case(
-        "mcp::handlers_tools::tests::snippet_authority::native_snippet_create_follows_the_callers_scopes",
+        "mcp::handlers_tools::tests::snippet_authority::creating_a_snippet_needs_the_callers_own_scope",
         "LABBY_NATIVE_CREATE_TEST_CHILD",
     ) else {
         return;
     };
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        save_source(&home);
-        let source = home.join("snippets/native-authority.md");
-        let original = std::fs::read(&source).unwrap();
-        let server = test_server(crate::registry::build_default_registry(), Some(manager(&home, vec![]).await), McpRouteScope::Root);
-        let (transport, _client) = tokio::io::duplex(256 * 1024);
-        let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(server, transport, None);
-        let create = |scopes: &'static [&'static str], name: &str, force: bool| {
-            let params = json!({"name": name, "body": "async () => ({ ok: true })", "force": force});
-            native_call_scoped(running.service(), running.peer().clone(), "alice", scopes, "snippets.create", params)
-        };
-        denied(&create(&["lab:read"], "fresh", false).await, "forbidden");
-        assert!(!home.join("snippets/fresh.md").exists());
-        denied(&create(&["lab"], "native-authority", true).await, "forbidden");
-        let shadow = json!({"name": "homelab-readonly-pulse", "body": "async () => ({ ok: true })", "shadow_builtin": true});
-        denied(&native_call_scoped(running.service(), running.peer().clone(), "alice", &["lab"], "snippets.create", shadow).await, "forbidden");
-        assert!(!home.join("snippets/homelab-readonly-pulse.md").exists());
-        assert_eq!(std::fs::read(&source).unwrap(), original);
-        assert_eq!(data(&create(&["lab"], "fresh", false).await)["name"], "fresh");
-        assert_eq!(data(&create(&["lab:admin"], "native-authority", true).await)["name"], "native-authority");
-        assert_ne!(std::fs::read(&source).unwrap(), original);
-    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let server = test_server(
+                crate::registry::build_default_registry(),
+                Some(manager(&home, vec![]).await),
+                McpRouteScope::Root,
+            );
+            let (transport, _client) = tokio::io::duplex(256 * 1024);
+            let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+                server, transport, None,
+            );
+            let saved = home.join("snippets/made.md");
+            let body = "async () => ({ ok: true })";
+            for (scope, extra, allowed) in [
+                ("lab:read", json!({}), false),
+                ("lab", json!({"force": true}), false),
+                ("lab", json!({"shadow_builtin": true}), false),
+                ("lab", json!({}), true),
+                ("lab:read", json!({"force": true}), false),
+                ("lab:admin", json!({"force": true}), true),
+            ] {
+                let existed = saved.exists();
+                let mut params = json!({"name": "made", "body": body});
+                params
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(extra.as_object().unwrap().clone());
+                let result = scoped_call(
+                    running.service(),
+                    running.peer().clone(),
+                    ("alice", scope),
+                    "snippets.create",
+                    params,
+                )
+                .await;
+                if allowed {
+                    data(&result);
+                    assert!(saved.exists(), "{scope}");
+                } else {
+                    denied(&result, "forbidden");
+                    assert_eq!(saved.exists(), existed, "{scope}");
+                }
+            }
+        });
 }

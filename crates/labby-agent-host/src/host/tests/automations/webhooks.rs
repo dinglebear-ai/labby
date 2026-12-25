@@ -407,10 +407,16 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     assert!(me.get("error").is_none(), "{me}");
     let tools = json!([{"name": "look", "inputSchema": {"type": "object"}}]);
     let lends = json!({"type": "session/activeClientSet",
-        "activeClient": {"clientId": "c1", "tools": tools}});
+        "activeClient": {"clientId": "c1", "tools": tools.clone()}});
     alice.dispatch(first.as_str().unwrap(), 9, lends).await;
     let why = refusal(&mut alice, 9).await;
     assert!(why.contains("only reads"), "{why}");
+    let copy = json!({"channel": "ahp-session:/lent", "provider": "claude",
+        "activeClient": {"clientId": "c1", "tools": tools},
+        "_meta": {"acp": {"fork": {"session": first}}}});
+    let answer = alice.call("createSession", copy).await;
+    let why = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("only reads"), "{answer}");
 
     // What it says holds for new events, which leave the session that reads.
     let mut triggers = hooked("Answer it.")["triggers"].clone();
@@ -978,6 +984,77 @@ async fn a_session_that_reads_never_comes_back_as_one_that_writes() {
         .filter(|call| call.starts_with("issue"))
         .collect();
     assert!(issued[0].ends_with(" to read"), "{calls:?}");
+}
+
+/// The chat stays with its agent, and what a stranger wrote with it.
+#[tokio::test]
+async fn a_closed_chat_that_only_read_is_not_continued_as_one_that_writes() {
+    let rig = hooks().await;
+    let tokens = Arc::new(Tokens::default());
+    rig.host.set_mcp_tokens(tokens.clone());
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let first = entry["runs"][0]["primarySession"].clone();
+    let agent = {
+        let sessions = rig.sessions.0.lock().unwrap();
+        let record = sessions.values().next().unwrap();
+        record.provider_session_id.clone().unwrap()
+    };
+    let close = |channel: Value| json!({"channel": channel, "_meta": {"acp": {"wait": true}}});
+    let closed = alice.call("disposeSession", close(first)).await;
+    assert!(closed.get("error").is_none(), "{closed}");
+    assert!(rig.sessions.0.lock().unwrap().is_empty());
+
+    // Again and again, also after a restart.
+    let later = rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default()).await;
+    later.host.set_mcp_tokens(tokens.clone());
+    let issued = || {
+        let calls = tokens.calls.lock().unwrap();
+        let issued = calls.iter().filter(|call| call.starts_with("issue"));
+        issued.cloned().collect::<Vec<_>>()
+    };
+    let mut bob = later.client("alice").await;
+    for (n, client) in [(2, &mut alice), (3, &mut bob)] {
+        let uri = format!("ahp-session:/on{n}");
+        let resume = |id: &str| {
+            json!({"channel": uri, "provider": "claude",
+            "workingDirectories": ["file:///tmp/work"], "_meta": {"acp": {"sessionId": id}}})
+        };
+        // Nor does a client bring it tools as it is continued.
+        let mut lent = resume(&agent);
+        lent["activeClient"] = json!({"clientId": "c1",
+            "tools": [{"name": "look", "inputSchema": {"type": "object"}}]});
+        let refused = client.call("createSession", lent).await;
+        let why = refused["error"]["message"].as_str().unwrap_or_default();
+        assert!(why.contains("only reads"), "{refused}");
+        let answer = client.call("createSession", resume(&agent)).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+        for _ in 0..400 {
+            if issued().len() == n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let issued = issued();
+        assert_eq!(issued.len(), n, "{issued:?}");
+        assert!(issued[n - 1].ends_with(" to read"), "{issued:?}");
+        let closed = client.call("disposeSession", close(json!(uri))).await;
+        assert!(closed.get("error").is_none(), "{closed}");
+    }
+    // Another chat writes as before.
+    let own = json!({"channel": "ahp-session:/own", "provider": "claude",
+        "workingDirectories": ["file:///tmp/work"], "_meta": {"acp": {"sessionId": "other"}}});
+    bob.call("createSession", own).await;
+    for _ in 0..400 {
+        if issued().len() == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(!issued()[3].ends_with(" to read"), "{:?}", issued());
 }
 
 /// Else every later event would fail as the first one did.

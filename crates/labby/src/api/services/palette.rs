@@ -573,41 +573,45 @@ async fn execute_labby_action(
         }));
     }
     validate_labby_action_params(action, &request.params)?;
-    // Gateway, snippet and Artifact policy depends on who calls, so these go
-    // through the API handler that carries the caller. The registry dispatch
-    // has no caller and acts as the trusted local owner.
-    let api_request = Json(crate::api::ActionRequest {
+    let forwarded = crate::api::ActionRequest {
         action: action_name.to_string(),
         params: request.params,
-    });
-    let Json(result) = match service_name {
+    };
+    let result = match service_name {
+        // These decide by who is asking, which registry dispatch is not told:
+        // it takes a request without a caller as the local owner's.
         "gateway" => {
-            super::gateway::handle(
+            let Json(result) = super::gateway::handle(
                 State(state.clone()),
                 peer,
                 headers,
                 auth,
                 identity,
-                api_request,
+                Json(forwarded),
             )
-            .await?
+            .await?;
+            result
         }
         "snippets" => {
-            super::snippets::handle(State(state.clone()), peer, headers, auth, api_request).await?
+            let Json(result) =
+                super::snippets::handle(State(state.clone()), peer, headers, auth, Json(forwarded))
+                    .await?;
+            result
         }
         #[cfg(feature = "skills")]
         "artifacts" => {
-            super::skills::handle(
+            let Json(result) = super::skills::handle(
                 State(state.clone()),
                 peer,
                 headers,
                 auth,
                 identity,
-                api_request,
+                Json(forwarded),
             )
-            .await?
+            .await?;
+            result
         }
-        _ => Json((service.dispatch)(api_request.0.action, api_request.0.params).await?),
+        _ => (service.dispatch)(forwarded.action, forwarded.params).await?,
     };
     Ok(Json(PaletteExecuteResponse {
         receipt: PaletteExecutionReceipt {
@@ -2167,6 +2171,111 @@ mod tests {
         assert_eq!(value["receipt"]["executionMode"], "labby_action");
         assert!(value["receipt"].get("llmInvocations").is_none());
         assert!(value["receipt"].get("auditId").is_none());
+    }
+
+    /// The palette is one more way to the same actions, not a way around who may
+    /// use them.
+    #[tokio::test]
+    async fn palette_execute_runs_snippet_actions_as_the_caller() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::dispatch::helpers::TestLabHomeGuard::set(home.path().to_path_buf());
+        let manager = Arc::new(test_gateway_manager(
+            home.path().join("palette-snippets.toml"),
+            GatewayRuntimeHandle::default(),
+        ));
+        let state = AppState::from_registry(build_default_registry()).with_gateway_manager(manager);
+        let body = "async () => ({ ok: true })";
+        let create = |extra: Value| {
+            let mut params = json!({"name": "from-palette", "body": body});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            params
+        };
+        let saved = home.path().join("snippets/from-palette.md");
+        let outcome = |status: StatusCode| (status, saved.exists());
+        for (scope, action, params, expected) in [
+            (
+                "lab:read",
+                "snippets.create",
+                create(json!({})),
+                (StatusCode::FORBIDDEN, false),
+            ),
+            (
+                "lab:read",
+                "snippets.exec",
+                json!({"name": "inline", "body": body}),
+                (StatusCode::FORBIDDEN, false),
+            ),
+            (
+                "lab",
+                "snippets.create",
+                create(json!({"force": true})),
+                (StatusCode::FORBIDDEN, false),
+            ),
+            (
+                "lab",
+                "snippets.create",
+                create(json!({"shadow_builtin": true})),
+                (StatusCode::FORBIDDEN, false),
+            ),
+            (
+                "lab",
+                "snippets.create",
+                create(json!({})),
+                (StatusCode::OK, true),
+            ),
+        ] {
+            let auth = AuthContext {
+                sub: "user".to_string(),
+                actor_key: None,
+                scopes: vec![scope.to_string()],
+                issuer: "test".to_string(),
+                via_session: false,
+                csrf_token: None,
+                email: None,
+            };
+            let id = format!("labby:snippets::{action}");
+            let spec = crate::dispatch::snippets::ACTIONS
+                .iter()
+                .find(|spec| spec.name == action)
+                .unwrap();
+            let fingerprint = labby_action_schema(spec)
+                .as_ref()
+                .map(stable_json_fingerprint);
+            let request = json!({
+                "id": id,
+                "params": params,
+                "expectedContractHash": labby_action_contract_hash(&id, spec, fingerprint.as_deref()),
+                "confirmDestructive": true,
+            });
+            let app = super::routes(state.clone())
+                .router
+                .layer(axum::Extension(auth))
+                .with_state(state.clone());
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/execute")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(request.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let answer = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(
+                outcome(status),
+                expected,
+                "{scope} {action}: {}",
+                String::from_utf8_lossy(&answer)
+            );
+        }
     }
 
     #[tokio::test]
