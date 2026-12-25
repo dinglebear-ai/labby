@@ -106,10 +106,66 @@ pub(super) fn copy_session(from: &Path, to: &Path, session: &str) -> Result<()> 
 
 /// The file of a session: `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, with
 /// `.zst` when Codex compressed it.
-pub(super) fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
+fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
     let id = uuid::Uuid::parse_str(session)
         .map_err(|_| AgentHostError::InvalidRequest("the Codex session id is malformed".into()))?;
     let names = ["jsonl", "jsonl.zst"].map(|kind| format!("-{id}.{kind}"));
+    find(home, |file| {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        names.iter().any(|end| name.ends_with(end))
+    })
+}
+
+/// What a delete would do to the file of a session in a home.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Kept {
+    Missing,
+    /// Nothing there needs it.
+    Free,
+    /// A fork there does: Codex opens none without its original.
+    Needed,
+    /// A later session there cannot be read, so it may be a fork that does.
+    Unclear,
+}
+
+pub(super) fn copy_in(home: &Path, session: &str) -> Result<Kept> {
+    if rollout(home, session)?.is_none() {
+        return Ok(Kept::Missing);
+    }
+    let is_fork = |file: &Path| {
+        is_session(file) && original(file).is_ok_and(|id| id.as_deref() == Some(session))
+    };
+    if find(home, is_fork)?.is_some() {
+        return Ok(Kept::Needed);
+    }
+    let unread =
+        |file: &Path| is_session(file) && original(file).is_err() && !is_before(file, session);
+    Ok(match find(home, unread)? {
+        Some(_) => Kept::Unclear,
+        None => Kept::Free,
+    })
+}
+
+fn is_session(file: &Path) -> bool {
+    is_compressed(file) || file.extension().is_some_and(|kind| kind == "jsonl")
+}
+
+/// Whether `file` is `session`'s own, or of one that began before it and so is
+/// no fork of it. Codex's ids (UUID version 7) go up with time.
+fn is_before(file: &Path, session: &str) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name.trim_end_matches(".zst").trim_end_matches(".jsonl");
+    let id = stem.len().checked_sub(36).and_then(|at| stem.get(at..));
+    let id = id.and_then(|id| uuid::Uuid::parse_str(id).ok());
+    let (Some(id), Ok(session)) = (id, uuid::Uuid::parse_str(session)) else {
+        return false;
+    };
+    let timed = id.get_version_num() == 7 && session.get_version_num() == 7;
+    id == session || (timed && id < session)
+}
+
+/// The first of the session files in `home` that `wanted` takes.
+fn find(home: &Path, wanted: impl Fn(&Path) -> bool) -> Result<Option<PathBuf>> {
     let mut folders = vec![home.join("archived_sessions"), home.join("sessions")];
     while let Some(folder) = folders.pop() {
         let entries = match std::fs::read_dir(&folder) {
@@ -118,10 +174,9 @@ pub(super) fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
         };
         for entry in entries {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
             if entry.file_type()?.is_dir() {
                 folders.push(entry.path());
-            } else if names.iter().any(|end| name.ends_with(end)) {
+            } else if wanted(&entry.path()) {
                 return Ok(Some(entry.path()));
             }
         }

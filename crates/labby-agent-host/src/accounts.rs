@@ -686,30 +686,49 @@ impl AccountResolver for Accounts {
             return Ok(copies);
         }
         for other in self.list(owner, Some(provider)).await? {
-            if other.id == *account {
-                continue;
-            }
-            let launch = match self.resolve(owner, provider, Some(&other.id)).await {
-                Ok(launch) => launch,
+            let found = async {
+                let launch = self.resolve(owner, provider, Some(&other.id)).await?;
+                let Some(home) = launch.env.get(CODEX_HOME_ENV) else {
+                    return Ok((launch, codex::Kept::Missing));
+                };
+                let (home, session) = (PathBuf::from(home.expose()), session.to_owned());
+                let copy = move || codex::copy_in(&home, &session);
+                let copy = tokio::task::spawn_blocking(copy)
+                    .await
+                    .map_err(join_error)??;
+                Ok::<_, AgentHostError>((launch, copy))
+            };
+            match found.await {
+                // Before anything is deleted. A fork that moved here may not
+                // have run yet, so Codex may not know of it.
+                Ok((_, codex::Kept::Needed)) if other.id == *account => {
+                    return Err(AgentHostError::Conflict(
+                        "a fork of this chat still needs it; delete the fork first".into(),
+                    ));
+                }
+                Ok(_) if other.id == *account => {}
+                Ok((_, codex::Kept::Missing)) => {}
+                Ok((launch, codex::Kept::Free)) => copies.push(launch),
+                Ok((_, copy)) => tracing::info!(
+                    surface = "agent_host",
+                    account = %other.id,
+                    agent_session = session,
+                    why = if copy == codex::Kept::Needed {
+                        "a fork there needs it"
+                    } else {
+                        "a later session there cannot be read, and may be a fork of it"
+                    },
+                    "kept a deleted chat's copy with an account"
+                ),
                 // Such as the machine's own login, which its owner may not use
                 // any more. That must not keep every other chat from going.
-                Err(error) => {
-                    tracing::info!(
-                        surface = "agent_host",
-                        account = %other.id,
-                        kind = error.kind(),
-                        "did not look for a chat's copy with an account that cannot be used"
-                    );
-                    continue;
-                }
-            };
-            let Some(home) = launch.env.get(CODEX_HOME_ENV) else {
-                continue;
-            };
-            let (home, session) = (PathBuf::from(home.expose()), session.to_owned());
-            let file = tokio::task::spawn_blocking(move || codex::rollout(&home, &session));
-            if file.await.map_err(join_error)??.is_some() {
-                copies.push(launch);
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    account = %other.id,
+                    kind = error.kind(),
+                    %error,
+                    "could not look for a deleted chat's copy with an account"
+                ),
             }
         }
         Ok(copies)

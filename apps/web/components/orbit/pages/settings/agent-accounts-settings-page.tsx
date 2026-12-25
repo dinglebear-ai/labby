@@ -98,8 +98,17 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
     const asked = { at: Date.now() }
     usageAsked.current[id] = asked
     readAgentAccountUsage(id, device)
-      .catch((reason: unknown): AgentAccountUsage => ({ account_id: id, windows: [], message: getErrorMessage(reason, 'could not be read') }))
-      .then((read) => { if (usageAsked.current[id] === asked) setUsage((all) => ({ ...all, [id]: read })) })
+      .then(
+        (read) => { if (usageAsked.current[id] === asked) setUsage((all) => ({ ...all, [id]: read })) },
+        (reason: unknown) => {
+          if (usageAsked.current[id] !== asked) return
+          // Coming back to the page tries again at once.
+          asked.at = 0
+          if (isAbortError(reason)) return
+          // What was read before says when, so it stays.
+          setUsage((all) => ({ ...all, [id]: { account_id: id, windows: all[id]?.windows ?? [], message: getErrorMessage(reason, 'could not be read') } }))
+        },
+      )
   }, [device])
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
@@ -134,13 +143,15 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
 
   useEffect(() => {
     const onFocus = (): void => {
+      // Accounts and pools can change elsewhere, and a limit moves a pool on.
+      void load()
       for (const { id } of accounts ?? []) {
         if (Date.now() - (usageAsked.current[id]?.at ?? 0) > USAGE_FRESH_MS) readUsage(id)
       }
     }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [accounts, readUsage])
+  }, [accounts, load, readUsage])
 
   /** Read plan use again after a sign-in, which can be to another login. */
   function forgetUsage(id: string): void {
@@ -283,7 +294,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
         })}
       </SettingsCard>
 
-      {accounts?.length && !device ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} /> : null}
+      {accounts && !device ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} reloadAccounts={load} /> : null}
 
       {signIn ? (
         <SettingsCard title={`Sign in to ${signIn.name}`}>
@@ -388,11 +399,11 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       <ActionConfirmationDialog
         open={removing !== undefined}
         title={`Remove ${removing ? named(removing) : 'this account'}?`}
-        description={removing?.machine_login
+        description={`${removing?.machine_login
           ? 'Sessions that use it can no longer start. The machine itself stays signed in.'
           : removing?.provider === 'codex'
           ? 'Labby deletes this Codex login. Sessions that use it can no longer start.'
-          : 'Labby deletes the stored token. Sessions that use it can no longer start. The token itself stays valid at Anthropic.'}
+          : 'Labby deletes the stored token. Sessions that use it can no longer start. The token itself stays valid at Anthropic.'} A pool it is in goes on with its other accounts.`}
         confirmLabel="Remove account"
         busy={busy !== undefined}
         onOpenChange={(open) => { if (!open) setRemoving(undefined) }}

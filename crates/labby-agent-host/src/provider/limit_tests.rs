@@ -221,7 +221,7 @@ async fn a_deleted_chat_leaves_nothing_with_its_old_account() {
     let params = json!({"channel": CustomAgent::SESSION, "_meta": {"acp": {"delete": true}}});
     let answer = agent.call("disposeSession", params).await;
     assert!(answer.get("error").is_none(), "{answer}");
-    assert_eq!(left(&two), Vec::<std::path::PathBuf>::new());
-    assert_eq!(left(&one), Vec::<std::path::PathBuf>::new());
+    assert_eq!(left(&two), Vec::<PathBuf>::new());
+    assert_eq!(left(&one), Vec::<PathBuf>::new());
     agent.runtime.shutdown().await;
 }

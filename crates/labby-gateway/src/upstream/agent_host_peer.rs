@@ -175,6 +175,14 @@ pub async fn open_peer(name: &str, request: PeerRequest) -> Result<PeerSocket, T
     );
     match tokio::time::timeout(OPEN_TIMEOUT, connecting).await {
         Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(tungstenite::Error::Http(response))) if response.status().as_u16() == 401 => {
+            Err(ToolError::Sdk {
+                sdk_kind: "agent_host_peer_refused".to_string(),
+                message: format!(
+                    "the linked Labby `{name}` does not accept this sign-in any more (HTTP 401): sign in to it again with `agent_host.peers.sign_in`, or replace the token of a link that has one"
+                ),
+            })
+        }
         Ok(Err(tungstenite::Error::Http(response))) => Err(ToolError::Sdk {
             sdk_kind: "agent_host_peer_refused".to_string(),
             message: format!(

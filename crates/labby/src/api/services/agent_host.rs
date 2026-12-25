@@ -541,6 +541,12 @@ async fn peer_upgrade(
             }
         };
         let opened = std::time::Instant::now();
+        tracing::info!(
+            surface = "api",
+            service = accounts::SERVICE,
+            upstream,
+            "a linked Labby's agent host opened"
+        );
         let ended_by = peers::relay(socket, peer, ended).await;
         tracing::info!(
             surface = "api",
