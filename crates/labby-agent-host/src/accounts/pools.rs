@@ -182,11 +182,13 @@ impl Accounts {
 
     /// Where a chat goes on whose turn was refused at a limit of `account`: the
     /// next account of its pool that has some left, which becomes the active
-    /// one. `None` when no pool that switches holds it.
+    /// one. `account` itself when it was signed in to again since the chat's
+    /// agent began at `began`. `None` when no pool that switches holds it.
     pub(super) async fn next_in_pool(
         &self,
         owner: &OwnerId,
         account: &AccountId,
+        began: Instant,
     ) -> Result<Option<LimitReached>> {
         let pools = self.pools(owner).await?;
         let Some(pool) = pools
@@ -200,6 +202,14 @@ impl Accounts {
             let found = labels.iter().find(|account| &account.id == id);
             found.map_or_else(|| id.to_string(), |account| account.label.clone())
         };
+        if self.claude_reports.is_old_login(account, began) {
+            // Its new login did not refuse anything.
+            return Ok(Some(LimitReached {
+                account: label(account),
+                next: Some((account.clone(), label(account))),
+                pool: pool.label,
+            }));
+        }
         let refused = {
             let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
             refused.retain(|_, at| at.elapsed() < REFUSED_FOR);
@@ -225,9 +235,9 @@ impl Accounts {
                 Ok(usage) if !usage.limit_reached => usage,
                 _ => continue,
             };
-            let some_left = !usage.windows.is_empty()
-                && !usage.windows.iter().any(|window| window.limit_reached);
-            if some_left || pool.active.as_ref() == Some(id) {
+            let used_up = usage.windows.iter().any(|window| window.limit_reached);
+            let known = !usage.windows.is_empty();
+            if !used_up && (known || pool.active.as_ref() == Some(id)) {
                 next = Some(id);
                 break;
             }

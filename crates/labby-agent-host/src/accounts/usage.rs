@@ -182,6 +182,12 @@ impl ClaudeReports {
         self.lock().insert(account.clone(), reports);
     }
 
+    /// Whether `account` was signed in to again since an agent began at `began`.
+    pub(super) fn is_old_login(&self, account: &AccountId, began: Instant) -> bool {
+        let since = self.lock().get(account).and_then(|kept| kept.since);
+        since.is_some_and(|since| began < since)
+    }
+
     pub(super) fn read(&self, account: &AccountId) -> Reading {
         let now = jiff::Timestamp::now();
         let reports = self.lock();

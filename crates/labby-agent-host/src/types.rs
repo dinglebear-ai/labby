@@ -721,12 +721,13 @@ pub trait AccountResolver: Send + Sync {
     /// much of its plan is left. Called for every update, so it must not block.
     fn note_update(&self, _account: &AccountId, _began: Instant, _params: &Value) {}
 
-    /// A turn under `account` was refused at a limit of its plan. `None` leaves
-    /// the chat where it is.
+    /// A turn under `account` was refused at a limit of its plan. Its agent
+    /// began to start at `began`. `None` leaves the chat where it is.
     fn after_limit(
         &self,
         _owner: &OwnerId,
         _account: &AccountId,
+        _began: Instant,
     ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
         async { Ok(None) }
     }
@@ -769,8 +770,9 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         &self,
         owner: &OwnerId,
         account: &AccountId,
+        began: Instant,
     ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
-        (**self).after_limit(owner, account)
+        (**self).after_limit(owner, account, began)
     }
 
     fn copy_session(

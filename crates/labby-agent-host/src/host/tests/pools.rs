@@ -28,6 +28,7 @@ impl AccountResolver for Pool {
         &self,
         _: &OwnerId,
         account: &AccountId,
+        _: Instant,
     ) -> Result<Option<crate::LimitReached>> {
         Ok(self.1.lock().unwrap().then(|| crate::LimitReached {
             account: account.to_string(),
@@ -79,7 +80,7 @@ async fn recorded(
     alice.initialize("c1").await;
     let params = json!({
         "channel": format!("ahp-session:/{session}"),
-        "provider": "claude",
+        "provider": "codex",
         "workingDirectories": ["file:///tmp/work"],
         "config": {"account": "pool"},
     });
@@ -178,6 +179,11 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
     settle().await;
     assert_eq!((account(), closes()), (Some(AccountId::new("work")), 0));
 
+    // A title of a client's own goes along.
+    let named = json!({"type": "session/titleChanged", "title": "Mine"});
+    alice.dispatch("ahp-session:/s1", 1, named).await;
+    provider_saw(&provider, "title acp-s1 Mine work").await;
+    settle().await;
     events.send(quota()).await.unwrap();
     provider_saw(&provider, "close s1").await;
     settle().await;
@@ -191,8 +197,9 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
         .call("subscribe", json!({"channel": "ahp-session:/s1"}))
         .await;
     let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
-    alice.dispatch(chat.as_str().unwrap(), 1, turn("t1")).await;
+    alice.dispatch(chat.as_str().unwrap(), 2, turn("t1")).await;
     provider_saw(&provider, "start s1 /tmp/work Some(\"acp-s1\") personal").await;
+    provider_saw(&provider, "title acp-s1 Mine personal").await;
 }
 
 fn quota(session: &str, of: Option<&str>) -> ProviderEvent {

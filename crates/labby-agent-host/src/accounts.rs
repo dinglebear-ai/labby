@@ -513,8 +513,9 @@ impl AccountResolver for Accounts {
         &self,
         owner: &OwnerId,
         account: &AccountId,
+        began: Instant,
     ) -> Result<Option<LimitReached>> {
-        self.next_in_pool(owner, account).await
+        self.next_in_pool(owner, account, began).await
     }
 
     async fn copy_session(

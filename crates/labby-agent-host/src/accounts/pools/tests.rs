@@ -319,7 +319,10 @@ async fn a_pool_that_switches_goes_on_to_the_next_account_with_some_left() {
         .await
         .unwrap();
     let after = async |account: &AccountId| {
-        let limit = accounts.after_limit(&jake, account).await.unwrap()?;
+        let limit = accounts
+            .after_limit(&jake, account, Instant::now())
+            .await
+            .unwrap()?;
         assert_eq!(limit.pool, "main");
         Some((limit.account, limit.next.map(|(id, _)| id)))
     };
@@ -378,8 +381,17 @@ async fn a_chat_does_not_go_back_to_an_account_that_just_refused() {
     accounts.note_update(&b, Instant::now(), &report);
     used(&accounts, &a, "allowed");
     used(&accounts, &c, "allowed");
+    // Also when it is the active one.
+    accounts
+        .update_pool(&jake, &pool.id, active(&b))
+        .await
+        .unwrap();
     for (from, to) in [(&a, Some(&c)), (&c, Some(&b)), (&b, None), (&a, None)] {
-        let limit = accounts.after_limit(&jake, from).await.unwrap().unwrap();
+        let limit = accounts
+            .after_limit(&jake, from, Instant::now())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(limit.next.as_ref().map(|(id, _)| id), to);
     }
 }
@@ -402,7 +414,11 @@ async fn chats_at_a_limit_go_where_the_first_one_went() {
         ..switching()
     };
     accounts.update_pool(&jake, &pool.id, change).await.unwrap();
-    let limit = accounts.after_limit(&jake, &ids[0]).await.unwrap().unwrap();
+    let limit = accounts
+        .after_limit(&jake, &ids[0], Instant::now())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(limit.next.unwrap().0, ids[2]);
 }
 
@@ -448,6 +464,33 @@ read -r line; read -r line; cat "$CODEX_HOME/answer"
         .update_pool(&jake, &pool.id, switching())
         .await
         .unwrap();
-    let limit = accounts.after_limit(&jake, &ids[0]).await.unwrap().unwrap();
+    let limit = accounts
+        .after_limit(&jake, &ids[0], Instant::now())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(limit.next.unwrap().1, "good");
+}
+
+#[tokio::test]
+async fn a_refusal_of_an_old_login_does_not_count_for_the_new_one() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let a = claude(&accounts, &jake, "a").await;
+    let b = claude(&accounts, &jake, "b").await;
+    let pool = accounts
+        .create_pool(&jake, "main", vec![a.clone(), b.clone()])
+        .await
+        .unwrap();
+    accounts
+        .update_pool(&jake, &pool.id, switching())
+        .await
+        .unwrap();
+    let began = Instant::now();
+    accounts.claude_reports.forget(&a);
+    let limit = accounts.after_limit(&jake, &a, began).await.unwrap();
+    assert_eq!(limit.unwrap().next.unwrap().0, a);
+    assert!(accounts.refused.lock().unwrap().is_empty());
+    let limit = accounts.after_limit(&jake, &a, Instant::now()).await;
+    assert_eq!(limit.unwrap().unwrap().next.unwrap().0, b);
 }

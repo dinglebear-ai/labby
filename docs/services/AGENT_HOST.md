@@ -166,14 +166,17 @@ provider refuses a turn because the account's plan is used up:
 - the chat goes on under that account with its history, and a notice in it says
   so. The refused message is not sent again, since part of its work may be done;
 - with no account left, or when the move fails, the chat stays where it is and
-  the notice says that. An agent that began other work by itself meanwhile is
-  not stopped: the next refusal moves the chat.
+  the notice says that. An agent that began another turn by itself meanwhile
+  is not stopped: the next refusal moves the chat. Work it still has running in
+  the background, such as a subagent, ends with the move.
 
 It moves every chat under an account of the pool, also one that was started
 under the account itself. Each move is a normal session under the other login:
 nothing hides it from the provider. Codex keeps a session's file in its
-account's `CODEX_HOME`, so Labby copies that file to the next account's. The
-files of its subagents stay behind. Codex can refuse to go on with a
+account's `CODEX_HOME`, so Labby copies that file to the next account's,
+with the one it was forked from. The first account keeps its file, also when the
+chat is deleted later, until that account is removed. The files of the chat's
+subagents stay behind. Codex can refuse to go on with a
 session of another login; the turn then fails with what it says, and a new
 session is the way on.
 

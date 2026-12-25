@@ -385,7 +385,7 @@ where
                             // waits for that starts in the next account.
                             let core = inner.dispatcher.lock();
                             if !core.of_subagent(&uri, params) {
-                                core.enqueue(&uri, Job::AtLimit(account));
+                                core.enqueue(&uri, Job::AtLimit(account, began));
                             }
                         }
                     }
@@ -1463,7 +1463,9 @@ async fn run_session<S, P, A, M>(
                 }
                 core.settle_archive(&uri);
             }
-            Job::AtLimit(account) => switch_account(&inner, &uri, &session, &account).await,
+            Job::AtLimit(account, began) => {
+                switch_account(&inner, &uri, &session, &account, began).await;
+            }
             Job::Archive => sync_archive(&inner, &uri).await,
             Job::Rename => {
                 let waits = {
@@ -1934,6 +1936,7 @@ async fn switch_account<S, P, A, M>(
     uri: &str,
     session: &SessionId,
     account: &AccountId,
+    began: Instant,
 ) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -1963,17 +1966,27 @@ async fn switch_account<S, P, A, M>(
         return;
     };
     let moved = async {
-        let Some(limit) = inner.accounts.after_limit(&record.owner, account).await? else {
+        let Some(limit) = inner
+            .accounts
+            .after_limit(&record.owner, account, began)
+            .await?
+        else {
             return Ok(None);
         };
-        let title = format!("{} has reached its limit", limit.account);
+        let mut title = format!("{} has reached its limit", limit.account);
         let Some((to, name)) = limit.next else {
-            let more = format!("No other account in the pool {} has any left.", limit.pool);
+            let more = format!(
+                "No other account in the pool {} can take this chat now.",
+                limit.pool
+            );
             return Ok(Some((title, more)));
         };
         if inner.mapper.is_working(session) {
             // It began something by itself meanwhile, which would be lost.
             return Ok(None);
+        }
+        if to == *account {
+            title = format!("{name} was signed in to again");
         }
         let more = match move_session(inner, uri, &record, to).await {
             Ok(()) => format!(
@@ -2043,12 +2056,20 @@ where
         let entry = core.sessions.get(uri);
         entry.and_then(|entry| entry.state.default_chat.clone())
     };
+    let agent_session = record
+        .provider_session_id
+        .as_deref()
+        .filter(|_| record.account.as_ref() != Some(&to));
+    if let Some(id) = agent_session {
+        // Whether it can move shows before its agent stops.
+        inner.accounts.copy_session(&from, &to, id).await?;
+    }
     // Its own chat can have a message that waits for this.
     let why = "the chat moved to another account";
     let stopped = stop_agent(inner, uri, chat.as_deref(), PROVIDER_UNAVAILABLE, why).await;
     inner.dispatcher.lock().settle_archive(uri);
     stopped?;
-    if let Some(id) = &record.provider_session_id {
+    if let Some(id) = agent_session {
         inner.accounts.copy_session(&from, &to, id).await?;
     }
     let Some(mut moved) = inner.dispatcher.lock().refreshed_record(uri) else {
@@ -2059,6 +2080,11 @@ where
     let mut core = inner.dispatcher.lock();
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
+        let titled = !entry.state.title.is_empty() && entry.renamed.is_none();
+        if titled && record.provider == ProviderKind::Codex {
+            // Codex keeps it apart from the session's file.
+            entry.renamed = Some(entry.state.title.clone());
+        }
     }
     Ok(())
 }

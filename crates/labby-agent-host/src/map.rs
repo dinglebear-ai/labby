@@ -2952,7 +2952,7 @@ where
     fn is_working(&self, session: &SessionId) -> bool {
         self.lock()
             .get_mut(session)
-            .is_some_and(|live| live.mapper().active_turn_id().is_some())
+            .is_some_and(|live| live.deferred.is_some() || live.mapper().active_turn_id().is_some())
     }
 
     fn confirmed(&self, session: &SessionId) -> Map<String, Value> {

@@ -100,7 +100,7 @@ pub(super) struct SessionEntry {
     /// this run added, so it is never written over the stored copy.
     pub(super) extras_unread: bool,
     /// The title a client gave the session that its agent has yet to hear.
-    renamed: Option<String>,
+    pub(super) renamed: Option<String>,
     /// The agent is being told one.
     renaming: bool,
     /// The last title that was not a client's.

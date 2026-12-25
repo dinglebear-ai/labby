@@ -69,9 +69,9 @@ enum Job {
     EndHold,
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
-    /// A turn was refused at a limit of this account: move the session to the
-    /// next account of its pool.
-    AtLimit(AccountId),
+    /// A turn was refused at a limit of this account, by an agent that began to
+    /// start then: move the session to the next account of its pool.
+    AtLimit(AccountId, std::time::Instant),
     /// Write the session's title and working directories to the index.
     Persist,
     /// Write the session's extras beside the index.
