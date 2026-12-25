@@ -891,6 +891,7 @@ impl Core {
         entry.extras.parent = None;
         let first = entry.state.default_chat.clone().unwrap_or_default();
         self.relist(uri);
+        self.sync_changesets(uri, false);
         self.announce(uri);
         self.commit_internal(
             &first,

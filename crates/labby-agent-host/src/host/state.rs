@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use ahp::reducers::{
-    ReduceOutcome, apply_action_to_chat, apply_action_to_root, apply_action_to_session,
-    apply_action_to_terminal,
+    ReduceOutcome, apply_action_to_changeset, apply_action_to_chat, apply_action_to_root,
+    apply_action_to_session, apply_action_to_terminal,
 };
 use ahp_types::actions::StateAction;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
@@ -26,9 +26,11 @@ use ahp_types::state::{
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+mod changesets;
 #[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminals;
 
+use changesets::ChangesetEntry;
 use terminals::TerminalEntry;
 
 use super::dispatchable::{
@@ -40,6 +42,8 @@ use super::{GoBack, Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 mod watches;
+#[cfg(unix)]
+pub(super) use changesets::{REVERT, Source as ChangesetSource};
 #[cfg(unix)]
 pub(super) use watches::Grant;
 
@@ -258,6 +262,7 @@ pub(super) struct Core {
     pub(super) sessions: HashMap<String, SessionEntry>,
     chats: HashMap<String, ChatEntry>,
     watches: HashMap<String, watches::Watch>,
+    changesets: HashMap<String, ChangesetEntry>,
     terminals: HashMap<String, TerminalEntry>,
     /// The serverSeq of the last change to each owner's list of terminals.
     terminals_changed: HashMap<OwnerId, u64>,
@@ -322,6 +327,7 @@ impl Core {
             sessions: HashMap::new(),
             chats: HashMap::new(),
             watches: HashMap::new(),
+            changesets: HashMap::new(),
             terminals: HashMap::new(),
             terminals_changed: HashMap::new(),
             shells: Some(mpsc::channel(1)),
@@ -443,6 +449,7 @@ impl Core {
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
             Kind::Watch => self.watches.get_mut(uri).map(|w| &mut w.subs),
             Kind::Terminal => self.terminals.get_mut(uri).map(TerminalEntry::subs_mut),
+            Kind::Changeset => self.changesets.get_mut(uri).map(|c| &mut c.subs),
         }
     }
 
@@ -469,6 +476,11 @@ impl Core {
                 .get(uri)
                 .map(|t| t.subs.iter().copied().collect())
                 .unwrap_or_default(),
+            Some(Kind::Changeset) => self
+                .changesets
+                .get(uri)
+                .map(|c| c.subs.iter().copied().collect())
+                .unwrap_or_default(),
             None => Vec::new(),
         }
     }
@@ -484,6 +496,7 @@ impl Core {
             }
             Kind::Watch => self.watches.get(uri).map(|w| &w.owner),
             Kind::Terminal => self.terminals.get(uri).map(|t| &t.owner),
+            Kind::Changeset => self.changesets.get(uri).map(|c| &c.owner),
         }
     }
 
@@ -510,6 +523,11 @@ impl Core {
                 .get(uri)
                 .filter(|t| &t.owner == owner)
                 .map(|t| t.inc),
+            Kind::Changeset => self
+                .changesets
+                .get(uri)
+                .filter(|c| &c.owner == owner)
+                .map(|c| c.inc),
         }
     }
 
@@ -648,7 +666,9 @@ impl Core {
                 // Pages are not kept for replay.
                 Some(info) if info.inc == inc && info.turns.is_none() => {
                     let floor = last.max(info.floor);
-                    replay &= self.ring.covers(floor) && !self.missed_terminals(&key.0, uri, floor);
+                    replay &= self.ring.covers(floor)
+                        && !self.missed_terminals(&key.0, uri, floor)
+                        && !self.missed_changeset(uri, floor);
                     floors.insert(uri.clone(), floor);
                 }
                 _ => replay = false,
@@ -753,6 +773,7 @@ impl Core {
                 }));
             }
             Kind::Terminal => to_value(&self.terminals.get(uri)?.state),
+            Kind::Changeset => to_value(&self.changesets.get(uri)?.state),
         };
         let floor = self.seq;
         if let Some(key) = self.client_key(conn)
@@ -1094,6 +1115,7 @@ impl Core {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.extras = extras;
         }
+        self.sync_changesets(uri, false);
         self.enqueue(uri, job);
         Ok(receiver)
     }
@@ -1188,6 +1210,7 @@ impl Core {
                     .filter(|title| !title.is_empty());
                 entry.extras = extras;
             }
+            self.sync_changesets(&uri, false);
             // Its agent stopped with an earlier Labby, before it was told.
             self.settle_archive(&uri);
             queues.push((uri, jobs));
@@ -1222,6 +1245,8 @@ impl Core {
                     entry.record = Some(record);
                     entry.last_activity = Instant::now();
                 }
+                // A client may have changed them meanwhile.
+                self.sync_changesets(uri, true);
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
             }
             Err(failed) => self.commit_internal(
@@ -1537,6 +1562,7 @@ impl Core {
         for chat in chats {
             self.drop_chat(&chat);
         }
+        self.close_changesets_of(uri);
         self.notify_root_owner(
             uri,
             "root/sessionRemoved",
@@ -1693,7 +1719,7 @@ impl Core {
             let agent = self.session_of(channel);
             let agent = agent.and_then(|uri| self.sessions.get(&uri));
             let (session, chat) = match kind {
-                Kind::Root | Kind::Watch | Kind::Terminal => (None, None),
+                Kind::Root | Kind::Watch | Kind::Terminal | Kind::Changeset => (None, None),
                 Kind::Session => (agent.map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1902,6 +1928,14 @@ impl Core {
                     .state,
                 &action,
             ),
+            Kind::Changeset => apply_action_to_changeset(
+                &mut self
+                    .changesets
+                    .get_mut(channel)
+                    .ok_or("unknown channel")?
+                    .state,
+                &action,
+            ),
         };
         match outcome {
             ReduceOutcome::Applied => {}
@@ -1917,7 +1951,7 @@ impl Core {
             envelope["origin"] = origin;
         }
         let message = notification("action", envelope.clone());
-        if kind != Kind::Terminal {
+        if !matches!(kind, Kind::Terminal | Kind::Changeset) {
             self.ring.push(seq, channel, envelope.to_string());
         }
         // What is typed can be a password, so only its sender hears of it.
@@ -1963,6 +1997,8 @@ impl Core {
         }
         if kind == Kind::Terminal {
             self.terminal_committed(channel, seq, &action);
+        } else if let Some(changeset) = self.changesets.get_mut(channel) {
+            changeset.changed = seq;
         } else {
             self.after_commit(channel, kind, &action, source);
         }
@@ -1992,7 +2028,7 @@ impl Core {
             );
         }
         match kind {
-            Kind::Root | Kind::Watch | Kind::Terminal => {}
+            Kind::Root | Kind::Watch | Kind::Terminal | Kind::Changeset => {}
             Kind::Session => {
                 if matches!(action, StateAction::SessionReady(_)) {
                     let chats: Vec<String> = self.sessions[channel]
@@ -2045,6 +2081,7 @@ impl Core {
                         record.updated_at = jiff::Timestamp::now();
                     }
                     self.enqueue(channel, Job::Persist);
+                    self.sync_changesets(channel, true);
                 }
                 if let StateAction::SessionIsArchivedChanged(change) = action
                     && let Some(entry) = self.sessions.get_mut(channel)
@@ -2106,7 +2143,7 @@ impl Core {
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
         match kind_of(channel)? {
-            Kind::Root | Kind::Watch | Kind::Terminal => None,
+            Kind::Root | Kind::Watch | Kind::Terminal | Kind::Changeset => None,
             Kind::Session => self
                 .sessions
                 .contains_key(channel)
@@ -3098,6 +3135,7 @@ impl Core {
             }
             Kind::Watch => return Err("watches have no fixtures".to_owned()),
             Kind::Terminal => self.seed_terminal_for_test(channel, from_fixture(state)?),
+            Kind::Changeset => self.seed_changeset_for_test(channel, from_fixture(state)?),
         }
         Ok(())
     }
