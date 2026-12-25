@@ -111,17 +111,19 @@ struct FileDigest {
 pub fn export_bundle(destination: &Path) -> Result<DurableStateExport> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
+    let destination = &absolute_bundle_path(destination)?;
     ensure_bundle_outside_installation_root(destination, &paths)?;
     let _locks = lock_for_recovery(&paths)?;
     let undid_interrupted_restore = recover_interrupted_restore(&paths)?;
     let export = || {
-        ensure!(!destination.exists(), "backup destination already exists");
-        private_dir(destination)?;
-        private_dir(&destination.join("payload"))?;
-        let result = export_locked(&paths, destination).and_then(|manifest| {
-            write_bundle_authentication(destination, &paths)?;
-            Ok(manifest)
-        });
+        create_new_bundle(destination)?;
+        let result = sync_parent(destination)
+            .and_then(|()| private_dir(&destination.join("payload")))
+            .and_then(|()| export_locked(&paths, destination))
+            .and_then(|manifest| {
+                write_bundle_authentication(destination, &paths)?;
+                Ok(manifest)
+            });
         if result.is_err() {
             drop(fs::remove_dir_all(destination));
         }
@@ -146,6 +148,32 @@ fn mention_undone_restore<T>(undone: bool, result: Result<T>) -> Result<T> {
     }
 }
 
+fn absolute_bundle_path(bundle: &Path) -> Result<PathBuf> {
+    std::path::absolute(bundle).context("bundle path is not usable")
+}
+
+/// Create the bundle directory itself, never adopting one that exists.
+fn create_new_bundle(destination: &Path) -> Result<()> {
+    ensure!(
+        !destination.exists(),
+        "backup destination already exists: {}",
+        destination.display()
+    );
+    let parent = destination
+        .parent()
+        .context("backup destination has no parent directory")?;
+    private_dir(parent)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder
+        .create(destination)
+        .with_context(|| format!("create backup destination {}", destination.display()))
+}
+
 /// The lifecycle and browser locks, also while an interrupted restore is
 /// waiting to be settled.
 fn lock_for_recovery(
@@ -156,7 +184,8 @@ fn lock_for_recovery(
 )> {
     let lifecycle = InstallationLifecycleLock::acquire_recovery(paths)?;
     let database = paths.root().join("browser/browser.db");
-    let browser = labby_browser::BrowserStorageLock::acquire_existing(&database)?;
+    let browser = labby_browser::BrowserStorageLock::acquire_existing(&database)
+        .with_context(|| format!("lock browser storage {}", database.display()))?;
     Ok((lifecycle, browser))
 }
 
@@ -205,6 +234,7 @@ fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<Durabl
 pub fn verify_bundle(bundle: &Path) -> Result<DurableStateManifest> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
+    let bundle = &absolute_bundle_path(bundle)?;
     ensure_bundle_outside_installation_root(bundle, &paths)?;
     let _locks = lock_for_recovery(&paths)?;
     verify_bundle_authentication(bundle, &paths)?;
@@ -286,6 +316,7 @@ fn verify_bundle_locked(
 pub fn restore_bundle(bundle: &Path) -> Result<DurableStateRestore> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
+    let bundle = &absolute_bundle_path(bundle)?;
     ensure_bundle_outside_installation_root(bundle, &paths)?;
     let _locks = lock_for_recovery(&paths)?;
     let undone = recover_interrupted_restore(&paths)?;
