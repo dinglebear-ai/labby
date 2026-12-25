@@ -144,12 +144,13 @@ masking failed service restarts.
 `/ready` returns 503 with `status: "not_ready"` and `pending` until the
 readiness predicates pass. After that it returns 200 with `status: "ready"`
 only when nothing is degraded. It returns 200 with `status: "degraded"` and a
-`degraded` list of stable codes when an optional subsystem is unavailable. The
-codes are `artifacts_unavailable`, `access_setup_pending`, and
-`access_blocked`. `curl -f` accepts a degraded process. A gate that must refuse
-degraded deploys checks `status == "ready"`. For the cause, run
-`doctor system.checks` (`subsystem:<code>` findings) or `labby setup check`
-(`config` check).
+`degraded` list of stable codes when an optional subsystem is unavailable.
+[Doctor](../services/DOCTOR.md#readiness-codes) lists every code. `curl -f`
+accepts a degraded process. A gate that must refuse degraded deploys checks
+`status == "ready"`. For the cause, run
+`doctor system.checks` through the serving process (`capability:<code>`
+findings), `doctor access.check` for `access_setup_pending` and
+`access_blocked`, or `labby setup check` (`config` check).
 
 ### Restarts
 

@@ -853,7 +853,7 @@ fn config_startup_findings() -> Vec<Finding> {
 /// Project subsystems this process recorded as degraded at startup.
 ///
 /// Only a serving process records degradations; a standalone CLI run reports
-/// none here and relies on `config:startup-validation` instead.
+/// none here and relies on `config_startup_findings` instead.
 fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Finding> {
     health
         .degraded_details()

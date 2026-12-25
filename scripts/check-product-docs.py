@@ -523,6 +523,52 @@ def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
                     )
 
 
+def readiness_and_config_codes() -> tuple[set[str], set[str]]:
+    """Read the codes `/ready` can return and the doctor-only ones from the Rust sources."""
+    sources = {}
+    for name in ("runtime_health", "api/health", "composition/config_check", "dispatch/doctor/system"):
+        text = (ROOT / f"crates/labby/src/{name}.rs").read_text(encoding="utf-8")
+        text = re.sub(r"(?m)^\s*//.*$", "", text)
+        sources[name] = re.split(r"(?m)^#\[cfg\(test\)\]\n(?:#.*\n)*mod ", text)[0]
+    health = sources["runtime_health"] + sources["api/health"]
+    ready = set(re.findall(r'const \w+: &(?:\'static )?str\s*=\s*"([a-z0-9_]+)"', health))
+    ready.update(re.findall(r'degraded\.push\(\s*"([a-z0-9_]+)"', health))
+
+    # `labby serve` records the non-fatal runtime guard problems for `/ready`.
+    config = sources["composition/config_check"]
+    guards = re.search(r"(?ms)^fn validate_runtime_guards\(.*?^}", config)
+    ready.update(
+        re.findall(r'code: "([a-z0-9_]+)",\s*fatal: false', guards.group() if guards else "")
+    )
+    doctor = set(re.findall(r'code: "([a-z0-9_]+)"', config))
+    doctor.update(re.findall(r'"capability:([a-z0-9_]+)"', sources["dispatch/doctor/system"]))
+    return ready, doctor - ready
+
+
+def validate_readiness_codes(failures: list[str]) -> None:
+    """Match the documented readiness codes and doctor check ids with the emitted ones."""
+    reference = "docs/services/DOCTOR.md"
+    text = (ROOT / reference).read_text(encoding="utf-8")
+    ready, config = readiness_and_config_codes()
+    for heading, emitted in (("Readiness codes", ready), ("Configuration codes", config)):
+        documented = service_names_from_table(text, heading)
+        for code in sorted(emitted - documented):
+            failures.append(f"{reference}: {heading} table omits `{code}`")
+        for code in sorted(documented - emitted):
+            failures.append(f"{reference}: {heading} table lists `{code}`, which Labby never emits")
+
+    doctor = (ROOT / "crates/labby/src/dispatch/doctor/system.rs").read_text(encoding="utf-8")
+    known = {f"capability:{code}" for code in ready | config}
+    known.update(f"{prefix}:<code>" for prefix in re.findall(r'check: format!\("(\w+):\{', doctor))
+    known.update(re.findall(r'"(config:[^"{}]+)"', doctor))
+    for name in (reference, "docs/services/SETUP.md", "docs/runtime/HOST_GATEWAY.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for match in re.finditer(r"`((?:capability|config|subsystem):[^`\s]+)`", text):
+            if match[1] not in known:
+                line = text.count("\n", 0, match.start()) + 1
+                failures.append(f"{name}:{line}: doctor never emits the check id {match[1]}")
+
+
 def main() -> int:
     failures: list[str] = []
     paths = canonical_docs()
@@ -546,6 +592,7 @@ def main() -> int:
     validate_install_config_deployment_contracts(failures)
     validate_shipped_skill_cli_examples(failures)
     validate_documented_cli_commands(failures)
+    validate_readiness_codes(failures)
 
     if failures:
         print(f"product docs check failed ({len(failures)} issue(s)):", file=sys.stderr)

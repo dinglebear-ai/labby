@@ -129,6 +129,87 @@ class ProductDocsCrateReadmeTests(unittest.TestCase):
         self.assertEqual(MODULE.canonical_docs(), [])
 
 
+class ProductDocsReadinessCodeTests(unittest.TestCase):
+    """Edit copies of the real sources and docs, so the parsing is exercised as well."""
+
+    DOCTOR = "docs/services/DOCTOR.md"
+    RUNTIME = "crates/labby/src/runtime_health.rs"
+    HEALTH = "crates/labby/src/api/health.rs"
+    CONFIG = "crates/labby/src/composition/config_check.rs"
+    SYSTEM = "crates/labby/src/dispatch/doctor/system.rs"
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name in (
+            self.DOCTOR, self.RUNTIME, self.HEALTH, self.CONFIG, self.SYSTEM,
+            "docs/services/SETUP.md", "docs/runtime/HOST_GATEWAY.md",
+        ):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((MODULE.ROOT / name).read_bytes())
+        root_patch = patch.object(MODULE, "ROOT", self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+
+    def failures_after(self, name: str, old: str, new: str) -> list[str]:
+        path = self.root / name
+        original = path.read_text(encoding="utf-8")
+        self.assertIn(old, original)
+        path.write_text(original.replace(old, new, 1), encoding="utf-8")
+        failures: list[str] = []
+        MODULE.validate_readiness_codes(failures)
+        path.write_text(original, encoding="utf-8")
+        return failures
+
+    def test_repository_documents_every_code(self) -> None:
+        failures: list[str] = []
+        MODULE.validate_readiness_codes(failures)
+        self.assertEqual(failures, [])
+
+    def test_new_codes_need_a_documentation_row(self) -> None:
+        constant = 'pub(crate) const ARTIFACTS_UNAVAILABLE: &str ='
+        guard = 'code: "host_validation_disabled",'
+        for name, old, new, heading in (
+            (self.RUNTIME, constant, f'pub(crate) const NEW: &str =\n    "new_code";\n{constant}', "Readiness"),
+            (self.HEALTH, "    degraded\n}", '    degraded.push("new_code".to_owned());\n    degraded\n}', "Readiness"),
+            (self.CONFIG, guard, f'code: "new_code",\n            fatal: false,\n{guard}', "Readiness"),
+            (self.CONFIG, guard, f'code: "new_code",\n            fatal: true,\n{guard}', "Configuration"),
+        ):
+            with self.subTest(name=name, heading=heading):
+                self.assertEqual(
+                    self.failures_after(name, old, new),
+                    [f"{self.DOCTOR}: {heading} codes table omits `new_code`"],
+                )
+
+    def test_codes_in_comments_and_unit_tests_are_not_emitted(self) -> None:
+        for old, new in (
+            ("pub(crate) const ARTIFACTS", '// const OLD: &str = "old_code";\npub(crate) const ARTIFACTS'),
+            ("    use super::*;", '    use super::*;\n    const FIXTURE: &str = "fixture_code";'),
+        ):
+            with self.subTest(new=new):
+                self.assertEqual(self.failures_after(self.RUNTIME, old, new), [])
+
+    def test_documented_code_must_be_emitted(self) -> None:
+        self.assertEqual(
+            self.failures_after(self.DOCTOR, "| `access_blocked` |", "| `gone_code` |"),
+            [
+                f"{self.DOCTOR}: Readiness codes table omits `access_blocked`",
+                f"{self.DOCTOR}: Readiness codes table lists `gone_code`, which Labby never emits",
+            ],
+        )
+
+    def test_documented_check_ids_must_be_emitted(self) -> None:
+        for check in ("subsystem:<code>", "config:startup-validation", "capability:gone_code"):
+            with self.subTest(check=check):
+                failures = self.failures_after(
+                    "docs/runtime/HOST_GATEWAY.md", "`capability:<code>`", f"`{check}`"
+                )
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn(f"doctor never emits the check id {check}", failures[0])
+
+
 class ProductDocsInstructionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
