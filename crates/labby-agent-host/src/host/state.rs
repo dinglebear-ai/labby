@@ -10,7 +10,7 @@
 
 mod chats;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use ahp::reducers::{
@@ -2994,6 +2994,18 @@ impl Core {
     /// Labby is stopping: end what every session does, saying so.
     pub(super) fn end_all(&mut self) {
         self.ending = true;
+        let running = self.chats.values();
+        let running = running.filter(|chat| chat.state.active_turn.is_some());
+        let running: Vec<String> = running.map(|chat| self.shown_in(&chat.session)).collect();
+        if !running.is_empty() {
+            let sessions: BTreeSet<&String> = running.iter().collect();
+            tracing::info!(
+                surface = "agent_host",
+                replies = running.len(),
+                sessions = ?sessions,
+                "ending running replies because Labby is stopping"
+            );
+        }
         let sessions: Vec<String> = self.sessions.keys().cloned().collect();
         for uri in sessions {
             self.end_work(&uri, None, HOST_STOPPED.0, HOST_STOPPED.1);

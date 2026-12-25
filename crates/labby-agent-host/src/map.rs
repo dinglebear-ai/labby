@@ -2066,19 +2066,36 @@ impl AcpMapper {
         }
         if asks
             && !cancelled
-            && let Some(answer) = self.approve(dispatcher, session, child, &params)
+            && let Some((answer, server)) = self.approve(dispatcher, session, child, &params)
         {
             let provider = context.provider.clone();
             let session = session.clone();
+            let call = text(field(&params, "toolCall"), "toolCallId");
+            let tool = call.and_then(|call| {
+                self.with(&session, |live| {
+                    live.lane(child)?.mapper().mcp_tool(call).map(str::to_owned)
+                })
+            });
             // Every session's events wait behind this one.
             run_apart(async move {
-                if let Err(error) = provider.respond(&session, request_id, Ok(answer)).await {
-                    tracing::warn!(
+                match provider.respond(&session, request_id, Ok(answer)).await {
+                    Ok(()) => tracing::info!(
                         surface = "agent_host",
                         session = %session,
+                        server = ?server,
+                        tool = ?tool,
+                        "approved an MCP tool call as the session's client asked"
+                    ),
+                    // The text is the host's own, with nothing of the call.
+                    Err(error) => tracing::warn!(
+                        surface = "agent_host",
+                        session = %session,
+                        server = ?server,
+                        tool = ?tool,
                         kind = error.kind(),
+                        error = %error,
                         "the approval of an MCP tool call was not delivered"
-                    );
+                    ),
                 }
             })
             .await;
@@ -2133,14 +2150,14 @@ impl AcpMapper {
 
     /// The answer to Codex's question whether a tool of an MCP server may run,
     /// when a client asked at the session's start that the host approves that
-    /// server's calls. Only in a mode known to write.
+    /// server's calls, and that server. Only in a mode known to write.
     fn approve(
         &self,
         dispatcher: &Dispatcher,
         session: &SessionId,
         child: Option<&str>,
         params: &Value,
-    ) -> Option<Value> {
+    ) -> Option<(Value, String)> {
         let uri = dispatcher.session_uri(session);
         // It has a client's change before the session's queue gets to it.
         let shown = dispatcher.session_state(&uri)?.config?.values;
@@ -2171,13 +2188,8 @@ impl AcpMapper {
             )
         })?;
         self.publish_in(dispatcher, session, child, actions);
-        tracing::info!(
-            surface = "agent_host",
-            session = %session,
-            server = %server,
-            "approved an MCP tool call as the session's client asked"
-        );
-        Some(json!({"outcome": {"outcome": "selected", "optionId": option}}))
+        let answer = json!({"outcome": {"outcome": "selected", "optionId": option}});
+        Some((answer, server))
     }
 
     fn permission(
