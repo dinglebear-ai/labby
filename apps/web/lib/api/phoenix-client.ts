@@ -20,6 +20,8 @@ export interface PhoenixMessage {
   role: 'user' | 'assistant'
   text: string
   created_at_ms?: number
+  /** `created_at_ms` only keeps the message in its place; nobody knows when it was sent. */
+  time_unknown?: true
   turn_id?: string | null
 }
 

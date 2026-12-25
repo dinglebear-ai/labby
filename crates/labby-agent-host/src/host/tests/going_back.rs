@@ -138,7 +138,11 @@ async fn a_session_that_is_being_deleted_is_not_cut() {
     provider_saw(&provider, "delete acp-modes").await;
     // A second delete waits for no agent, and leaves the first one's mark.
     let again = alice.call("disposeSession", delete).await;
-    assert_eq!(again["error"]["code"], ahp_types::errors::ahp_error_codes::CONFLICT, "{again}");
+    assert_eq!(
+        again["error"]["code"],
+        ahp_types::errors::ahp_error_codes::CONFLICT,
+        "{again}"
+    );
     alice.dispatch(&chat, 2, cut()).await;
     let answer = alice.wait(|m| action_of(m, "chat/truncated")).await;
     assert!(answer["params"]["rejectionReason"].is_string(), "{answer}");
