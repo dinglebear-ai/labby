@@ -1963,7 +1963,10 @@ async fn wait_ready(client: &mut Client, uri: &str) -> bool {
         _ => {}
     }
     let ended = client
-        .wait(|m| action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        .wait(|m| {
+            m["params"]["channel"] == uri
+                && (action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        })
         .await;
     action_of(&ended, "session/ready")
 }
