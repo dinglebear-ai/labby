@@ -74,7 +74,7 @@ use agent_client_protocol::v1::schema::{
     McpServerHttp,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 
 pub use process::{
     HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, LaunchSpec, OUTPUT_METHOD,
@@ -348,7 +348,8 @@ struct SessionEntry {
     provider_session_id: String,
     /// Set while [`ProviderRuntime::close`] runs: the session takes no more
     /// calls, but its host and adapter ids stay reserved until it is gone.
-    closing: bool,
+    /// Another close waits on it, and reads why that one failed, if it did.
+    closing: Option<watch::Receiver<Option<String>>>,
 }
 
 /// Removes every route of a host session that start never published. The
@@ -804,7 +805,7 @@ impl AcpProviderRuntime {
         let sessions = lock(&self.sessions);
         let entry = sessions
             .get(session_id)
-            .filter(|entry| !entry.closing)
+            .filter(|entry| entry.closing.is_none())
             .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
         if !entry.process.is_alive() {
             return Err(AgentHostError::ProviderExited(format!(
@@ -1162,7 +1163,7 @@ impl ProviderRuntime for AcpProviderRuntime {
             // run nothing, so each may start again.
             if sessions
                 .get(&request.session_id)
-                .is_some_and(|entry| !entry.closing && !entry.process.is_alive())
+                .is_some_and(|entry| entry.closing.is_none() && !entry.process.is_alive())
             {
                 sessions.remove(&request.session_id);
             }
@@ -1243,7 +1244,7 @@ impl ProviderRuntime for AcpProviderRuntime {
                 let entry = SessionEntry {
                     process: Arc::clone(&process),
                     provider_session_id: provider_session_id.clone(),
-                    closing: false,
+                    closing: None,
                 };
                 sessions.insert(request.session_id.clone(), entry);
                 unpublished.publish();
@@ -1520,32 +1521,27 @@ impl AcpProviderRuntime {
     /// Close a session, and archive it with its agent first if asked to.
     /// Returns whether the agent archived it.
     async fn close_with(&self, session_id: &SessionId, archived: bool) -> Result<bool> {
-        let is_closing = || {
-            let sessions = lock(&self.sessions);
-            sessions.get(session_id).is_some_and(|entry| entry.closing)
-        };
-        if is_closing() {
-            // Gone only once that close ends. A session started under this id
-            // since then is not the one to close.
-            while is_closing() {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            return Err(AgentHostError::NotFound(format!(
-                "agent session {session_id}"
-            )));
-        }
-        let (process, provider_session_id) = {
+        // Says that it failed until it has not, also when it is cancelled.
+        let (ended, closing) = watch::channel(Some("an earlier close did not finish".to_owned()));
+        let gone = || AgentHostError::NotFound(format!("agent session {session_id}"));
+        let (process, provider_session_id, earlier) = {
             let mut sessions = lock(&self.sessions);
-            let entry = sessions
-                .get_mut(session_id)
-                .filter(|entry| !entry.closing)
-                .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
-            entry.closing = true;
+            let entry = sessions.get_mut(session_id).ok_or_else(gone)?;
+            let earlier = entry.closing.clone();
+            entry.closing.get_or_insert(closing);
             (
                 Arc::clone(&entry.process),
                 entry.provider_session_id.clone(),
+                earlier,
             )
         };
+        if let Some(mut earlier) = earlier {
+            // Gone only if that close says so when it ends. A session started
+            // under this id since then is not the one to close.
+            while earlier.changed().await.is_ok() {}
+            let failed = earlier.borrow().clone();
+            return Err(failed.map_or_else(gone, AgentHostError::Provider));
+        }
         let reservation = CloseReservation {
             sessions: &self.sessions,
             session_id,
@@ -1602,13 +1598,15 @@ impl AcpProviderRuntime {
         }
         drop(reservation);
         self.stop_if_idle(&process).await;
-        match unclosed {
-            // Other sessions keep the adapter running, and so maybe this one.
-            Some(why) if process.is_alive() => Err(AgentHostError::Provider(format!(
-                "the {} agent did not confirm that it closed the session: {why}",
-                process.provider().as_str()
-            ))),
-            _ => Ok(kept),
+        // Other sessions keep the adapter running, and so maybe this one.
+        let failed = unclosed.filter(|_| process.is_alive()).map(|why| {
+            let agent = process.provider().as_str();
+            format!("the {agent} agent did not confirm that it closed the session: {why}")
+        });
+        ended.send_replace(failed.clone());
+        match failed {
+            Some(why) => Err(AgentHostError::Provider(why)),
+            None => Ok(kept),
         }
     }
 }

@@ -1776,6 +1776,28 @@ async fn an_adapter_that_closes_a_session_slowly_is_not_stopped_meanwhile() {
     assert!(stopped_first);
 }
 
+/// A close that waited for one that failed fails too.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_close_says_that_the_first_one_failed() {
+    let h = harness();
+    let rt = &h.runtime;
+    let silent = SessionId::new("h2");
+    for (id, resume) in [("h1", "s-fine"), ("h2", "s-silent")] {
+        let mut request = start_request(id, ProviderKind::Codex, launch("x", &[]));
+        request.resume = Some(resume.to_owned());
+        rt.start(request).await.unwrap();
+    }
+    let again = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        rt.close(&silent).await
+    };
+    let (first, second) = tokio::join!(rt.close(&silent), again);
+    let first = first.unwrap_err().to_string();
+    assert!(first.contains("did not answer in time"), "{first}");
+    assert_eq!(second.unwrap_err().to_string(), first);
+}
+
 /// Labby's own stop does not wait for a session that is being closed.
 #[cfg(unix)]
 #[tokio::test]
