@@ -24,6 +24,12 @@ const MAX_PENDING_PAIRINGS: i64 = 64;
 const CHALLENGE_TTL_SECONDS: i64 = 60;
 const MAX_PENDING_AUTH_CHALLENGES: i64 = 64;
 const MAX_CATALOG_BYTES: usize = 256 * 1024;
+/// Text limits count UTF-16 units, as the extension does when it cuts page text.
+const MAX_TITLE_UNITS: usize = 512;
+const MAX_TOOL_NAME_UNITS: usize = 256;
+const MAX_TOOL_DESCRIPTION_UNITS: usize = 8_192;
+/// Room for an observation's own fields beside its tools.
+const MAX_OBSERVATION_BYTES: usize = MAX_CATALOG_BYTES + 16 * 1024;
 const MAX_JSON_DEPTH: usize = 32;
 const MAX_SESSIONS_PER_BROWSER: i64 = 256;
 const CURRENT_SCHEMA_VERSION: i64 = 4;
@@ -79,6 +85,8 @@ pub struct DocumentSessionSummary {
     pub sanitized_path: String,
     pub page_title: String,
     pub catalog_revision: i64,
+    /// Fixed-size digest of the fingerprint the browser reported, which may be
+    /// the page's whole catalog. `session` returns the reported value.
     pub catalog_fingerprint: String,
     pub tool_count: usize,
     pub enabled: bool,
@@ -1055,16 +1063,17 @@ fn validate_observation(observation: &CatalogObservation) -> Result<()> {
     if observation.document_id.len() > 256
         || observation.origin.len() > 2_048
         || observation.sanitized_path.len() > 2_048
-        || observation.page_title.len() > 512
+        || exceeds_units(&observation.page_title, MAX_TITLE_UNITS)
         || observation.catalog_fingerprint.len() > MAX_CATALOG_BYTES
         || observation.tools.iter().any(|tool| {
             tool.name.is_empty()
-                || tool.name.len() > 256
-                || tool.description.len() > 8_192
+                || exceeds_units(&tool.name, MAX_TOOL_NAME_UNITS)
+                || exceeds_units(&tool.description, MAX_TOOL_DESCRIPTION_UNITS)
                 || json_depth(&tool.input_schema) > MAX_JSON_DEPTH
                 || json_depth(&tool.annotations) > MAX_JSON_DEPTH
         })
-        || serde_json::to_vec(observation).is_ok_and(|encoded| encoded.len() > MAX_CATALOG_BYTES)
+        || serde_json::to_vec(&observation.tools)?.len() > MAX_CATALOG_BYTES
+        || serde_json::to_vec(observation)?.len() > MAX_OBSERVATION_BYTES
     {
         return Err(BrowserError::InvalidRequest(
             "catalog metadata exceeds protocol bounds".to_string(),
@@ -1078,12 +1087,18 @@ fn validate_observation(observation: &CatalogObservation) -> Result<()> {
     Ok(())
 }
 
+fn exceeds_units(text: &str, limit: usize) -> bool {
+    text.encode_utf16().nth(limit).is_some()
+}
+
+/// Levels below `value`, counted as the extension counts them: the root is zero.
 fn json_depth(value: &serde_json::Value) -> usize {
     match value {
-        serde_json::Value::Array(values) => 1 + values.iter().map(json_depth).max().unwrap_or(0),
-        serde_json::Value::Object(values) => 1 + values.values().map(json_depth).max().unwrap_or(0),
-        _ => 1,
+        serde_json::Value::Array(values) => values.iter().map(|item| 1 + json_depth(item)).max(),
+        serde_json::Value::Object(values) => values.values().map(|item| 1 + json_depth(item)).max(),
+        _ => None,
     }
+    .unwrap_or(0)
 }
 
 fn pairing_row(connection: &Connection, id: &str) -> Result<Option<PairingRequest>> {
@@ -1191,6 +1206,9 @@ fn map_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentSession> {
 }
 
 fn map_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentSessionSummary> {
+    let fingerprint = row.get_ref(8)?.as_str()?;
+    let catalog_fingerprint = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(Sha256::digest(fingerprint.as_bytes()));
     Ok(DocumentSessionSummary {
         id: row.get(0)?,
         browser_id: row.get(1)?,
@@ -1200,7 +1218,7 @@ fn map_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentSess
         sanitized_path: row.get(5)?,
         page_title: row.get(6)?,
         catalog_revision: row.get(7)?,
-        catalog_fingerprint: row.get(8)?,
+        catalog_fingerprint,
         tool_count: usize::try_from(row.get::<_, i64>(9)?).unwrap_or(usize::MAX),
         enabled: row.get(10)?,
         status: row.get(11)?,
@@ -1719,6 +1737,67 @@ mod tests {
     }
 
     #[test]
+    fn accepts_everything_the_extension_is_allowed_to_send() {
+        let store = BlockingStore::memory().unwrap();
+        let request = store
+            .request_pairing("Chrome", extension_id(), vec![7; 32])
+            .unwrap();
+        let browser = store
+            .approve_pairing(&request.id, &request.pairing_fingerprint())
+            .unwrap();
+        // A leaf 32 levels down, the extension's own depth limit.
+        let deep = (0..32).fold(serde_json::json!("leaf"), |inner, _| {
+            serde_json::json!([inner])
+        });
+        let mut observation = CatalogObservation {
+            tab_id: 1,
+            document_id: "doc".into(),
+            origin: "https://example.com".into(),
+            sanitized_path: "/".into(),
+            // 200 and 128 UTF-16 units are the extension's cuts.
+            page_title: "\u{4f60}".repeat(200),
+            catalog_revision: 1,
+            catalog_fingerprint: "a".repeat(64),
+            tools: vec![crate::protocol::ToolDescriptor {
+                name: "\u{4f60}".repeat(128),
+                description: "\u{4f60}".repeat(1_000),
+                input_schema: deep.clone(),
+                annotations: serde_json::Value::Null,
+            }],
+        };
+        store.observe(&browser.id, &observation).unwrap();
+
+        // A catalog just under the byte limit is not pushed over it by its envelope.
+        observation.tools[0].input_schema = serde_json::json!({
+            "description": "x".repeat(MAX_CATALOG_BYTES - 4_096)
+        });
+        store.observe(&browser.id, &observation).unwrap();
+
+        for refused in [
+            CatalogObservation {
+                page_title: "\u{4f60}".repeat(MAX_TITLE_UNITS + 1),
+                ..observation.clone()
+            },
+            CatalogObservation {
+                tools: vec![crate::protocol::ToolDescriptor {
+                    input_schema: serde_json::json!([deep]),
+                    ..observation.tools[0].clone()
+                }],
+                ..observation.clone()
+            },
+            CatalogObservation {
+                tools: vec![observation.tools[0].clone(), observation.tools[0].clone()],
+                ..observation.clone()
+            },
+        ] {
+            assert_eq!(
+                store.observe(&browser.id, &refused).unwrap_err().kind(),
+                "invalid_request"
+            );
+        }
+    }
+
+    #[test]
     fn revocation_closes_and_disables_active_sessions() {
         let store = BlockingStore::memory().unwrap();
         let request = store
@@ -2141,7 +2220,8 @@ mod tests {
                         sanitized_path: "/".into(),
                         page_title: "Example".into(),
                         catalog_revision: 1,
-                        catalog_fingerprint: format!("hash-{tab_id}"),
+                        // An extension may send its whole catalog here.
+                        catalog_fingerprint: format!("{tab_id}{}", "page text".repeat(1_000)),
                         tools: vec![crate::protocol::ToolDescriptor {
                             name: "search".into(),
                             description: "large detail".repeat(100),
@@ -2156,6 +2236,14 @@ mod tests {
         let first = store.sessions(None, Some(2)).await.unwrap();
         assert_eq!(first.sessions.len(), 2);
         assert!(first.next_cursor.is_some());
+        for session in &first.sessions {
+            assert_eq!(session.catalog_fingerprint.len(), 43);
+            assert!(!session.catalog_fingerprint.contains("page text"));
+        }
+        assert_ne!(
+            first.sessions[0].catalog_fingerprint,
+            first.sessions[1].catalog_fingerprint
+        );
         assert!(serde_json::to_vec(&first).unwrap().len() < 4096);
         let all_ids = store
             .sessions(None, Some(100))
@@ -2206,5 +2294,6 @@ mod tests {
         assert!(all_ids.iter().all(|id| traversed.contains(id.as_str())));
         let detail = store.session(&first.sessions[0].id).await.unwrap();
         assert_eq!(detail.tools.len(), 1);
+        assert!(detail.catalog_fingerprint.contains("page text"));
     }
 }
