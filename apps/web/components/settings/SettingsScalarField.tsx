@@ -178,6 +178,7 @@ export function SettingsScalarField({
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
       <SettingsMetaPill>{applyLabel}</SettingsMetaPill>
       <SettingsMetaPill>Current value: {sourceLabel}</SettingsMetaPill>
+      {field.write_policy === 'editable' ? <SettingsMetaPill>Saves to {field.backend === 'env' ? '.env' : 'config.toml'}</SettingsMetaPill> : null}
       {field.secret && secretConfigured ? <SettingsMetaPill>configured</SettingsMetaPill> : null}
       {field.write_policy !== 'editable' ? (
         <SettingsMetaPill tone="warn">{field.write_policy === 'dangerous_flow_required' ? 'Requires a dedicated security flow' : 'View only'}</SettingsMetaPill>
