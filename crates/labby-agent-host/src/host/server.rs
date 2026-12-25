@@ -2410,13 +2410,54 @@ where
             .resolve(&record.owner, record.provider, record.account.as_ref())
             .await
             .map_err(failed)?;
+        // First what a move left with other accounts, so that a chat of which
+        // something stays can be deleted again.
+        let copies = inner
+            .accounts
+            .copies(
+                &record.owner,
+                record.provider,
+                &account.account_id,
+                &agent_session,
+            )
+            .await
+            .map_err(failed)?;
+        let options = agent_options(inner, uri);
+        for copy in copies {
+            let deleted = inner
+                .provider
+                .delete_session(StoredSession {
+                    provider: record.provider,
+                    account: &copy,
+                    options: &options,
+                    id: &agent_session,
+                })
+                .await;
+            if let Err(error) = deleted {
+                tracing::warn!(
+                    surface = "agent_host",
+                    session = uri,
+                    account = %copy.account_id,
+                    kind = error.kind(),
+                    %error,
+                    "could not delete a session's copy with an earlier account"
+                );
+                return Err(rpc_error(
+                    rpc_codes::INTERNAL_ERROR,
+                    format!(
+                        "the chat is not deleted: its copy with an account it was in before could not be deleted: {}. Try again, or remove that account",
+                        error.with_advice()
+                    ),
+                ));
+            }
+        }
         // ACP: the agent ends the session's work itself.
         let deleted = inner
             .provider
             .delete_session(StoredSession {
                 provider: record.provider,
                 account: &account,
-                options: &agent_options(inner, uri),
+                options: &options,
                 id: &agent_session,
             })
             .await
@@ -2697,7 +2738,7 @@ where
 
 /// Wait for the end of a turn whose refusal got here before it. `false` when it
 /// goes on after all; the next refusal tries again.
-async fn turn_is_over<S, P, A, M>(inner: &Inner<S, P, A, M>, session: &SessionId) -> bool
+async fn turn_is_over<S, P, A, M>(inner: &Inner<S, P, A, M>, uri: &str, session: &SessionId) -> bool
 where
     P: ProviderRuntime,
     M: Mapper<P>,
@@ -2708,7 +2749,12 @@ where
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    !inner.mapper.is_working(session)
+    tracing::info!(
+        surface = "agent_host",
+        session = uri,
+        "a session went on working after a refusal, so its account stays as it is now"
+    );
+    false
 }
 
 /// When a prompt failed because the provider refused the account's login, say in
@@ -2793,7 +2839,7 @@ async fn drop_login<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    if !turn_is_over(inner, session).await {
+    if !turn_is_over(inner, uri, session).await {
         return;
     }
     let chat = {
@@ -2831,7 +2877,7 @@ async fn switch_account<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    if !turn_is_over(inner, session).await {
+    if !turn_is_over(inner, uri, session).await {
         return;
     }
     let record = {
@@ -2877,7 +2923,7 @@ async fn switch_account<S, P, A, M>(
         if to == *account {
             title = format!("{name} was signed in to again");
         }
-        let more = match move_session(inner, uri, &record, to).await {
+        let more = match move_session(inner, uri, &record, to.clone()).await {
             Ok(()) => format!(
                 "This chat goes on under {name}, from the pool {}. The message that was refused is not sent again.",
                 limit.pool
@@ -2886,6 +2932,8 @@ async fn switch_account<S, P, A, M>(
                 tracing::warn!(
                     surface = "agent_host",
                     session = uri,
+                    from = %account,
+                    %to,
                     kind = error.kind(),
                     %error,
                     "could not move a session to another account"
@@ -2905,6 +2953,7 @@ async fn switch_account<S, P, A, M>(
             tracing::warn!(
                 surface = "agent_host",
                 session = uri,
+                %account,
                 kind = error.kind(),
                 %error,
                 "could not look for another account"
@@ -3379,7 +3428,7 @@ where
     let provider = inner.dispatcher.lock().provider_of(uri);
     let provider = provider.map(ProviderKind::as_str);
     let (resumed, forked) = (resume.is_some(), fork.is_some());
-    let outcome = attach_quietly(inner, uri, account, resume, fork, reading).await;
+    let outcome = attach_quietly(inner, uri, account, resume, fork, reading, has_slot).await;
     let elapsed_ms = began.elapsed().as_millis();
     match &outcome {
         Ok((record, _)) => tracing::info!(
@@ -3416,6 +3465,7 @@ async fn attach_quietly<S, P, A, M>(
     resume: Option<String>,
     fork: Option<ForkPoint>,
     reading: bool,
+    has_slot: bool,
 ) -> Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>
 where
     S: SessionStore + 'static,

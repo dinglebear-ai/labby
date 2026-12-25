@@ -385,3 +385,81 @@ async fn an_added_chat_moves_by_itself_and_later_ones_follow_the_first() {
     let third = add("ahp-chat:/three").await;
     assert_eq!(account(&third), "personal");
 }
+
+/// What the old account's agent said last must not count against the new one.
+#[tokio::test]
+async fn a_late_refusal_of_the_old_agent_is_not_the_new_accounts() {
+    #[derive(Clone)]
+    struct Three(Arc<Mutex<Vec<String>>>);
+    impl AccountResolver for Three {
+        async fn resolve(
+            &self,
+            owner: &OwnerId,
+            provider: ProviderKind,
+            requested: Option<&AccountId>,
+        ) -> Result<AccountLaunch> {
+            Accounts.resolve(owner, provider, requested).await
+        }
+        fn note_update(&self, account: &AccountId, _: Instant, _: &Value) {
+            self.0.lock().unwrap().push(format!("noted {account}"));
+        }
+        async fn after_limit(
+            &self,
+            _: &OwnerId,
+            account: &AccountId,
+            _: Instant,
+        ) -> Result<Option<crate::LimitReached>> {
+            self.0.lock().unwrap().push(format!("refused {account}"));
+            let next = if account.as_str() == "work" {
+                "personal"
+            } else {
+                "third"
+            };
+            Ok(Some(crate::LimitReached {
+                account: account.to_string(),
+                pool: "main".into(),
+                next: Some((AccountId::new(next), next.into())),
+                first_free: None,
+            }))
+        }
+    }
+    let (store, provider, recorder) = (Store::default(), Provider::default(), Recorder::default());
+    let accounts = Three(Arc::default());
+    let host = Host::new(
+        Limits::default(),
+        store.clone(),
+        provider.clone(),
+        accounts.clone(),
+        recorder,
+    );
+    let mut alice = Client {
+        conn: host.connect(OwnerId::new("alice")),
+        next_id: 0,
+        seen: Vec::new(),
+        patience: Duration::from_secs(5),
+    };
+    alice.initialize("c1").await;
+    let params = json!({"channel": "ahp-session:/s1", "provider": "codex",
+        "workingDirectories": ["file:///tmp/work"], "config": {"account": "work"}});
+    alice.call("createSession", params).await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    events.send(quota("s1", None)).await.unwrap();
+    provider_saw(&provider, "close s1").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The same agent's, read only now. No agent has started since.
+    events.send(quota("s1", None)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let account = store.0.lock().unwrap()[&SessionId::new("s1")]
+        .account
+        .clone();
+    assert_eq!(
+        account,
+        Some(AccountId::new("personal")),
+        "{:?}",
+        accounts.0
+    );
+    let seen = accounts.0.lock().unwrap().join(" ");
+    assert!(!seen.contains("personal"), "{seen}");
+}

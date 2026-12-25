@@ -3415,9 +3415,10 @@ impl Core {
     }
 
     /// The account the session at `uri` runs under, once it is stored, and when
-    /// the start of its agent began.
+    /// the start of its agent began. `None` while none runs: what one that was
+    /// stopped said last must not count for the next account.
     pub(super) fn account_of(&self, uri: &str) -> Option<(AccountId, Instant)> {
-        let entry = self.sessions.get(uri)?;
+        let entry = self.sessions.get(uri).filter(|entry| entry.attached)?;
         Some((entry.record.as_ref()?.account.clone()?, entry.began))
     }
 

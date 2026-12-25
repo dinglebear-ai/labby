@@ -455,7 +455,7 @@ impl Accounts {
                 // Goes on when the caller leaves: Codex may be renewing the
                 // login, and a stop before it is saved signs the account out.
                 tokio::spawn(async move {
-                    let reading = usage::codex(&accounts.codex_program, &home).await;
+                    let reading = usage::codex(&accounts.codex_program, &home, &account).await;
                     let reading = accounts.claude_reports.or_last(&account, asked, reading);
                     if let Err(gone @ AgentHostError::NotFound(_)) =
                         accounts.owned(&owner, &account).await
@@ -672,6 +672,47 @@ impl AccountResolver for Accounts {
             "the provider did not accept an account's login"
         );
         Some(login::refused(&account, why))
+    }
+
+    async fn copies(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        session: &str,
+    ) -> Result<Vec<AccountLaunch>> {
+        let mut copies = Vec::new();
+        if provider != ProviderKind::Codex {
+            return Ok(copies);
+        }
+        for other in self.list(owner, Some(provider)).await? {
+            if other.id == *account {
+                continue;
+            }
+            let launch = match self.resolve(owner, provider, Some(&other.id)).await {
+                Ok(launch) => launch,
+                // Such as the machine's own login, which its owner may not use
+                // any more. That must not keep every other chat from going.
+                Err(error) => {
+                    tracing::info!(
+                        surface = "agent_host",
+                        account = %other.id,
+                        kind = error.kind(),
+                        "did not look for a chat's copy with an account that cannot be used"
+                    );
+                    continue;
+                }
+            };
+            let Some(home) = launch.env.get(CODEX_HOME_ENV) else {
+                continue;
+            };
+            let (home, session) = (PathBuf::from(home.expose()), session.to_owned());
+            let file = tokio::task::spawn_blocking(move || codex::rollout(&home, &session));
+            if file.await.map_err(join_error)??.is_some() {
+                copies.push(launch);
+            }
+        }
+        Ok(copies)
     }
 
     fn note_update(&self, account: &AccountId, began: Instant, params: &serde_json::Value) {

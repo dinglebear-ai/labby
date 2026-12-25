@@ -846,8 +846,8 @@ pub trait AccountResolver: Send + Sync {
     }
 
     /// The provider did not take the login of `account`; `why` is the agent's
-    /// reason, if it gave one. Answers with what to
-    /// tell `owner`; `None` keeps the agent's own words.
+    /// reason, if it gave one. Answers with what to tell `owner`; `None` keeps
+    /// the agent's own words.
     fn login_refused(
         &self,
         _owner: &OwnerId,
@@ -855,6 +855,18 @@ pub trait AccountResolver: Send + Sync {
         _why: &str,
     ) -> impl Future<Output = Option<String>> + Send {
         async { None }
+    }
+
+    /// The owner's other accounts that hold `session`, the agent's own id: ones
+    /// it moved from, or that hold it for a fork that moved.
+    fn copies(
+        &self,
+        _owner: &OwnerId,
+        _provider: ProviderKind,
+        _account: &AccountId,
+        _session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        async { Ok(Vec::new()) }
     }
 
     /// Let the agent find `session`, its own id for a stopped session, when it
@@ -907,6 +919,16 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         why: &str,
     ) -> impl Future<Output = Option<String>> + Send {
         (**self).login_refused(owner, account, why)
+    }
+
+    fn copies(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        (**self).copies(owner, provider, account, session)
     }
 
     fn copy_session(
