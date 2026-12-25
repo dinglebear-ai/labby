@@ -154,17 +154,69 @@ stop_loaded_service() {
     fi
 }
 
+# Address that reaches the configured bind host: loopback for a wildcard bind,
+# and brackets around an IPv6 literal.
+service_health_url() {
+    local host="$service_host"
+    case "$host" in
+        0.0.0.0) host=127.0.0.1 ;;
+        :: | "[::]") host="[::1]" ;;
+        "["*) ;;
+        *:*) host="[${host}]" ;;
+    esac
+    printf 'http://%s:%s/health' "$host" "$service_port"
+}
+
+# Process ID of the running launchd job; empty while launchd has none. Nested
+# blocks of `launchctl print` are indented further than the job's own fields.
+launchd_job_pid() {
+    launchctl print "${service_domain}/${service_label}" 2>/dev/null |
+        awk '/^\tpid = [0-9]+$/ { print $3 }'
+}
+
+# Process ID that Labby reports in its health response; empty for any other
+# response. Fails when nothing answers with a success status.
+health_pid() {
+    curl --globoff --fail --silent --max-time 2 "$1" 2>/dev/null |
+        LC_ALL=C sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' 2>/dev/null
+}
+
+# True when process $1 is $2 or runs below it. The npm launcher and other
+# wrappers keep the server as a child of the process that launchd started.
+runs_under() {
+    local pid=$1 ancestor=$2
+    while [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]; do
+        [[ "$pid" != "$ancestor" ]] || return 0
+        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]') || return 1
+    done
+    return 1
+}
+
 wait_for_health() {
-    local health_url="http://${service_host}:${service_port}/health"
+    local health_url
     local attempts="${LABBY_TEST_HEALTH_ATTEMPTS:-30}"
-    local _
-    for ((_=0; _<attempts; _++)); do
-        if curl --fail --silent --show-error --max-time 2 "$health_url" >/dev/null 2>&1; then
-            return 0
+    local answering_pid job_pid answered=0
+    # `_` cannot count here: Bash overwrites it after every command.
+    local attempt
+    health_url=$(service_health_url)
+    for ((attempt=0; attempt<attempts; attempt++)); do
+        answered=0
+        if answering_pid=$(health_pid "$health_url"); then
+            answered=1
+            job_pid=$(launchd_job_pid) || job_pid=""
+            # A success status alone can come from another program on this port.
+            if [[ -n "$job_pid" ]] && runs_under "$answering_pid" "$job_pid"; then
+                return 0
+            fi
         fi
         sleep 1
     done
-    echo "error: Labby did not become healthy at ${health_url}" >&2
+    if [[ "$answered" -eq 1 ]]; then
+        echo "error: ${health_url} is answered by another process, not by ${service_domain}/${service_label}" >&2
+        echo "stop the program that uses port ${service_port} or set LABBY_SERVICE_PORT; see ${state_dir}/serve.error.log" >&2
+    else
+        echo "error: Labby did not become healthy at ${health_url}" >&2
+    fi
     return 1
 }
 
@@ -258,7 +310,7 @@ install_service() {
     fi
     rm -f "$previous_plist"
     echo "Labby macOS service is running: ${service_domain}/${service_label}"
-    echo "health: http://${service_host}:${service_port}/health"
+    echo "health: $(service_health_url)"
 }
 
 restart_service() {
