@@ -71,6 +71,9 @@ in the file. An empty `virtual_servers = []` or
 `quarantined_virtual_servers = []`, which older releases wrote by themselves,
 is not reported. A `[[virtual_servers]]` entry that hid a built-in service is an
 error, not a warning; see [Supported Sections](#supported-sections).
+A `config_version` above the one this Labby reads fails with
+`config_version 2 was written by a newer Labby; this version reads 1`. Run that
+newer Labby, or restore a `config.toml` this version wrote.
 
 A value of the wrong type, a missing required field or an unknown enum value
 fails with the dotted key, its line and column, and the expected type, for
