@@ -76,9 +76,7 @@ async fn fixture(is_admin: bool) -> Fixture {
             made_by: None,
             relay: None,
             links: crate::dispatch::agent_host::peers::Links::new(None, "ann", None),
-            devices: Err(crate::dispatch::error::ToolError::internal_message(
-                "no devices here",
-            )),
+            devices: Err(ToolError::internal_message("no devices here")),
             owner: ann,
             accounts: Arc::new(accounts),
             caller: UsageCaller {

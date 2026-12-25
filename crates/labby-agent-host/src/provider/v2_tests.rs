@@ -457,6 +457,7 @@ fn start(session: &str, resume: Option<&str>) -> StartSession {
             env: BTreeMap::new(),
         },
         cwd: PathBuf::from("/tmp"),
+        additional_directories: Vec::new(),
         mcp_servers: Vec::new(),
         resume: resume.map(str::to_owned),
         fork: None,

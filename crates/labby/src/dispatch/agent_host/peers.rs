@@ -8,7 +8,7 @@
 //! Only this Labby's static token, which names nobody, still relays with it.
 //!
 //! The sign-in carries `lab:admin` there, so it is filed apart from the ones
-//! the gateway calls tools with ([`Filed`]): an agent working
+//! the gateway calls tools with (`Filed`): an agent working
 //! for somebody here has their subject, and must not get it.
 
 use std::sync::Arc;

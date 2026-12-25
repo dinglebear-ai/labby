@@ -813,7 +813,7 @@ async fn copies_that_claim_too_much_are_refused_as_a_whole() {
         with(|row| row.machine = "here".into()),
         with(|row| row.owner = "bob".into()),
         with(|row| row.account_home = Some("here".into())),
-        with(|row| row.updated_ms = i64::MAX),
+        with(|row| row.updated_ms = row.started_ms - 1),
         with(|row| row.rev = i64::MAX),
         with(|row| row.cost_micros = Some(-1)),
         with(|row| row.models[0].counts.input = Some(u64::MAX)),
@@ -828,6 +828,10 @@ async fn copies_that_claim_too_much_are_refused_as_a_whole() {
             .unwrap_err();
         assert_eq!(error.kind(), "invalid_param", "{error}");
     }
+    // A clock that is ahead gets right again, so its rows may come again.
+    let ahead = with(|row| row.updated_ms = i64::MAX);
+    let saved = usage.save_copies("there", &owner, &lent, vec![good.clone(), ahead]);
+    assert_eq!(saved.await.unwrap_err().kind(), "service_unavailable");
     assert_eq!(totals(&usage).await.turns, 0);
     let mut borrowed = good.clone();
     borrowed.account = Some("lent".into());
