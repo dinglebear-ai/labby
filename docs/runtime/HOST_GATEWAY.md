@@ -127,6 +127,11 @@ newly generated `LABBY_TOKEN_ENCRYPTION_KEY` or a pinned Microsandbox image in
 place. Both stay valid for the restored release, and stored provider credentials
 can already depend on the key.
 
+An older Labby can refuse the recovery journal of a newer one. When a rollback
+is cut off right after it put such a release back, `labby host service restart`
+stops with an error and changes nothing. Run `host service restart -y` once with
+the newer binary to settle the journal.
+
 A successful `--install-self` upgrade retains the verified prior binary and its
 exact service state. Roll it back through the same host-service transaction:
 

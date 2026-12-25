@@ -529,17 +529,12 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
     let current = read_optional(destination)?;
     let unit_path = unit_path();
     let current_service = HostServiceSnapshot::capture(&unit_path).await?;
+    let message = release_rollback_message(&retained.dropins, &current_service.dropins)?;
     persist_full_recovery_journal(
         Path::new(HOST_SERVICE_ROLLBACK_JOURNAL),
         current.as_deref(),
         &current_service,
     )?;
-    let mut message = "restored the retained previous host release; .env, config.toml and service drop-ins were left as they are".to_string();
-    if dropins_sha256(&retained.dropins)? != dropins_sha256(&current_service.dropins)? {
-        message.push_str(&format!(
-            "; the drop-ins in {SERVICE_DROPIN_DIR} changed since that release was replaced, so check that they still suit it"
-        ));
-    }
     let activation = async {
         if let Some(snapshot) = retained_snapshot {
             restore_executable(destination, retained.binary.as_deref())?;
@@ -580,6 +575,19 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
         stdout: String::new(),
         stderr: String::new(),
     })
+}
+
+fn release_rollback_message(
+    retained: &DirectorySnapshot,
+    current: &DirectorySnapshot,
+) -> Result<String, ToolError> {
+    let mut message = "restored the retained previous host release; .env, config.toml and service drop-ins were left as they are".to_string();
+    if dropins_sha256(retained)? != dropins_sha256(current)? {
+        message.push_str(&format!(
+            "; the drop-ins in {SERVICE_DROPIN_DIR} changed since that release was replaced, so check that they still suit it"
+        ));
+    }
+    Ok(message)
 }
 
 fn parse_previous_host_manifest(
@@ -1274,35 +1282,7 @@ impl HostServiceSnapshot {
                 );
             }
         }
-        collect_restore(
-            &mut failures,
-            "main unit",
-            restore_optional(path, self.unit.as_deref()),
-        );
-        collect_restore(
-            &mut failures,
-            "watchdog service",
-            restore_optional(
-                &unit_dir().join(WATCHDOG_SERVICE_NAME),
-                self.watchdog_service.as_deref(),
-            ),
-        );
-        collect_restore(
-            &mut failures,
-            "watchdog escalation",
-            restore_optional(
-                &unit_dir().join(WATCHDOG_ESCALATION_NAME),
-                self.watchdog_escalation.as_deref(),
-            ),
-        );
-        collect_restore(
-            &mut failures,
-            "watchdog timer",
-            restore_optional(
-                &unit_dir().join(WATCHDOG_TIMER_NAME),
-                self.watchdog_timer.as_deref(),
-            ),
-        );
+        self.restore_unit_files_at(&unit_dir(), &mut failures);
         collect_async(
             &mut failures,
             "daemon reload",
@@ -1333,6 +1313,31 @@ impl HostServiceSnapshot {
             );
         }
         rollback_result(failures)
+    }
+
+    /// Writes only the units that Labby owns. Drop-ins and other files in the
+    /// directory keep their current contents.
+    fn restore_unit_files_at(&self, unit_dir: &Path, failures: &mut Vec<String>) {
+        for (action, name, prior) in [
+            ("main unit", SERVICE_NAME, &self.unit),
+            (
+                "watchdog service",
+                WATCHDOG_SERVICE_NAME,
+                &self.watchdog_service,
+            ),
+            (
+                "watchdog escalation",
+                WATCHDOG_ESCALATION_NAME,
+                &self.watchdog_escalation,
+            ),
+            ("watchdog timer", WATCHDOG_TIMER_NAME, &self.watchdog_timer),
+        ] {
+            collect_restore(
+                failures,
+                action,
+                restore_optional(&unit_dir.join(name), prior.as_deref()),
+            );
+        }
     }
 }
 
@@ -3592,17 +3597,88 @@ mod tests {
     }
 
     #[test]
-    fn rollback_leaves_operator_configuration_alone() {
-        let source = include_str!("host_service.rs");
-        for (start, end) in [
-            ("impl HostServiceSnapshot {", "\n}\n"),
-            ("fn restore_retained_generation_files_at(", "\n}\n"),
+    fn restoring_a_release_writes_only_its_own_units() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = root.path().join("journal");
+        let units = root.path().join("system");
+        let dropins = units.join("labby.service.d");
+        std::fs::create_dir_all(&dropins).unwrap();
+        std::fs::write(dropins.join("10-prior.conf"), b"prior setting").unwrap();
+        let snapshot = HostServiceSnapshot {
+            unit: Some(b"prior unit".to_vec()),
+            watchdog_service: Some(b"prior watchdog".to_vec()),
+            watchdog_timer: None,
+            watchdog_escalation: Some(b"prior escalation".to_vec()),
+            active: CapturedActiveState::Active,
+            enabled: CapturedUnitFileState::Enabled,
+            watchdog_active: CapturedActiveState::Inactive,
+            watchdog_enabled: CapturedUnitFileState::Disabled,
+            dropins: DirectorySnapshot::capture(&dropins).unwrap(),
+        };
+        persist_full_recovery_journal(&journal, Some(b"prior binary"), &snapshot).unwrap();
+
+        for name in [
+            SERVICE_NAME,
+            WATCHDOG_SERVICE_NAME,
+            WATCHDOG_TIMER_NAME,
+            WATCHDOG_ESCALATION_NAME,
+            "other.service",
         ] {
-            let body = &source[source.find(start).unwrap()..];
-            let body = &body[..body.find(end).unwrap()];
-            for kept in ["\".env", "config.toml", "dropins.restore", "dropins\n"] {
-                assert!(!body.contains(kept), "{start} writes {kept}");
+            std::fs::write(units.join(name), b"current").unwrap();
+        }
+        std::fs::write(dropins.join("10-prior.conf"), b"current setting").unwrap();
+        std::fs::write(dropins.join("20-added.conf"), b"added setting").unwrap();
+
+        let (_, retained) = load_full_recovery_snapshot_at(&journal).unwrap();
+        for restored in [&snapshot, &retained] {
+            let mut failures = Vec::new();
+            restored.restore_unit_files_at(&units, &mut failures);
+            assert_eq!(failures, Vec::<String>::new());
+            for (name, expected) in [
+                (SERVICE_NAME, Some(b"prior unit".as_slice())),
+                (WATCHDOG_SERVICE_NAME, Some(b"prior watchdog".as_slice())),
+                (WATCHDOG_TIMER_NAME, None),
+                (
+                    WATCHDOG_ESCALATION_NAME,
+                    Some(b"prior escalation".as_slice()),
+                ),
+                ("other.service", Some(b"current".as_slice())),
+                (
+                    "labby.service.d/10-prior.conf",
+                    Some(b"current setting".as_slice()),
+                ),
+                (
+                    "labby.service.d/20-added.conf",
+                    Some(b"added setting".as_slice()),
+                ),
+            ] {
+                assert_eq!(
+                    read_optional(&units.join(name)).unwrap().as_deref(),
+                    expected,
+                    "{name}"
+                );
             }
+        }
+    }
+
+    #[test]
+    fn release_rollback_reports_changed_dropins() {
+        let dropins = |files: &[(&str, &str)]| DirectorySnapshot {
+            existed: true,
+            files: files
+                .iter()
+                .map(|(name, text)| (name.into(), text.as_bytes().to_vec()))
+                .collect(),
+        };
+        let retained = dropins(&[("10-a.conf", "A"), ("20-b.conf", "B")]);
+        for (current, changed) in [
+            (dropins(&[("20-b.conf", "B"), ("10-a.conf", "A")]), false),
+            (dropins(&[("10-a.conf", "A"), ("20-b.conf", "C")]), true),
+            (dropins(&[("10-a.conf", "A")]), true),
+        ] {
+            let message = release_rollback_message(&retained, &current).unwrap();
+            assert!(message.contains(".env, config.toml and service drop-ins were left"));
+            assert_eq!(message.contains(SERVICE_DROPIN_DIR), changed);
         }
     }
 

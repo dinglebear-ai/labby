@@ -100,7 +100,8 @@ case "${1:-}" in
   authenticated-action) authenticated_action ;;
   restart) service restart ;;
   verify-restart) version "$LABBY_CANDIDATE_VERSION"; service status >/dev/null; authenticated_action; customized_state ;;
-  rollback) sudo systemctl stop labby.service; recover_state restore; service rollback ;;
-  verify-rollback) version "$LABBY_PREVIOUS_VERSION"; service status >/dev/null; state_digest | cmp - "$state_root/state.sha256"; customized_state; test -s "$state_root/full-durable-state.tar.gz" ;;
+  # A setting added after the upgrade must survive the release rollback.
+  rollback) sudo systemctl stop labby.service; recover_state restore; printf '\nN_MINUS_ONE_OPERATOR_SETTING=kept\n' | sudo tee -a "$LABBY_HOME/.env" >/dev/null; service rollback ;;
+  verify-rollback) version "$LABBY_PREVIOUS_VERSION"; sudo grep -q '^N_MINUS_ONE_OPERATOR_SETTING=' "$LABBY_HOME/.env"; service status >/dev/null; state_digest | cmp - "$state_root/state.sha256"; customized_state; test -s "$state_root/full-durable-state.tar.gz" ;;
   *) echo "unknown stage: ${1:-}" >&2; exit 64 ;;
 esac
