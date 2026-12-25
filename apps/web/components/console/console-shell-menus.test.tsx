@@ -142,6 +142,31 @@ test('Escape on a selected table row closes the inspector, lets the row go and s
   assert.equal(document.activeElement === link, true)
 })
 
+test('a held Escape closes the inspector and keeps the page', async (t) => {
+  const { OrbitTable } = await import('@/components/orbit/orbit-page.tsx')
+  const { view, field, pushed, press } = await renderShell(t, '/gateways', (
+    <OrbitTable columns={[{ id: 'name', label: 'Name', width: '1fr', render: (row: string) => row }]} rows={['alpha']} rowKey={(row) => row} onOpen={() => {}} />
+  ))
+  await click(view.container.querySelector<HTMLElement>('[data-orbit-row="alpha"]')!)
+  await press('Escape')
+  await press('Escape', { repeat: true })
+  await press('Escape', { repeat: true })
+  assert.equal(view.container.querySelector('[data-orbit-inspector]'), null)
+  assert.deepEqual(pushed, [], 'the page must stay')
+  assert.equal(field.value, 'labby.example.test')
+  await press('Escape')
+  assert.deepEqual(pushed, ['/'], 'a second press leaves the page')
+})
+
+test('a held shell key acts once', async (t) => {
+  const { pushed, press } = await renderShell(t)
+  await press(',', { metaKey: true })
+  const repeat = new window.KeyboardEvent('keydown', { key: ',', metaKey: true, repeat: true, bubbles: true, cancelable: true })
+  await act(async () => { document.body.dispatchEvent(repeat as never) })
+  assert.deepEqual(pushed, ['/settings'])
+  assert.equal(repeat.defaultPrevented, true, 'the browser does not get the repeats either')
+})
+
 test('a closed sheet over a map offers no page to skip to', async (t) => {
   const matchMedia = window.matchMedia
   t.after(() => { window.matchMedia = matchMedia })

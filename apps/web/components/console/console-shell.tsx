@@ -124,6 +124,8 @@ function ConsoleShellFrame({
       })
       if (!action) return
       event.preventDefault()
+      // A held key repeats. The repeats belong to the first press, which may have closed something above the page.
+      if (event.repeat) return
       switch (action.kind) {
         case 'space': {
           const href = lastHrefs[action.id] ?? spaces.find((space) => space.id === action.id)?.items[0]?.href
