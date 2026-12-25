@@ -17,7 +17,7 @@ SPEC.loader.exec_module(PRODUCT_DOCS)
 
 
 class ShippedCliOptionsTests(unittest.TestCase):
-    def test_aliases_and_repeated_flags_are_accepted_but_unknown_flags_are_not(self):
+    def failures(self, example: str) -> list[str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             help_path = root / "docs/generated/cli-help.md"
@@ -26,21 +26,69 @@ class ShippedCliOptionsTests(unittest.TestCase):
                 "## `labby`\n\n```text\nOptions:\n"
                 "  -h, --help\n          Print help\n"
                 "  -v, --verbose...\n          Repeat for detail\n"
-                "      --json\n          JSON output\n```\n",
+                "      --json\n          JSON output\n```\n"
+                "## `labby logs`\n\n```text\nOptions:\n  -h, --help\n```\n"
+                "## `labby logs journal`\n\n```text\nOptions:\n  -f, --follow\n```\n",
                 encoding="utf-8",
             )
             skill = root / "plugins/labby/.apm/skills/using-labby/SKILL.md"
             skill.parent.mkdir(parents=True)
-            skill.write_text(
-                "```bash\nlabby -h\nlabby --help\nlabby -v\n"
-                "labby --verbose\nlabby --json\nlabby --unknown\n```\n",
-                encoding="utf-8",
-            )
+            skill.write_text(example, encoding="utf-8")
             failures = []
             with patch.object(PRODUCT_DOCS, "ROOT", root):
                 PRODUCT_DOCS.validate_shipped_skill_cli_examples(failures)
-            self.assertEqual(len(failures), 1, failures)
-            self.assertIn("--unknown is not accepted by labby", failures[0])
+            return failures
+
+    def test_aliases_and_repeated_flags_are_accepted_but_unknown_flags_are_not(self):
+        failures = self.failures(
+            "```bash\nlabby -h\nlabby --help\nlabby -v\n"
+            "labby --verbose\nlabby --json\nlabby --unknown\n```\n"
+        )
+        self.assertEqual(
+            failures,
+            ["plugins/labby/.apm/skills/using-labby/SKILL.md:7: --unknown is not accepted by labby"],
+        )
+
+    def test_unknown_subcommand_is_reported(self):
+        self.assertEqual(
+            self.failures("```bash\nlabby deploy now\n```\n"),
+            [
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:2: "
+                "deploy is not a command or operand of labby",
+            ],
+        )
+
+    def test_extra_argument_on_a_command_without_operands_is_reported(self):
+        self.assertEqual(
+            self.failures("```bash\nlabby logs journal extra\n```\n"),
+            [
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:2: "
+                "extra is not a command or operand of labby logs journal",
+            ],
+        )
+
+    def test_other_shell_fences_are_checked(self):
+        self.assertEqual(
+            self.failures(
+                "```sh\nlabby --bogus2\n```\n"
+                "~~~shell\nlabby logs journal --bogus3\n~~~\n"
+                "```console\n$ labby logs journal --bogus4\n```\n"
+            ),
+            [
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:2: --bogus2 is not accepted by labby",
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:5: --bogus3 is not accepted by labby logs journal",
+                "plugins/labby/.apm/skills/using-labby/SKILL.md:8: --bogus4 is not accepted by labby logs journal",
+            ],
+        )
+
+    def test_invalid_shell_quoting_is_reported(self):
+        self.assertEqual(
+            self.failures("```bash\nlabby logs journal 'unclosed\n```\n"),
+            ["plugins/labby/.apm/skills/using-labby/SKILL.md:2: invalid shell example: No closing quotation"],
+        )
+
+    def test_inline_command_templates_are_skipped(self):
+        self.assertEqual(self.failures("Use `labby logs ...` to inspect logs.\n"), [])
 
 
 class DocumentedCliCommandsTests(unittest.TestCase):
