@@ -147,7 +147,7 @@ fn map_runtime_error_with_action(
                 action,
                 reason = reason_code,
                 kind = ACCESS_SETUP_REQUIRED_KIND,
-                "access store setup is required; complete owner setup (browser owner setup, or `labby setup --role server --auth bearer` then restart) or finish the pending access bootstrap"
+                "access store setup is required; complete owner setup (browser owner setup, or `labby setup --role server` then restart) or finish the pending access bootstrap"
             );
             setup_required(reason)
         }
@@ -312,7 +312,7 @@ mod tests {
             assert_eq!(envelope["recovery"]["same_arguments"], "never");
             let message = envelope["message"].as_str().unwrap();
             assert!(message.contains("access setup is required"), "{message}");
-            assert!(message.contains("`labby setup --role server --auth bearer`"), "{message}");
+            assert!(message.contains("`labby setup --role server`"), "{message}");
             assert!(!message.contains("temporarily"), "{message}");
         }
     }
@@ -330,7 +330,7 @@ mod tests {
             for phrase in [
                 "access setup is required",
                 "Ask the operator of the Labby server",
-                "`labby setup --role server --auth bearer`",
+                "`labby setup --role server`",
                 "restart the serving Labby process",
                 "OAuth provider",
                 "browser owner setup",
