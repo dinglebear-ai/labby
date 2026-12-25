@@ -6,10 +6,10 @@
 //!
 //! The store remembers which accounts were removed, and only their homes go. A
 //! store that cannot be read, or that lost its accounts, is no reason to delete
-//! somebody's chats.
+//! somebody's chats. A new store also remembers which homes it found.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
@@ -65,21 +65,14 @@ impl Accounts {
         work(&mut self.in_use.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Delete the Codex home of `account` if the account was removed.
+    /// Delete the Codex home of `account` if the account was removed. The store
+    /// is held meanwhile, so that a borrowed account that is shared again gets
+    /// its home after that.
     pub(super) async fn clear_removed(&self, account: &AccountId) {
-        let id = account.clone();
-        let cleared = async {
-            if !self
-                .blocking(move |connection| store::was_removed(connection, &id))
-                .await?
-            {
-                return Ok(false);
-            }
-            let home = codex::home(&self.codex_root, account)?;
-            let left = is_there(&home);
-            crate::remove_tree(&home).await?;
-            Ok(left)
-        };
+        let (id, root) = (account.clone(), self.codex_root.clone());
+        let cleared = self.blocking(move |connection| {
+            Ok(store::was_removed(connection, &id)? && clear(&root, &id)?)
+        });
         tell(account, cleared.await);
     }
 }
@@ -88,8 +81,10 @@ impl Accounts {
 /// removed accounts and, in a folder that belongs to no account it knows of,
 /// the login. The rest of such a folder stays, since a store that was replaced
 /// can have lost the account whose chats those are.
-pub(super) fn clear_at_start(connection: &mut Connection, root: &Path) {
-    let (accounts, removed) = match store::known(connection) {
+pub(super) fn clear_at_start(connection: &Connection, root: &Path) {
+    // Before the accounts, so that a folder is not younger than what is known.
+    let homes = homes_in(root);
+    let (kept, removed) = match store::known(connection) {
         Ok(known) => known,
         Err(error) => {
             tracing::warn!(
@@ -102,40 +97,63 @@ pub(super) fn clear_at_start(connection: &mut Connection, root: &Path) {
         }
     };
     for account in &removed {
-        let cleared = codex::home(root, account).and_then(|home| {
-            let left = is_there(&home);
-            if left {
-                crate::remove_tree_now(&home)?;
-            }
-            Ok(left)
-        });
-        tell(account, cleared);
+        tell(account, clear(root, account));
     }
-    let accounts: HashSet<_> = accounts.iter().filter_map(|id| parsed(id)).collect();
-    // No folder yet means no homes either.
-    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let Some(id) = name.to_str().filter(|name| {
-            parsed(name).is_some_and(|id| !accounts.contains(&id))
-                && entry.file_type().is_ok_and(|kind| kind.is_dir())
-        }) else {
+    let kept: HashSet<_> = kept.iter().filter_map(|id| parsed(id)).collect();
+    for (id, home) in homes {
+        if kept.contains(&id) {
             continue;
-        };
-        match std::fs::remove_file(entry.path().join(codex::LOGIN_FILE)) {
+        }
+        match std::fs::remove_file(home.join(codex::LOGIN_FILE)) {
             Ok(()) => tracing::info!(
                 surface = "agent_host",
-                account = id,
+                account = %id,
                 "deleted the Codex login in a folder of no agent account; the rest of the folder stays"
             ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => tracing::warn!(
                 surface = "agent_host",
-                account = id,
+                account = %id,
                 %error,
                 "could not delete the Codex login in a folder of no agent account"
             ),
         }
     }
+}
+
+/// The homes that a new store finds in `root`. It is new because the one that
+/// had their accounts was lost, perhaps until its owner puts it back.
+pub(super) fn found(root: &Path) -> Vec<AccountId> {
+    let homes = homes_in(root);
+    if !homes.is_empty() {
+        tracing::warn!(
+            surface = "agent_host",
+            homes = homes.len(),
+            "Codex folders of agent accounts are here, but the file with the accounts was not; Labby made a new one and leaves these folders as they are"
+        );
+    }
+    let ids = homes.into_iter().map(|(id, _)| id.to_string());
+    ids.map(AccountId::new).collect()
+}
+
+/// The folders in `root` that are named like homes of accounts.
+fn homes_in(root: &Path) -> Vec<(uuid::Uuid, PathBuf)> {
+    // No folder yet means no homes either.
+    let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| Some((parsed(entry.file_name().to_str()?)?, entry.path())))
+        .collect()
+}
+
+/// Delete the home of `account`. `false` when there was none.
+fn clear(root: &Path, account: &AccountId) -> Result<bool> {
+    let home = codex::home(root, account)?;
+    let left = is_there(&home);
+    if left {
+        crate::remove_tree_now(&home)?;
+    }
+    Ok(left)
 }
 
 fn parsed(id: &str) -> Option<uuid::Uuid> {

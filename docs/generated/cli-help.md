@@ -1531,7 +1531,7 @@ Commands:
   list      List your accounts, defaults first. Tokens are never shown
   add       Add a Claude or Codex account by signing in to it in your browser
   login     Sign in again to an account you have, such as after its login expired
-  remove    Remove an account with its stored token or Codex login. Its chats can no longer go on
+  remove    Remove an account with its stored token or Codex login
   default   Use an account for its provider's sessions that name none
   check     Check whether a session can start under an account
   usage     Show how much of its plan an account has used and when each limit resets

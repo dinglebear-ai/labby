@@ -186,3 +186,28 @@ async fn the_machines_own_login_stays_when_its_account_is_removed() {
     agents.runtime.shutdown().await;
     assert!(agents.dir.path().join("home/.codex/auth.json").is_file());
 }
+
+#[tokio::test]
+async fn an_agent_that_cannot_start_clears_what_another_left() {
+    let agents = agents(|accounts, _| accounts);
+    let (account, login) = agents.accounts.add_codex(&jake(), "work").await.unwrap();
+    let home = login.codex_home;
+    let launch = agents
+        .accounts
+        .resolve(&jake(), ProviderKind::Codex, Some(&account.id))
+        .await
+        .unwrap();
+    agents.accounts.remove(&jake(), &account.id).await.unwrap();
+    // Left by an agent that stopped while this one was about to start.
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("auth.json"), "{}").unwrap();
+    let (sink, _events) = tokio::sync::mpsc::channel(64);
+    let mut config = agents.runtime.config.clone();
+    config.codex.command = agents.dir.path().join("none").to_string_lossy().into();
+    let runtime = AcpProviderRuntime::new(config, sink).with_accounts(agents.accounts.clone());
+    runtime
+        .list_sessions(ProviderKind::Codex, &launch, json!({}))
+        .await
+        .unwrap_err();
+    assert!(!home.exists());
+}

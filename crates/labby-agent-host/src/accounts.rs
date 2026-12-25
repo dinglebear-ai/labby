@@ -216,13 +216,9 @@ impl Accounts {
         codex_root: PathBuf,
         sealer: Arc<dyn SecretSealer>,
     ) -> Result<Self> {
-        let new = store::migrate(&mut connection)?;
+        store::migrate(&mut connection, || homes::found(&codex_root))?;
         codex::remove_left_behind(&codex_root);
-        // A new file beside homes of accounts is one that lost them, perhaps
-        // until its owner puts the old one back.
-        if !new {
-            homes::clear_at_start(&mut connection, &codex_root);
-        }
+        homes::clear_at_start(&connection, &codex_root);
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             codex_root,

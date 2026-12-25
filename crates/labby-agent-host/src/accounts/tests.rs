@@ -467,7 +467,7 @@ fn a_newer_schema_is_refused() {
     let mut connection = rusqlite::Connection::open_in_memory().unwrap();
     connection.pragma_update(None, "user_version", 99).unwrap();
     assert!(matches!(
-        store::migrate(&mut connection),
+        store::migrate(&mut connection, Vec::new),
         Err(AgentHostError::Conflict(_))
     ));
 }
@@ -508,8 +508,8 @@ fn opening_an_initialized_file_twice_keeps_one_schema() {
     let path = dir.path().join("accounts.sqlite3");
     let mut first = rusqlite::Connection::open(&path).unwrap();
     let mut second = rusqlite::Connection::open(&path).unwrap();
-    store::migrate(&mut first).unwrap();
-    store::migrate(&mut second).unwrap();
+    store::migrate(&mut first, Vec::new).unwrap();
+    store::migrate(&mut second, Vec::new).unwrap();
 }
 
 #[tokio::test]

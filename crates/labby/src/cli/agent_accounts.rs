@@ -66,9 +66,10 @@ pub enum AccountCommand {
     /// Remove an account with its stored token or Codex login.
     ///
     /// Chats that are running go on with the login until their agent stops. After
-    /// that none of the account's chats can go on. The history in a Codex account's folder goes with it. Claude
-    /// keeps it, and Labby can no longer delete it there. The machine's own login
-    /// stays signed in, and gets its chats back when it is added again.
+    /// that none of the account's chats can go on. The history in a Codex account's
+    /// folder goes with it. Claude keeps it, and Labby can no longer delete it
+    /// there. The machine's own login stays signed in, and gets its chats back when
+    /// it is added again.
     Remove(RemoveArgs),
     /// Use an account for its provider's sessions that name none.
     Default(AccountRef),

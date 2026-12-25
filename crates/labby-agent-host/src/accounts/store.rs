@@ -22,11 +22,16 @@ CREATE TABLE accounts (
 CREATE UNIQUE INDEX accounts_one_default ON accounts (owner, provider) WHERE is_default = 1;
 ";
 
-/// The Codex accounts that were removed, whose homes must not come back. Rows
-/// stay: an id is never used again. Created without a new schema version, for
-/// the reason given at [`super::pools::SCHEMA`].
-const REMOVED_SCHEMA: &str = "
+/// The Codex accounts that were removed, whose homes must not come back, and the
+/// homes that were there before this file was, whose accounts another file can
+/// still have. Rows stay. One of a borrowed account that is shared here again
+/// says nothing while it is in `accounts`. Created without a new schema version,
+/// for the reason given at [`super::pools::SCHEMA`].
+const HOMES_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS removed_codex_accounts (
+    account_id TEXT PRIMARY KEY NOT NULL
+);
+CREATE TABLE IF NOT EXISTS found_codex_homes (
     account_id TEXT PRIMARY KEY NOT NULL
 );
 ";
@@ -56,8 +61,11 @@ pub(super) struct StoredAccount {
     pub(super) mirrored: Option<Mirrored>,
 }
 
-/// Bring the file up to date. `true` when it had nothing in it yet.
-pub(super) fn migrate(connection: &mut Connection) -> Result<bool> {
+/// Bring the file up to date. A new one keeps which Codex homes were `found`.
+pub(super) fn migrate(
+    connection: &mut Connection,
+    found: impl FnOnce() -> Vec<AccountId>,
+) -> Result<()> {
     // Read the version under the write lock, so two first opens of one new
     // file cannot both create the schema.
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -77,9 +85,17 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<bool> {
     tx.execute_batch(super::pools::SCHEMA)?;
     tx.execute_batch(super::lending::SCHEMA)?;
     tx.execute_batch(super::borrowed::SCHEMA)?;
-    tx.execute_batch(REMOVED_SCHEMA)?;
+    tx.execute_batch(HOMES_SCHEMA)?;
+    if version == 0 {
+        for home in found() {
+            tx.execute(
+                "INSERT OR IGNORE INTO found_codex_homes (account_id) VALUES (?1)",
+                [home.as_str()],
+            )?;
+        }
+    }
     tx.commit()?;
-    Ok(version == 0)
+    Ok(())
 }
 
 /// Insert an account. The first account for an owner and provider becomes
@@ -278,17 +294,17 @@ pub(super) fn was_removed(connection: &mut Connection, id: &AccountId) -> Result
     )?)
 }
 
-/// The ids of all accounts there are, and of the Codex accounts that were
-/// removed.
-pub(super) fn known(connection: &mut Connection) -> Result<(Vec<String>, Vec<AccountId>)> {
+/// The ids whose Codex homes stay as they are, of all accounts there are and of
+/// homes the file found, and those of the Codex accounts that were removed.
+pub(super) fn known(connection: &Connection) -> Result<(Vec<String>, Vec<AccountId>)> {
     let ids = |query: &str| -> rusqlite::Result<Vec<String>> {
         let mut statement = connection.prepare(query)?;
         statement.query_map([], |row| row.get(0))?.collect()
     };
-    let accounts = ids("SELECT id FROM accounts")?;
+    let kept = ids("SELECT id FROM accounts UNION SELECT account_id FROM found_codex_homes")?;
     let removed = ids("SELECT account_id FROM removed_codex_accounts
          WHERE account_id NOT IN (SELECT id FROM accounts)")?;
-    Ok((accounts, removed.into_iter().map(AccountId::new).collect()))
+    Ok((kept, removed.into_iter().map(AccountId::new).collect()))
 }
 
 pub(super) fn no_account(id: &AccountId) -> AgentHostError {

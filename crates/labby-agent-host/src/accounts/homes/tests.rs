@@ -90,6 +90,7 @@ async fn a_store_that_cannot_be_read_or_is_new_clears_nothing() {
 
     std::fs::remove_file(&file).unwrap();
     start(dir.path()).unwrap();
+    assert!(log.text().contains("leaves these folders as they are"));
     all_there();
 }
 
@@ -113,6 +114,11 @@ async fn a_start_follows_no_links() {
     assert!(linked.join("auth.json").symlink_metadata().is_err());
     assert!(outside.join("auth.json").is_file());
     assert!(outside.join("sessions/2026/chat.jsonl").is_file());
+
+    // One that leads nowhere is no reason to stop looking.
+    symlink(dir.path().join("nowhere"), &gone).unwrap();
+    start(dir.path()).unwrap();
+    assert!(gone.symlink_metadata().is_err());
 }
 
 #[tokio::test]
@@ -136,6 +142,27 @@ async fn only_the_last_agent_on_a_removed_account_clears_its_home() {
     let (account, login) = accounts.add_codex(&jake, "work").await.unwrap();
     accounts.use_home(&account.id).end().await;
     assert!(login.codex_home.is_dir());
+}
+
+#[tokio::test]
+async fn a_home_made_again_during_the_removal_goes_with_the_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = start(dir.path()).unwrap();
+    let jake = owner("user-jake");
+    let (account, login) = accounts.add_codex(&jake, "work").await.unwrap();
+    let home = login.codex_home;
+    // Lets the removal read the account, but not delete it yet.
+    let other = rusqlite::Connection::open(dir.path().join("accounts.sqlite3")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let removal = tokio::spawn(async move { accounts.remove(&jake, &account.id).await });
+    while home.exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // By an agent that runs on it.
+    filled(&home);
+    other.execute_batch("COMMIT").unwrap();
+    removal.await.unwrap().unwrap();
+    assert!(!home.exists());
 }
 
 #[tokio::test]
@@ -164,4 +191,56 @@ async fn a_chat_copied_to_an_account_that_was_just_removed_leaves_no_home() {
         .unwrap();
     assert!(!two.codex_home.exists());
     assert!(day.join(rollout).is_file());
+}
+
+#[tokio::test]
+async fn logins_that_a_new_store_found_stay_at_every_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kept, gone) = one_removed(dir.path()).await;
+    let file = dir.path().join("accounts.sqlite3");
+    let before = dir.path().join("before.sqlite3");
+    std::fs::rename(&file, &before).unwrap();
+    let accounts = start(dir.path()).unwrap();
+    let jake = owner("user-jake");
+    let (new, _) = accounts.add_codex(&jake, "new").await.unwrap();
+    accounts.remove(&jake, &new.id).await.unwrap();
+    drop(accounts);
+    let later = filled(&unknown_home(dir.path()));
+    for _ in 0..2 {
+        start(dir.path()).unwrap();
+        assert!(kept.join("auth.json").is_file());
+        assert!(gone.join("auth.json").is_file());
+        assert!(!later.join("auth.json").exists(), "nobody lost that one");
+    }
+
+    // Its owner puts the old store back.
+    std::fs::rename(&before, &file).unwrap();
+    start(dir.path()).unwrap();
+    assert!(kept.join("auth.json").is_file());
+    assert!(!gone.exists());
+}
+
+/// As when the store of last week is put back.
+#[tokio::test]
+async fn an_older_store_costs_an_account_it_does_not_have_only_its_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let jake = owner("user-jake");
+    let file = dir.path().join("accounts.sqlite3");
+    let backup = dir.path().join("backup.sqlite3");
+    let accounts = start(dir.path()).unwrap();
+    let (_, old) = accounts.add_codex(&jake, "old").await.unwrap();
+    drop(accounts);
+    std::fs::copy(&file, &backup).unwrap();
+    let (_, new) = start(dir.path())
+        .unwrap()
+        .add_codex(&jake, "new")
+        .await
+        .unwrap();
+    let (old, new) = (filled(&old.codex_home), filled(&new.codex_home));
+    std::fs::rename(&backup, &file).unwrap();
+
+    start(dir.path()).unwrap();
+    assert!(old.join("auth.json").is_file());
+    assert!(!new.join("auth.json").exists());
+    assert!(new.join("sessions/2026/chat.jsonl").is_file());
 }
