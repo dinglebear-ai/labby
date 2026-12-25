@@ -157,6 +157,7 @@ function formatGatewayTimestamp(value: string | null | undefined): string {
     minute: '2-digit',
     hour12: true,
     timeZone: 'UTC',
+    timeZoneName: 'short',
   }).format(parsed)
 }
 
@@ -409,7 +410,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       : gateway.status.supports_skills === false
         ? 'Not advertised'
         : 'Unknown'
-  const runtimeAgeLabel = gateway.status.age_seconds
+  const runtimeAgeLabel = gateway.status.age_seconds !== undefined
     ? gateway.status.age_seconds < 60
       ? `${gateway.status.age_seconds}s old`
       : gateway.status.age_seconds < 3600
@@ -589,6 +590,8 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     </>
   )
 
+  // The Warnings tab goes away with the last warning.
+  const shownTab = activeTab === 'warnings' && gateway.warnings.length === 0 ? 'overview' : activeTab
   const updatedAtLabel = formatGatewayTimestamp(gateway.updated_at)
   const isEnabled = gateway.enabled ?? true
   const operationalStatus = describeGatewayOperationalState(gateway)
@@ -760,7 +763,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           <OrbitBanner title={`${gateway.warnings.length} warning${gateway.warnings.length === 1 ? '' : 's'}.`} action={<OrbitButton onClick={() => setActiveTab('warnings')}>Open warnings</OrbitButton>}>{gateway.warnings[0].message}</OrbitBanner>
         ) : null}
 
-        <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as typeof activeTab)} className="gap-4">
+        <Tabs value={shownTab} onValueChange={(value) => setActiveTab(value as typeof activeTab)} className="gap-4">
           <TabsPrimitive.List className="gw-tabs" aria-label="Server detail sections">
             {tabs.map((tab) => (
               <TabsPrimitive.Trigger key={tab.value} value={tab.value} className="gw-tab">
