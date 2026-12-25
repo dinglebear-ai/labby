@@ -419,6 +419,11 @@ fn load_settings_config(path: &std::path::Path) -> Result<crate::config::LabConf
 }
 
 fn config_io_error(error: anyhow::Error) -> ToolError {
+    // A typed failure, such as a busy gateway configuration, keeps its kind.
+    let error = match error.downcast::<ToolError>() {
+        Ok(error) => return error,
+        Err(error) => error,
+    };
     let detail = format!("{error:#}");
     let param = stale_setting_param(&detail)
         .unwrap_or("config.toml")
