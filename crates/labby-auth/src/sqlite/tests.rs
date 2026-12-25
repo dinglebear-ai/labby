@@ -228,8 +228,7 @@ async fn sqlite_store_drops_sidecars_left_beside_an_empty_database_file() {
 #[cfg(unix)]
 #[tokio::test]
 async fn first_open_child_process() {
-    let Some(path) = std::env::var_os("LABBY_TEST_FIRST_OPEN_DB").map(std::path::PathBuf::from)
-    else {
+    let Some(path) = std::env::var_os("LABBY_TEST_FIRST_OPEN_DB").map(PathBuf::from) else {
         return;
     };
     let go = path.with_file_name("go");
