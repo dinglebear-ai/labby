@@ -274,7 +274,7 @@ impl Core {
     }
 
     /// Close the terminals held by a client that nobody has watched for
-    /// [`Limits::idle_timeout`](super::Limits::idle_timeout). One that a chat
+    /// [`Limits::terminal_timeout`](super::Limits::terminal_timeout). One that a chat
     /// holds stays as long as the chat.
     pub(in crate::host) fn close_unwatched_terminals(&mut self) {
         for terminal in self.terminals.values_mut() {
@@ -282,7 +282,7 @@ impl Core {
                 terminal.watched = Instant::now();
             }
         }
-        let timeout = self.limits.idle_timeout;
+        let timeout = self.limits.terminal_timeout;
         self.close_terminals(|_, terminal| {
             matches!(terminal.state.claim, TerminalClaim::Client(_))
                 && terminal.watched.elapsed() >= timeout
