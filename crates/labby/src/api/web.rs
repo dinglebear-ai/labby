@@ -221,6 +221,7 @@ mod tests {
             ("index.html", "<html>Labby</html>"),
             ("404.html", "<html>Missing</html>"),
             ("app.js", "void 0"),
+            ("worker.mjs", "void 0"),
             ("app.css", "a{}"),
             ("icon.svg", "<svg/>"),
             ("index.txt", "payload"),
@@ -264,6 +265,7 @@ mod tests {
         let (_dir, app) = console_from_directory();
         for (path, content_type) in [
             ("/app.js", "application/javascript; charset=utf-8"),
+            ("/worker.mjs", "application/javascript; charset=utf-8"),
             ("/app.css", "text/css; charset=utf-8"),
             ("/icon.svg", "image/svg+xml"),
             ("/index.txt", "text/plain; charset=utf-8"),
