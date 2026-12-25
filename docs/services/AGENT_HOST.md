@@ -749,8 +749,11 @@ restarted. AHP has no action that sets a config schema, so
 the session config lands in the session's state before it is ready and reaches
 clients in their snapshot. It is kept with the session's extras, so a restored
 session shows what its agent last listed and takes changes before its first
-turn. A client that subscribed before `session/ready` (or before a restarted
-agent listed other choices) gets the new schema by subscribing again; the
+turn. While a new session starts, its config has the schema that
+`resolveSessionConfig` shows and no values, and takes no changes. The values
+come as `session/configChanged` just before `session/ready`. An agent that lists
+other choices than that, or than before a restart, or that no session of the
+owner's has run yet, brings a schema a client gets only by subscribing again; the
 agent's modes and options also reach it at once
 under `_meta.acpSession`. A config change on a session whose agent was stopped
 starts the agent again to apply it; if the agent cannot start, the reason

@@ -1121,7 +1121,7 @@ impl Core {
         }
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
-        let state = session_state(
+        let mut state = session_state(
             provider,
             SessionLifecycle::Creating,
             working_directories,
@@ -1129,6 +1129,12 @@ impl Core {
             chat_uri,
             &created_at,
         );
+        // `session/configChanged` changes only a config that is there, and no
+        // action brings a schema. So a client that follows the start has the one
+        // `resolveSessionConfig` shows, and gets the values with that action.
+        let mut config = crate::map::config::empty();
+        config.schema.properties = self.offered_settings(&owner, provider);
+        state.config = Some(config);
         let modified_at = created_at.clone();
         if let Some(key) = resuming {
             self.resumed.insert(key, (uri.to_owned(), owner.clone()));
@@ -2933,7 +2939,10 @@ impl Core {
                     None => config.values.remove(key),
                 };
             }
-            if entry.extras.config.as_ref() != Some(&config) {
+            // An agent without settings leaves nothing to keep.
+            let kept = entry.extras.config.as_ref();
+            let same = kept.map_or(config.schema.properties.is_empty(), |kept| *kept == config);
+            if !same {
                 entry.extras.config = Some(config);
                 self.enqueue(uri, Job::PersistExtras(None));
             }
@@ -2971,6 +2980,8 @@ impl Core {
         self.sessions
             .values()
             .filter(|entry| entry.owner == *owner && entry.provider == provider)
+            // One whose agent has not started only shows another's.
+            .filter(|entry| entry.extras.config.is_some())
             .filter(|entry| {
                 let config = entry.state.config.as_ref();
                 config.is_some_and(|config| !config.schema.properties.is_empty())

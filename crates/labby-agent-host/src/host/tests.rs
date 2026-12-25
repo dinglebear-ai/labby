@@ -859,6 +859,39 @@ async fn work_the_agent_starts_while_it_stops_ends_with_it() {
     assert!(shown.background_work.iter().flatten().next().is_none());
 }
 
+/// A client that joins while the agent still starts follows its settings with
+/// the actions AHP has, as one that joins later is told them.
+#[tokio::test]
+async fn a_client_that_joins_a_starting_session_learns_its_settings() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    let gate = provider.hold_starts();
+    let uri = "ahp-session:/modes2";
+    let create = json!({"channel": uri, "provider": "claude", "workingDirectories": ["file:///tmp/work"]});
+    alice.call("createSession", create).await;
+    let joined = alice.call("subscribe", json!({"channel": uri})).await;
+    let snapshot = joined["result"]["snapshot"].clone();
+    assert_eq!(snapshot["state"]["lifecycle"], "creating");
+    assert_eq!(snapshot["state"]["config"]["values"], json!({}));
+    let at = alice.seen.len();
+    let mode = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(uri, 1, mode).await;
+    let refused = alice
+        .wait(|m| m["params"]["rejectionReason"].is_string())
+        .await;
+    assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
+    gate.add_permits(5);
+    alice
+        .wait(|m| action_of(m, "session/ready") && m["params"]["channel"] == uri)
+        .await;
+    let config = &followed(&alice, at, uri, &snapshot)["config"];
+    assert_eq!(config["values"]["mode"], "ask");
+    assert!(config["schema"]["properties"]["mode"]["enum"].is_array());
+    in_step(&mut alice, at, uri, &snapshot).await;
+}
+
 /// What an agent says of its settings and subagents while its history is read
 /// is not what the session goes on with, and no news in it.
 #[tokio::test]

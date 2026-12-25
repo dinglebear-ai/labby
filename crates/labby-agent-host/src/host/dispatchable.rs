@@ -314,6 +314,10 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
             Some("a client can only remove its own active-client entry".to_owned())
         }
         StateAction::SessionConfigChanged(change) => {
+            // Until the agent runs, the settings are only what it offered before.
+            if session.lifecycle == SessionLifecycle::Creating {
+                return Some("session is not ready".to_owned());
+            }
             let Some(config) = session.config.as_ref() else {
                 return Some("the session has no configuration".to_owned());
             };
