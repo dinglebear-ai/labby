@@ -17,6 +17,8 @@ const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
 /// Agent sessions' working folders, relative to the installation root. They
 /// hold whatever an agent builds, links included, and are not durable state.
 const AGENT_WORKSPACES: &str = "agent-host/workspaces";
+/// The git skill source cache, fetched again from the configured sources.
+const SKILL_SOURCES: &str = "skill-sources";
 type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -701,7 +703,7 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
         );
         if metadata.is_dir() {
             validate_secure_metadata(&path, &metadata)?;
-            if path.strip_prefix(root)? != Path::new(AGENT_WORKSPACES) {
+            if !is_recreated(path.strip_prefix(root)?) {
                 collect_files(root, &path, out)?;
             }
         } else {
@@ -716,6 +718,18 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
         }
     }
     Ok(())
+}
+
+/// Folders whose content is not durable state: agents' working files, and
+/// caches that are built again. They can hold the links that durable state
+/// refuses, so export and restore leave them alone.
+fn is_recreated(relative: &Path) -> bool {
+    relative == Path::new(AGENT_WORKSPACES)
+        || relative == Path::new(SKILL_SOURCES)
+        // Each Codex account's home has a `tmp` with links to helper programs.
+        || relative
+            .strip_prefix("agent-host/codex")
+            .is_ok_and(|home| home.components().count() == 2 && home.ends_with("tmp"))
 }
 
 fn validate_regular_source(path: &Path) -> Result<()> {

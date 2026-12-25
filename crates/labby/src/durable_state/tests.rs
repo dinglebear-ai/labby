@@ -1046,3 +1046,38 @@ fn only_bundles_of_the_same_major_that_are_not_newer_are_compatible() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn caches_that_labby_recreates_are_left_out_of_export_and_kept_by_restore() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("installation");
+    let account = root.join("agent-host/codex/0b0c");
+    let checkout = root.join("skill-sources/team/checkouts/abc");
+    private_dir(&account.join("tmp/arg0-linux")).unwrap();
+    private_dir(&checkout).unwrap();
+    write_private(&account.join("auth.json"), b"login").unwrap();
+    symlink("/bin/true", account.join("tmp/arg0-linux/applypatch")).unwrap();
+    write_private(&checkout.join("AGENTS.md"), b"skill").unwrap();
+    symlink("AGENTS.md", checkout.join("CLAUDE.md")).unwrap();
+    let paths = InstallationPaths::from_root(&root).unwrap();
+    let bundle = temp.path().join("bundle");
+    private_dir(&bundle.join("payload")).unwrap();
+
+    let manifest = export_locked(&paths, &bundle).unwrap();
+    let sources: Vec<_> = manifest.entries.iter().map(|entry| &entry.source).collect();
+    assert_eq!(sources, [&account.join("auth.json")]);
+
+    fs::write(account.join("auth.json"), b"newer login").unwrap();
+    restore_bundle_locked(&paths, &bundle).unwrap();
+    assert_eq!(fs::read(account.join("auth.json")).unwrap(), b"login");
+    assert!(checkout.join("CLAUDE.md").is_file());
+    assert!(account.join("tmp/arg0-linux/applypatch").is_file());
+
+    // A link anywhere else in an account's home is still refused.
+    symlink("/etc/passwd", account.join("link")).unwrap();
+    let mut files = Vec::new();
+    let error = collect_files(&root, &root, &mut files).unwrap_err();
+    assert!(error.to_string().contains("symlink"), "{error}");
+}
