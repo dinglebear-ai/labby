@@ -1550,6 +1550,52 @@ test_reinstalling_the_active_version_keeps_the_rollback_version() {
     [ "$("$home/bin/labby")" = release-v1 ] || fail "rollback after a reinstall did not restore the prior version"
 }
 
+test_abandoned_transaction_lock_is_reclaimed() {
+    local case_root fixtures fake_bin home metadata lock round admitted pids
+    prepare_upgraded_home abandoned-lock
+    lock="$metadata/transaction-lock"
+    mkdir "$lock"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a new lock without an owner"
+    fi
+    assert_contains "$case_root/err" "remove $lock and retry"
+    touch -t 202001010000 "$lock"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim an old lock without an owner"
+    [ ! -e "$lock" ] || fail "reclaimed lock was not released"
+    mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; touch -t 202001010000 "$lock"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a lock with a live owner"
+    fi
+    assert_contains "$case_root/err" "running (pid $$)"
+    assert_contains "$case_root/err" "remove $lock and retry"
+    [ "$(cat "$lock/pid")" = "$$" ] || fail "refused installer changed another owner's lock"
+    printf '%s\n' 99999999 >"$lock/pid"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim the lock of a dead owner"
+    # Installers that find the same abandoned lock admit one at a time.
+    mkdir "$lock"; touch -t 202001010000 "$lock"
+    for round in 1 2 3 4; do
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 \
+            LABBY_TEST_SYNC_HOLD="$case_root/hold" >"$case_root/out.$round" 2>"$case_root/err.$round" &
+        pids[round]=$!
+    done
+    for _ in $(seq 1 200); do
+        [ "$(grep -l 'another Labby installation' "$case_root"/err.? | wc -l | tr -d ' ')" = 3 ] && break
+        sleep 0.05
+    done
+    : >"$case_root/hold.release"
+    admitted=0
+    for round in 1 2 3 4; do if wait "${pids[round]}"; then admitted=$((admitted + 1)); fi; done
+    [ "$admitted" = 1 ] || fail "$admitted installers entered the transaction of one abandoned lock"
+    [ -z "$(find "$metadata" -name 'transaction-lock*')" ] || fail "lock takeover left files behind"
+    printf 'not a directory' >"$lock"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer ran without a transaction lock"
+    fi
+    assert_contains "$case_root/err" "cannot create the installer lock"
+}
+
 test_interrupted_download_leaves_no_files() {
     local case_root fixtures fake_bin home metadata signal
     prepare_upgraded_home interrupted
@@ -1596,6 +1642,7 @@ test_failed_recovery_copy_keeps_a_complete_binary
 test_binary_that_cannot_run_is_never_activated
 test_temporary_directory_path_may_contain_spaces
 test_reinstalling_the_active_version_keeps_the_rollback_version
+test_abandoned_transaction_lock_is_reclaimed
 test_interrupted_download_leaves_no_files
 
 test_installers_share_a_process_level_transaction_lock
