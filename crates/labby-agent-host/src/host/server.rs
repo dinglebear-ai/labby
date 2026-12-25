@@ -1532,24 +1532,39 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let unread = inner
-        .dispatcher
-        .lock()
-        .sessions
-        .get(&dispatchable::session_uri(session.as_str()))
-        .is_some_and(|entry| entry.extras_unread);
+    let uri = dispatchable::session_uri(session.as_str());
+    // Whether the last try failed too, which the log and the clients then know.
+    let failed = |failed: bool| {
+        let mut core = inner.dispatcher.lock();
+        let entry = core.sessions.get_mut(&uri);
+        entry.is_some_and(|entry| std::mem::replace(&mut entry.extras_unsaved, failed))
+    };
+    let unread = {
+        let core = inner.dispatcher.lock();
+        let entry = core.sessions.get(&uri);
+        entry.is_some_and(|entry| entry.extras_unread)
+    };
     if unread {
+        if failed(true) {
+            return false;
+        }
         tracing::warn!(
             surface = "agent_host",
             action = "keep_extras",
+            session = uri,
             kind = "extras_unread",
             "did not save a session's settings over a copy that could not be read"
         );
         return false;
     }
     if let Err(error) = inner.store.put_extras(session, extras).await {
+        // Tried again with the next change, and when the agent or Labby stops.
+        if failed(true) {
+            return false;
+        }
         tracing::warn!(
             surface = "agent_host",
+            session = uri,
             kind = error.kind(),
             "could not keep a session's MCP servers, instructions, settings, offered choices, archive state and cut off replies"
         );
@@ -1560,6 +1575,7 @@ where
         );
         return false;
     }
+    failed(false);
     true
 }
 
@@ -1803,6 +1819,14 @@ async fn run_session<S, P, A, M>(
                     continue;
                 }
                 stop_adapter(&inner, &uri, &session).await;
+                let core = inner.dispatcher.lock();
+                if core
+                    .sessions
+                    .get(&uri)
+                    .is_some_and(|entry| entry.extras_unsaved)
+                {
+                    core.enqueue(&uri, Job::PersistExtras(None));
+                }
             }
             Job::AtLimit(account, began) => {
                 switch_account(&inner, &uri, &session, &account, began).await;
@@ -2740,9 +2764,9 @@ where
 /// A message ended before it got to its agent.
 const TAKEN_BACK: &str = "the message was taken back";
 /// The agent runs, but not with the settings the person chose.
-const SETTINGS_LOST: &str = "settingsLost";
+pub(super) const SETTINGS_LOST: &str = "settingsLost";
 /// No agent could be started.
-const PROVIDER_UNAVAILABLE: &str = "providerUnavailable";
+pub(super) const PROVIDER_UNAVAILABLE: &str = "providerUnavailable";
 
 /// Say why a steering message did not go out. It stays pending, so a client can
 /// send it again.

@@ -359,10 +359,10 @@ pub struct KeptReply {
     pub asked: String,
     /// That message had attachments, which the agent's copy has as text too.
     pub attached: bool,
-    /// How many earlier messages of the conversation could be taken for it.
+    /// How many earlier messages that the agent got could be taken for it.
     pub nth: usize,
-    /// The agent got the message once more, to go on with the reply.
-    pub resumed: bool,
+    /// How many later ones could.
+    pub later: usize,
     /// It was cut off before, and went on.
     pub goes_on: bool,
     /// When it started, as an ISO 8601 timestamp.
@@ -374,6 +374,8 @@ pub struct KeptReply {
     pub stopped: bool,
     /// The texts it had by then, after its last tool call.
     pub words: Vec<String>,
+    /// The ends of the texts above those.
+    pub above: Vec<String>,
 }
 
 impl SessionExtras {
