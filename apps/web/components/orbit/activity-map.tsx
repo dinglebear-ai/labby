@@ -10,7 +10,7 @@ import { HourInspector } from './map-inspector'
 import { normalizeGatewayApiBase } from '@/lib/api/gateway-config'
 import { getBrowserSessionContextIdentity, getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { GatewayMap } from './gateway-map'
-import { useGatewayMapData, type GatewayMapData } from './use-gateway-map-data'
+import { ALL_READ, mapRead, mapReadBoth, useGatewayMapData, type GatewayMapData } from './use-gateway-map-data'
 
 const HOUR = 3_600_000
 /** The mock lifts the Activity core above its timeline. */
@@ -48,8 +48,10 @@ export function ActivityMap() {
   const buckets = timeline.data?.buckets ?? []
   const [selected, setSelected] = React.useState<number | null>(null)
   const index = selected ?? Math.max(0, buckets.length - 1)
-  const since = buckets[index]?.ts ?? Date.now() - HOUR
-  const slice = useSWR(['activity-slice', api, context, epoch, since] as const, () => fetchUsageSlice(since, since + HOUR), { shouldRetryOnError: false })
+  // No hour to slice until the timeline has one. A clock-based stand-in would
+  // be a new key, and so a new request, on every render.
+  const since = buckets[index]?.ts
+  const slice = useSWR(since === undefined ? null : ['activity-slice', api, context, epoch, since] as const, ([, , , , from]) => fetchUsageSlice(from, from + HOUR), { shouldRetryOnError: false })
 
   const data = React.useMemo<GatewayMapData>(() => {
     const rows = new Map((slice.data?.upstreams ?? []).map((row) => [row.name, row]))
@@ -59,8 +61,22 @@ export function ActivityMap() {
     })
     const seen = new Set(base.clients.map((client) => client.name))
     const extra = (slice.data?.clients ?? []).filter((client) => !seen.has(client.name)).map((client) => ({ key: `slice:${client.name}`, name: client.name }))
-    return { ...base, servers, clients: [...base.clients, ...extra] }
-  }, [base, slice.data])
+    // This map's calls are the slice's: known once the timeline named an hour and that hour was read.
+    const timelineRead = mapRead(timeline)
+    const calls = since === undefined ? timelineRead : mapReadBoth(timelineRead, mapRead(slice))
+    return {
+      ...base,
+      servers,
+      clients: [...base.clients, ...extra],
+      error: base.error ?? timeline.error ?? slice.error,
+      reads: { ...(base.reads ?? ALL_READ), calls },
+      retry: () => {
+        base.retry?.()
+        if (timeline.error) void timeline.mutate()
+        if (slice.error) void slice.mutate()
+      },
+    }
+  }, [base, since, slice, timeline])
   const clientCounts = React.useMemo(() => new Map((slice.data?.clients ?? []).map((client) => [client.name, client.calls])), [slice.data])
 
   const shell = useOptionalConsoleShell()
@@ -84,7 +100,7 @@ export function ActivityMap() {
       <GatewayMap data={data} labels="rate" clientCounts={clientCounts} hero={false} hint={false} coreAt={ACTIVITY_CORE} reserveBottom={330} />
       <section className="orbit-glass orbit-timeline" aria-label="Calls over the last 24 hours" data-activity-timeline>
         <div className="orbit-timeline-head">
-          <span className="orbit-timeline-total">{(timeline.data?.total ?? 0).toLocaleString()}</span>
+          <span className="orbit-timeline-total">{timeline.data ? timeline.data.total.toLocaleString() : '—'}</span>
           <span className="orbit-timeline-legend">calls · 24 h</span>
           {flag ? <span className="orbit-timeline-legend flag">- - {flag}</span> : null}
           <span className="orbit-timeline-hint">Click any hour to scrub the map through time</span>

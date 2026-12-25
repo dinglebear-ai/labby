@@ -90,6 +90,7 @@ export function OverviewSheetPage() {
             refresh actions), stat tiles and fleet health. */}
         <OverviewHead
           gateways={gateways ?? []}
+          serversRead={gateways ? 'ready' : gatewaysError ? 'failed' : 'loading'}
           live={live}
           metrics={metrics}
           activeWindow={activeWindow}
@@ -99,6 +100,12 @@ export function OverviewSheetPage() {
           metricsStale={Boolean(metricsError)}
         />
 
+        {gatewaysError && !gateways ? (
+          <OrbitBanner
+            title="The server list could not be read."
+            action={<OrbitButton icon={<RefreshCw />} onClick={() => void reloadGateways()}>Retry</OrbitButton>}
+          />
+        ) : null}
         {metricsState === 'unavailable' ? (
           <OrbitBanner title="Usage metrics aren't available on this Labby server yet." />
         ) : metricsState === 'error' ? (

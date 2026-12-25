@@ -9,6 +9,35 @@ import type { MapClient, MapServer } from './gateway-map-layout'
 
 export type SlowTool = { upstream: string; tool: string; avgMs: number }
 
+/** Whether a map source has answered: `loading` before its first answer, `failed` when that answer never came. */
+export type MapRead = 'ready' | 'loading' | 'failed'
+
+export function mapRead(source: { data?: unknown; error?: unknown }): MapRead {
+  if (source.data !== undefined) return 'ready'
+  return source.error ? 'failed' : 'loading'
+}
+
+/** Two sources behind one figure: it is known only when both have answered. */
+export function mapReadBoth(first: MapRead, second: MapRead): MapRead {
+  if (first === 'failed' || second === 'failed') return 'failed'
+  return first === 'ready' ? second : first
+}
+
+/** What a map knows. Anything not `ready` is unknown, which is not the same as zero. */
+export type MapReads = { servers: MapRead; calls: MapRead; clients: MapRead }
+
+export const ALL_READ: MapReads = { servers: 'ready', calls: 'ready', clients: 'ready' }
+
+const READ_NAMES: Record<keyof MapReads, string> = { servers: 'server list', calls: 'call counts', clients: 'connected clients' }
+
+/** One line naming every source that failed, or null when none did. */
+export function unreadTitle(reads: MapReads): string | null {
+  const names = (Object.keys(READ_NAMES) as Array<keyof MapReads>).filter((source) => reads[source] === 'failed').map((source) => READ_NAMES[source])
+  if (!names.length) return null
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
+  return `The ${list} could not be read`
+}
+
 export type GatewayMapData = {
   servers: MapServer[]
   clients: MapClient[]
@@ -19,6 +48,10 @@ export type GatewayMapData = {
   gateways: Gateway[]
   loading: boolean
   error?: Error
+  /** Which sources have answered; omitted means all of them. */
+  reads?: MapReads
+  /** Reads the sources that failed again. */
+  retry?: () => void
 }
 
 /** Join gateway runtime state to 1 h usage by server name (usage rows carry the name). */
@@ -101,6 +134,12 @@ export function useGatewayMapData(): GatewayMapData {
     ...(typeof metrics.data?.latency.p50 === 'number' ? { p50Ms: metrics.data.latency.p50 } : {}),
     gateways: views,
     loading: Boolean(gateways.isLoading && !gateways.data),
-    error: (gateways.error as Error | undefined) ?? undefined,
+    error: ((gateways.error ?? metrics.error ?? clients.error) as Error | undefined) ?? undefined,
+    reads: { servers: mapRead(gateways), calls: mapRead(metrics), clients: mapRead(clients) },
+    retry: () => {
+      if (gateways.error) void gateways.mutate()
+      if (metrics.error) void metrics.refresh().catch(() => {})
+      if (clients.error) void clients.mutate()
+    },
   }
 }
