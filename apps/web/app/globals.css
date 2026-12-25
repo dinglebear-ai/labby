@@ -1007,6 +1007,7 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
     bottom: 0 !important;
     transform: none !important;
     justify-content: space-around;
+    gap: 0 !important;
     border-radius: 0 !important;
     border-inline: 0 !important;
     border-bottom: 0 !important;
@@ -1014,6 +1015,17 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   }
   .orbit-dock [data-dock-label] {
     display: none;
+  }
+  /* The bar never scrolls, so its buttons share the width: 44px each where
+     that fits, narrower on a phone, always 44px tall. */
+  .orbit-dock .orbit-dock-btn {
+    min-width: 24px;
+    flex: 0 1 44px;
+    padding: 0;
+  }
+  .orbit-dock .orbit-dock-sep {
+    flex: none;
+    margin: 0 2px;
   }
   .orbit-pills {
     flex: 1 1 auto;
@@ -1538,6 +1550,7 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   top: 84px;
   right: 24px;
   width: 344px;
+  max-width: calc(100% - 48px);
   max-height: min(712px, calc(100% - 180px));
   display: flex;
   flex-direction: column;
@@ -2263,10 +2276,12 @@ html:not(.light) .orbit-sheet {
 
 .orbit-page-titles { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .orbit-page-eyebrow { font: 700 11px/1 var(--font-sans); letter-spacing: 0.18em; text-transform: uppercase; color: var(--console-section-label); }
-.orbit-page-title-row { display: flex; align-items: center; gap: 14px; }
-.orbit-page-title { margin: 0; padding-bottom: 2px; font: 800 36px/1 var(--font-display); letter-spacing: -0.05em; color: var(--aurora-text-primary); }
+.orbit-page-title-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.orbit-page-title { margin: 0; padding-bottom: 2px; font: 800 36px/1 var(--font-display); letter-spacing: -0.05em; color: var(--aurora-text-primary); overflow-wrap: anywhere; }
 .orbit-page-sub { margin: 0; max-width: 80ch; font-size: 13px; line-height: 1.5; color: var(--aurora-text-muted); }
-.orbit-page-actions { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; }
+/* The sheet clips sideways, so actions wider than a phone wrap. Wrapped lines end at the right
+   edge, where the menu at the end of the row has room to open leftwards. */
+.orbit-page-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; flex-wrap: wrap; }
 
 .orbit-btn {
   display: inline-flex;
@@ -2436,6 +2451,7 @@ html:not(.light) .orbit-sheet {
 }
 
 .orbit-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px 12px; }
+.orbit-card-head:has(> .orbit-page-actions) { flex-wrap: wrap; }
 .orbit-card-title { margin: 0; font: 700 14px/1.2 var(--font-sans); }
 
 .orbit-table-wrap { overflow: auto; }
