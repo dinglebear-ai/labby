@@ -580,3 +580,125 @@ async fn what_a_chats_agent_says_reaches_the_session() {
     assert_eq!(shown["title"], "");
     drop(rig.recorder);
 }
+
+#[tokio::test]
+async fn an_agent_in_use_is_named_by_the_session_that_shows_it() {
+    let mut rig = rig(Limits::default()).await;
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let agent = last_agent(&rig.provider);
+    let params = json!({"channel": "ahp-session:/s2", "provider": "claude",
+        "_meta": {"acp": {"sessionId": format!("acp-{agent}")}}});
+    let refused = rig.alice.call("createSession", params).await;
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains(S1), "{why}");
+    assert!(!why.contains(&format!("ahp-session:/{agent}")), "{why}");
+}
+
+/// They can say what the agent must not do, so a new chat is no way around.
+#[tokio::test]
+async fn the_agents_options_hold_for_all_chats_of_that_agent() {
+    let mut rig = rig(Limits::default()).await;
+    let alice = &mut rig.alice;
+    let params = json!({"channel": "ahp-session:/s2", "provider": "claude",
+        "_meta": {"acp": {"agentOptions": {"disallowedTools": ["Bash"]}}}});
+    alice.call("createSession", params).await;
+    while state(alice, "ahp-session:/s2").await["lifecycle"] != "ready" {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    created(alice, "ahp-session:/s2", "ahp-chat:/two", json!({})).await;
+    let agent = last_agent(&rig.provider);
+    provider_saw(
+        &rig.provider,
+        &format!(r#"options {agent} {{"disallowedTools":["Bash"]}}"#),
+    )
+    .await;
+    let other = json!({"provider": "codex"});
+    created(alice, "ahp-session:/s2", "ahp-chat:/three", other).await;
+    let agent = last_agent(&rig.provider);
+    assert_eq!(count(&rig.provider, &format!("options {agent} ")), 0);
+}
+
+#[tokio::test]
+async fn of_two_chats_with_one_uri_only_one_is_made() {
+    let mut rig = rig(Limits::default()).await;
+    let mut other = Client::new(&rig.host, "alice");
+    other.initialize("c2").await;
+    let (one, two) = tokio::join!(
+        create(&mut rig.alice, S1, "ahp-chat:/two", json!({})),
+        create(&mut other, S1, "ahp-chat:/two", json!({})),
+    );
+    let failed = [&one, &two]
+        .iter()
+        .filter(|a| a.get("error").is_some())
+        .count();
+    assert_eq!(failed, 1, "{one} {two}");
+    assert_eq!(catalog(&mut rig.alice, S1).await.len(), 2);
+    assert_eq!(count(&rig.provider, "start "), 2);
+}
+
+#[tokio::test]
+async fn a_side_chat_opened_before_a_restart_still_knows_its_source() {
+    let mut rig = rig(Limits::default()).await;
+    let first = rig.first.clone();
+    ask(&mut rig.alice, &first, 1, "t1", "the plan").await;
+    let source = json!({"kind": "sideChat", "chat": first, "turnId": "t1"});
+    created(
+        &mut rig.alice,
+        S1,
+        "ahp-chat:/side",
+        json!({"source": source}),
+    )
+    .await;
+    // One made from a side chat knows it too.
+    ask(&mut rig.alice, "ahp-chat:/side", 1, "u1", "aside").await;
+    let copy = json!({"kind": "fork", "chat": "ahp-chat:/side", "turnId": "u1"});
+    created(
+        &mut rig.alice,
+        S1,
+        "ahp-chat:/copy",
+        json!({"source": copy}),
+    )
+    .await;
+    let agent = last_agent(&rig.provider);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let before = count(&rig.provider, "context ");
+    assert_eq!(before, 2);
+    let again = restarted(&rig);
+    let mut alice = Client::new(&again, "alice");
+    alice.initialize("c1").await;
+    ask(&mut alice, "ahp-chat:/copy", 1, "v1", "go on").await;
+    assert_eq!(last_agent(&rig.provider), agent);
+    assert_eq!(count(&rig.provider, "context "), before + 1);
+}
+
+#[tokio::test]
+async fn a_client_that_was_away_learns_of_the_chats() {
+    let mut rig = rig(Limits::default()).await;
+    let mut away = Client::new(&rig.host, "alice");
+    let hello = away.initialize("c2").await;
+    let seq = hello["result"]["serverSeq"].clone();
+    away.call("subscribe", json!({"channel": S1})).await;
+    drop(away);
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let mut back = Client::new(&rig.host, "alice");
+    let params = json!({"channel": "ahp-root://", "clientId": "c2",
+        "lastSeenServerSeq": seq, "subscriptions": ["ahp-root://", S1]});
+    let missed = back.call("reconnect", params).await;
+    let text = missed["result"].to_string();
+    assert!(text.contains("ahp-chat:/two"), "{missed}");
+    let agent = last_agent(&rig.provider);
+    assert!(!text.contains(&agent), "{missed}");
+}
+
+#[tokio::test]
+async fn a_chat_over_the_limit_is_refused_with_the_reason() {
+    let limits = Limits {
+        max_running_sessions: 1,
+        ..Limits::default()
+    };
+    let mut rig = rig(limits).await;
+    let refused = create(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("limit"), "{why}");
+    assert_eq!(catalog(&mut rig.alice, S1).await.len(), 1);
+}

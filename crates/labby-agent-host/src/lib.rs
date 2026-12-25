@@ -30,5 +30,5 @@ pub use error::{AgentHostError, Result};
 pub use types::{
     AccountId, AccountLaunch, AccountResolver, ForkPoint, McpEndpoint, OwnerId, ProviderEvent,
     ProviderEventSink, ProviderKind, ProviderRuntime, SecretValue, SessionExtras, SessionId,
-    SessionRecord, SessionStore, StartSession, StartedSession, Turnstile,
+    SessionRecord, SessionStore, StartSession, StartedSession, StoredSession, Turnstile,
 };

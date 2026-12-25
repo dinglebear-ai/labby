@@ -71,7 +71,7 @@ impl Core {
     }
 
     /// The session that lists what the entry `uri` runs.
-    pub(super) fn shown_in(&self, uri: &str) -> String {
+    pub(in crate::host) fn shown_in(&self, uri: &str) -> String {
         let parent = self.sessions.get(uri).and_then(|own| own.parent.clone());
         parent.unwrap_or_else(|| uri.to_owned())
     }
@@ -187,6 +187,10 @@ impl Core {
             system_prompt: session.extras.system_prompt.clone(),
             ..SessionExtras::default()
         };
+        if provider == agent.provider {
+            // They are one agent's, and can be what it must not do.
+            extras.agent_options = agent.extras.agent_options.clone();
+        }
         match (&p.source, from) {
             (Some(ChatSource::Fork(source)), Some(from)) => {
                 let cursor = self.fork_cursor(source, from)?;
@@ -194,6 +198,7 @@ impl Core {
                 own_directories = from.state.working_directories.clone();
                 extras.mcp_servers = copied.extras.mcp_servers;
                 extras.system_prompt = copied.extras.system_prompt;
+                extras.agent_options = copied.extras.agent_options;
                 extras.context = copied.extras.context;
                 extras.instructions_delivered = copied.extras.instructions_delivered;
                 config = copied.extras.settings;
