@@ -779,6 +779,36 @@ pub fn describe_config_parse_error<T: serde::de::DeserializeOwned>(raw: &str) ->
     })
 }
 
+/// The copy of `config.toml` that last applied cleanly, kept beside it.
+#[must_use]
+pub fn last_good_config_path(path: &std::path::Path) -> PathBuf {
+    path.with_extension("toml.last-good")
+}
+
+/// Why `raw`, just read from the existing file `path`, must not be used: it is
+/// blank while the last good copy beside it is not.
+///
+/// That is what an interrupted or failed save leaves behind, for example on a
+/// full disk. Reading it as "no configuration" would drop every setting, so
+/// each reader treats it like an unparseable file. A file that only holds a
+/// comment is not blank and does start from defaults.
+#[must_use]
+pub fn emptied_config_problem(path: &std::path::Path, raw: &str) -> Option<String> {
+    if !raw.trim().is_empty() {
+        return None;
+    }
+    let last_good = last_good_config_path(path);
+    let saved = std::fs::read(&last_good).ok()?;
+    if saved.trim_ascii().is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} is empty, which looks like a failed save; restore it from {}, or put a comment line in it to start from defaults",
+        path.display(),
+        last_good.display()
+    ))
+}
+
 /// Keep the schema half of a serde message and drop any echoed value.
 fn redacted_deserialize_reason(message: &str) -> String {
     let message = message.trim();
@@ -2866,6 +2896,21 @@ anything = "goes"
             syntax.starts_with("TOML syntax error at line 1"),
             "{syntax}"
         );
+    }
+
+    #[test]
+    fn a_blank_config_is_a_problem_only_beside_a_last_good_copy_with_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(emptied_config_problem(&path, ""), None, "first run");
+        std::fs::write(last_good_config_path(&path), " \n").unwrap();
+        assert_eq!(emptied_config_problem(&path, ""), None, "nothing to lose");
+        std::fs::write(last_good_config_path(&path), "config_version = 1\n").unwrap();
+        for blank in ["", " \r\n\t\n"] {
+            let problem = emptied_config_problem(&path, blank).expect("a failed save");
+            assert!(problem.contains("config.toml.last-good"), "{problem}");
+        }
+        assert_eq!(emptied_config_problem(&path, "# start over\n"), None);
     }
 
     #[test]

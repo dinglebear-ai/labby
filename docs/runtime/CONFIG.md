@@ -83,6 +83,12 @@ starts on that copy instead, prints a warning to stderr and logs one with the
 error. `config.toml` is left as it is until you fix it. Other commands, such as
 `labby doctor` and `labby config check`, still report the broken file.
 
+A blank `config.toml` beside a `config.toml.last-good` with content counts as a
+failed save, for example on a full disk. It is invalid like any broken file: the
+running gateway keeps its servers, no command writes over it, and the copy stays.
+To start from defaults on purpose, delete `config.toml` or leave a comment line
+in it.
+
 Gateway bearer-token mutations commit the selected `.env` key with their
 configuration transaction and restore that key on failure, preserving unrelated
 entries. They reconnect upstreams referencing the changed key. A manual

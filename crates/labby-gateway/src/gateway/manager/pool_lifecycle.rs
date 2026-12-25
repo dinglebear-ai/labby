@@ -1261,7 +1261,10 @@ async fn file_change_reconcile(
 
 fn read_config_snapshot(path: &std::path::Path) -> Result<String, ToolError> {
     match std::fs::read_to_string(path) {
-        Ok(raw) => Ok(raw),
+        Ok(raw) => {
+            crate::gateway::config::refuse_emptied_config(path, &raw)?;
+            Ok(raw)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(ToolError::internal_message(format!(
             "failed to read {}: {error}",

@@ -2395,9 +2395,7 @@ pub fn inherited_app_surface_sections(raw: &str) -> Vec<&'static str> {
 
 /// The copy of `config.toml` that last parsed and validated, kept beside it so
 /// `labby serve` can still start after a bad hand edit.
-pub(crate) fn last_good_config_path(path: &Path) -> PathBuf {
-    path.with_extension("toml.last-good")
-}
+pub(crate) use labby_runtime::gateway_config::last_good_config_path;
 
 /// Save `path` as the last good config, if it parses and validates.
 pub(crate) fn remember_last_good_config(path: &Path) -> Result<()> {
@@ -2407,6 +2405,7 @@ pub(crate) fn remember_last_good_config(path: &Path) -> Result<()> {
 
 /// Save `raw`, the text of `path` that a reload applied, as its last-good copy.
 pub(crate) fn remember_last_good_text(path: &Path, raw: &str) -> Result<()> {
+    refuse_emptied_config(path, raw)?;
     parse_snapshot(raw)?;
     let last_good = last_good_config_path(path);
     if std::fs::read_to_string(&last_good).is_ok_and(|saved| saved == raw) {
@@ -2431,6 +2430,14 @@ pub(crate) fn load_last_good_config(path: &Path) -> Result<LabConfig> {
     let raw = std::fs::read_to_string(&last_good)
         .with_context(|| format!("read {}", last_good.display()))?;
     parse_snapshot(&raw).with_context(|| format!("invalid {}", last_good.display()))
+}
+
+/// Refuse a blank `config.toml` beside a last good copy that has content.
+fn refuse_emptied_config(path: &Path, raw: &str) -> Result<()> {
+    match labby_runtime::gateway_config::emptied_config_problem(path, raw) {
+        Some(problem) => Err(anyhow::anyhow!(problem)),
+        None => Ok(()),
+    }
 }
 
 /// Parse and validate an offline snapshot without acquiring a writer or applying environment state.
@@ -3524,6 +3531,46 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
                 assert!(rendered.contains("config.toml"), "{rendered}");
             }
         }
+    }
+
+    #[test]
+    fn a_blank_config_beside_a_last_good_copy_is_a_failed_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let good = "upstream_request_timeout_ms = 120000\n";
+        // Blank before anything was ever saved: an ordinary first run.
+        std::fs::write(&path, "").unwrap();
+        load_toml(std::slice::from_ref(&path)).unwrap();
+
+        std::fs::write(&path, good).unwrap();
+        remember_last_good_config(&path).unwrap();
+        std::fs::write(&path, "\n").unwrap();
+        assert!(load_toml(std::slice::from_ref(&path)).is_err());
+        assert!(remember_last_good_config(&path).is_err());
+        assert!(remember_last_good_text(&path, "").is_err());
+        // No writer may build a new file from the blank one either.
+        assert!(
+            patch_config_scalars(
+                &path,
+                &[ConfigScalarPatch::new(
+                    "mcp.port",
+                    ConfigScalarValue::I64(1)
+                )]
+            )
+            .is_err()
+        );
+        assert!(cli::change(&path, cli::Change::Clear).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "\n");
+        assert_eq!(
+            std::fs::read_to_string(last_good_config_path(&path)).unwrap(),
+            good
+        );
+
+        // Removing the file, or leaving only a comment, does start over.
+        std::fs::write(&path, "# start over\n").unwrap();
+        load_toml(std::slice::from_ref(&path)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        load_toml(std::slice::from_ref(&path)).unwrap();
     }
 
     #[test]
