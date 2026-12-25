@@ -2941,7 +2941,7 @@ async fn each_start_gets_a_labby_mcp_endpoint_revoked_when_the_session_ends() {
 }
 
 #[tokio::test]
-async fn only_servers_the_session_gets_can_be_approved() {
+async fn only_labbys_own_server_can_be_approved() {
     let (host, _, _, _) = host(Limits::default());
     let mut alice = Client::new(&host, "alice");
     alice.initialize("c1").await;
@@ -2950,12 +2950,17 @@ async fn only_servers_the_session_gets_can_be_approved() {
             "workingDirectories": ["file:///tmp/work"], "_meta": {"acp": acp}})
     };
     host.set_mcp_tokens(Arc::new(Tokens::default()));
-    let unknown = json!({"approveMcpServers": ["labby", "github"]});
-    let refused = alice.call("createSession", create("s1", unknown)).await;
-    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    let brought = json!([{"name": "browser", "command": "x", "args": [], "env": []}]);
+    // Neither an unknown server nor one that the client brings.
+    for other in ["github", "browser"] {
+        let acp = json!({"approveMcpServers": ["labby", other], "mcpServers": brought});
+        let refused = alice.call("createSession", create("s1", acp)).await;
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        let why = refused["error"]["message"].as_str().unwrap();
+        assert!(why.contains(other) && why.contains("only"), "{why}");
+    }
 
-    let given = json!({"approveMcpServers": ["labby", "browser"],
-        "mcpServers": [{"name": "browser", "command": "x", "args": [], "env": []}]});
+    let given = json!({"approveMcpServers": ["labby"], "mcpServers": brought});
     let created = alice.call("createSession", create("s1", given)).await;
     assert!(created.get("error").is_none(), "{created}");
     let dispatcher = host.dispatcher();
@@ -2972,17 +2977,22 @@ async fn only_servers_the_session_gets_can_be_approved() {
         }
     };
     started("ahp-session:/s1".into()).await;
-    // A copy takes the approvals over, but never for another server of the
-    // same name, and not when it brings its own.
-    for (id, more, labby, browser) in [
-        ("s2", json!({}), true, true),
+    // A session stored by an older Labby can name another server.
+    if let Some(entry) = dispatcher.lock().sessions.get_mut("ahp-session:/s1") {
+        entry.extras.approve_mcp_servers = Some(vec!["labby".into(), "browser".into()]);
+    }
+    assert!(dispatcher.approves_mcp_server("ahp-session:/s1", "labby"));
+    assert!(!dispatcher.approves_mcp_server("ahp-session:/s1", "browser"));
+    // A copy takes the approval over, unless it says otherwise. A server that a
+    // client brings under Labby's name is not Labby's.
+    for (id, more, labby) in [
+        ("s2", json!({}), true),
+        ("s3", json!({"approveMcpServers": []}), false),
         (
-            "s3",
-            json!({"mcpServers": [{"name": "browser", "command": "other"}]}),
-            true,
+            "s4",
+            json!({"mcpServers": [{"name": "labby", "command": "other", "args": [], "env": []}]}),
             false,
         ),
-        ("s4", json!({"approveMcpServers": []}), false, false),
     ] {
         let mut acp = more;
         acp["fork"] = json!({"session": "ahp-session:/s1"});
@@ -2996,12 +3006,25 @@ async fn only_servers_the_session_gets_can_be_approved() {
         assert!(forked.get("error").is_none(), "{forked}");
         started(uri.clone()).await;
         assert_eq!(dispatcher.approves_mcp_server(&uri, "labby"), labby, "{id}");
-        assert_eq!(
-            dispatcher.approves_mcp_server(&uri, "browser"),
-            browser,
-            "{id}"
-        );
+        assert!(!dispatcher.approves_mcp_server(&uri, "browser"), "{id}");
     }
+}
+
+#[tokio::test]
+async fn only_a_codex_session_can_have_calls_approved() {
+    let (host, _, _, _) = host(Limits::default());
+    host.set_mcp_tokens(Arc::new(Tokens::default()));
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let refused = alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude",
+                "workingDirectories": ["file:///tmp/work"],
+                "_meta": {"acp": {"approveMcpServers": ["labby"]}}}),
+        )
+        .await;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
 }
 
 #[tokio::test]

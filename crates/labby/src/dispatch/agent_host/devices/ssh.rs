@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_destination_is_never_an_option_or_shell_text() {
-        for good in ["dev", "jmagar@dev", "10.0.0.5", "a_b-c.example"] {
+        for good in ["dev", "me@dev", "10.0.0.5", "a_b-c.example"] {
             assert!(valid_destination(good), "{good}");
         }
         for bad in [
