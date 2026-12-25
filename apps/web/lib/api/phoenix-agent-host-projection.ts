@@ -172,7 +172,11 @@ function withText(_key: string, value: unknown) {
   const uri = value && typeof value === 'object' ? (value as { uri?: unknown }).uri : undefined
   if (typeof uri !== 'string' || !uri.startsWith(TEXT_URI)) return value
   try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(uri.slice(TEXT_URI.length)), (byte) => byte.charCodeAt(0)))
+    const raw = atob(uri.slice(TEXT_URI.length))
+    // Whole files come this way, and a loop reads them many times faster than Uint8Array.from.
+    const bytes = new Uint8Array(raw.length)
+    for (let at = 0; at < raw.length; at++) bytes[at] = raw.charCodeAt(at)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
     return value
   }

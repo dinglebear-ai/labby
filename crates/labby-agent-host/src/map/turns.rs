@@ -136,7 +136,8 @@ struct Call {
     started_at: Option<i64>,
     ended_at: Option<i64>,
     content: Vec<Value>,
-    /// The same as the agent sent it, for a question that does not repeat it.
+    /// What describes the call in the content as the agent sent it, for a
+    /// question that does not repeat it.
     told: Vec<Value>,
     /// The latest `rawOutput`, for a completion that omits it.
     raw_output: Option<Value>,
@@ -1051,10 +1052,7 @@ impl ChatMapper {
             "rawInput",
             input.and_then(|raw| serde_json::from_str(raw).ok()),
         );
-        fill(
-            "content",
-            Some(json!(proposed::describing(&call.told, call.readied))),
-        );
+        fill("content", Some(json!(call.told)));
         described
     }
 
@@ -1224,13 +1222,9 @@ impl ChatMapper {
         if !runs && let Some(input) = told_input(call, tool_call) {
             call.input = Some(input);
         }
-        let content = match proposed::content_of(tool_call) {
-            Some(content) => {
-                call.told.clone_from(content);
-                content.clone()
-            }
-            None => proposed::describing(&call.told, call.readied),
-        };
+        if let Some(content) = proposed::content_of(tool_call) {
+            call.told.clone_from(content);
+        }
         call.asked = true;
         call.questions += 1;
         let question = call.questions;
@@ -1240,7 +1234,7 @@ impl ChatMapper {
         let described = asked.description.filter(|more| !more.trim().is_empty());
         let mut invocation = call.display_name.clone();
         let shown = [call.display_name.as_str(), described.unwrap_or_default()];
-        let texts = proposed::texts(&content, &shown, parsed_input(call).as_ref());
+        let texts = proposed::texts(&call.told, &shown, parsed_input(call).as_ref());
         for more in described
             .into_iter()
             .chain(texts.iter().map(String::as_str))
@@ -1254,14 +1248,17 @@ impl ChatMapper {
             "toolCallId": tool_call_id,
             "invocationMessage": invocation,
         });
-        if let Some(title) = asked.title.or_else(|| text(tool_call, "title")) {
+        // Without a title of its own a client can take the message for one.
+        let own = (!texts.is_empty()).then_some(call.display_name.as_str());
+        let title = asked.title.or_else(|| text(tool_call, "title")).or(own);
+        if let Some(title) = title {
             ready["confirmationTitle"] = json!(title);
         }
         if let Some(input) = &call.input {
             ready["toolInput"] = json!(input);
         }
         extend(&mut ready, intention_of(call));
-        let edits = proposed::edits(&content);
+        let edits = proposed::edits(&call.told);
         if !edits.is_empty() {
             ready["edits"] = json!({"items": edits});
         }
@@ -1670,7 +1667,8 @@ impl ChatMapper {
             if !adds {
                 call.told.clear();
             }
-            call.told.extend(content.iter().cloned());
+            let runs = call.readied || call.status.as_deref() != Some("pending");
+            call.told.extend(proposed::describing(content, runs));
             let mut kept = std::mem::take(&mut call.content);
             kept.retain(|block| adds || text(block, "type") == Some("subagent"));
             kept.retain(|link| {

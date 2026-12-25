@@ -158,3 +158,104 @@ async fn a_question_does_not_show_what_a_running_call_printed() {
     let call = pending(&f);
     assert_eq!(call["invocationMessage"], "make");
 }
+
+/// A client can put the title above the text, so it is never the text itself.
+#[tokio::test]
+async fn a_question_without_a_title_has_the_one_of_its_call() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "one", "title": "Patch",
+        "status": "pending"}),
+    )
+    .await;
+    let bare = json!({"toolCallId": "one", "content": [said("--- a\n+++ b\n-x\n+y")]});
+    f.ask(7, "session/request_permission", question(bare)).await;
+    let call = pending(&f);
+    assert_eq!(call["confirmationTitle"], "Patch", "{call}");
+    assert_eq!(call["invocationMessage"], "Patch\n\n--- a\n+++ b\n-x\n+y");
+}
+
+/// Each content list replaces the one before, whether the call's or a question's.
+#[tokio::test]
+async fn a_question_without_a_change_shows_only_the_last_one_told() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    for new in ["first", "second"] {
+        f.update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "one", "title": "Edit",
+            "status": "pending", "content": [change("/w/a.txt", Some("old"), new)]}),
+        )
+        .await;
+    }
+    let asked = json!({"toolCallId": "one", "content": [change("/w/a.txt", Some("old"), "third")]});
+    for (id, call, shown) in [
+        (7, json!({"toolCallId": "one"}), Some("second")),
+        (8, asked, Some("third")),
+        (9, json!({"toolCallId": "one", "content": []}), None),
+    ] {
+        f.ask(id, "session/request_permission", question(call))
+            .await;
+        let call = pending(&f);
+        let edits = call["edits"]["items"].as_array();
+        assert_eq!(edits.map(Vec::len), shown.map(|_| 1), "{call}");
+        assert_eq!(
+            edits.map(|edits| held(&edits[0]["after"])).as_deref(),
+            shown
+        );
+        let mut refusal = command_answer(false);
+        refusal["toolCallId"] = call["toolCallId"].clone();
+        refusal["selectedOptionId"] = call["options"][1]["id"].clone();
+        f.dispatch(refusal).await;
+        f.eventually(|f| f.adapter.calls("respond").iter().any(|it| it["id"] == id))
+            .await;
+    }
+}
+
+/// What the first question told counts for a second one that tells nothing.
+#[tokio::test]
+async fn a_second_question_shows_the_change_of_the_first() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    let first = json!({"toolCallId": "one", "title": "Edit",
+        "content": [change("/w/a.txt", Some("old"), "new"), said("Because")]});
+    f.ask(7, "session/request_permission", question(first))
+        .await;
+    f.dispatch(command_answer(false)).await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    f.ask(
+        8,
+        "session/request_permission",
+        question(json!({"toolCallId": "one"})),
+    )
+    .await;
+    let call = pending(&f);
+    assert_ne!(call["toolCallId"], "one");
+    assert_eq!(held(&call["edits"]["items"][0]["after"]), "new");
+    assert_eq!(call["invocationMessage"], "Edit\n\nBecause");
+}
+
+/// The same for what the command goes on to print while the question is open.
+#[tokio::test]
+async fn a_next_question_does_not_show_what_was_printed_meanwhile() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "one", "title": "make",
+        "status": "in_progress"}),
+    )
+    .await;
+    let bare = question(json!({"toolCallId": "one"}));
+    f.ask(7, "session/request_permission", bare.clone()).await;
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+        "content": [said("PRINTED")]}),
+    )
+    .await;
+    f.dispatch(command_answer(true)).await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    f.ask(8, "session/request_permission", bare).await;
+    assert_eq!(pending(&f)["invocationMessage"], "make");
+}
