@@ -24,7 +24,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::dispatchable::{
-    self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
+    self, Cuts, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of,
+    type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
 use super::{GoBack, Job, Limits, Rewind, Unset};
@@ -110,6 +111,8 @@ pub(super) struct SessionEntry {
     agent_title: Option<String>,
     /// Its agent is going back to where a client cut the history.
     rewinding: bool,
+    /// Where its agent can go back to.
+    cuts: Cuts,
     /// Settings a restarted agent could not go back to. The next message is
     /// held back to show them.
     lost: BTreeMap<String, Lost>,
@@ -212,7 +215,7 @@ pub(super) struct Core {
     /// each. `resume_is_free` reads the index outside this lock, and a
     /// disposed session's adapter runs until its dispose job ends, so each
     /// stays until its start fails or its dispose finishes.
-    resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
+    pub(super) resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
     /// Adapters being stopped; they keep their running slot until stopped.
     stopping: usize,
     /// Bumped on every disposal, so a restore can tell its listing is stale.
@@ -775,6 +778,7 @@ impl Core {
                 renaming: false,
                 agent_title: None,
                 rewinding: false,
+                cuts: Cuts::default(),
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
@@ -1457,6 +1461,10 @@ impl Core {
                     .session_of(channel)
                     .and_then(|uri| self.sessions.get(&uri))
                     .is_some_and(|entry| entry.rewinding),
+                cuts: self
+                    .session_of(channel)
+                    .and_then(|uri| self.sessions.get(&uri))
+                    .map(|entry| &entry.cuts),
             };
             dispatchable::validate(kind, &env, &parsed)
         };
@@ -1503,9 +1511,8 @@ impl Core {
             return None;
         };
         let chat = self.chats.get(channel)?;
-        let session = &self.sessions.get(&chat.session)?.state;
         let kept = cut.turn_id.clone();
-        let cursor = dispatchable::rewind_point(session, channel, kept.as_deref());
+        let cursor = self.sessions.get(&chat.session)?.cuts.get(&kept);
         let how = match cursor {
             Some(cursor) if dispatchable::takes(cursor, "rewind") => GoBack::Rewind,
             Some(_) => GoBack::Fork,
@@ -1538,6 +1545,12 @@ impl Core {
             && std::mem::take(&mut entry.extras.instructions_delivered)
         {
             self.enqueue(uri, Job::PersistExtras);
+        }
+    }
+
+    pub(super) fn set_cuts(&mut self, uri: &str, cuts: Cuts) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.cuts = cuts;
         }
     }
 

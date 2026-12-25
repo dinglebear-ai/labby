@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use super::dispatchable::{self, session_id_of};
+use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
 use super::{GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, Rewind};
@@ -98,6 +98,11 @@ impl Dispatcher {
     /// between.
     pub(crate) fn edit_chat(&self, chat: &str, edit: impl FnOnce(&ChatState) -> Vec<StateAction>) {
         self.lock().edit_chat(chat, edit);
+    }
+
+    /// Where a session's agent can go back to now.
+    pub(crate) fn set_cuts(&self, uri: &str, cuts: Cuts) {
+        self.lock().set_cuts(uri, cuts);
     }
 
     /// The agent answered a [`Rewind`](super::Rewind), so another may follow.
@@ -2071,6 +2076,11 @@ where
     });
     match attach(inner, uri, account, None, fork, false).await {
         Ok((_, asked)) => {
+            // The agent session it was resumed from is free again.
+            {
+                let mut core = inner.dispatcher.lock();
+                core.resumed.retain(|_, (held, _)| held != uri);
+            }
             restore_settings(inner, uri, asked).await;
             Ok(())
         }

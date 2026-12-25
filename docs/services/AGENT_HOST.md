@@ -237,7 +237,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
 | `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. Usage reported between turns passes through |
-| `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes, each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat |
+| `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes (of up to 1,024 that the host keeps), each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat |
 | `chat/truncated` from a client | `session/rewind`, `session/fork` or `session/new`: see [Going back](#going-back) |
 | `chat/truncated` from the host | `session_rewound`, when the agent goes back by itself, as after its own undo command |
 | `chat/truncated` without `turnId`, then `chat/turnsLoaded`, from the host | the turns a client cut come back, because the agent did not go back: see [Going back](#going-back) |
@@ -279,8 +279,8 @@ undo it. How the agent goes back depends on what it offers there:
   whole chat, or `{"turnId"}` for the last turn that stays. That is so right
   before a client's message, and after all of a turn. Send a
   `chat/truncated` with exactly that, or without `turnId` for the whole chat,
-  which needs no entry. Any other is refused, as is one while a
-  turn runs or while the agent is still going back. Until then the session
+  which needs no entry. A cut at an older cursor than those listed also works, up
+  to the 1,024 the host keeps. Any other is refused, as is one while a turn runs or while the agent is still going back. Until then the session
   cannot be forked either.
 - A copy or a new session keeps the account, folders, MCP servers, system prompt,
   agent options and settings, under the same AHP session. The host's index names

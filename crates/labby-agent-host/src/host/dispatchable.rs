@@ -8,6 +8,8 @@
 //! rules follow go-ahp's `internal/reducer/validate.go` and the "Server
 //! Validation of Client Actions" tables of the AHP channel specifications.
 
+use std::collections::HashMap;
+
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
     ChatInteractivity, ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState,
@@ -15,8 +17,6 @@ use ahp_types::state::{
 };
 
 use serde_json::Value;
-
-use crate::map::CURSORS_KEY;
 
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
@@ -188,39 +188,16 @@ pub(super) struct Env<'a> {
     pub(super) cancellable: bool,
     /// The session's agent is still going back to an earlier point.
     pub(super) rewinding: bool,
+    pub(super) cuts: Option<&'a Cuts>,
 }
+
+/// The agent's cursor for each cut of the session's own chat it can follow, by
+/// the last turn that stays.
+pub(crate) type Cuts = HashMap<Option<String>, Value>;
 
 /// Whether the agent takes a listed cursor for `method`.
-pub(super) fn takes(cursor: &Value, method: &str) -> bool {
+pub(crate) fn takes(cursor: &Value, method: &str) -> bool {
     cursor["capabilities"][method].is_object()
-}
-
-/// Whether a cut takes all of the session's own chat. That needs no cursor: the
-/// session goes on in a new one of its agent. One that shows nothing may only
-/// not have its history yet.
-fn cuts_all(session: &SessionState, chat: &ChatState, kept: Option<&str>) -> bool {
-    kept.is_none()
-        && !chat.turns.is_empty()
-        && session.default_chat.as_deref() == Some(chat.resource.as_str())
-}
-
-/// The agent's cursor for a cut of `chat` that keeps the turns up to `kept`:
-/// the newest one the session lists for exactly that cut, and one the agent can
-/// go back to in place before one it can only fork at.
-pub(super) fn rewind_point<'a>(
-    session: &'a SessionState,
-    chat: &str,
-    kept: Option<&str>,
-) -> Option<&'a Value> {
-    let cursors = session.meta.as_ref()?.get(CURSORS_KEY)?.as_array()?;
-    let mut fitting = cursors.iter().rev().filter(|cursor| {
-        cursor.get("chat").and_then(Value::as_str) == Some(chat)
-            && cursor
-                .get("truncate")
-                .is_some_and(|cut| cut.get("turnId").and_then(Value::as_str) == kept)
-    });
-    let newest = fitting.clone().next();
-    fitting.find(|cursor| takes(cursor, "rewind")).or(newest)
 }
 
 /// `None` when the host should accept the action, otherwise the reason it
@@ -469,10 +446,14 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         }
         StateAction::ChatTruncated(cut) => env
             .session
-            .is_none_or(|session| {
-                let kept = cut.turn_id.as_deref();
-                rewind_point(session, &chat.resource, kept).is_none()
-                    && !cuts_all(session, chat, kept)
+            .filter(|session| session.default_chat.as_deref() == Some(chat.resource.as_str()))
+            .is_none_or(|_| {
+                let listed = env.cuts.is_some_and(|cuts| cuts.contains_key(&cut.turn_id));
+                // A cut of all of it needs no cursor: the session goes on in a
+                // new one of its agent. A chat that shows nothing may only not
+                // have its history yet.
+                let whole = cut.turn_id.is_none() && !chat.turns.is_empty();
+                !listed && !whole
             })
             .then(|| {
                 "the agent cannot go back to this point; `_meta.acpCursors` lists where it can, with a `truncate` each".to_owned()
@@ -608,6 +589,7 @@ mod tests {
             chat: None,
             cancellable: false,
             rewinding: false,
+            cuts: None,
         };
         let action: StateAction = serde_json::from_value(
             serde_json::json!({"type":"root/activeSessionsChanged","activeSessions":3}),
@@ -651,6 +633,7 @@ mod tests {
             chat: Some(&chat),
             cancellable: false,
             rewinding: false,
+            cuts: None,
         };
         for truncate in [
             serde_json::json!({"type": "chat/truncated"}),

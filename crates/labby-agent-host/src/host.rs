@@ -33,7 +33,7 @@ use ahp_types::state::Turn;
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 
-pub(crate) use dispatchable::{file_uri, new_chat_uri};
+pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
 pub(crate) use state::WorkerChat;
 
 use crate::{AccountId, ForkPoint, ProviderEvent, SessionId};

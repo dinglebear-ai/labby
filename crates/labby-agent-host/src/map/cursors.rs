@@ -12,14 +12,16 @@ use serde_json::{Map, Value, json};
 use super::turns::{ChatMapper, Side, field, text};
 use super::{AcpMapper, set_meta};
 use crate::SessionId;
-use crate::host::Dispatcher;
+use crate::host::{Cuts, Dispatcher, takes};
 
 /// The session `_meta` key that lists the usable cursors.
 pub(crate) const CURSORS_KEY: &str = "acpCursors";
 
-/// Most cursors kept for a session, newest last, and the largest one. Clients
-/// get them again with every `session/metaChanged`.
-const MAX_CURSORS: usize = 64;
+/// Most cursors kept for a session, newest last, and the largest one.
+const MAX_CURSORS: usize = 1_024;
+/// Most of them listed for clients, which get them again with every
+/// `session/metaChanged`.
+const MAX_LISTED: usize = 64;
 const MAX_CURSOR_BYTES: usize = 2 * 1_024;
 
 #[derive(Debug)]
@@ -276,11 +278,16 @@ impl AcpMapper {
         let anchor = field(update, "anchor");
         let taken = self.with(session, |live| {
             let place = live.lane(child).and_then(|lane| {
-                let mapper = match &lane.history {
-                    Some(history) => &history.mapper,
-                    None => lane.mapper(),
-                };
-                Some((mapper.place_of(anchor)?, mapper.depth_of(anchor)))
+                Some(match &lane.history {
+                    Some(history) => (
+                        history.mapper.place_of(anchor)?,
+                        history.mapper.depth_of(anchor),
+                    ),
+                    None => {
+                        let mapper = lane.mapper();
+                        (mapper.place_now(anchor)?, mapper.depth_of(anchor))
+                    }
+                })
             });
             let (place, depth) = place.unzip();
             live.cursors.update(child, place, depth.flatten(), update)
@@ -332,6 +339,24 @@ impl AcpMapper {
                 Some(_) => {}
             }
         }
+        let mut cuts = Cuts::new();
+        for cursor in &listed {
+            let Some(cut) = cursor.get("truncate") else {
+                continue;
+            };
+            // The first one leaves the least behind it: a prompt stopped before
+            // the agent said anything shows only as a later cursor at the same
+            // place. An agent that can go back needs no copy.
+            let kept = text(cut, "turnId").map(str::to_owned);
+            let better = cuts
+                .get(&kept)
+                .is_none_or(|known| !takes(known, "rewind") && takes(cursor, "rewind"));
+            if better {
+                cuts.insert(kept, cursor.clone());
+            }
+        }
+        dispatcher.set_cuts(&dispatcher.session_uri(session), cuts);
+        drop(listed.drain(..listed.len().saturating_sub(MAX_LISTED)));
         let listed = (!listed.is_empty()).then_some(Value::Array(listed));
         set_meta(dispatcher, session, CURSORS_KEY, listed);
     }
