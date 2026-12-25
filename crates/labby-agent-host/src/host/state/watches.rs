@@ -77,7 +77,10 @@ impl Core {
                     });
                 }
             }
+            // Not before its agent started once: until then the folder may still
+            // hold what an earlier session with that id left.
             if listed.is_empty()
+                && entry.record.is_some()
                 && let Some(folder) = workspaces.and_then(|root| workspace_of(root, &entry.id))
             {
                 grants.push(Grant {
@@ -143,22 +146,42 @@ impl Core {
         Ok(())
     }
 
-    /// End the watches nobody is subscribed to any more, and those that `gone`
-    /// made and never subscribed to.
+    /// End the watches nobody is subscribed to any more, those that `gone`
+    /// made and never subscribed to, and those whose session no longer has the
+    /// folder.
     pub(super) fn release_watches(&mut self, gone: Option<ConnId>) {
-        self.watches.retain(|_, watch| {
-            !watch.subs.is_empty() || (!watch.subscribed && Some(watch.creator) != gone)
-        });
+        let over = |watch: &Watch| {
+            let unused = watch.subs.is_empty() && (watch.subscribed || Some(watch.creator) == gone);
+            unused || !self.still_grants(&watch.owner, &watch.grant)
+        };
+        let over: Vec<String> = self
+            .watches
+            .iter()
+            .filter(|(_, watch)| over(watch))
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in over {
+            self.end_watch(&uri);
+        }
     }
 
-    /// Whether a subscriber has so much waiting that more changes should be
-    /// merged first.
+    pub(in crate::host) fn end_watch(&mut self, uri: &str) {
+        for conn in self.watches.remove(uri).into_iter().flat_map(|w| w.subs) {
+            if let Some(entry) = self.conns.get_mut(&conn) {
+                entry.subs.remove(uri);
+            }
+        }
+    }
+
+    /// Whether changes should be kept and merged for now: nobody subscribed
+    /// yet, or a subscriber has much waiting.
     pub(in crate::host) fn watch_is_behind(&self, uri: &str) -> bool {
         self.watches.get(uri).is_some_and(|watch| {
-            watch
-                .subs
-                .iter()
-                .any(|conn| self.waiting(*conn).is_some_and(|n| n > BEHIND))
+            !watch.subscribed
+                || watch
+                    .subs
+                    .iter()
+                    .any(|conn| self.waiting(*conn).is_some_and(|n| n > BEHIND))
         })
     }
 
@@ -172,19 +195,10 @@ impl Core {
     /// watch does not outlive its connections. Returns whether the watch is
     /// still there; it ends once its session no longer has the folder.
     pub(in crate::host) fn watch_changed(&mut self, uri: &str, changes: &[Value]) -> bool {
+        self.release_watches(None);
         let Some(watch) = self.watches.get(uri) else {
             return false;
         };
-        if !self.still_grants(&watch.owner, &watch.grant) {
-            if let Some(watch) = self.watches.remove(uri) {
-                for conn in watch.subs {
-                    if let Some(entry) = self.conns.get_mut(&conn) {
-                        entry.subs.remove(uri);
-                    }
-                }
-            }
-            return false;
-        }
         let subscribers: Vec<ConnId> = watch.subs.iter().copied().collect();
         if subscribers.is_empty() {
             return true;

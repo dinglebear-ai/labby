@@ -111,6 +111,7 @@ pub(crate) fn new_chat_uri() -> String {
 }
 
 /// A fresh file watch URI.
+#[cfg(unix)]
 pub(super) fn new_watch_uri() -> String {
     format!("{WATCH_PREFIX}{}", uuid::Uuid::new_v4())
 }

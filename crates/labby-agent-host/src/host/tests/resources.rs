@@ -154,10 +154,9 @@ impl Desk {
         assert_eq!(self.host.dispatcher().lock().watch_count(), 0);
     }
 
-    /// The changes `channel` reports until one of them is `last`.
-    async fn changes(&mut self, channel: &str, last: (&str, &str)) -> Vec<(String, String)> {
+    /// The next changes `channel` reports.
+    async fn batch(&mut self, channel: &str) -> Vec<(String, String)> {
         let base = self.uri("work");
-        let mut found = Vec::new();
         loop {
             let message = self.alice.next().await;
             if message["params"]["channel"] != channel {
@@ -167,16 +166,29 @@ impl Desk {
             let action = &message["params"]["action"];
             // It is what the client library reads.
             serde_json::from_value::<StateAction>(action.clone()).unwrap();
-            for item in action["changes"]["items"].as_array().unwrap() {
-                let uri = item["uri"].as_str().unwrap();
-                let path = uri.strip_prefix(&base).unwrap().trim_start_matches('/');
-                let kind = item["type"].as_str().unwrap();
-                found.push((path.to_owned(), kind.to_owned()));
-            }
-            if found.iter().any(|(p, k)| (p.as_str(), k.as_str()) == last) {
-                return found;
-            }
+            let items = action["changes"]["items"].as_array().unwrap();
+            return items
+                .iter()
+                .map(|item| {
+                    let uri = item["uri"].as_str().unwrap();
+                    let path = uri.strip_prefix(&base).unwrap().trim_start_matches('/');
+                    let path = path.replace("%5B", "[").replace("%5D", "]");
+                    (path, item["type"].as_str().unwrap().to_owned())
+                })
+                .collect();
         }
+    }
+
+    /// The changes `channel` reports until one of them is `last`.
+    async fn changes(&mut self, channel: &str, last: (&str, &str)) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        while !found
+            .iter()
+            .any(|(p, k): &(String, String)| (p.as_str(), k.as_str()) == last)
+        {
+            found.extend(self.batch(channel).await);
+        }
+        found
     }
 }
 
@@ -515,6 +527,7 @@ async fn nothing_outside_a_sessions_folder_is_reached() {
         format!("{}/%2e%2e/outside/secret", desk.uri("work")),
         format!("{}/..%2Foutside%2Fsecret", desk.uri("work")),
         format!("{}/src/../../outside/secret", desk.uri("work")),
+        format!("{}/src/../a.txt", desk.uri("work")),
         top.join("outside/secret").to_str().unwrap().to_owned(),
         desk.uri("work/abs/secret"),
         desk.uri("work/rel/secret"),
@@ -637,8 +650,6 @@ async fn another_owner_reaches_nothing_and_a_disposed_session_takes_its_folder_a
         .await;
     let uri = desk.uri("work/a.txt");
     desk.all_denied(&uri).await;
-    // Its watch ends at the next change.
-    desk.write("work/a.txt", "changed");
     desk.no_watches().await;
 }
 
@@ -694,11 +705,10 @@ async fn a_sessions_own_folder_is_open_to_its_owner_only() {
     desk.session("ahp-session:/s2", &[]).await;
     // "s2" in hex.
     let own = "labby/agent-host/workspaces/7332";
-    for _ in 0..200 {
-        if desk.top.join(own).is_dir() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    let session = json!({"channel": "ahp-session:/s2"});
+    let snapshot = desk.alice.call("subscribe", session).await;
+    if snapshot["result"]["snapshot"]["state"]["lifecycle"] != "ready" {
+        desk.alice.wait(|m| action_of(m, "session/ready")).await;
     }
     let note = desk.uri(&format!("{own}/note"));
     let write = json!({"uri": note, "data": "n", "encoding": "utf-8"});
@@ -718,12 +728,19 @@ async fn a_sessions_own_folder_is_open_to_its_owner_only() {
         )
         .await;
     assert_eq!(read["error"]["code"], ahp::PERMISSION_DENIED);
-    // The agent swaps its folder for a link to Labby's state.
+    // The agent swaps its folder for a link to Labby's state, or to the folder
+    // of someone else's session.
     std::fs::remove_dir_all(desk.top.join(own)).unwrap();
-    symlink(desk.top.join("labby"), desk.top.join(own)).unwrap();
-    for name in ["note", "auth.db"] {
-        let uri = desk.uri(&format!("{own}/{name}"));
-        desk.all_denied(&uri).await;
+    let other = desk.top.join("labby/agent-host/workspaces/7333");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("note"), "theirs").unwrap();
+    for target in [desk.top.join("labby"), other, "7333".into()] {
+        symlink(&target, desk.top.join(own)).unwrap();
+        for name in ["note", "auth.db"] {
+            let uri = desk.uri(&format!("{own}/{name}"));
+            desk.all_denied(&uri).await;
+        }
+        std::fs::remove_file(desk.top.join(own)).unwrap();
     }
 }
 
@@ -970,4 +987,264 @@ async fn very_deep_folders_are_survived() {
         .arg(desk.top.join("work"))
         .status()
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_folder_of_another_session_stays_in_place() {
+    let mut desk = Desk::new().await;
+    std::fs::create_dir_all(desk.top.join("work/x/y")).unwrap();
+    desk.session("ahp-session:/in", &["work/src"]).await;
+    desk.session("ahp-session:/deep", &["work/x/y"]).await;
+    // Another name for the same folder.
+    symlink(".", desk.top.join("work/self")).unwrap();
+    std::fs::create_dir(desk.top.join("work/empty")).unwrap();
+    let (new, empty) = (desk.uri("work/new"), desk.uri("work/empty"));
+    for path in ["work/src", "work/self/src", "work/x", "work/x/y"] {
+        let uri = desk.uri(path);
+        for (method, params) in [
+            ("resourceDelete", json!({"uri": uri, "recursive": true})),
+            ("resourceMove", json!({"source": uri, "destination": new})),
+        ] {
+            let code = desk.code(method, params).await;
+            assert_eq!(code, ahp::PERMISSION_DENIED, "{method} {path}");
+        }
+    }
+    let over = desk.uri("work/self/x/y");
+    let params = json!({"source": empty, "destination": over});
+    let code = desk.code("resourceMove", params).await;
+    assert_eq!(code, ahp::PERMISSION_DENIED);
+    assert!(desk.top.join("work/src/b.txt").exists());
+    assert!(desk.top.join("work/x/y").exists());
+    // What is in them is free to go.
+    let uri = desk.uri("work/src/b.txt");
+    desk.ok("resourceDelete", json!({"uri": uri})).await;
+}
+
+/// A closed folder does not tell which names are in it.
+#[tokio::test]
+async fn closed_folders_answer_the_same_for_missing_files() {
+    let mut desk = Desk::new().await;
+    desk.session("ahp-session:/home", &[""]).await;
+    for path in [
+        "labby/agent-host/x",
+        "labby/agent-host/x/y",
+        "labby/missing/x/y",
+        "labby/auth.db/x",
+    ] {
+        let uri = desk.uri(path);
+        desk.all_denied(&uri).await;
+    }
+    let uri = desk.uri("outside/missing/x");
+    let code = desk.code("resourceResolve", json!({"uri": uri})).await;
+    assert_eq!(code, ahp::NOT_FOUND);
+}
+
+/// `failIfExists` and `ifMatch` hold between an owner's connections.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_clients_do_not_undo_each_others_guarded_changes() {
+    let mut desk = Desk::new().await;
+    let mut other = Client::new(&desk.host, "alice");
+    other.initialize("c2").await;
+    let (moved, a, to) = (
+        desk.uri("work/moved"),
+        desk.uri("work/a.txt"),
+        desk.uri("work/to"),
+    );
+    let root = "ahp-root://";
+    for _ in 0..300 {
+        desk.write("work/moved", "moved");
+        drop(std::fs::remove_file(desk.top.join("work/to")));
+        let (x, y) = tokio::join!(
+            desk.alice.call(
+                "resourceMove",
+                json!({"channel": root, "source": moved, "destination": to, "failIfExists": true}),
+            ),
+            other.call(
+                "resourceCopy",
+                json!({"channel": root, "source": a, "destination": to, "failIfExists": true}),
+            ),
+        );
+        assert_ne!(x.get("error").is_some(), y.get("error").is_some());
+
+        // Of another size: an etag may miss a change within one clock tick.
+        desk.write("work/to", "at the start");
+        let etag = desk.ok("resourceResolve", json!({"uri": to})).await["etag"].clone();
+        let (x, y) = tokio::join!(
+            desk.alice.call(
+                "resourceWrite",
+                json!({
+                    "channel": root, "uri": to, "data": "0123456789",
+                    "encoding": "utf-8", "ifMatch": etag,
+                }),
+            ),
+            other.call(
+                "resourceCopy",
+                json!({"channel": root, "source": a, "destination": to}),
+            ),
+        );
+        // The copy came last, or the write was refused.
+        assert!(y.get("error").is_none(), "{x} {y}");
+        assert_eq!(desk.text("work/to"), "hello");
+    }
+}
+
+/// A full disk costs an insert, not what was in the file.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_insert_on_a_full_disk_leaves_the_file_as_it_was() {
+    use std::io::Write as _;
+    let mut desk = Desk::new().await;
+    // The only disk small enough to fill, where there is one.
+    let shm = std::path::Path::new("/dev/shm");
+    let free = rustix::fs::statvfs(shm).map_or(u64::MAX, |s| s.f_bavail * s.f_frsize);
+    if free > 256 << 20 {
+        return;
+    }
+    let disk = tempfile::tempdir_in(shm).unwrap();
+    let old = "abcdefgh".repeat(25_000);
+    std::fs::write(disk.path().join("f"), &old).unwrap();
+    let uri = file_uri(disk.path());
+    let params = json!({
+        "channel": "ahp-session:/shm", "provider": "claude", "workingDirectories": [uri],
+    });
+    desk.alice.call("createSession", params).await;
+    let mut fill = std::fs::File::create(disk.path().join("fill")).unwrap();
+    while fill.write_all(&[1; 4096]).is_ok() {}
+    let insert = json!({
+        "uri": format!("{uri}/f"), "data": "#".repeat(100_000), "encoding": "utf-8",
+        "mode": "insert", "position": 0,
+    });
+    let code = desk.code("resourceWrite", insert).await;
+    assert_eq!(code, rpc::INTERNAL_ERROR);
+    let now = std::fs::read_to_string(disk.path().join("f")).unwrap();
+    assert_eq!(now, old);
+}
+
+/// A new session does not show what an earlier one with its id left behind.
+#[tokio::test]
+async fn a_session_that_never_started_opens_no_folder() {
+    let desk = Desk::new().await;
+    let limits = Limits {
+        max_running_sessions: 0,
+        ..Limits::default()
+    };
+    let (host, _, _, _) = host(limits);
+    let workspaces = desk.top.join("labby/agent-host/workspaces");
+    host.set_session_workspaces(workspaces.clone());
+    std::fs::create_dir(workspaces.join("7333")).unwrap();
+    std::fs::write(workspaces.join("7333/note"), "alice's").unwrap();
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c1").await;
+    let session = json!({"channel": "ahp-session:/s3", "provider": "claude"});
+    bob.call("createSession", session).await;
+    let note = file_uri(&workspaces.join("7333/note"));
+    for _ in 0..20 {
+        let read = json!({"channel": "ahp-root://", "uri": note});
+        let read = bob.call("resourceRead", read).await;
+        assert_eq!(read["error"]["code"], ahp::PERMISSION_DENIED);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_watch_reports_what_new_folders_already_hold() {
+    let mut desk = Desk::new().await;
+    let work = desk.uri("work");
+    let channel = desk
+        .watch(json!({
+            "uri": work, "recursive": true, "excludes": {"items": ["**/skip"]},
+        }))
+        .await;
+    for n in 0..20 {
+        let deep = desk.top.join(format!("work/n{n}/a/b"));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir(deep.join("skip")).unwrap();
+        std::fs::write(deep.join("skip/no"), "x").unwrap();
+        std::fs::write(deep.join("f.rs"), "x").unwrap();
+    }
+    std::fs::create_dir_all(desk.top.join("outside/tree/a")).unwrap();
+    std::fs::write(desk.top.join("outside/tree/a/g.rs"), "x").unwrap();
+    std::fs::rename(desk.top.join("outside/tree"), desk.top.join("work/tree")).unwrap();
+    let mut wanted: std::collections::HashSet<String> =
+        (0..20).map(|n| format!("n{n}/a/b/f.rs")).collect();
+    wanted.insert("tree/a/g.rs".to_owned());
+    while !wanted.is_empty() {
+        for (path, kind) in desk.batch(&channel).await {
+            assert!(!path.contains("skip"), "{path}");
+            assert!(kind != "deleted", "{path}");
+            wanted.remove(&path);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_watch_tells_replaced_files_and_folders_apart() {
+    let mut desk = Desk::new().await;
+    let (work, a) = (desk.uri("work"), desk.uri("work/a.txt"));
+    let save = |desk: &Desk| {
+        desk.write("outside/tmp", "new");
+        std::fs::rename(desk.top.join("outside/tmp"), desk.top.join("work/a.txt")).unwrap();
+    };
+    let file = desk.watch(json!({"uri": a})).await;
+    save(&desk);
+    let heard = desk.batch(&file).await;
+    assert_eq!(heard, [("a.txt".to_owned(), "updated".to_owned())]);
+    let folder = desk.watch(json!({"uri": work})).await;
+    save(&desk);
+    std::fs::remove_file(desk.top.join("work/a.txt")).unwrap();
+    let heard = desk.batch(&folder).await;
+    assert_eq!(heard, [("a.txt".to_owned(), "deleted".to_owned())]);
+    // Wanted files left with a folder that is not itself asked for.
+    let text = json!({"uri": work, "recursive": true, "includes": {"items": ["**/*.txt"]}});
+    let text = desk.watch(text).await;
+    std::fs::rename(desk.top.join("work/src"), desk.top.join("outside/src")).unwrap();
+    let heard = desk.batch(&text).await;
+    assert_eq!(heard, [(String::new(), "updated".to_owned())]);
+    // A plain path with brackets in it.
+    std::fs::create_dir(desk.top.join("work/[id]")).unwrap();
+    let path = json!({"uri": work, "recursive": true, "includes": {"items": ["[id]/p.tsx"]}});
+    let path = desk.watch(path).await;
+    desk.write("work/[id]/p.tsx", "x");
+    let heard = desk.batch(&path).await;
+    assert_eq!(heard, [("[id]/p.tsx".to_owned(), "added".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_watch_keeps_changes_for_its_first_subscriber_and_ends_with_its_folder() {
+    let mut desk = Desk::new().await;
+    let src = desk.uri("work/src");
+    let made = desk
+        .ok(
+            "createResourceWatch",
+            json!({"uri": src, "recursive": true}),
+        )
+        .await;
+    let channel = made["channel"].as_str().unwrap().to_owned();
+    desk.write("work/src/early", "1");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let subscribe = json!({"channel": channel});
+    desk.alice.call("subscribe", subscribe).await;
+    let heard = desk.changes(&channel, ("src/early", "added")).await;
+    assert_eq!(heard.len(), 1, "{heard:?}");
+
+    // It does not follow the folder out.
+    std::fs::rename(desk.top.join("work/src"), desk.top.join("outside/src")).unwrap();
+    desk.changes(&channel, ("src", "deleted")).await;
+    desk.no_watches().await;
+}
+
+#[tokio::test]
+async fn a_watch_that_cannot_reach_all_says_so() {
+    let mut desk = Desk::new().await;
+    if rustix::process::getuid().is_root() {
+        return;
+    }
+    let locked = desk.top.join("work/locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let work = desk.uri("work");
+    let params = json!({"uri": work, "recursive": true, "channel": "ahp-root://"});
+    let answer = desk.alice.call("createResourceWatch", params).await;
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("no access to a folder in it"), "{message}");
 }

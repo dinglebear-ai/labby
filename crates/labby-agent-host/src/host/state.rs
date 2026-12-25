@@ -1208,6 +1208,7 @@ impl Core {
                 }
             }
         }
+        self.release_watches(None);
     }
 
     fn drop_chat(&mut self, uri: &str) {

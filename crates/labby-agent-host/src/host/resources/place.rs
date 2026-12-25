@@ -76,10 +76,23 @@ impl Closed {
         self.private == Some(id) || self.proc == Some(id.0)
     }
 
+    /// Whether the open directory `dir` is one of them.
+    fn is(self, dir: &Dir, id: Id) -> io::Result<bool> {
+        // `/proc` can be mounted a second time, as another device.
+        #[cfg(target_os = "linux")]
+        if rustix::fs::fstatfs(dir)?.f_type == rustix::fs::PROC_SUPER_MAGIC {
+            return Ok(true);
+        }
+        Ok(self.covers(id))
+    }
+
     /// Whether `dir` is one of them or somewhere below one. Asks the OS for
     /// the directories above the open one, so no path is trusted here.
     fn holds(self, dir: &Dir) -> io::Result<bool> {
         let mut at = id_of(&dir.dir_metadata()?);
+        if self.is(dir, at)? {
+            return Ok(true);
+        }
         let mut up = PathBuf::new();
         loop {
             if self.covers(at) {
@@ -98,7 +111,7 @@ impl Closed {
     }
 }
 
-fn ambient_id(path: &Path) -> io::Result<Id> {
+pub(super) fn ambient_id(path: &Path) -> io::Result<Id> {
     let meta = std::fs::metadata(path)?;
     Ok((
         std::os::unix::fs::MetadataExt::dev(&meta),
@@ -137,6 +150,18 @@ impl Place {
         self.meta.as_ref().is_some_and(Metadata::is_dir)
     }
 
+    /// Look again at what is here, now that nothing else changes it.
+    pub(super) fn refresh(&mut self) -> io::Result<()> {
+        if let Some(name) = &self.name {
+            self.meta = match self.dir.symlink_metadata(name) {
+                Ok(meta) => Some(meta),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+        }
+        Ok(())
+    }
+
     /// Open the directory that is here.
     pub(super) fn open_dir(&self) -> io::Result<Dir> {
         match &self.name {
@@ -160,7 +185,7 @@ impl Place {
 pub(super) fn step(dir: &Dir, name: &Path, closed: Closed) -> io::Result<(Dir, Id)> {
     let next = dir.open_dir_nofollow(name)?;
     let id = id_of(&next.dir_metadata()?);
-    if closed.covers(id) {
+    if closed.is(&next, id)? {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok((next, id))
@@ -244,6 +269,17 @@ impl Fence {
             .is_some_and(|private| private.above.contains(&id))
     }
 
+    /// Whether the folder of one of the owner's sessions is `id` or somewhere
+    /// below it.
+    pub(super) fn holds_session(&self, id: Id) -> bool {
+        self.grants.iter().any(|grant| {
+            std::fs::canonicalize(&grant.folder).is_ok_and(|real| {
+                real.ancestors()
+                    .any(|above| ambient_id(above).is_ok_and(|above| above == id))
+            })
+        })
+    }
+
     /// The path a request names, if it could be one.
     pub(super) fn path(uri: &str) -> Result<PathBuf, RpcError> {
         if uri.len() > 3 * MAX_PATH {
@@ -308,7 +344,20 @@ impl Fence {
         let (grant, real, rest) = self.folder_of(path).ok_or_else(|| denied(uri))?;
         let fail = |error: io::Error| failed(&error, uri);
         let root = self.open(grant, &real).map_err(|_| denied(uri))?;
-        let inside = resolve(&root, rest, last).map_err(fail)?;
+        let inside = resolve(&root, rest, last).map_err(|error| {
+            // Say the same for all of a closed directory, there or not.
+            let deepest = rest.ancestors().find_map(|part| {
+                root.open_dir(if part == Path::new("") {
+                    Path::new(".")
+                } else {
+                    part
+                })
+                .ok()
+            });
+            let closed = !grant.is_own()
+                && deepest.is_some_and(|dir| self.closed.holds(&dir).unwrap_or(true));
+            if closed { denied_by(uri) } else { fail(error) }
+        })?;
 
         let mut dir = root.try_clone().map_err(fail)?;
         let mut trail = vec![id_of(&dir.dir_metadata().map_err(fail)?)];
@@ -386,17 +435,26 @@ fn resolve(root: &Dir, rest: &Path, last: Last) -> io::Result<PathBuf> {
         return Ok(PathBuf::new());
     };
     if last == Last::Follow {
-        match root.canonicalize(rest) {
-            Ok(real) => return Ok(plain(&real)),
+        match real(root, rest) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            found => return found,
         }
     }
     let parent = match rest.parent() {
-        Some(parent) if parent != Path::new("") => plain(&root.canonicalize(parent)?),
+        Some(parent) if parent != Path::new("") => real(root, parent)?,
         _ => PathBuf::new(),
     };
     Ok(parent.join(name))
+}
+
+/// The path of a file or directory in `root`, free of links.
+fn real(root: &Dir, path: &Path) -> io::Result<PathBuf> {
+    // On macOS `canonicalize` opens what it finds, which waits on a pipe.
+    let meta = root.metadata(path)?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    root.canonicalize(path).map(|path| plain(&path))
 }
 
 /// Only the names of a path, without a `.`.

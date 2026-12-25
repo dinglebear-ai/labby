@@ -229,18 +229,23 @@ Labby on Windows answers them as unsupported methods.
 What a client may reach:
 
 - **The folders of its owner's current sessions**: their `workingDirectories`,
-  and the private folder of a session with none. Everything else is
-  `PermissionDenied`, whether it exists or not. When a session is disposed, its
-  folders go with it, watches included.
+  and the private folder of a session with none, once its agent has started.
+  Everything else is `PermissionDenied`, whether it exists or not. When a session
+  is disposed, its folders go with it, watches included.
 - **No way out.** A path with `..` is refused, and so is a link that leads out
-  of the folder it is in, also when it is swapped in while a request runs. The
-  link itself can be listed, moved and deleted. A hard link is the file itself,
-  so one to a file elsewhere on the disk works.
+  of the folder it is in, also when it is swapped in while a request runs. An
+  absolute link is refused even when it leads back into the folder. The link
+  itself can be listed, moved and deleted. A hard link is the file itself, so one
+  to a file elsewhere on the disk works. A watch set up in the very moment that
+  a folder is swapped for a link can report names, not contents, from where the
+  link leads.
 - **Not Labby's own state**, even for a session in a folder around it, such as
   the home folder: everything under the installation root is closed, except a
   session's own private folder. So is `/proc`. A folder with the installation
-  root in it cannot be moved, copied or deleted.
-- **The session's folder itself stays.** It cannot be moved, replaced or deleted.
+  root in it cannot be moved, copied or deleted. Do not bind-mount a part of the
+  installation root into a session's folder: there it is not recognised.
+- **Session folders stay.** The folder of any of the owner's sessions, and one
+  with such a folder in it, cannot be moved, replaced or deleted.
 
 These rules bind AHP clients, not the agents: an agent can read what Labby's
 OS user can (see [Contract](#contract)).
@@ -255,10 +260,11 @@ OS user can (see [Contract](#contract)).
 | `resourceDelete` | a link goes, not what it leads to |
 | `resourceResolve` | `etag` for files. It is weak: made of the inode, size and times, so two changes of the same size within one tick of the file system's clock can share one |
 | `resourceRequest` | succeeds for what is open already, and is refused for the rest: nobody is asked |
-| `createResourceWatch` | changes are merged for 100 ms. More than 1,000 changed files at once, or changes the system lost, come as one `updated` of the watched root: read it again. Links are not followed. Once the watched root itself is deleted, watch again. After a reconnect the watch is gone; make a new one |
+| `createResourceWatch` | changes are merged for 100 ms. More than 1,000 changed files at once, or changes the system lost, come as one `updated` of the watched root: read it again. With `includes`, so does a folder that is moved away. A file moved or saved over another shows as `added`, or as `updated` when only that file is watched. Changes before the first `subscribe` are kept for it. Links are not followed. A pattern can be a plain path. When the watched folder is deleted, moved or replaced, the watch reports it `deleted` and ends. After a reconnect the watch is gone; make a new one. A recursive watch is refused when Labby has no access to one of the folders in it |
 
-`ifMatch` and `failIfExists` hold against other AHP clients of this host. A
-program that changes the same file at the same moment can still get in between.
+`ifMatch` and `failIfExists` hold between all clients of one owner. Another
+owner's client, or a program, that changes the same file at the same moment can
+still get in between.
 A copy or delete goes 128 folders deep at most. An owner has at most 16 watches,
 the host 64, and each watched folder takes one of the inotify watches the
 system gives Labby's OS user, so watch a project, not a disk. One client's file

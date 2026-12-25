@@ -10,7 +10,7 @@ mod watch;
 
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ahp_types::commands::{
@@ -74,7 +74,8 @@ pub(super) struct Files {
     pub(super) workspaces: Option<PathBuf>,
     /// Labby's own state.
     pub(super) private: Option<PathBuf>,
-    /// Held while a request reads a file and then changes it.
+    /// Held while a request looks at a file and then changes it. The
+    /// connections of one owner share it.
     pub(super) writes: Arc<Mutex<()>>,
 }
 
@@ -162,7 +163,7 @@ impl Files {
             "resourceRead" => read(&fence, &params(raw)?),
             "resourceWrite" => self.write(&fence, &params(raw)?),
             "resourceList" => list(&fence, &params(raw)?),
-            "resourceCopy" => copy(&fence, &params(raw)?),
+            "resourceCopy" => self.copy(&fence, &params(raw)?),
             "resourceDelete" => delete(&fence, &params(raw)?),
             "resourceMove" => self.rename(&fence, &params(raw)?),
             "resourceResolve" => resolve(&fence, &params(raw)?),
@@ -202,8 +203,9 @@ impl Files {
         // against programs that append at the same time.
         let at_end = mode == ResourceWriteMode::Append && position == 0;
 
-        let _writing = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        let place = fence.find(&Fence::path(&p.uri)?, Last::Follow, &p.uri)?;
+        let mut place = fence.find(&Fence::path(&p.uri)?, Last::Follow, &p.uri)?;
+        let _writing = self.writing();
+        place.refresh().map_err(fail)?;
         let name = place.named()?;
         if p.create_only == Some(true) && place.meta.is_some() {
             return Err(fail(io::ErrorKind::AlreadyExists.into()));
@@ -238,7 +240,8 @@ impl Files {
             ResourceWriteMode::Append => size.checked_sub(position),
         }
         .ok_or_else(|| invalid("position is past the end of the file"))?;
-        let mut tail = Vec::new();
+        // What follows `offset` afterwards.
+        let mut rest = data.to_vec();
         if mode != ResourceWriteMode::Truncate {
             if size - offset > MAX_SHIFT {
                 return Err(invalid(format!(
@@ -246,28 +249,47 @@ impl Files {
                 )));
             }
             file.seek(SeekFrom::Start(offset)).map_err(fail)?;
-            file.read_to_end(&mut tail).map_err(fail)?;
+            file.read_to_end(&mut rest).map_err(fail)?;
+        }
+        // Past the old end first: a full disk then costs none of what is there.
+        let split = usize::try_from(size - offset)
+            .unwrap_or(usize::MAX)
+            .min(rest.len());
+        let (over, past) = rest.split_at(split);
+        if !past.is_empty() {
+            let grown = file
+                .seek(SeekFrom::Start(size))
+                .and_then(|_| file.write_all(past));
+            if let Err(error) = grown {
+                file.set_len(size).map_err(fail)?;
+                return Err(fail(error));
+            }
         }
         file.seek(SeekFrom::Start(offset)).map_err(fail)?;
-        file.write_all(data).map_err(fail)?;
+        file.write_all(over).map_err(fail)?;
         if mode == ResourceWriteMode::Truncate {
-            // Cut last: a full disk then costs less of the old content.
-            let end = offset + data.len() as u64;
-            file.set_len(end).map_err(fail)?;
-        } else {
-            file.write_all(&tail).map_err(fail)?;
+            file.set_len(offset + rest.len() as u64).map_err(fail)?;
         }
         Ok(json!({}))
     }
 
+    fn writing(&self) -> MutexGuard<'_, ()> {
+        self.writes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn rename(&self, fence: &Fence, p: &ResourceMoveParams) -> Result<Value, RpcError> {
-        let _writing = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
         let source = fence.existing(&p.source, Last::Link)?;
         let from = source.named()?;
         keeps_private(fence, &source, &p.source)?;
+        keeps_sessions(fence, &source, &p.source)?;
         let path = Fence::path(&p.destination)?;
-        let destination = fence.find(&path, Last::Link, &p.destination)?;
+        let mut destination = fence.find(&path, Last::Link, &p.destination)?;
+        let _writing = self.writing();
+        destination
+            .refresh()
+            .map_err(|error| failed(&error, &p.destination))?;
         let to = destination.named()?;
+        keeps_sessions(fence, &destination, &p.destination)?;
         if p.fail_if_exists == Some(true) && destination.meta.is_some() {
             let error = io::ErrorKind::AlreadyExists.into();
             return Err(failed(&error, &p.destination));
@@ -277,6 +299,43 @@ impl Files {
             .rename(from, &destination.dir, to)
             .map(|()| json!({}))
             .map_err(|error| failed(&error, &p.destination))
+    }
+
+    fn copy(&self, fence: &Fence, p: &ResourceCopyParams) -> Result<Value, RpcError> {
+        let source = fence.existing(&p.source, Last::Follow)?;
+        let path = Fence::path(&p.destination)?;
+        let mut destination = fence.find(&path, Last::Follow, &p.destination)?;
+        let _writing = self.writing();
+        destination
+            .refresh()
+            .map_err(|error| failed(&error, &p.destination))?;
+        let to = destination.named()?;
+        if p.fail_if_exists == Some(true) && destination.meta.is_some() {
+            let error = io::ErrorKind::AlreadyExists.into();
+            return Err(failed(&error, &p.destination));
+        }
+        if !source.is_dir() {
+            let from = source.named()?;
+            let overwrite = destination.meta.as_ref();
+            copy_file(&source.dir, from, &destination.dir, to, overwrite, p)?;
+            return Ok(json!({}));
+        }
+        keeps_private(fence, &source, &p.source)?;
+        if source
+            .meta
+            .as_ref()
+            .is_some_and(|meta| destination.trail.contains(&id_of(meta)))
+        {
+            return Err(invalid("a directory cannot be copied into itself"));
+        }
+        if destination.meta.is_some() {
+            // Replacing one would delete what only it holds.
+            let error = io::ErrorKind::AlreadyExists.into();
+            return Err(failed(&error, &p.destination));
+        }
+        let from = source.open_dir().map_err(|e| failed(&e, &p.source))?;
+        copy_directory(&from, &destination.dir, to, p, fence.closed(), MAX_DEPTH)?;
+        Ok(json!({}))
     }
 }
 
@@ -298,6 +357,18 @@ fn keeps_private(fence: &Fence, place: &Place, uri: &str) -> Result<(), RpcError
         return Err(rpc_error(
             ahp_codes::PERMISSION_DENIED,
             format!("Labby's own state is in this directory: {uri}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse to move, replace or delete a directory with a session's folder in it.
+fn keeps_sessions(fence: &Fence, place: &Place, uri: &str) -> Result<(), RpcError> {
+    let holds = |meta: &Metadata| meta.is_dir() && fence.holds_session(id_of(meta));
+    if place.meta.as_ref().is_some_and(holds) {
+        return Err(rpc_error(
+            ahp_codes::PERMISSION_DENIED,
+            format!("this directory is, or holds, the folder of one of your sessions: {uri}"),
         ));
     }
     Ok(())
@@ -494,6 +565,7 @@ fn delete(fence: &Fence, p: &ResourceDeleteParams) -> Result<Value, RpcError> {
     let place = fence.existing(&p.uri, Last::Link)?;
     let name = place.named()?;
     keeps_private(fence, &place, &p.uri)?;
+    keeps_sessions(fence, &place, &p.uri)?;
     if place.is_dir() && p.recursive == Some(true) {
         empty(&place.dir, name, &p.uri, fence.closed(), MAX_DEPTH)?;
     }
@@ -530,39 +602,6 @@ fn empty(
         }
     }
     Ok(())
-}
-
-fn copy(fence: &Fence, p: &ResourceCopyParams) -> Result<Value, RpcError> {
-    let source = fence.existing(&p.source, Last::Follow)?;
-    let path = Fence::path(&p.destination)?;
-    let destination = fence.find(&path, Last::Follow, &p.destination)?;
-    let to = destination.named()?;
-    if p.fail_if_exists == Some(true) && destination.meta.is_some() {
-        let error = io::ErrorKind::AlreadyExists.into();
-        return Err(failed(&error, &p.destination));
-    }
-    if !source.is_dir() {
-        let from = source.named()?;
-        let overwrite = destination.meta.as_ref();
-        copy_file(&source.dir, from, &destination.dir, to, overwrite, p)?;
-        return Ok(json!({}));
-    }
-    keeps_private(fence, &source, &p.source)?;
-    if source
-        .meta
-        .as_ref()
-        .is_some_and(|meta| destination.trail.contains(&id_of(meta)))
-    {
-        return Err(invalid("a directory cannot be copied into itself"));
-    }
-    if destination.meta.is_some() {
-        // Replacing one would delete what only it holds.
-        let error = io::ErrorKind::AlreadyExists.into();
-        return Err(failed(&error, &p.destination));
-    }
-    let from = source.open_dir().map_err(|e| failed(&e, &p.source))?;
-    copy_directory(&from, &destination.dir, to, p, fence.closed(), MAX_DEPTH)?;
-    Ok(json!({}))
 }
 
 /// Copy one file. `overwrite` is the file already there, if any.

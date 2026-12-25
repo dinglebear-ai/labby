@@ -210,9 +210,10 @@ struct Inner<S, P, A, M> {
     mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
     workspaces: std::sync::OnceLock<PathBuf>,
     private: std::sync::OnceLock<PathBuf>,
-    /// Held by a file request that reads a file and then changes it.
+    /// For each owner, held by a file request that looks at a file and then
+    /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
-    file_writes: Arc<Mutex<()>>,
+    file_writes: Mutex<std::collections::HashMap<OwnerId, Arc<Mutex<()>>>>,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {
@@ -308,7 +309,7 @@ where
                 workspaces: std::sync::OnceLock::new(),
                 private: std::sync::OnceLock::new(),
                 #[cfg(unix)]
-                file_writes: Arc::default(),
+                file_writes: Mutex::default(),
             }),
         }
     }
@@ -437,6 +438,19 @@ async fn run_connection<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    #[cfg(unix)]
+    let writes = inner
+        .dispatcher
+        .lock()
+        .owner_of(conn)
+        .map(|owner| {
+            let mut writes = inner
+                .file_writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(writes.entry(owner).or_default())
+        })
+        .unwrap_or_default();
     let client = Client {
         conn,
         #[cfg(unix)]
@@ -445,7 +459,7 @@ async fn run_connection<S, P, A, M>(
                 dispatcher: inner.dispatcher.clone(),
                 workspaces: inner.workspaces.get().cloned(),
                 private: inner.private.get().cloned(),
-                writes: Arc::clone(&inner.file_writes),
+                writes,
             },
             conn,
         ),
