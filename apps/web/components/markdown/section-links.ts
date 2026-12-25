@@ -95,9 +95,11 @@ export function useSectionLinks(
   React.useEffect(() => {
     if (!enabled) return
     const followAddress = () => {
-      if (containerRef.current && window.location.hash) goToSection(containerRef.current, window.location.hash)
+      if (containerRef.current) goToSection(containerRef.current, window.location.hash)
     }
-    followAddress()
+    if (window.location.hash) followAddress()
+    // Back to the address without a section goes to the start: the browser
+    // restores the scroll position of the window only, and pages scroll in a panel.
     window.addEventListener('hashchange', followAddress)
     return () => window.removeEventListener('hashchange', followAddress)
   }, [containerRef, enabled, text])

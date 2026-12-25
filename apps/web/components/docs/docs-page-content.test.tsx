@@ -85,10 +85,13 @@ async function openDocs(url: string) {
       return handled
     },
     goTo: async (next: string) => {
+      const { hash } = window.location
       testWindow.happyDOM.setURL('http://localhost' + next)
-      const change = new Event('hashchange')
-      addressChanges.add(change)
-      await act(async () => { window.dispatchEvent(change) })
+      if (window.location.hash !== hash) {
+        const change = new Event('hashchange')
+        addressChanges.add(change)
+        await act(async () => { window.dispatchEvent(change) })
+      }
       await view.rerender(page())
       await settle()
     },
@@ -156,10 +159,18 @@ test('an address with a section opens the document at that section', async () =>
   assert.deepEqual(jumps, ['Limits'])
   await docs.goTo('/docs?doc=runtime%2FCONFIG.md#caf%C3%A9')
   assert.deepEqual(jumps, ['Limits', 'Café'])
-  await docs.goTo('/docs?doc=runtime%2FCONFIG.md')
   await docs.goTo('/docs?doc=README.md')
   assert.match(docs.main().textContent ?? '', /Welcome to the overview/)
-  assert.deepEqual(jumps, ['Limits', 'Café'])
+})
+
+test('leaving the section by Back returns to the start of the document', async () => {
+  const docs = await openDocs('/docs?doc=runtime%2FCONFIG.md')
+  await docs.follow('Café')
+  await docs.goTo('/docs?doc=runtime%2FCONFIG.md')
+  assert.equal(jumps.length, 2)
+  assert.match(jumps[1] ?? '', /^Configuration/)
+  await docs.goTo('/docs?doc=README.md')
+  assert.equal(jumps.length, 2)
 })
 
 test('an unknown document is reported as missing instead of showing another one', async () => {
