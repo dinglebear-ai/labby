@@ -17,8 +17,8 @@ use super::super::types;
 use super::super::types::UpstreamCapability;
 use super::super::types::UpstreamRuntimeOwner;
 use super::UpstreamPool;
+use super::bounded_connect::BoundedConnectError;
 use super::catalog_pagination;
-use super::connect::connect_upstream_with_client;
 use super::connect::stable_jitter_seed;
 use super::helpers::{
     AUTH_FAILURE_REPROBE_ATTEMPT_FLOOR, DISCOVERY_TIMEOUT, auth_error_should_backoff_aggressively,
@@ -258,11 +258,18 @@ impl UpstreamPool {
         };
         {
             let gate = self.lazy_connect_lock(&config.name).await;
+            let waited_from = Instant::now();
             let _guard = gate.lock().await;
             anyhow::ensure!(
                 self.lazy_connect_gate_is_current(&config.name, &gate).await,
                 "upstream configuration changed before reprobe"
             );
+            // Whoever held the gate may have just found out that the upstream
+            // does not answer: that is this probe's result too, not a reason to
+            // wait for the same silence again.
+            if let Some(error) = self.connect_failure_since(&config.name, waited_from).await {
+                anyhow::bail!(error);
+            }
             // Another connect may have replaced the peer while the heartbeat
             // ran gate-free; a replacement is not something to tear down.
             let current = self
@@ -297,11 +304,64 @@ impl UpstreamPool {
                 );
                 return Ok(false);
             };
-            self.reconnect_upstream(config, oauth_subject, runtime_owner)
-                .await?;
+            let reconnected = self
+                .reconnect_upstream(config, oauth_subject, runtime_owner)
+                .await;
+            if let Err(error) = reconnected {
+                // A failed heartbeat has recorded this outage already.
+                if heartbeat_of.is_none() {
+                    self.record_cold_connect_failure(config, &error).await;
+                }
+                return Err(error);
+            }
         }
         self.refresh_capability_caches_after_connect(config).await;
         Ok(true)
+    }
+
+    /// The error of a tools failure recorded for UPSTREAM after SINCE.
+    async fn connect_failure_since(&self, upstream: &str, since: Instant) -> Option<String> {
+        let catalog = self.catalog.read().await;
+        let entry = catalog.get(upstream)?;
+        entry
+            .unhealthy_since_for(UpstreamCapability::Tools)
+            .filter(|failed| *failed > since)?;
+        entry
+            .last_error_for(UpstreamCapability::Tools)
+            .map(ToOwned::to_owned)
+    }
+
+    /// Show why CONFIG has no connection. A 429 and a replaced definition are
+    /// not failures of the upstream, and an open circuit that is still cooling
+    /// down keeps its clock: probes outside its schedule must not extend it.
+    async fn record_cold_connect_failure(&self, config: &UpstreamConfig, error: &anyhow::Error) {
+        if !self.upstream_config_matches(config)
+            || matches!(
+                error.downcast_ref::<BoundedConnectError>(),
+                Some(BoundedConnectError::Superseded)
+            )
+        {
+            return;
+        }
+        let error = error.to_string();
+        if Self::connect_rate_limit_applies(config, &error) {
+            return;
+        }
+        let message = format!("upstream connect failed: {error}");
+        let mut catalog = self.catalog_health_write(&config.name).await;
+        let Some(entry) = catalog.get_mut(&config.name) else {
+            return;
+        };
+        if super::health::tool_circuit_is_cooling_down(entry) {
+            entry.set_last_error_for(UpstreamCapability::Tools, Some(message));
+        } else {
+            super::health::record_failure_on_entry(
+                &config.name,
+                entry,
+                UpstreamCapability::Tools,
+                message,
+            );
+        }
     }
 
     async fn heartbeat_existing_connection(
@@ -422,22 +482,15 @@ impl UpstreamPool {
 
         let subject = config.oauth.as_ref().and(oauth_subject);
         let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
-        let (conn, tools) = connect_upstream_with_client(
-            config,
-            subject,
-            self.oauth_client_cache.as_ref(),
-            self.runtime_origin.as_deref(),
-            runtime_owner,
-            Some(&self.shared_http_client),
-            super::transport_config::HttpTransportBudgets {
-                concurrency: self.call_concurrency,
-                request_timeout: self.request_timeout,
-            },
-        )
-        .await
-        .inspect_err(|error| {
-            self.settle_held_connect(config, "", hold_epoch, Some(&error.to_string()));
-        })?;
+        let (conn, tools) = self
+            .connect_bounded(config, subject, runtime_owner)
+            .await
+            .map_err(|error| {
+                if let BoundedConnectError::Failed(error) = &error {
+                    self.settle_held_connect(config, "", hold_epoch, Some(&error.to_string()));
+                }
+                error.into_error("upstream reconnect")
+            })?;
         self.settle_held_connect(config, "", hold_epoch, None);
         anyhow::ensure!(
             self.upstream_config_matches(config),

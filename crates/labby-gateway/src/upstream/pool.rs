@@ -35,6 +35,7 @@ mod annotation_passthrough_tests;
 #[cfg(test)]
 #[allow(clippy::panic)] // Explicit negative-path assertions in security regressions.
 mod bearer_required_tests;
+mod bounded_connect;
 mod cache_repair;
 mod capability;
 mod capability_call;
@@ -436,6 +437,8 @@ pub struct UpstreamPool {
     call_concurrency: usize,
     /// Per-upstream lazy connection gates to prevent duplicate cold starts.
     lazy_connect_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    /// Reconciles waiting for a connect gate; a connect in progress gives up.
+    pending_reconciles: bounded_connect::PendingReconciles,
     /// Cached upstream skill catalogs, keyed by `(upstream, subject)`.
     ///
     /// Sharded per authorization context unconditionally — see
@@ -806,6 +809,7 @@ impl UpstreamPool {
             legacy_subscriptions: legacy_subscriptions::LegacySubscriptions::default(),
             call_concurrency: helpers::upstream_call_concurrency(),
             lazy_connect_locks: Arc::new(RwLock::new(HashMap::new())),
+            pending_reconciles: bounded_connect::PendingReconciles::default(),
             skills_cache: Arc::new(RwLock::new(HashMap::new())),
             skills_cache_epochs: Arc::new(RwLock::new(HashMap::new())),
             skills_fetch_locks: Arc::new(skills_cache::SkillsFetchLocks::default()),

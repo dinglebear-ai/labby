@@ -551,7 +551,11 @@ code mode, exact tool execution, or Code Mode upstream call connects only the
 needed upstream. Background search-index refreshes use the same bounded
 discovery concurrency as bulk discovery paths.
 
-Live discovery uses the larger of the configured request timeout and the transport floor (15 seconds for network upstreams, 60 seconds for stdio). With the default 30-second request timeout, the effective limits are 30 and 60 seconds respectively. Failed upstreams are marked unhealthy. Healthy
+Live discovery uses the larger of the configured request timeout and the transport floor (15 seconds for network upstreams, 60 seconds for stdio). With the default 30-second request timeout, the effective limits are 30 and 60 seconds respectively. They bound every pooled
+connect, including heartbeat recovery, `gateway.mcp.restart`, and OAuth subject
+connections. A connect still in progress when a configuration change replaces,
+disables, or removes its upstream is given up at once, so the change never waits
+for a server that does not answer. Failed upstreams are marked unhealthy. Healthy
 upstreams continue operating. A single failed upstream does not prevent others
 from connecting later.
 

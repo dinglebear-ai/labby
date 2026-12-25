@@ -106,6 +106,11 @@ impl UpstreamPool {
         error: &str,
         message: String,
     ) {
+        // The restart may have given way to a configuration change; the entry
+        // now belongs to the new definition.
+        if !self.upstream_config_matches(config) {
+            return;
+        }
         if Self::connect_rate_limit_applies(config, error) {
             let mut catalog = self.catalog_health_write(&config.name).await;
             if let Some(entry) = catalog.get_mut(&config.name) {

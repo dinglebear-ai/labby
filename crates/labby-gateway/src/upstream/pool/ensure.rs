@@ -18,16 +18,17 @@ use super::super::types::{UpstreamCapability, UpstreamRuntimeOwner};
 #[cfg(test)]
 use super::TestUpstreamConnector;
 use super::UpstreamPool;
+use super::bounded_connect::BoundedConnectError;
 use super::catalog_pagination;
-use super::connect::connect_upstream_with_client;
 use super::entries::{lazy_upstream_entry, resolve_upstream_exposure_policies};
-use super::helpers::{
-    cached_upstream_tool, upstream_discovery_timeout, upstream_name_is_uri_safe, upstream_transport,
-};
+use super::helpers::{cached_upstream_tool, upstream_discovery_timeout, upstream_name_is_uri_safe};
 use super::resources_list::catalog_listing_timeout;
 use super::skills_list::peer_declares_skills;
 use super::tools::{MAX_UPSTREAM_TOOLS, tool_has_mcp_app_ui_resource};
 use super::validate::validate_upstream_config;
+
+/// How a lazy connect names itself in its timeout error.
+const LAZY_CONNECT: &str = "lazy upstream connect";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Readiness {
@@ -323,53 +324,28 @@ impl UpstreamPool {
             let started = Instant::now();
             let subject = config.oauth.as_ref().and(oauth_subject);
             let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
-            let discovery_timeout = upstream_discovery_timeout(config, self.request_timeout);
-            let connect_result = tokio::time::timeout(
-                discovery_timeout,
-                connect_upstream_with_client(
-                    config,
-                    subject,
-                    self.oauth_client_cache.as_ref(),
-                    self.runtime_origin.as_deref(),
-                    runtime_owner,
-                    Some(&self.shared_http_client),
-                    super::transport_config::HttpTransportBudgets {
-                        concurrency: self.call_concurrency,
-                        request_timeout: self.request_timeout,
-                    },
-                ),
-            )
-            .await;
-            let (conn, tools) = match connect_result {
-                Ok(Ok(connected)) => {
+            let (conn, tools) = match self.connect_bounded(config, subject, runtime_owner).await {
+                Ok(connected) => {
                     self.settle_held_connect(config, "", hold_epoch, None);
                     connected
                 }
-                Ok(Err(error)) => {
-                    let error_text = error.to_string();
-                    if self.settle_held_connect(config, "", hold_epoch, Some(&error_text)) {
-                        self.record_failure_for(
-                            &config.name,
-                            UpstreamCapability::Tools,
-                            format!("lazy upstream connect failed: {error_text}"),
-                        )
-                        .await;
+                Err(error) => {
+                    let failure = match &error {
+                        BoundedConnectError::Failed(error) => {
+                            let error_text = error.to_string();
+                            self.settle_held_connect(config, "", hold_epoch, Some(&error_text))
+                                .then(|| format!("lazy upstream connect failed: {error_text}"))
+                        }
+                        BoundedConnectError::TimedOut { .. } => {
+                            Some(format!("{LAZY_CONNECT} {error}"))
+                        }
+                        BoundedConnectError::Superseded => None,
+                    };
+                    if let Some(failure) = failure {
+                        self.record_failure_for(&config.name, UpstreamCapability::Tools, failure)
+                            .await;
                     }
-                    return Err(error);
-                }
-                Err(_) => {
-                    let error = anyhow::anyhow!(
-                        "lazy upstream connect timed out after {}s waiting for its {} MCP list_tools response",
-                        discovery_timeout.as_secs(),
-                        upstream_transport(config)
-                    );
-                    self.record_failure_for(
-                        &config.name,
-                        UpstreamCapability::Tools,
-                        error.to_string(),
-                    )
-                    .await;
-                    return Err(error);
+                    return Err(error.into_error(LAZY_CONNECT));
                 }
             };
             let tool_count = tools.len();
@@ -396,7 +372,12 @@ impl UpstreamPool {
             }
             self.record_success_for(&config.name, UpstreamCapability::Tools)
                 .await;
-            self.refresh_capability_caches_after_connect(config).await;
+            // Best effort, and the gate is still held: a waiting reconcile
+            // replaces these caches anyway.
+            tokio::select! {
+                () = self.refresh_capability_caches_after_connect(config) => {}
+                () = self.pending_reconciles.requested(&config.name) => {}
+            }
             tracing::info!(
                 surface = "dispatch",
                 service = "upstream.pool",
