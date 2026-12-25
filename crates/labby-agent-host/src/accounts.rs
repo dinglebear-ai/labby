@@ -40,8 +40,8 @@ use crate::{
 pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, valid_home};
 pub use codex::CodexLogin;
 pub use lending::{
-    Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, Loan, Machine, Renewed, SharedAccount,
-    SharedPool,
+    Accepted, Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, Loan, Machine, MadeBy, Renewed,
+    SharedAccount, SharedPool,
 };
 pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
@@ -171,6 +171,8 @@ pub struct Accounts {
     /// When an account last refused a turn at a limit.
     refused: Arc<Mutex<HashMap<AccountId, Instant>>>,
     lender: borrowed::LenderSlot,
+    /// Told when something that can be shared changed.
+    changed: tokio::sync::watch::Sender<()>,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -214,6 +216,7 @@ impl Accounts {
             claude_reports: usage::ClaudeReports::default(),
             refused: Arc::default(),
             lender: Arc::new(OnceLock::new()),
+            changed: tokio::sync::watch::Sender::new(()),
         })
     }
 
@@ -304,6 +307,8 @@ impl Accounts {
     /// and the removal can be retried.
     pub async fn remove(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
         let record = self.owned(owner, account).await?;
+        // Before its login is deleted.
+        borrowed::can_be_removed(&record.account)?;
         self.cancel_sign_in_to(owner, account);
         if record.account.provider == ProviderKind::Codex {
             let home = codex::home(&self.codex_root, account)?;
@@ -314,6 +319,7 @@ impl Accounts {
             .blocking(move |connection| store::remove(connection, &owner, &id))
             .await?;
         self.claude_reports.forget(account);
+        self.changed.send_replace(());
         if removed.provider == ProviderKind::Codex {
             // A sign-in that was just being stored can have made it again.
             let home = codex::home(&self.codex_root, account)?;

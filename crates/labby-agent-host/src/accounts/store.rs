@@ -220,12 +220,7 @@ pub(super) fn remove(
 ) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let account = owned(&tx, owner, id)?;
-    if let Some(borrowed) = account.borrowed.as_ref().filter(|from| !from.withdrawn) {
-        return Err(AgentHostError::InvalidRequest(format!(
-            "`{}` belongs to {}, which shares it with this machine. Stop sharing it there, or leave that Labby with agent_host.relay.leave, and then remove it here",
-            account.label, borrowed.name
-        )));
-    }
+    super::borrowed::can_be_removed(&account)?;
     for table in ["borrowed_accounts", "loans"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE account_id = ?1"),

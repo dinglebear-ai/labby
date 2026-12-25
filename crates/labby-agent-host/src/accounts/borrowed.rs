@@ -438,6 +438,18 @@ pub(super) fn withdrawn(label: &str, from: &str) -> String {
     )
 }
 
+/// Refuse to remove an account that is shared with this machine now: it would
+/// only come back.
+pub(super) fn can_be_removed(account: &Account) -> Result<()> {
+    match &account.borrowed {
+        Some(from) if !from.withdrawn => Err(AgentHostError::InvalidRequest(format!(
+            "`{}` belongs to {}, which shares it with this machine. Stop sharing it there, or leave that Labby with agent_host.relay.leave, and then remove it here",
+            account.label, from.name
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn key_aad(owner: &OwnerId) -> Vec<u8> {
     format!("labby-agent-host-relay-key/v1/{owner}").into_bytes()
 }

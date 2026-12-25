@@ -171,6 +171,7 @@ impl Accounts {
             Ok(pool)
         })
         .await
+        .inspect(|_| self.changed.send_replace(()))
     }
 
     /// Remove a pool. Its accounts stay.
@@ -186,6 +187,7 @@ impl Accounts {
             Ok(pool)
         })
         .await
+        .inspect(|_| self.changed.send_replace(()))
     }
 
     /// Where a chat goes on whose turn was refused at a limit of `account`: the
@@ -310,6 +312,7 @@ impl Accounts {
             Ok(())
         })
         .await
+        .inspect(|_| self.changed.send_replace(()))
     }
 
     /// The account to run under for `requested`: the active one when it is a

@@ -13,8 +13,12 @@ async fn claude(accounts: &Accounts, label: &str) -> Account {
 }
 
 async fn joined(accounts: &Accounts, name: &str) -> (Machine, SecretValue) {
-    let invite = accounts.invite(&owner("jake"), name, false).await.unwrap();
-    accounts.accept(invite.code.expose(), name).await.unwrap()
+    let invite = accounts
+        .invite(&owner("jake"), name, false, None)
+        .await
+        .unwrap();
+    let taken = accounts.accept(invite.code.expose(), name).await.unwrap();
+    (taken.machine, taken.key)
 }
 
 fn kind<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
@@ -25,10 +29,12 @@ fn kind<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
 async fn a_code_lets_one_machine_in_and_its_key_is_kept_as_a_hash() {
     let (_dir, accounts) = fixture();
     let jake = owner("jake");
-    let invite = accounts.invite(&jake, "laptop", true).await.unwrap();
+    let invite = accounts.invite(&jake, "laptop", true, None).await.unwrap();
     let code = invite.code.expose().to_owned();
     assert!(!format!("{invite:?}").contains(&code));
-    let (machine, key) = accounts.accept(&code, "install-1").await.unwrap();
+    let taken = accounts.accept(&code, "install-1").await.unwrap();
+    assert_eq!(taken.replaced, None);
+    let (machine, key) = (taken.machine, taken.key);
     assert_eq!(
         (machine.name.as_str(), machine.accounts_only),
         ("laptop", true)
@@ -36,7 +42,9 @@ async fn a_code_lets_one_machine_in_and_its_key_is_kept_as_a_hash() {
     // Another machine cannot use it, the same one can while it lasts: its
     // first try may have stopped before it kept the key.
     assert_eq!(kind(accounts.accept(&code, "install-2").await), "not_found");
-    let (again, second) = accounts.accept(&code, "install-1").await.unwrap();
+    let taken = accounts.accept(&code, "install-1").await.unwrap();
+    assert_eq!(taken.replaced.as_ref(), Some(&machine.id));
+    let (again, second) = (taken.machine, taken.key);
     assert_ne!(key, second);
     assert!(
         accounts
@@ -67,8 +75,8 @@ async fn a_late_wrong_or_replaced_code_lets_nobody_in() {
     let (_dir, accounts) = fixture();
     let jake = owner("jake");
     assert_eq!(kind(accounts.accept("nope", "install").await), "not_found");
-    let first = accounts.invite(&jake, "laptop", false).await.unwrap();
-    let second = accounts.invite(&jake, "laptop", false).await.unwrap();
+    let first = accounts.invite(&jake, "laptop", false, None).await.unwrap();
+    let second = accounts.invite(&jake, "laptop", false, None).await.unwrap();
     assert_eq!(
         kind(accounts.accept(first.code.expose(), "a").await),
         "not_found"
@@ -86,7 +94,7 @@ async fn a_late_wrong_or_replaced_code_lets_nobody_in() {
     );
     for name in ["", "a/b", "..", "with space", "é"] {
         assert_eq!(
-            kind(accounts.invite(&jake, name, false).await),
+            kind(accounts.invite(&jake, name, false, None).await),
             "invalid_param",
             "{name}"
         );
@@ -128,7 +136,7 @@ async fn only_what_is_shared_is_seen_and_lent() {
     accounts.share(&jake, &pool.id, false).await.unwrap();
     accounts.share(&jake, &work.id, false).await.unwrap();
     assert_eq!(kind(accounts.lend(&machine, &work.id).await), "not_found");
-    assert!(accounts.machines(&jake).await.unwrap()[0].loans.is_empty());
+    assert_eq!(accounts.machines(&jake).await.unwrap()[0].loans, []);
 }
 
 #[tokio::test]
@@ -141,8 +149,9 @@ async fn another_persons_accounts_and_machines_are_out_of_reach() {
         .await
         .unwrap();
     joined(&accounts, "laptop").await;
-    let invite = accounts.invite(&eve, "laptop", false).await.unwrap();
-    let (hers, _) = accounts.accept(invite.code.expose(), "x").await.unwrap();
+    let invite = accounts.invite(&eve, "laptop", false, None).await.unwrap();
+    let hers = accounts.accept(invite.code.expose(), "x").await.unwrap();
+    let hers = hers.machine;
     assert_eq!(kind(accounts.lend(&hers, &work.id).await), "not_found");
     assert_eq!(
         kind(accounts.share(&eve, &work.id, false).await),
@@ -182,7 +191,7 @@ async fn loans_follow_what_the_machine_still_holds() {
         .unwrap();
     assert_eq!(renewed.ended, ["one"]);
     assert_eq!(renewed.refused, [two.id.clone()]);
-    assert!(now().await.loans.is_empty());
+    assert_eq!(now().await.loans, []);
 
     // One that is never renewed ends by itself.
     accounts.lend(&now().await, &one.id).await.unwrap();
@@ -193,7 +202,7 @@ async fn loans_follow_what_the_machine_still_holds() {
         })
         .await
         .unwrap();
-    assert!(now().await.loans.is_empty());
+    assert_eq!(now().await.loans, []);
 }
 
 #[tokio::test]
@@ -286,14 +295,8 @@ async fn limits_heard_elsewhere_count_for_the_login_they_were_heard_under() {
         .heard(&machine, &work.id, "older", vec![window.clone()])
         .await
         .unwrap();
-    assert!(
-        accounts
-            .usage(&jake, &work.id)
-            .await
-            .unwrap()
-            .windows
-            .is_empty()
-    );
+    let usage = accounts.usage(&jake, &work.id).await.unwrap();
+    assert_eq!(usage.windows, []);
     let login = accounts.lend(&machine, &work.id).await.unwrap().version;
     accounts
         .heard(&machine, &work.id, &login, vec![window.clone()])

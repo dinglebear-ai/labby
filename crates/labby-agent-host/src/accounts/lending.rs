@@ -24,6 +24,8 @@ pub const INVITE_LASTS: Duration = Duration::from_mins(10);
 /// that crashed or went away holds none for ever.
 pub const LOAN_LASTS: Duration = Duration::from_hours(12);
 
+/// How exact it is kept when a machine last called, in seconds.
+const SEEN_EVERY: i64 = 30;
 const MAX_NAME_CHARS: usize = 64;
 
 /// Created beside the accounts, like [`pools::SCHEMA`]. Times are in seconds
@@ -36,6 +38,8 @@ CREATE TABLE IF NOT EXISTS invites (
     name TEXT NOT NULL,
     accounts_only INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
+    issuer TEXT,
+    subject TEXT,
     used_by TEXT
 );
 CREATE TABLE IF NOT EXISTS machines (
@@ -47,6 +51,8 @@ CREATE TABLE IF NOT EXISTS machines (
     accounts_only INTEGER NOT NULL,
     joined_at INTEGER NOT NULL,
     seen_at INTEGER NOT NULL,
+    issuer TEXT,
+    subject TEXT,
     UNIQUE (owner, name)
 );
 CREATE TABLE IF NOT EXISTS loans (
@@ -57,6 +63,16 @@ CREATE TABLE IF NOT EXISTS loans (
     PRIMARY KEY (machine_id, account_id)
 );
 ";
+
+/// The sign-in a join code was made with. The machine's key is good for as long
+/// as this person may use agent hosts here, which is for the caller to check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeBy {
+    /// Who vouched for the person.
+    pub issuer: String,
+    /// Who they are there.
+    pub subject: String,
+}
 
 /// A code for one machine to join with.
 #[derive(Debug, Clone)]
@@ -80,6 +96,9 @@ pub struct Machine {
     pub name: String,
     /// The id of its Labby installation.
     pub installation: String,
+    /// Who made its join code. `None` for the installation's own token.
+    #[serde(skip)]
+    pub made_by: Option<MadeBy>,
     /// Whether it may only borrow accounts, and open no other machine's chats.
     pub accounts_only: bool,
     /// When it joined.
@@ -88,6 +107,17 @@ pub struct Machine {
     pub seen_at: jiff::Timestamp,
     /// The accounts it has on loan.
     pub loans: Vec<Loan>,
+}
+
+/// A machine that was taken in for its code.
+#[derive(Debug, Clone)]
+pub struct Accepted {
+    /// The machine.
+    pub machine: Machine,
+    /// Its relay key, given once.
+    pub key: SecretValue,
+    /// The id of the machine it took the name of. That one's key is void.
+    pub replaced: Option<String>,
 }
 
 /// An account a machine uses.
@@ -176,6 +206,12 @@ pub struct Renewed {
 }
 
 impl Accounts {
+    /// Told each time something that can be shared changed here.
+    #[must_use]
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
     /// Let the owner's machines that joined use an account or pool, or stop
     /// that. Accounts of a shared pool are shared with it.
     pub async fn share(&self, owner: &OwnerId, id: &AccountId, shared: bool) -> Result<String> {
@@ -211,11 +247,18 @@ impl Accounts {
             Ok(label)
         })
         .await
+        .inspect(|_| self.changed.send_replace(()))
     }
 
     /// Make a code for the machine `name` to join with. One for a machine that
     /// joined already gives it a new key.
-    pub async fn invite(&self, owner: &OwnerId, name: &str, accounts_only: bool) -> Result<Invite> {
+    pub async fn invite(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        accounts_only: bool,
+        made_by: Option<MadeBy>,
+    ) -> Result<Invite> {
         let (owner, name) = (owner.clone(), valid_machine_name(name)?);
         let code = secret();
         let expires_at = in_time(INVITE_LASTS);
@@ -232,14 +275,17 @@ impl Accounts {
                 params![now().as_second(), owner.as_str(), name],
             )?;
             tx.execute(
-                "INSERT INTO invites (code, owner, name, accounts_only, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO invites
+                 (code, owner, name, accounts_only, expires_at, issuer, subject)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     hash(code.expose()),
                     owner.as_str(),
                     name,
                     accounts_only,
-                    expires_at.as_second()
+                    expires_at.as_second(),
+                    made_by.as_ref().map(|by| &by.issuer),
+                    made_by.as_ref().map(|by| &by.subject),
                 ],
             )?;
             tx.commit()?;
@@ -252,7 +298,7 @@ impl Accounts {
     /// Take a machine in for `code` and give it its relay key. The machine
     /// that used the code may use it again while it lasts, because it may have
     /// stopped before it kept the key; it then gets a new one.
-    pub async fn accept(&self, code: &str, installation: &str) -> Result<(Machine, SecretValue)> {
+    pub async fn accept(&self, code: &str, installation: &str) -> Result<Accepted> {
         let (code, installation) = (hash(code.trim()), installation.trim().to_owned());
         if installation.is_empty() || installation.len() > 128 {
             return Err(AgentHostError::InvalidRequest(
@@ -261,8 +307,15 @@ impl Accounts {
             ));
         }
         let key = secret();
-        let given = key.clone();
         self.blocking(move |connection| {
+            // Anybody can call this, and a wrong code must not hold up writers.
+            let known = "SELECT 1 FROM invites WHERE code = ?1 AND expires_at > ?2";
+            if !connection
+                .prepare(known)?
+                .exists(params![code, now().as_second()])?
+            {
+                return Err(bad_code());
+            }
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let invite = tx
                 .query_row(
@@ -280,14 +333,12 @@ impl Accounts {
                 )
                 .optional()?;
             let (owner, name, accounts_only) = match invite {
-                Some((owner, name, only, used)) if used.as_ref().is_none_or(|by| *by == installation) => {
+                Some((owner, name, only, used))
+                    if used.as_ref().is_none_or(|by| *by == installation) =>
+                {
                     (owner, name, only)
                 }
-                _ => {
-                    return Err(AgentHostError::NotFound(
-                        "this join code; it is wrong, was used, or is older than 10 minutes. Make a new one on the main Labby with agent_host.relay.invite".into(),
-                    ));
-                }
+                _ => return Err(bad_code()),
             };
             tx.execute(
                 "UPDATE invites SET used_by = ?2 WHERE code = ?1",
@@ -300,42 +351,56 @@ impl Accounts {
                     |row| row.get::<_, String>(0),
                 )
                 .optional()?;
-            if let Some(before) = before {
-                remove_in(&tx, &before)?;
+            if let Some(before) = &before {
+                remove_in(&tx, before)?;
             }
             let id = uuid::Uuid::new_v4().to_string();
             tx.execute(
                 "INSERT INTO machines
-                 (id, owner, name, installation, relay_key, accounts_only, joined_at, seen_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                 (id, owner, name, installation, relay_key, accounts_only, joined_at, seen_at,
+                  issuer, subject)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, issuer, subject
+                 FROM invites WHERE code = ?8",
                 params![
                     id,
                     owner,
                     name,
                     installation,
-                    hash(given.expose()),
+                    hash(key.expose()),
                     accounts_only,
-                    now().as_second()
+                    now().as_second(),
+                    code
                 ],
             )?;
             let machine = machine(&tx, "id = ?1", params![id])?
                 .ok_or_else(|| AgentHostError::NotFound(format!("machine {name}")))?;
             tx.commit()?;
-            Ok(machine)
+            Ok(Accepted {
+                machine,
+                key,
+                replaced: before,
+            })
         })
         .await
-        .map(|machine| (machine, key))
     }
 
     /// The machine whose relay key `key` is.
     pub async fn machine_with_key(&self, key: &str) -> Result<Option<Machine>> {
         let key = hash(key);
         self.blocking(move |connection| {
-            connection.execute(
-                "UPDATE machines SET seen_at = ?2 WHERE relay_key = ?1",
-                params![key, now().as_second()],
-            )?;
-            machine(connection, "relay_key = ?1", params![key])
+            let found = machine(connection, "relay_key = ?1", params![key])?;
+            // Only a good key writes, and not with every call.
+            let now = now();
+            if found
+                .as_ref()
+                .is_some_and(|found| now.as_second() - found.seen_at.as_second() >= SEEN_EVERY)
+            {
+                connection.execute(
+                    "UPDATE machines SET seen_at = ?2 WHERE relay_key = ?1",
+                    params![key, now.as_second()],
+                )?;
+            }
+            Ok(found)
         })
         .await
     }
@@ -574,6 +639,12 @@ impl From<Pool> for SharedPool {
     }
 }
 
+fn bad_code() -> AgentHostError {
+    AgentHostError::NotFound(
+        "this join code; it is wrong, was used, or is older than 10 minutes. Make a new one on the main Labby with agent_host.relay.invite".into(),
+    )
+}
+
 fn not_shared(account: &AccountId) -> AgentHostError {
     AgentHostError::NotFound(format!("a shared account {account}"))
 }
@@ -642,7 +713,8 @@ fn machine(
     let found = connection
         .query_row(
             &format!(
-                "SELECT id, owner, name, installation, accounts_only, joined_at, seen_at
+                "SELECT id, owner, name, installation, accounts_only, joined_at, seen_at,
+                        issuer, subject
                  FROM machines WHERE {which}"
             ),
             params,
@@ -655,6 +727,10 @@ fn machine(
                     accounts_only: row.get(4)?,
                     joined_at: time(row, 5)?,
                     seen_at: time(row, 6)?,
+                    made_by: row
+                        .get::<_, Option<String>>(7)?
+                        .zip(row.get::<_, Option<String>>(8)?)
+                        .map(|(issuer, subject)| MadeBy { issuer, subject }),
                     loans: Vec::new(),
                 })
             },

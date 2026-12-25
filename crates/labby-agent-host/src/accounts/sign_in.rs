@@ -579,6 +579,7 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id_kept);
+        accounts.changed.send_replace(());
         return kept;
     };
     let row = store::NewAccount {

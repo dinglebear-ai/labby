@@ -201,7 +201,7 @@ async fn an_account_not_shared_any_more_stays_as_withdrawn_and_can_come_back() {
 
     assert_eq!(mirror(&accounts, &[], &[]).await.withdrawn, ["work"]);
     assert!(accounts.list(&jake, None).await.unwrap()[0].is_withdrawn());
-    assert!(accounts.pools(&jake).await.unwrap().is_empty());
+    assert_eq!(accounts.pools(&jake).await.unwrap(), []);
     assert!(
         accounts
             .session_config_property(&jake, CLAUDE)
@@ -223,7 +223,7 @@ async fn an_account_not_shared_any_more_stays_as_withdrawn_and_can_come_back() {
     assert!(back[0].is_default && !back[0].is_withdrawn());
     mirror(&accounts, &[], &[]).await;
     accounts.remove(&jake, &work).await.unwrap();
-    assert!(accounts.list(&jake, None).await.unwrap().is_empty());
+    assert_eq!(accounts.list(&jake, None).await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -237,6 +237,9 @@ async fn a_borrowed_codex_account_needs_the_same_login_here_once() {
     let launch = accounts.resolve(&jake, CODEX, Some(&work)).await.unwrap();
     assert!(launch.env[CODEX_HOME_ENV].expose().ends_with(work.as_str()));
     assert_eq!(*fake.asked.lock().unwrap(), ["using work"]);
+    // It cannot be removed while it is shared, and the refusal costs no login.
+    assert!(accounts.remove(&jake, &work).await.is_err());
+    accounts.resolve(&jake, CODEX, Some(&work)).await.unwrap();
 
     sign_in(&dir, &work, "somebody-else");
     let error = accounts
