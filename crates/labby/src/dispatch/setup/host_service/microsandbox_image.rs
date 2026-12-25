@@ -341,7 +341,7 @@ fn rewrite_systemd_environment(text: &str, key: &str, value: &str) -> Result<Str
         let body = line.strip_suffix('\n').unwrap_or(line);
         if systemd_environment_value(body, key).is_some() {
             found = true;
-            out.push_str(&format!("Environment={key}={value}"));
+            out.push_str(&replace_assigned_value(body, key, value));
             if had_newline {
                 out.push('\n');
             }
@@ -355,6 +355,21 @@ fn rewrite_systemd_environment(text: &str, key: &str, value: &str) -> Result<Str
         )));
     }
     Ok(out)
+}
+
+/// Replaces the value of `key`, the first assignment on `line`. Quotes, further
+/// assignments and a line continuation stay as the operator wrote them.
+fn replace_assigned_value(line: &str, key: &str, value: &str) -> String {
+    let assignment = format!("{key}=");
+    let Some((before, rest)) = line.split_once(&assignment) else {
+        return line.to_string();
+    };
+    let end = match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => rest[1..].find(quote).map(|close| close + 2),
+        _ => rest.find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'')),
+    }
+    .unwrap_or(rest.len());
+    format!("{before}{assignment}{value}{}", &rest[end..])
 }
 
 fn env_assignment_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -518,6 +533,33 @@ mod tests {
         assert!(output.contains("Environment=LABBY_CODE_MODE_RUNNER_BACKEND=microsandbox"));
         assert!(output.contains(&format!("Environment={MSB_IMAGE_ENV}={pinned}")));
         assert!(!output.contains("MICROSANDBOX_IMAGE=debian\n"));
+    }
+
+    #[test]
+    fn rewriting_a_shared_line_keeps_its_other_contents() {
+        let pinned = format!("docker.io/library/debian@{DIGEST}");
+        for (before, after) in [
+            ("debian HTTP_PROXY=http://proxy", " HTTP_PROXY=http://proxy"),
+            ("debian \\", " \\"),
+            ("\"debian\" OTHER=1", " OTHER=1"),
+            ("'debian' OTHER=1", " OTHER=1"),
+            ("debian", ""),
+        ] {
+            let input = format!("[Service]\nEnvironment={MSB_IMAGE_ENV}={before}\nTasksMax=9");
+            assert_eq!(
+                rewrite_systemd_environment(&input, MSB_IMAGE_ENV, &pinned).unwrap(),
+                format!("[Service]\nEnvironment={MSB_IMAGE_ENV}={pinned}{after}\nTasksMax=9")
+            );
+        }
+        assert_eq!(
+            rewrite_systemd_environment(
+                &format!("Environment=\"{MSB_IMAGE_ENV}=debian\" \"OTHER=a b\"\n"),
+                MSB_IMAGE_ENV,
+                &pinned
+            )
+            .unwrap(),
+            format!("Environment=\"{MSB_IMAGE_ENV}={pinned}\" \"OTHER=a b\"\n")
+        );
     }
 
     #[test]
