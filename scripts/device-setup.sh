@@ -1,9 +1,12 @@
 #!/bin/sh
 # Set up Labby on this machine for the Labby that signed in here over SSH.
 #
-#   ssh HOST sh -s -- install VERSION CHANNEL <scripts/device-setup.sh
-#   ssh HOST sh -s -- status                  <scripts/device-setup.sh
-#   ssh HOST sh -s -- remove                  <scripts/device-setup.sh
+#   ssh HOST sh -s -- install VERSION CHANNEL
+#   ssh HOST sh -s -- token LABBY_HOME PORT
+#   ssh HOST sh -s -- remove
+#
+# with this on standard input. For `install` the caller puts a function
+# `labby_installer` before it, which prints its own scripts/install.sh.
 #
 # It runs as the SSH user and never uses sudo. Everything it installs is in
 # ~/.labby-device, next to the chats and accounts, which `remove` keeps, plus
@@ -23,12 +26,13 @@ ADAPTERS="$DIR/adapters/node_modules"
 # There from the first change until the restart that takes it up, so a run that
 # stopped between the two is finished by the next.
 PENDING="$DIR/.setup-pending"
-RELEASES=https://github.com/dinglebear-ai/labby/releases/download
 
 # The digests are those of https://nodejs.org/dist/VERSION/SHASUMS256.txt.
 NODE_VERSION=v24.24.0
 CLAUDE_ACP=@agentclientprotocol/claude-agent-acp@0.119.2
 CODEX_ACP=@agentclientprotocol/codex-acp@2.18.0
+# What they depend on is taken as it was then. Move it with the versions.
+NPM_BEFORE=2026-12-25
 
 # The caller reads descriptor 3; whatever else is printed goes to its log.
 tell() { printf '%s\n' "$*" >&3; }
@@ -59,12 +63,25 @@ port_of() {
     printf '%s\n' "$port"
 }
 
+# Whether this user's own program, and nobody else's, listens on this port:
+# another user here could take it while Labby is down, and be sent the token.
+mine() {
+    if [ "$OS" = Darwin ]; then
+        [ -n "$(lsof -nP -a -u "$(id -u)" -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null)" ]
+        return
+    fi
+    cat /proc/net/tcp /proc/net/tcp6 2>/dev/null |
+        awk -v port="$(printf ':%04X' "$1")" -v uid="$(id -u)" '
+            $4 == "0A" && substr($2, length($2) - 4) == port { if ($8 == uid) mine = 1; else other = 1 }
+            END { exit !(mine && !other) }'
+}
+
 # Whether the Labby with this home answers with its agent host on. A plain GET
 # of the WebSocket's address is refused as one (400, 426) only where the host
 # is there and the token is right. The token goes in on standard input.
 answers() {
     token=$(env_value "$1" LABBY_MCP_HTTP_TOKEN)
-    [ -n "$token" ] || return 1
+    [ -n "$token" ] && mine "$(port_of "$1")" || return 1
     code=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
         curl -q -s --noproxy '*' --max-time 5 -K - -o /dev/null -w '%{http_code}' "http://127.0.0.1:$(port_of "$1")/v1/agent-host") || return 1
     [ "$code" = 400 ] || [ "$code" = 426 ]
@@ -74,7 +91,8 @@ answers() {
 ready() {
     version=$("$2" --version 2>/dev/null) || version=
     version=${version##* }
-    tell "ready ${version:-unknown} $(port_of "$1") $1"
+    id=$(tr -cd 'A-Za-z0-9_-' <"$1/installation-id" 2>/dev/null) || id=
+    tell "ready ${version:-unknown} $(port_of "$1") ${id:--} $1"
 }
 
 # Report a Labby of this user's own that has an agent host, if one answers.
@@ -168,10 +186,8 @@ install_labby() {
     [ "$("$LABBY" --version 2>/dev/null)" != "labby ${1#v}" ] || return 0
     : >"$PENDING"
     installer="$TMP/labby-install.sh"
-    { fetch "$RELEASES/v${1#v}/labby-install.sh" "$installer" && fetch "$RELEASES/v${1#v}/labby-install.sh.sha256" "$installer.sha256"; } ||
-        stop "download_failed Labby ${1#v} could not be downloaded from github.com"
-    read -r digest _ <"$installer.sha256" || digest=
-    digest_is "$installer" "$digest" || stop "download_failed the installer of Labby ${1#v} does not match its checksum"
+    # It checks what it downloads against the provenance GitHub signed.
+    labby_installer >"$installer" || stop "download_failed the installer of Labby did not arrive"
     LABBY_INSTALL_DIR="$DIR/bin" LABBY_INSTALL_VERSION="v${1#v}" LABBY_INSTALL_CHANNEL="$2" LABBY_INSTALL_NO_SETUP=1 sh "$installer" ||
         stop "download_failed Labby ${1#v} could not be installed; the log says why"
     "$LABBY" --version >/dev/null || stop "unsupported Labby ${1#v} does not run on this machine; its system libraries may be too old"
@@ -195,7 +211,7 @@ install_adapters() {
     if [ "$(cat "$DIR/adapters/.installed" 2>/dev/null)" != "$wanted" ]; then
         : >"$PENDING"
         PATH="$DIR/node/bin:$PATH" npm_config_cache="$TMP/npm" "$DIR/node/bin/npm" install --prefix "$DIR/adapters" \
-            --engine-strict --ignore-scripts --no-audit --no-fund --no-update-notifier "$CLAUDE_ACP" "$CODEX_ACP" ||
+            --engine-strict --ignore-scripts --no-audit --no-fund --no-update-notifier --before "$NPM_BEFORE" "$CLAUDE_ACP" "$CODEX_ACP" ||
             stop "download_failed the Claude and Codex adapters could not be installed from npm; the log says why"
         # Signing in runs `claude` and `codex` from the service's PATH.
         ln -sf "$ADAPTERS/@anthropic-ai/claude-agent-sdk-$platform/claude" "$DIR/bin/claude"
@@ -309,14 +325,10 @@ install() {
     ready "$DIR" "$LABBY"
 }
 
-status() {
-    if ! installed; then
-        own_labby || tell absent
-    elif answers "$DIR"; then
-        ready "$DIR" "$LABBY"
-    else
-        stop "not_ready Labby is installed here but does not answer"
-    fi
+# token HOME PORT: the token of the Labby there, for one connection to it.
+token() {
+    mine "$2" || stop "not_ready Labby does not listen on port $2 of this machine; it may be restarting"
+    tell "token $(env_value "$1" LABBY_MCP_HTTP_TOKEN)"
 }
 
 remove() {
@@ -342,10 +354,10 @@ main() {
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     case "${1:-} $#" in
         'install 3') install "$2" "$3" ;;
-        'status 1') status ;;
+        'token 3') token "$2" "$3" ;;
         'remove 1') remove ;;
         *)
-            echo "usage: device-setup.sh install VERSION CHANNEL | status | remove"
+            echo "usage: device-setup.sh install VERSION CHANNEL | token LABBY_HOME PORT | remove"
             exit 2
             ;;
     esac

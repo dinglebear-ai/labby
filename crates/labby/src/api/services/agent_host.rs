@@ -168,7 +168,7 @@ async fn handle_action(
                 owner,
                 accounts: accounts::installation_accounts().await?,
                 links,
-                devices: accounts::devices::installation_devices().await?,
+                devices: accounts::devices::installation_devices().await,
             };
             accounts::dispatch(&context, &action, params).await
         },
@@ -248,10 +248,27 @@ async fn peer_upgrade(
         .max_frame_size(MAX_MESSAGE_BYTES);
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity.clone()).await?;
+    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
+    // Linked Labbys do not depend on the devices.
     let devices = accounts::devices::installation_devices()
         .await
-        .map_err(ApiError::new)?;
-    if devices.has(&owner, &upstream) {
+        .inspect_err(|error| {
+            tracing::error!(service = accounts::SERVICE, %error, "the devices cannot be read");
+        });
+    if let Ok(devices) = devices
+        && devices.has(&owner, &upstream)
+    {
+        // A server can be linked under a device's name later on.
+        if let Ok(links) = &links
+            && links.has(&upstream).await
+        {
+            return Err(ApiError::new(ToolError::Conflict {
+                message: format!(
+                    "`{upstream}` is both a device of yours and a linked server: remove one of them"
+                ),
+                existing_id: upstream,
+            }));
+        }
         let device = devices
             .open_socket(&owner, &upstream)
             .await
@@ -262,8 +279,7 @@ async fn peer_upgrade(
             drop(device.ssh);
         }));
     }
-    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref())
-        .map_err(ApiError::new)?;
+    let links = links.map_err(ApiError::new)?;
     let (request, sign_in) = links.request(&upstream).await.map_err(ApiError::new)?;
     let peer = peers::open_peer(&upstream, request)
         .await
@@ -297,7 +313,17 @@ async fn device_action(
             .call(&owner, &name, &request.action, &request.params)
             .await
     };
-    let (status, body) = answer.await.map_err(ApiError::new)?;
+    let answer = answer.await;
+    tracing::info!(
+        surface = "api",
+        service = accounts::SERVICE,
+        action = request.action,
+        device = name,
+        status = answer.as_ref().ok().map(|(status, _)| status.as_u16()),
+        kind = answer.as_ref().err().map(ToolError::kind),
+        "account action on a device"
+    );
+    let (status, body) = answer.map_err(ApiError::new)?;
     Ok((status, Json(body)).into_response())
 }
 

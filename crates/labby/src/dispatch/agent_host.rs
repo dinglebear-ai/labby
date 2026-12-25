@@ -315,7 +315,7 @@ pub struct AgentHostDispatchContext {
     /// The caller's way to linked Labbys.
     pub links: Result<peers::Links, ToolError>,
     /// The machines this Labby installed itself on.
-    pub devices: devices::Devices,
+    pub devices: Result<devices::Devices, ToolError>,
 }
 
 /// Dispatch an account action for a bound owner.
@@ -422,6 +422,7 @@ pub async fn dispatch(
             };
             context
                 .devices
+                .clone()?
                 .dispatch(owner, device, &params, taken)
                 .await
         }
@@ -754,7 +755,7 @@ mod tests {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
             links: peers::Links::new(None, "user-test", None),
-            devices: devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap(),
+            devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
         }
     }
 

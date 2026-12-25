@@ -42,6 +42,15 @@ tool "$root/tools/curl" <<'STUB'
 cat >/dev/null
 [ -e "$ROOT/running" ] && printf 426
 STUB
+# Port 8770 (2242) or 8765 (223D) is held by USER, this one unless a file says.
+tool "$root/tools/cat" <<'STUB'
+[ "${1:-}" = /proc/net/tcp ] || exec /bin/cat "$@"
+[ -e "$ROOT/running" ] || exit 0
+user=$(/bin/cat "$ROOT/holder" 2>/dev/null) || user=$(id -u)
+for port in 2242 223D; do
+    echo "   0: 0100007F:$port 00000000:0000 0A 00000000:00000000 00:00000000 00000000 $user 0 1 1"
+done
+STUB
 tool "$root/tools/loginctl" </dev/null
 tool "$root/tools/systemctl" <<'STUB'
 case "$*" in
@@ -51,7 +60,6 @@ case "$*" in
 esac
 STUB
 
-expect 'nothing here' 0 absent status
 expect 'nothing to remove' 0 absent remove
 expect 'a version that is not one' 1 $'error unsupported *' install '1;id' dev
 expect 'no such channel' 1 $'error unsupported *' install 1.2.3 nightly
@@ -82,11 +90,15 @@ STUB
 }
 put_programs
 
-ready="ready 1.2.3 8770 $device"
+echo inst_1 >"$device/installation-id"
+ready="ready 1.2.3 8770 inst_1 $device"
 steps=$'step checking\nstep labby\nstep node\nstep adapters\nstep service'
 expect 'install' 0 "$steps"$'\nstep starting\n'"$ready" install 1.2.3 dev
 grep -q '^ExecStart=.* --host 127.0.0.1 --port 8770 ' "$unit" || fail 'the service does not listen on loopback alone'
-expect 'status' 0 "$ready" status
+expect 'token' 0 'token made-up' token "$device" 8770
+echo 12345 >"$root/holder"
+expect 'another user has the port' 1 'error not_ready *' token "$device" 8770
+rm "$root/holder"
 expect 'install again' 0 "$steps"$'\n'"$ready" install 1.2.3 dev
 [ "$(wc -l <"$root/starts")" -eq 1 ] || fail 'a repeated install restarted the service'
 [ "$(grep -c '^\[agent_host\.' "$device/config.toml")" = 2 ] || fail 'a repeated install wrote the agents again'
@@ -94,7 +106,7 @@ expect 'install again' 0 "$steps"$'\n'"$ready" install 1.2.3 dev
 : >"$device/.setup-pending"
 expect 'an install that was cut off' 0 "$steps"$'\nstep starting\n'"$ready" install 1.2.3 dev
 rm "$root/running"
-expect 'a stopped service' 1 'error not_ready *' status
+expect 'a stopped service' 1 'error not_ready *' token "$device" 8770
 
 : >"$root/running"
 expect 'remove' 0 absent remove
@@ -106,8 +118,7 @@ expect 'remove' 0 absent remove
 mkdir -p "$HOME/.labby"
 printf 'LABBY_MCP_HTTP_PORT=8765\nLABBY_MCP_HTTP_TOKEN=made-up\n' >"$HOME/.labby/.env"
 : >"$root/running"
-expect 'their own gateway' 0 $'step checking\nready * 8765 '"$HOME/.labby" install 1.2.3 dev
-expect 'status beside it' 0 'ready * 8765 *' status
+expect 'their own gateway' 0 $'step checking\nready * 8765 - '"$HOME/.labby" install 1.2.3 dev
 expect 'remove beside it' 0 absent remove
 [ -f "$HOME/.labby/.env" ] && [ ! -e "$device/bin" ] || fail 'their own gateway was touched'
 echo 'device-setup: ok'

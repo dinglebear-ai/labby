@@ -215,7 +215,7 @@ impl Links {
     }
 
     /// Whether an upstream is called NAME.
-    pub(super) async fn has(&self, name: &str) -> bool {
+    pub async fn has(&self, name: &str) -> bool {
         self.manager.upstream_config(name).await.is_some()
     }
 

@@ -113,6 +113,8 @@ impl Ssh {
             "PermitLocalCommand=no",
             "RemoteCommand=none",
             "RequestTTY=no",
+            // A quieter one hides what `refusal` reads.
+            "LogLevel=ERROR",
         ] {
             command.args(["-o", option]);
         }
@@ -157,7 +159,8 @@ impl Ssh {
             Ok((Ok(status), _)) if status.success() => Ok(()),
             // `ssh` itself exits with 255; anything else is the script's.
             Ok((Ok(status), errors)) if status.code() != Some(255) => {
-                tracing::warn!(host, status = ?status.code(), "the script on a device failed: {errors}");
+                // As a value: what a device prints must not look like a log line.
+                tracing::warn!(host, status = ?status.code(), ?errors, "the script on a device failed");
                 Err(failed(
                     "device_command_failed",
                     format!("`{host}` could not finish it: {}", last_line(&errors)),
@@ -197,16 +200,23 @@ impl Ssh {
             "HashKnownHosts=no".to_string(),
             "PreferredAuthentications=none".to_string(),
         ]);
-        command.args(["--", host, "true"]).stdin(Stdio::null());
-        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
-            .await
-            .map_err(|_| failed(UNREACHABLE, format!("`{host}` did not answer")))?
-            .map_err(no_ssh)?;
+        command
+            .args(["--", host, "true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        let mut child = spawn(&mut command)?;
+        // Nobody trusts this machine yet, so only the end of it is kept.
+        let errors = match child.stderr.take() {
+            Some(stderr) => tokio::time::timeout(Duration::from_secs(30), last_errors(stderr))
+                .await
+                .map_err(|_| failed(UNREACHABLE, format!("`{host}` did not answer")))?,
+            None => String::new(),
+        };
         let lines = tokio::fs::read_to_string(&file).await.unwrap_or_default();
         lines
             .lines()
             .find_map(OfferedKey::parse)
-            .ok_or_else(|| refusal(host, &String::from_utf8_lossy(&output.stderr)))
+            .ok_or_else(|| refusal(host, &errors))
     }
 
     /// Keep KEY, which a person confirmed.
@@ -273,7 +283,10 @@ pub(super) async fn tunnel_refusal(host: &str, mut ssh: Child) -> ToolError {
     let stderr = ssh.stderr.take();
     drop(ssh.start_kill());
     let errors = match stderr {
-        Some(stderr) => last_errors(stderr).await,
+        // A jump host's `ssh` can hold this open after the one that started it.
+        Some(stderr) => tokio::time::timeout(Duration::from_secs(2), last_errors(stderr))
+            .await
+            .unwrap_or_default(),
         None => String::new(),
     };
     refusal(host, &errors)

@@ -35,7 +35,9 @@ if [ -n "$port" ]; then
   cat <&3 & cat >&3; wait; exit
 fi
 if [ -n "$setup" ]; then cat > /dev/null; . "$d/setup"; fi
-exec sh -s
+while [ "$1" != sh ]; do shift; done
+export HOME=$d
+exec sh -c "$*"
 "#;
 
 const FINGERPRINT: &str = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
@@ -105,7 +107,7 @@ impl Fixture {
         self.put(
             "setup",
             &format!(
-                "[ $setup = remove ] && {{ echo absent; exit 0; }}\necho step labby\necho 'ready 3.0.0 {port} {}'\nexit 0\n",
+                "[ $setup = remove ] && {{ echo absent; exit 0; }}\necho step labby\necho 'ready 3.0.0 {port} inst_1 {}'\nexit 0\n",
                 home.display()
             ),
         );
@@ -200,14 +202,16 @@ async fn a_setup_that_fails_says_why_and_can_be_tried_again() {
     fixture.put("known", "");
     fixture.put(
         "setup",
-        "echo step node\necho error missing_tool curl is missing\nexit 1",
+        "echo step node\necho error missing_tool curl is missing $(printf %01000d 0)\nexit 1",
     );
     assert_eq!(fixture.add("ana").await.unwrap()["state"], "installing");
     let list = fixture
         .until("ana", |list| list[0]["state"] == "failed")
         .await;
     assert_eq!(list[0]["error"]["kind"], "device_missing_tool");
-    assert_eq!(list[0]["error"]["message"], "curl is missing");
+    let message = list[0]["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("curl is missing 0"), "{message}");
+    assert_eq!(message.len(), MAX_MESSAGE);
     fixture.add("ana").await.unwrap();
 }
 
@@ -293,7 +297,7 @@ async fn chats_go_both_ways_and_end_with_the_device() {
                 .split('\'')
                 .next()
                 .unwrap();
-            device.place = Place::parse(ready);
+            device.place = Place::parse(ready).map(|(place, _)| place);
         });
     let ana = OwnerId::new("ana");
     let mut device = fixture.devices.open_socket(&ana, "dev").await.unwrap();
@@ -338,7 +342,11 @@ async fn a_machine_that_is_gone_can_be_forgotten() {
 async fn a_labby_two_people_share_stays_until_the_last_one_removes_it() {
     let server = MockServer::start().await;
     let fixture = Fixture::added("ana", &server).await;
-    fixture.add("ben").await.unwrap();
+    // The same machine by another name.
+    fixture
+        .act("ben", "add", json!({"name": "dev", "ssh": "me@dev"}))
+        .await
+        .unwrap();
     fixture
         .until("ben", |list| list[0]["state"] == "ready")
         .await;
@@ -358,6 +366,49 @@ async fn a_labby_two_people_share_stays_until_the_last_one_removes_it() {
 }
 
 #[tokio::test]
+async fn a_machine_being_removed_is_neither_added_nor_forgotten() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    fixture.put("setup", "sleep 30");
+    let installed = fixture.directory.path().join(".labby-device");
+    std::fs::create_dir(&installed).unwrap();
+    std::fs::write(installed.join("installation-id"), "inst_1").unwrap();
+    fixture
+        .act("ana", "remove", json!({"name": "dev"}))
+        .await
+        .unwrap();
+    for params in [
+        json!({"name": "dev"}),
+        json!({"name": "dev", "forget": true}),
+    ] {
+        let error = fixture.act("ana", "remove", params).await.unwrap_err();
+        assert_eq!(error.kind(), "conflict");
+    }
+    let again = json!({"name": "dev", "ssh": "me@dev"});
+    let error = fixture.act("ben", "add", again).await.unwrap_err();
+    assert_eq!(error.kind(), "conflict");
+    assert_eq!(fixture.listed("ana").await[0]["state"], "removing");
+}
+
+#[tokio::test]
+async fn no_token_is_read_for_a_port_labby_does_not_have() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    let ana = OwnerId::new("ana");
+    fixture.devices.change(&ana, "dev", |device| {
+        device.place.as_mut().unwrap().port = 1;
+    });
+    let error = fixture
+        .devices
+        .open_socket(&ana, "dev")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), "device_not_ready");
+    assert!(!fixture.calls().contains("-W 127.0.0.1:1 "));
+}
+
+#[tokio::test]
 async fn a_restart_keeps_devices_and_ends_what_was_under_way() {
     let fixture = Fixture::new();
     fixture.put("known", "");
@@ -374,17 +425,18 @@ async fn a_restart_keeps_devices_and_ends_what_was_under_way() {
 
 #[test]
 fn a_place_is_a_port_and_an_absolute_home() {
-    let place = Place::parse("3.0.0 8765 /home/me/my labby").unwrap();
+    let (place, id) = Place::parse("3.0.0 8765 inst_1 /home/me/my labby").unwrap();
     assert_eq!(
-        (place.port, place.home.as_str()),
-        (8765, "/home/me/my labby")
+        (place.port, place.home.as_str(), id.as_deref()),
+        (8765, "/home/me/my labby", Some("inst_1"))
     );
+    assert_eq!(Place::parse("3.0.0 8765 - /h").unwrap().1, None);
     for bad in [
         "",
-        "3.0.0 8765",
-        "3.0.0 0 /h",
-        "3.0.0 99999 /h",
-        "3.0.0 80 h",
+        "3.0.0 8765 -",
+        "3.0.0 0 - /h",
+        "3.0.0 99999 - /h",
+        "3.0.0 80 - h",
     ] {
         assert_eq!(Place::parse(bad), None, "{bad}");
     }

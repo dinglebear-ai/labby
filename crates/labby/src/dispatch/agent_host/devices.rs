@@ -32,8 +32,24 @@ use ssh::{Ssh, failed, quoted};
 
 mod ssh;
 
-/// Installs, reports or removes Labby on the machine it runs on.
+/// Installs or removes Labby on the machine it runs on, or reads its token.
 const SETUP: &str = include_str!("../../../../../scripts/device-setup.sh");
+/// The same with this Labby's own installer, so a device need not trust one it
+/// downloads.
+const INSTALL: &str = concat!(
+    "labby_installer() {\ncat <<'LABBY_INSTALLER_ENDS'\n",
+    include_str!("../../../../../scripts/install.sh"),
+    "\nLABBY_INSTALLER_ENDS\n}\n",
+    include_str!("../../../../../scripts/device-setup.sh"),
+);
+/// What its `error` lines can say (`docs/design/AGENT_HOST_DEVICES.md`).
+const SETUP_ERRORS: [&str; 5] = [
+    "unsupported",
+    "missing_tool",
+    "download_failed",
+    "service_failed",
+    "not_ready",
+];
 
 /// Downloads Labby, Node and the adapters over the device's own connection.
 const INSTALL_LIMIT: Duration = Duration::from_secs(20 * 60);
@@ -46,6 +62,8 @@ const CALL_LIMIT: Duration = Duration::from_secs(90);
 const ASK_AGAIN: Duration = Duration::from_secs(15);
 const ONLINE_FOR: Duration = Duration::from_secs(60);
 const MAX_ANSWER: usize = 4 << 20;
+/// The most characters kept of what a device says went wrong.
+const MAX_MESSAGE: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +94,10 @@ struct Device {
     owner: String,
     name: String,
     ssh: String,
+    /// The installation ID of the Labby there: one machine can have more than
+    /// one name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    labby: Option<String>,
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     place: Option<Place>,
@@ -118,6 +140,11 @@ impl Device {
 
     fn is(&self, owner: &OwnerId, name: &str) -> bool {
         self.owner == owner.as_str() && self.name == name
+    }
+
+    /// Whether a device reached as HOST, with Labby ID there, is this machine.
+    fn is_at(&self, host: &str, id: Option<&str>) -> bool {
+        self.ssh == host || (id.is_some() && self.labby.as_deref() == id)
     }
 }
 
@@ -200,6 +227,17 @@ impl Devices {
         })
     }
 
+    /// WORK writes a file, which must not hold up what else this thread runs.
+    async fn write<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, ToolError> + Send + 'static,
+    ) -> Result<T, ToolError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || work(&this))
+            .await
+            .map_err(|error| ToolError::internal_message(error.to_string()))?
+    }
+
     /// Change one device, if it is still there, and keep the change.
     fn change(&self, owner: &OwnerId, name: &str, change: impl FnOnce(&mut Device)) {
         let mut devices = self.lock();
@@ -262,7 +300,9 @@ impl Devices {
                         });
                     }
                 };
-                self.remove(owner, require_str(params, "name")?, forget)
+                let (owner, name) = (owner.clone(), require_str(params, "name")?.to_string());
+                self.write(move |this| this.remove(&owner, &name, forget))
+                    .await
             }
             unknown => Err(super::unknown_action(unknown)),
         }
@@ -303,8 +343,22 @@ impl Devices {
     }
 
     /// Sign in to HOST, first keeping its key if CONFIRMED is its fingerprint.
-    async fn reach(&self, host: &str, confirmed: Option<&str>) -> Result<(), ToolError> {
-        let ask = || self.ssh.run(host, "exit 0\n", &[], QUESTION_LIMIT, |_| {});
+    /// Returns the ID of a Labby installed there before.
+    async fn reach(
+        &self,
+        host: &str,
+        confirmed: Option<&str>,
+    ) -> Result<Option<String>, ToolError> {
+        let ask = async || {
+            let mut id = None;
+            let script = "cat \"$HOME/.labby-device/installation-id\" 2>/dev/null; exit 0\n";
+            self.ssh
+                .run(host, script, &[], QUESTION_LIMIT, |line| {
+                    id = labby_id(line);
+                })
+                .await?;
+            Ok::<_, ToolError>(id)
+        };
         match (ask().await, confirmed) {
             (Err(error), Some(confirmed)) if error.kind() == ssh::HOST_KEY_UNKNOWN => {
                 let key = self.ssh.offered_key(host).await?;
@@ -316,13 +370,21 @@ impl Devices {
                         param: "host_key_fingerprint".into(),
                     });
                 }
-                self.ssh.trust(&key).map_err(|error| {
-                    ToolError::internal_message(format!("the host key could not be kept: {error}"))
-                })?;
+                let fingerprint = key.fingerprint.clone();
+                self.write(move |this| {
+                    // One at a time, or one of two keys is lost.
+                    let _devices = this.lock();
+                    this.ssh.trust(&key).map_err(|error| {
+                        ToolError::internal_message(format!(
+                            "the host key could not be kept: {error}"
+                        ))
+                    })
+                })
+                .await?;
                 tracing::info!(
                     service = SERVICE,
                     host,
-                    fingerprint = key.fingerprint,
+                    fingerprint,
                     "trusted a device's host key"
                 );
                 ask().await
@@ -339,28 +401,41 @@ impl Devices {
         confirmed: Option<&str>,
     ) -> Result<Value, ToolError> {
         self.free(owner, name, host)?;
-        self.reach(host, confirmed).await?;
+        let labby = self.reach(host, confirmed).await?;
         let device = Device {
             owner: owner.as_str().to_string(),
             name: name.to_string(),
             ssh: host.to_string(),
+            labby,
             state: State::Installing,
             place: None,
             error: None,
             live: Live::default(),
         };
-        {
-            let mut devices = self.lock();
+        let (new, by) = (device.clone(), owner.clone());
+        self.write(move |this| {
+            let mut devices = this.lock();
             // Somebody may have added it while this Labby signed in.
-            check_free(&devices, owner, name, host)?;
-            let mut next = devices.clone();
-            for before in next.extract_if(.., |device| device.is(owner, name)) {
-                before.live.gone.cancel();
+            check_free(&devices, &by, &new.name, &new.ssh)?;
+            if devices.iter().any(|device| {
+                device.state == State::Removing && device.is_at(&new.ssh, new.labby.as_deref())
+            }) {
+                return Err(ToolError::Conflict {
+                    message: format!(
+                        "Labby is just being removed from `{}`: add it when that is done",
+                        new.ssh
+                    ),
+                    existing_id: new.name,
+                });
             }
-            next.push(device.clone());
-            self.save(&next)?;
+            let mut next = devices.clone();
+            next.retain(|device| !device.is(&by, &new.name));
+            next.push(new);
+            this.save(&next)?;
             *devices = next;
-        }
+            Ok(())
+        })
+        .await?;
         tracing::info!(service = SERVICE, device = name, host, "adding a device");
         let (this, owner) = (self.clone(), owner.clone());
         let (name, host) = (name.to_string(), host.to_string());
@@ -373,16 +448,21 @@ impl Devices {
                 kind = installed.as_ref().err().map(ToolError::kind),
                 "a device was added or failed"
             );
-            this.change(&owner, &name, |device| {
-                device.live.step = None;
-                match installed {
-                    Ok(place) => {
-                        device.state = State::Ready;
-                        device.place = Some(place);
+            let done = this.write(move |this| {
+                this.change(&owner, &name, |device| {
+                    device.live.step = None;
+                    match installed {
+                        Ok((place, labby)) => {
+                            device.state = State::Ready;
+                            device.place = Some(place);
+                            device.labby = labby;
+                        }
+                        Err(error) => device.fail(&error),
                     }
-                    Err(error) => device.fail(&error),
-                }
+                });
+                Ok(())
             });
+            drop(done.await);
         }));
         Ok(device.view())
     }
@@ -391,7 +471,13 @@ impl Devices {
         check_free(&self.lock(), owner, name, host)
     }
 
-    async fn install(&self, owner: &OwnerId, name: &str, host: &str) -> Result<Place, ToolError> {
+    /// Where the Labby on HOST is once it runs, and its ID.
+    async fn install(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        host: &str,
+    ) -> Result<(Place, Option<String>), ToolError> {
         let version = concat!("v", env!("CARGO_PKG_VERSION"));
         let channel = if version.contains('-') {
             "dev"
@@ -401,6 +487,7 @@ impl Devices {
         let mut place = None;
         self.setup(
             host,
+            INSTALL,
             &["install", version, channel],
             INSTALL_LIMIT,
             |line| {
@@ -415,7 +502,7 @@ impl Devices {
             },
         )
         .await?;
-        let place = place.ok_or_else(|| {
+        let (place, labby) = place.ok_or_else(|| {
             failed(
                 "device_not_ready",
                 format!("`{host}` did not say where its Labby is"),
@@ -423,13 +510,14 @@ impl Devices {
         })?;
         // Its service runs; this is the way chats will reach it.
         self.answers(host, &place).await?;
-        Ok(place)
+        Ok((place, labby))
     }
 
     /// Run the setup script, with its own error in place of `ssh`'s.
     async fn setup(
         &self,
         host: &str,
+        script: &str,
         args: &[&str],
         limit: Duration,
         mut line: impl FnMut(&str),
@@ -437,12 +525,12 @@ impl Devices {
         let mut said = None;
         let done = self
             .ssh
-            .run(host, SETUP, args, limit, |text| {
+            .run(host, script, args, limit, |text| {
                 match text.strip_prefix("error ").and_then(|e| e.split_once(' ')) {
-                    Some((kind, message)) => {
+                    Some((kind, message)) if SETUP_ERRORS.contains(&kind) => {
                         said = Some(failed(&format!("device_{kind}"), message));
                     }
-                    None => line(text),
+                    _ => line(text),
                 }
             })
             .await;
@@ -491,15 +579,18 @@ impl Devices {
             .find(|device| device.is(owner, name))
             .cloned()
             .ok_or_else(|| unknown(name))?;
-        if device.state == State::Installing {
+        if matches!(device.state, State::Installing | State::Removing) {
             return Err(ToolError::Conflict {
-                message: format!("`{name}` is still being set up: remove it when that is done"),
+                message: format!(
+                    "`{name}` is still being set up or removed: wait until that is done"
+                ),
                 existing_id: name.to_string(),
             });
         }
         // Somebody else here may use the same Labby there.
         let shared = devices.iter().any(|other| {
-            other.ssh == device.ssh && !device.is(&OwnerId::new(&other.owner), &other.name)
+            other.is_at(&device.ssh, device.labby.as_deref())
+                && !device.is(&OwnerId::new(&other.owner), &other.name)
         });
         let mut next = devices.clone();
         if forget || shared {
@@ -533,7 +624,7 @@ impl Devices {
 
     async fn uninstall(&self, owner: &OwnerId, device: &Device) {
         let removed = self
-            .setup(&device.ssh, &["remove"], REMOVE_LIMIT, |_| {})
+            .setup(&device.ssh, SETUP, &["remove"], REMOVE_LIMIT, |_| {})
             .await;
         tracing::info!(
             service = SERVICE,
@@ -542,13 +633,17 @@ impl Devices {
             kind = removed.as_ref().err().map(ToolError::kind),
             "a device was removed or failed"
         );
-        if let Err(error) = removed {
-            self.change(owner, &device.name, |device| device.fail(&error));
-            return;
-        }
-        let mut devices = self.lock();
-        devices.retain(|other| !other.is(owner, &device.name));
-        if let Err(error) = self.save(&devices) {
+        let (owner, name) = (owner.clone(), device.name.clone());
+        let done = self.write(move |this| {
+            if let Err(error) = removed {
+                this.change(&owner, &name, |device| device.fail(&error));
+                return Ok(());
+            }
+            let mut devices = this.lock();
+            devices.retain(|other| !other.is(&owner, &name));
+            this.save(&devices)
+        });
+        if let Err(error) = done.await {
             tracing::error!(service = SERVICE, device = device.name, %error, "a removed device was not forgotten");
         }
     }
@@ -568,18 +663,20 @@ impl Devices {
         }
     }
 
-    /// The token the Labby at PLACE takes, from its own environment file.
+    /// The token the Labby at PLACE takes, once its own user has the port.
     async fn token(&self, host: &str, place: &Place) -> Result<SecretValue, ToolError> {
-        let script = format!(
-            "sed -n 's/^LABBY_MCP_HTTP_TOKEN=//p' {}/.env\n",
-            quoted(&place.home)
-        );
+        let (home, port) = (quoted(&place.home), place.port.to_string());
         let mut token = None;
-        self.ssh
-            .run(host, &script, &[], QUESTION_LIMIT, |line| {
-                token = Some(SecretValue::new(line.trim().trim_matches(['"', '\''])));
-            })
-            .await?;
+        self.setup(
+            host,
+            SETUP,
+            &["token", &home, &port],
+            QUESTION_LIMIT,
+            |line| {
+                token = line.strip_prefix("token ").map(SecretValue::new);
+            },
+        )
+        .await?;
         token
             .filter(|token| !token.expose().is_empty())
             .ok_or_else(|| {
@@ -710,23 +807,34 @@ impl Device {
         self.state = State::Failed;
         self.error = Some(Failure {
             kind: error.kind().to_string(),
-            message: error.user_message().to_string(),
+            message: error.user_message().chars().take(MAX_MESSAGE).collect(),
         });
     }
 }
 
 impl Place {
-    /// `VERSION PORT LABBY_HOME`; only the last can hold a space.
-    fn parse(line: &str) -> Option<Self> {
-        let mut words = line.splitn(3, ' ');
-        let (version, port, home) = (words.next()?, words.next()?, words.next()?);
-        (home.starts_with('/') && !home.contains(char::is_control)).then_some(())?;
-        Some(Self {
+    /// `VERSION PORT ID LABBY_HOME`, with the ID beside the place; only the
+    /// last can hold a space.
+    fn parse(line: &str) -> Option<(Self, Option<String>)> {
+        let mut words = line.splitn(4, ' ');
+        let (version, port) = (words.next()?, words.next()?);
+        let (id, home) = (words.next()?, words.next()?);
+        (home.starts_with('/') && home.len() <= 4096 && !home.contains(char::is_control))
+            .then_some(())?;
+        let place = Self {
             version: version.chars().take(64).collect(),
             port: port.parse().ok().filter(|port| *port != 0)?,
             home: home.to_string(),
-        })
+        };
+        Some((place, labby_id(id)))
     }
+}
+
+/// An installation ID as a device says it; `-` stands for none.
+fn labby_id(said: &str) -> Option<String> {
+    let id = said.trim();
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    (id != "-" && (1..=64).contains(&id.len()) && id.chars().all(plain)).then(|| id.to_string())
 }
 
 fn destination(params: &Value) -> Result<&str, ToolError> {

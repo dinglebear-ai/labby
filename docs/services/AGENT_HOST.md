@@ -303,8 +303,17 @@ accept an SSH key of the OS user this Labby runs as. The
   knows. A machine whose key changed is refused (`device_host_key_changed`).
 - **What is stored.** `agent-host/devices.json` holds names, hosts and ports.
   Each connection reads the token of the Labby there over SSH and forgets it.
-- **Removing it** closes its connections and removes what was installed. Chats
-  and accounts on the machine stay. For a machine that is gone, `forget` only
+- **SSH configuration.** `~/.ssh/config` of the OS user applies. A jump host
+  must already be in that user's `~/.ssh/known_hosts`, since Labby only
+  confirms the key of the machine itself. Do not set
+  `ForkAfterAuthentication`, `StdinNull` or `SessionType` for a device.
+- **Open connections.** Removing a device closes them. Signing out here, or
+  losing `lab:admin`, does not: as with this host's own socket, an open one
+  lasts until it is closed.
+- **Removing it** closes its connections and removes the programs and the
+  service. Chats, accounts, settings and the token in `~/.labby-device` stay,
+  and so do systemd's linger setting and the confirmed host key here. If
+  another administrator here has the same machine, only your entry goes. For a machine that is gone, `forget` only
   drops it here. From the machine's side, delete this Labby's key from
   `authorized_keys` and stop its open `sshd` sessions.
 

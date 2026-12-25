@@ -6,8 +6,6 @@ updated: "2026-12-25"
 
 # Add a Device over SSH
 
-Status: design. Nothing here is built yet.
-
 An administrator adds another machine from Labby's web UI. The only thing done
 beforehand is that this Labby's OS user can sign in to the machine with an SSH
 key. Labby installs itself there as a service of that SSH user, and the
@@ -50,8 +48,8 @@ A device is `{"name","ssh","state","step"?,"error"?:{"kind","message"},"online"?
 `state` is `installing`, `ready`, `removing` or `failed`. A failed device with a
 `version` was installed, so its removal failed: remove it again. One without can
 be added again under the same name and host. Clients poll `list`
-while a device is installing or removing; a removed one leaves the list. `online` is there only when `ready`,
-once the device was first tried.
+while a device is installing or removing; a removed one leaves the list. `online`
+is there only when `ready`, once the device was tried in the last minute.
 
 `GET /v1/agent-host/peers/{name}` opens the device's agent host, as it does for
 a linked Labby. `POST /v1/agent-host/peers/{name}` forwards an account action
@@ -61,25 +59,27 @@ cannot take the name of an existing upstream.
 ## The script on the device
 
 `scripts/device-setup.sh` is POSIX `sh`, embedded in the binary and piped to
-`ssh HOST sh -s -- COMMAND`. It gets no secret and prints none.
+`ssh HOST sh -s -- COMMAND`. It gets no secret.
 
 | Command | Does |
 | --- | --- |
-| `install VERSION CHANNEL` | installs that release with `install.sh`, the ACP adapters and a per-user service with the agent host on, on a free loopback port. Safe to repeat |
-| `status` | reports without changing anything |
+| `install VERSION CHANNEL` | installs that release with this Labby's own `install.sh`, the ACP adapters and a per-user service with the agent host on, on a free loopback port. Safe to repeat |
+| `token LABBY_HOME PORT` | prints the token of the Labby there, if this user's own program listens on that port. Another user of the machine could take the port while Labby is down |
 | `remove` | stops and removes only what `install` made. Chats, accounts and other Labbys stay |
 
 Standard output has only these lines; everything else goes to standard error:
 
 ```text
 step NAME
-ready VERSION PORT LABBY_HOME
+ready VERSION PORT ID LABBY_HOME
+token TOKEN
 absent
 error KIND MESSAGE
 ```
 
 `NAME` is `checking`, `labby`, `node`, `adapters`, `service` or `starting`.
 `KIND` is `unsupported`, `missing_tool`, `download_failed`, `service_failed` or
-`not_ready`. The exit status is 0 after `ready` or `absent`. When this user
+`not_ready`. `ID` is the installation ID of the Labby there, or `-`: two names for
+one machine have the same. The exit status is 0 after `ready`, `token` or `absent`. When this user
 already runs a Labby with an agent host, `install` reports that one and changes
 nothing, and `remove` leaves it alone. The token stays in `LABBY_HOME/.env`.
