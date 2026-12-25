@@ -115,13 +115,20 @@ labby auth account add codex this-machine --machine-login --server https://labby
 ```
 
 Someone who is not named is refused, and the refusal shows their owner id.
-Leave the static token's owner, `static-bearer`, off the list unless everyone
-who holds that token may use the login: that includes people who reach this
-Labby through a [linked Labby](#linked-labbys) which uses it.
+Everyone who reaches this Labby through a [linked Labby](#linked-labbys) acts as
+the owner of the token that link uses. So leave an owner off the list when a
+link uses their token, unless everyone on the other Labby may use the login. The
+static token's owner, `static-bearer`, is also everyone who holds that token.
+
+The list decides who can pick the login in Labby. It is not a wall against
+people with `lab:admin`: their agents run as the same user on the same machine,
+so a command they run there can still reach `~/.claude` and `~/.codex`. Give
+`lab:admin` only to people you trust with that.
 
 - It is an account to pick by name. It becomes the default only with
   `labby auth account default`, and no session falls back to it.
-- Labby never reads, copies, replaces or removes the login or its folder.
+- Labby never reads, copies, replaces or removes the login. Of the folder it
+  reads only Claude Code's list of open chats, so that no chat is opened twice.
   Removing the account leaves the machine signed in, and signing in again is
   done on the machine, with `claude auth login` or `codex login`.
 - The agent program refreshes the login in place, as it does for two terminals
@@ -129,11 +136,20 @@ Labby through a [linked Labby](#linked-labbys) which uses it.
 - `usage` does not ask Codex on this login, because that starts one more Codex
   which could be stopped while it refreshes. Claude's limits show as usual.
 - Labby follows `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when its own environment
-  sets them.
+  sets them. Another login, home or folder in `[agent_host.claude]` or
+  `[agent_host.codex]` `env` does not apply to agents on this login.
+- On macOS, Claude Code keeps its login in the Keychain. A Labby that runs
+  outside your login session can find it locked; `check` then says that it is not
+  signed in.
 - Taking a name off the list, with a restart, stops new sessions and stored
-  ones from starting on the login.
+  ones from starting on the login. They are refused, not moved to another
+  account.
+- Remove such an account before you go back to a Labby without this feature. The
+  older one never runs it, but cannot remove a Codex one.
 
-Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
+### Account actions
+
+The page and the commands use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
 `lab:admin`, and acts only on the caller's own accounts:
 
 | Action | Params | Does |

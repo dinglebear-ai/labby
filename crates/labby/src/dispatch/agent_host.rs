@@ -180,7 +180,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.remove",
-        description: "Remove an account, its sealed token and its Codex home",
+        description: "Remove an account, its sealed token and its Codex home. The machine's own login stays signed in",
         destructive: true,
         requires_admin: true,
         params: &[ACCOUNT_ID],
@@ -398,13 +398,12 @@ pub async fn installation_accounts(
     static ACCOUNTS: OnceCell<Arc<Accounts>> = OnceCell::const_new();
     ACCOUNTS
         .get_or_try_init(|| async {
-            let owners = preferences.machine_login_owners.iter();
-            let owners = owners.map(OwnerId::new).collect();
+            let owners = preferences.machine_login_owners.clone();
             tokio::task::spawn_blocking(move || {
                 let paths =
                     crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
                 paths.prepare_root().map_err(open_failed)?;
-                open_accounts(&paths.root().join("agent-host"), owners)
+                open_accounts(&paths.root().join("agent-host"), &owners)
             })
             .await
             .map_err(open_failed)?
@@ -535,7 +534,7 @@ fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
 
 fn open_accounts(
     directory: &Path,
-    machine_login: Vec<OwnerId>,
+    machine_login_owners: &[String],
 ) -> Result<Arc<Accounts>, ToolError> {
     crate::installation::secure_file::create_private_dir(directory).map_err(open_failed)?;
     let key = open_key(directory)?;
@@ -548,7 +547,7 @@ fn open_accounts(
         Arc::new(InstallationSealer(key)),
     )
     .map_err(tool_error)?
-    .with_machine_login_for(machine_login);
+    .with_machine_login_for(machine_login_owners.iter().map(OwnerId::new).collect());
     Ok(Arc::new(accounts))
 }
 
@@ -918,7 +917,7 @@ mod tests {
     async fn the_installation_file_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path().join("agent-host");
-        let accounts = open_accounts(&directory).unwrap();
+        let accounts = open_accounts(&directory, &[]).unwrap();
         accounts
             .add_claude(
                 &OwnerId::new("user-test"),
@@ -965,7 +964,7 @@ mod tests {
         let _subscriber = tracing::subscriber::set_default(subscriber);
         crate::test_support::rebuild_tracing_interest_cache();
 
-        let opened = open_accounts(&file.join("agent-host"));
+        let opened = open_accounts(&file.join("agent-host"), &[]);
         assert!(
             matches!(&opened, Err(ToolError::Sdk { sdk_kind, .. }) if sdk_kind == "service_unavailable"),
             "{:?}",
@@ -977,6 +976,19 @@ mod tests {
             "{output}"
         );
         assert!(output.contains("error="), "{output}");
+    }
+
+    #[tokio::test]
+    async fn an_owner_the_configuration_names_adds_the_machines_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = ["user-test".to_owned()];
+        let context = AgentHostDispatchContext {
+            owner: OwnerId::new("user-test"),
+            accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+        };
+        let params = json!({ "provider": "claude", "label": "here", "machine_login": true });
+        let added = dispatch(&context, "agent_host.accounts.add", params).await;
+        assert_eq!(added.unwrap()["account"]["machine_login"], true);
     }
 
     #[tokio::test]

@@ -1236,6 +1236,48 @@ fn custom_runtime(
     (Arc::new(AcpProviderRuntime::new(config, sink)), events)
 }
 
+/// The configured environment cannot put another login in the place of the
+/// machine's, and an agent whose start failed gets time to finish what it was
+/// writing, such as a login it just refreshed.
+#[tokio::test]
+async fn an_agent_on_the_machines_login_uses_that_one_and_is_not_cut_off() {
+    const SLOW_TO_LEAVE: &str = r#"
+import json, os, sys, time
+out = os.environ["OUT"]
+json.dump(dict(os.environ), open(out + "/env", "w"))
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("method") == "initialize": answer = {"result": {"protocolVersion": 1, "agentCapabilities": {}}}
+    else: answer = {"error": {"code": -32000, "message": "not now"}}
+    if "id" in m: print(json.dumps({"jsonrpc": "2.0", "id": m["id"], **answer}), flush=True)
+time.sleep(0.2)
+open(out + "/finished", "w").close()
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut spec, _) = scripted_agent(dir.path(), SLOW_TO_LEAVE, &json!({}));
+    let out = dir.path().to_string_lossy().into_owned();
+    spec.env.insert("OUT".into(), out);
+    for name in ["HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_AUTH_TOKEN"] {
+        spec.env.insert(name.into(), "/not-the-machines".into());
+    }
+    let config = ProviderConfig {
+        claude: spec,
+        shutdown_grace: Duration::from_secs(5),
+        ..ProviderConfig::default()
+    };
+    let (sink, _events) = mpsc::channel(64);
+    let runtime = AcpProviderRuntime::new(config, sink);
+    let mut request = start_for("s", "jake", ProviderKind::Claude);
+    request.account.account_id = AccountId::new("machine-1");
+    assert!(runtime.start(request).await.is_err());
+
+    eventually(|| dir.path().join("finished").exists()).await;
+    let env = std::fs::read(dir.path().join("env")).unwrap();
+    let env: BTreeMap<String, String> = serde_json::from_slice(&env).unwrap();
+    assert!(env.values().all(|value| value != "/not-the-machines"));
+    assert_eq!(env.get("HOME"), std::env::var("HOME").ok().as_ref());
+}
+
 /// An agent that gives a second session the id of an open one is refused it,
 /// so no owner's output reaches another, and the first session goes on.
 #[tokio::test]

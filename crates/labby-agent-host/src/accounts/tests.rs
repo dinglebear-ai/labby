@@ -511,7 +511,8 @@ async fn the_machines_login_is_only_for_owners_the_configuration_names() {
         let refused = refused.unwrap_err();
         assert_eq!(refused.kind(), "invalid_param");
         assert!(
-            refused.to_string().contains("\"static-bearer\""),
+            refused.to_string().contains("\"static-bearer\"")
+                && refused.to_string().contains("everyone"),
             "{refused}"
         );
         let added = accounts
@@ -527,7 +528,8 @@ async fn the_machines_login_is_only_for_owners_the_configuration_names() {
         accounts.set_default(&jake, &added.id).await.unwrap();
     }
 
-    // Taken off the list, it can no longer be used, nor is it offered.
+    // Taken off the list, it can no longer be used. A pick of it stays one, so
+    // that it is refused and not swapped for another account.
     accounts.machine.owners.clear();
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let id = accounts.list(&jake, Some(provider)).await.unwrap()[0]
@@ -539,9 +541,11 @@ async fn the_machines_login_is_only_for_owners_the_configuration_names() {
                 Err(AgentHostError::InvalidRequest(_))
             ));
         }
-        assert!(!accounts.check(&jake, &id).await.unwrap().ready);
+        let health = accounts.check(&jake, &id).await.unwrap();
+        assert!(!health.ready && health.message.contains("machine_login_owners"));
         let offered = accounts.session_config_property(&jake, provider).await;
-        assert!(offered.unwrap().is_none());
+        let choices = offered.unwrap().unwrap().r#enum.unwrap();
+        assert_eq!(choices, [serde_json::json!(id.as_str())]);
     }
 }
 
@@ -583,10 +587,7 @@ async fn the_machines_login_runs_only_when_picked() {
             let home = dir.path().join("home/.codex");
             assert_eq!(launch.env[CODEX_HOME_ENV].expose(), home.to_str().unwrap());
         } else {
-            // A login in the adapter's own environment must not win.
-            assert_eq!(launch.env[CLAUDE_TOKEN_ENV].expose(), "");
-            assert_eq!(launch.env["ANTHROPIC_API_KEY"].expose(), "");
-            assert_eq!(launch.env.len(), 2);
+            assert!(launch.env.is_empty());
         }
 
         accounts.set_default(&jake, &machine.id).await.unwrap();
@@ -605,22 +606,82 @@ async fn the_machines_login_runs_only_when_picked() {
         .await
         .unwrap();
     assert!(own.is_default);
+
+    // The only one of one's own runs unnamed, with the machine's beside it.
+    let second = accounts
+        .add_claude(&jake, "second", token("tok-2"))
+        .await
+        .unwrap();
+    accounts.remove(&jake, &own.id).await.unwrap();
+    let launch = accounts.resolve(&jake, ProviderKind::Claude, None).await;
+    assert_eq!(launch.unwrap().account_id, second.id);
+}
+
+#[test]
+fn the_machines_folders_are_the_ones_its_programs_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Some(dir.path().to_path_buf());
+    let usual = machine::Machine::found(vec![], home.clone(), |_| Some("".into()));
+    assert_eq!(usual.codex_home, Some(dir.path().join(".codex")));
+    assert_eq!(usual.claude_config, None);
+    assert!(usual.env(ProviderKind::Claude).unwrap().is_empty());
+
+    let elsewhere = dir.path().join("elsewhere");
+    let set = machine::Machine::found(vec![], home, |_| Some(elsewhere.clone().into()));
+    assert_eq!(set.codex_home, Some(elsewhere.clone()));
+    let env = set.env(ProviderKind::Claude).unwrap();
+    assert_eq!(
+        env["CLAUDE_CONFIG_DIR"].expose(),
+        elsewhere.to_str().unwrap()
+    );
+
+    for home in [None, Some("".into()), Some("relative".into())] {
+        let none = machine::Machine::found(vec![], home, |_| None);
+        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+            assert!(matches!(
+                none.env(provider),
+                Err(AgentHostError::InvalidRequest(_))
+            ));
+        }
+    }
 }
 
 /// Labby writes nothing in the machine's own Codex folder and never removes it.
+#[cfg(unix)]
 #[tokio::test]
 async fn labby_leaves_the_machines_login_as_it_is() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let (dir, accounts) = on_a_machine();
+    let (fake, ran) = (dir.path().join("fake"), dir.path().join("ran"));
+    std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let accounts = accounts
+        .with_codex_program(&fake)
+        .with_claude_program(&fake);
     let jake = owner("user-jake");
-    let codex = accounts
-        .add_machine_login(&jake, ProviderKind::Codex, "machine")
-        .await
-        .unwrap();
-    assert!(accounts.codex_login(&jake, &codex.id).await.is_err());
-    let again = SignInFor::Existing(codex.id.clone());
-    assert!(accounts.sign_in(&jake, again).await.is_err());
+    let mut added = Vec::new();
+    for provider in [ProviderKind::Codex, ProviderKind::Claude] {
+        let account = accounts
+            .add_machine_login(&jake, provider, "machine")
+            .await
+            .unwrap();
+        let login = accounts.codex_login(&jake, &account.id).await;
+        let again = SignInFor::Existing(account.id.clone());
+        let sign_in = accounts.sign_in(&jake, again).await;
+        for refused in [
+            login.unwrap_err().to_string(),
+            sign_in.unwrap_err().to_string(),
+        ] {
+            assert!(refused.contains("this machine's own login"), "{refused}");
+        }
+        added.push(account);
+    }
+    let [codex, claude] = added.try_into().unwrap();
+    accounts.remove(&jake, &claude.id).await.unwrap();
     let usage = accounts.usage(&jake, &codex.id).await.unwrap();
     assert!(usage.windows.is_empty() && usage.message.is_some());
+    assert!(!ran.exists(), "a program was started on the login");
     accounts.remove(&jake, &codex.id).await.unwrap();
     assert_eq!(accounts.list(&jake, None).await.unwrap(), Vec::new());
 

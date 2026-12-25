@@ -136,16 +136,12 @@ pub(super) fn list(
 }
 
 /// The one of an owner's `accounts` that runs when none is named: the default,
-/// or the only one when there is just one. The machine's own login only as the
-/// default, which somebody made it.
+/// or the only one when there is just one. The machine's own login runs only as
+/// the default, which somebody made it, and does not count otherwise.
 pub(super) fn unnamed(accounts: &[Account]) -> Option<&Account> {
-    accounts
-        .iter()
-        .find(|account| account.is_default)
-        .or(match accounts {
-            [only] if !only.machine_login => Some(only),
-            _ => None,
-        })
+    let mut own = accounts.iter().filter(|account| !account.machine_login);
+    let only = own.next().filter(|_| own.next().is_none());
+    accounts.iter().find(|account| account.is_default).or(only)
 }
 
 /// The owner's account for sessions of `provider` that name none.

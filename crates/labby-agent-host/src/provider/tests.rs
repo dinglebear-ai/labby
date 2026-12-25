@@ -101,10 +101,8 @@ fn claude_login_goes_per_session_and_codex_env_per_process() {
 /// sessions, so the machine's own login shares none with another account.
 #[test]
 fn the_machines_login_has_a_process_to_itself() {
-    let blank = [("CLAUDE_CODE_OAUTH_TOKEN", ""), ("ANTHROPIC_API_KEY", "")];
-    let machine = launch("machine-1", &blank);
-    let (machine, env) = split_account(ProviderKind::Claude, &machine);
-    assert_eq!(env["CLAUDE_CODE_OAUTH_TOKEN"], "");
+    let machine = launch("machine-1", &[]);
+    let (machine, _) = split_account(ProviderKind::Claude, &machine);
     let own = launch("c1", &[("CLAUDE_CODE_OAUTH_TOKEN", "tok-a")]);
     assert_ne!(machine, split_account(ProviderKind::Claude, &own).0);
 }

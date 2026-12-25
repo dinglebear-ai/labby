@@ -725,7 +725,13 @@ async fn only_a_verified_company_address_gets_in() {
 /// Labby's own credentials are filed where a person's are: by the subject.
 #[tokio::test]
 async fn a_subject_labby_uses_itself_never_gets_in() {
-    for subject in ["gateway", "static-bearer", "team:one"] {
+    for subject in [
+        "gateway",
+        "static-bearer",
+        "bootstrap-owner",
+        "unix-peer:uid=0:gid=0",
+        "team:one",
+    ] {
         let login = Login::answering(json!({"sub": subject})).await;
         login.refuses().await;
         let known = login.state.store.known_inbound_identities().await.unwrap();

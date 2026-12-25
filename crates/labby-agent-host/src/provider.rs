@@ -576,7 +576,18 @@ impl AcpProviderRuntime {
                 key.provider.as_str()
             ))
         })?;
-        let process = AdapterProcess::spawn(key.provider, spec, &key.env, self.events.clone())?;
+        let mut spec = spec.clone();
+        if key
+            .account
+            .as_ref()
+            .is_some_and(crate::accounts::is_machine_login)
+        {
+            let other = crate::accounts::OTHER_LOGIN_ENV;
+            spec.env.retain(|name, _| !other.contains(&name.as_str()));
+        }
+        let grace = self.config.shutdown_grace;
+        let events = self.events.clone();
+        let process = AdapterProcess::spawn(key.provider, &spec, &key.env, grace, events)?;
         // Stops the adapter if this future is dropped before initialize answers.
         let guard = SpawnGuard {
             process: Some(Arc::clone(&process)),

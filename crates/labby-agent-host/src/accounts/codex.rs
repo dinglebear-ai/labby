@@ -117,19 +117,25 @@ pub(super) fn remove_left_behind(root: &Path) {
     }
 }
 
-/// `program` for the account whose home is `home`, told nothing else of
-/// Labby's and with nobody to talk to.
-pub(super) fn command(program: &Path, home: &Path) -> tokio::process::Command {
+/// Codex for the account whose home is `home`.
+pub(super) fn command(codex: &Path, home: &Path) -> tokio::process::Command {
+    let mut command = program(codex, home);
+    command.env(super::CODEX_HOME_ENV, home);
+    command
+}
+
+/// An agent program that runs in `folder`, told nothing else of Labby's and
+/// with nobody to talk to.
+pub(super) fn program(program: &Path, folder: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     command
         // Labby's environment can hold secrets, or a key that changes the answer.
         .env_clear()
         .envs(crate::provider::inherited_env(std::env::vars()))
         .envs(super::network_env())
-        .env(super::CODEX_HOME_ENV, home)
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so it runs in its own home, not wherever Labby runs.
-        .current_dir(home)
+        .current_dir(folder)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);

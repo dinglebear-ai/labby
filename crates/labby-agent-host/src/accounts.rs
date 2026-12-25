@@ -36,7 +36,7 @@ use crate::{
 };
 
 pub use codex::CodexLogin;
-pub(crate) use machine::is as is_machine_login;
+pub(crate) use machine::{OTHER_LOGIN_ENV, is as is_machine_login};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
 pub use usage::{AccountUsage, UsageWindow};
 
@@ -372,7 +372,11 @@ impl Accounts {
                     ProviderKind::Codex => &self.codex_program,
                     _ => &self.claude_program,
                 };
-                self.machine.status(owner, provider, program).await
+                match self.machine.status(owner, provider, program).await {
+                    Ok(status) => status,
+                    Err(AgentHostError::InvalidRequest(why)) => (false, why),
+                    Err(error) => return Err(error),
+                }
             }
             ProviderKind::Claude => match self.claude_token(&record) {
                 Ok(_) => (
@@ -449,12 +453,10 @@ impl Accounts {
         owner: &OwnerId,
         provider: ProviderKind,
     ) -> Result<Option<SessionConfigPropertySchema>> {
-        let mut accounts = self.list(owner, Some(provider)).await?;
-        let usable = |account: &Account| !account.machine_login || self.machine.allows(owner);
-        let default = store::unnamed(&accounts)
-            .filter(|account| usable(account))
-            .map(|account| account.id.as_str().into());
-        accounts.retain(usable);
+        // Also the machine's login of an owner who may no longer use it: a pick
+        // of it is refused at the start, not swapped for another account.
+        let accounts = self.list(owner, Some(provider)).await?;
+        let default = store::unnamed(&accounts).map(|account| account.id.as_str().into());
         if accounts.is_empty() {
             return Ok(None);
         }

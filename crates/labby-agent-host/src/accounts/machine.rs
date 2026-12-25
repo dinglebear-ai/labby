@@ -4,19 +4,36 @@
 //! It is an account like any other, added and picked by name, with two
 //! differences. Only an owner the machine's configuration names can add or use
 //! it, because it is not a login they brought. And Labby keeps nothing of it:
-//! it never reads, copies, replaces or removes the login or its folder. The
-//! agent program runs in that folder and refreshes its login there itself, the
-//! same as one started in a terminal, so there is only ever one copy.
+//! it never reads, copies, replaces or removes the login. The agent program
+//! runs in that folder and refreshes its login there itself, the same as one
+//! started in a terminal, so there is only ever one copy.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV, codex};
+use super::{CODEX_HOME_ENV, codex};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 
 const CLAUDE_CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
-/// The other login Claude Code takes from its environment.
-const CLAUDE_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+
+/// What picks another login, or another folder to look for one in. An agent on
+/// the machine's login gets none of these from the adapter's configured
+/// environment, which would win over it without a word.
+pub(crate) const OTHER_LOGIN_ENV: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
+    CLAUDE_CONFIG_ENV,
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+];
 
 /// Starts the id of such an account. Accounts with a login of their own have a
 /// plain UUID, which is what names their Codex home, so an id with this never
@@ -24,11 +41,20 @@ const CLAUDE_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 const ID_PREFIX: &str = "machine-";
 
 const NO_CODEX_HOME: &str = "the user Labby runs as has no Codex folder on this machine; run `codex login` there, as that user, first";
+const NO_HOME: &str = "the user Labby runs as has no home folder on this machine";
+/// Labby's static token is one owner, whoever holds it.
+const SHARED_OWNER: &str = "static-bearer";
 
 fn not_open_to(owner: &OwnerId) -> String {
-    format!(
+    let mut message = format!(
         "this machine's own login is not open to you; its owner can add \"{owner}\" to machine_login_owners under [agent_host] in Labby's config.toml and restart Labby"
-    )
+    );
+    if owner.as_str() == SHARED_OWNER {
+        message.push_str(
+            ", but that opens it to everyone who uses Labby's static token, also through a linked Labby; sign in as yourself instead",
+        );
+    }
+    message
 }
 
 pub(super) fn new_id() -> AccountId {
@@ -53,12 +79,20 @@ pub(super) struct Machine {
 impl Machine {
     /// The folders the agent programs use for the user Labby runs as.
     pub(super) fn of_this_user(owners: Vec<OwnerId>) -> Self {
+        Self::found(owners, std::env::home_dir(), |name| std::env::var_os(name))
+    }
+
+    pub(super) fn found(
+        owners: Vec<OwnerId>,
+        home: Option<PathBuf>,
+        var: impl Fn(&str) -> Option<OsString>,
+    ) -> Self {
         let set = |name| {
-            std::env::var_os(name)
+            var(name)
                 .filter(|value| !value.is_empty())
                 .and_then(|value| std::path::absolute(value).ok())
         };
-        let home = set("HOME").or_else(|| set("USERPROFILE"));
+        let home = home.filter(|home| home.is_absolute());
         Self {
             owners,
             claude_config: set(CLAUDE_CONFIG_ENV),
@@ -68,12 +102,8 @@ impl Machine {
         }
     }
 
-    pub(super) fn allows(&self, owner: &OwnerId) -> bool {
-        self.owners.contains(owner)
-    }
-
     pub(super) fn allow(&self, owner: &OwnerId) -> Result<()> {
-        if self.allows(owner) {
+        if self.owners.contains(owner) {
             return Ok(());
         }
         Err(AgentHostError::InvalidRequest(not_open_to(owner)))
@@ -81,26 +111,18 @@ impl Machine {
 
     /// What an agent needs in its environment to run on the machine's login.
     pub(super) fn env(&self, provider: ProviderKind) -> Result<BTreeMap<String, SecretValue>> {
-        let mut env = BTreeMap::new();
-        match provider {
-            ProviderKind::Claude => {
-                // Empty counts as unset for Claude Code. A login in the
-                // adapter's configured environment would win without a word.
-                for name in [CLAUDE_TOKEN_ENV, CLAUDE_KEY_ENV] {
-                    env.insert(name.to_owned(), SecretValue::new(""));
-                }
-                if let Some(config) = &self.claude_config {
-                    let config = SecretValue::new(config.to_string_lossy());
-                    env.insert(CLAUDE_CONFIG_ENV.to_owned(), config);
-                }
+        let (name, folder) = match provider {
+            ProviderKind::Codex => (CODEX_HOME_ENV, Some(self.codex_home()?)),
+            _ => {
+                self.claude_home()?;
+                (CLAUDE_CONFIG_ENV, self.claude_config.as_ref())
             }
-            ProviderKind::Codex => {
-                let home = SecretValue::new(self.codex_home()?.to_string_lossy());
-                env.insert(CODEX_HOME_ENV.to_owned(), home);
-            }
-            ProviderKind::Custom(_) => {}
-        }
-        Ok(env)
+        };
+        let folder = folder.map(|folder| SecretValue::new(folder.to_string_lossy()));
+        Ok(folder
+            .map(|folder| (name.to_owned(), folder))
+            .into_iter()
+            .collect())
     }
 
     /// Codex starts in its home and will not make it.
@@ -111,6 +133,12 @@ impl Machine {
             .ok_or_else(|| AgentHostError::InvalidRequest(NO_CODEX_HOME.into()))
     }
 
+    fn claude_home(&self) -> Result<&PathBuf> {
+        self.home
+            .as_ref()
+            .ok_or_else(|| AgentHostError::InvalidRequest(NO_HOME.into()))
+    }
+
     /// Whether the agent program says it is signed in. It answers from what is
     /// stored and refreshes nothing.
     pub(super) async fn status(
@@ -118,45 +146,20 @@ impl Machine {
         owner: &OwnerId,
         provider: ProviderKind,
         program: &std::path::Path,
-    ) -> (bool, String) {
-        if !self.allows(owner) {
-            return (false, not_open_to(owner));
-        }
-        let (mut command, args, sign_in) = match provider {
-            ProviderKind::Codex => match self.codex_home() {
-                Ok(home) => (
-                    codex::command(program, home),
-                    ["login", "status"],
-                    "codex login",
-                ),
-                Err(_) => return (false, NO_CODEX_HOME.into()),
-            },
-            _ => {
-                let mut command = tokio::process::Command::new(program);
-                command
-                    .env_clear()
-                    .envs(crate::provider::inherited_env(std::env::vars()))
-                    .envs(super::network_env())
-                    .stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .kill_on_drop(true);
-                if let Some(home) = &self.home {
-                    command.current_dir(home);
-                }
-                if let Some(config) = &self.claude_config {
-                    command.env(CLAUDE_CONFIG_ENV, config);
-                }
-                (command, ["auth", "status"], "claude auth login")
-            }
+    ) -> Result<(bool, String)> {
+        self.allow(owner)?;
+        let (folder, args, sign_in) = match provider {
+            ProviderKind::Codex => (self.codex_home()?, ["login", "status"], "codex login"),
+            _ => (self.claude_home()?, ["auth", "status"], "claude auth login"),
         };
-        command.args(args);
-        codex::signed_in(
-            command,
-            program,
-            &format!(
-                "not signed in on this machine; run `{sign_in}` there, as the user Labby runs as"
-            ),
-        )
-        .await
+        let mut command = codex::program(program, folder);
+        let env = self.env(provider)?;
+        command
+            .envs(env.iter().map(|(name, value)| (name, value.expose())))
+            .args(args);
+        let refused = format!(
+            "not signed in on this machine; run `{sign_in}` there, as the user Labby runs as"
+        );
+        Ok(codex::signed_in(command, program, &refused).await)
     }
 }

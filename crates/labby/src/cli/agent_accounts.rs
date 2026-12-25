@@ -50,12 +50,16 @@ pub enum AccountCommand {
     /// runs the agent program's own login (`claude setup-token`, `codex
     /// login`), so that program must be installed there.
     ///
+    /// With `--machine-login` there is no sign-in: the account is the login the
+    /// server's machine already has.
+    ///
     /// Accounts belong to whoever is signed in, so use the same sign-in here
     /// (`labby auth login`) as in the client that starts the sessions.
     Add(AddArgs),
     /// Sign in again to an account you have, such as after its login expired.
     Login(AccountRef),
-    /// Remove an account with its stored token or Codex login.
+    /// Remove an account with its stored token or Codex login. The machine's own
+    /// login stays signed in.
     Remove(RemoveArgs),
     /// Use an account for its provider's sessions that name none.
     Default(AccountRef),
@@ -63,7 +67,7 @@ pub enum AccountCommand {
     Check(AccountRef),
     /// Show how much of its plan an account has used and when each limit resets.
     ///
-    /// Codex is asked now. Claude reports its limits only while a chat runs,
+    /// Codex is asked now, but not on the machine's own login. Claude reports its limits only while a chat runs,
     /// so for Claude these are the last ones reported.
     Usage(AccountRef),
 }
