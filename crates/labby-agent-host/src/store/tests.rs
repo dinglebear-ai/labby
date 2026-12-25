@@ -221,6 +221,7 @@ fn extras() -> SessionExtras {
         archived: true,
         agent_archived: true,
         replaced_title: Some("Its own".into()),
+        unprompted: true,
     }
 }
 

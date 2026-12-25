@@ -413,6 +413,11 @@ pub(super) fn message_refusal(session: Option<&SessionState>, message: &Message)
     let config = session.and_then(|session| session.config.as_ref());
     let current = config.and_then(|config| config.values.get(key.unwrap_or("model")));
     let Some(current) = current else {
+        if offered.is_none() {
+            // No agent has run since this host started, so which setting is the
+            // model is not known. This is asked again once one does.
+            return None;
+        }
         return Some("the agent has no model setting, so a message cannot name a model".to_owned());
     };
     let plain = model.config.iter().flatten().next().is_none();

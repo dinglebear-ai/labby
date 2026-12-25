@@ -329,6 +329,9 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// The agent opened the session as a new one and has had no message in it
+    /// since, so it may have kept nothing of it.
+    pub unprompted: bool,
 }
 
 impl SessionExtras {
@@ -344,6 +347,7 @@ impl SessionExtras {
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && !self.unprompted
     }
 }
 
@@ -361,6 +365,7 @@ impl fmt::Debug for SessionExtras {
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("unprompted", &self.unprompted)
             .finish()
     }
 }

@@ -1441,6 +1441,84 @@ async fn extras_that_could_not_be_read_are_not_written_over() {
     again.runtime.shutdown().await;
 }
 
+/// An agent whose model setting is `llm`, in a session with no message yet,
+/// after a restart of the host. With `forgets` it kept nothing of the session.
+async fn restarted_before_the_first_message(forgets: bool) -> (tempfile::TempDir, CustomAgent) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut profile = json!({
+        "initialize": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}},
+        "session": {"configOptions": [{"id": "llm", "category": "model", "name": "Model",
+            "type": "select", "currentValue": "small", "options": [
+                {"value": "small", "name": "Small"}, {"value": "large", "name": "Large"}]}]},
+        "prompt_notifications": [{"method": "session/update", "params": {"update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "All done."}}}}],
+    });
+    if forgets {
+        let unknown = json!({"code": -32002, "message": "Resource not found"});
+        profile["on"] = json!({"session/load": {"error": unknown}});
+    }
+    // It lists its settings again when it opens the session.
+    let script = MOCK_AGENT.replace(
+        "elif method in (\"session/load\", ",
+        "elif method == \"session/load\":\n        ok(request_id, session)\n    elif method in (",
+    );
+    let (spec, _) = scripted_agent(dir.path(), &script, &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(FlakySealer(Arc::default())));
+    let mut first = connect_over(dir.path(), store.clone(), custom.clone(), "helper").await;
+    create_folderless(&mut first, json!({})).await;
+    let id = SessionId::new("e2e");
+    for _ in 0..200 {
+        if store.get_extras(&id).await.unwrap().config.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    first.runtime.shutdown().await;
+    let mut again = connect_over(dir.path(), store, custom, "helper").await;
+    open_chat(&mut again).await;
+    (dir, again)
+}
+
+/// Send a message, and give the turn it ended as.
+async fn said_to(agent: &mut CustomAgent, id: &str, model: Option<&str>) -> String {
+    let mut message = json!({"text": "hi", "origin": {"kind": "user"}});
+    if let Some(model) = model {
+        message["model"] = json!({"id": model});
+    }
+    let turn = json!({"type": "chat/turnStarted", "turnId": id,
+        "startedAt": "2026-12-25T00:00:00Z", "message": message});
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(&chat, turn).await, None);
+    let ended = || {
+        let state = agent.dispatcher.chat_state(&chat).unwrap();
+        let turn = state.turns.into_iter().find(|turn| turn.id == id);
+        turn.filter(|_| state.active_turn.is_none())
+    };
+    eventually(|| ended().is_some()).await;
+    serde_json::to_string(&ended()).unwrap()
+}
+
+#[tokio::test]
+async fn a_session_without_a_message_starts_over_after_a_host_restart() {
+    let (_dir, mut agent) = restarted_before_the_first_message(true).await;
+    for id in ["t1", "t2"] {
+        let turn = said_to(&mut agent, id, None).await;
+        assert!(turn.contains("All done."), "{turn}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_s_model_is_checked_once_the_agent_runs_after_a_host_restart() {
+    for (model, says) in [("small", "All done."), ("large", "modelChanged")] {
+        let (_dir, mut agent) = restarted_before_the_first_message(false).await;
+        let turn = said_to(&mut agent, "t1", Some(model)).await;
+        assert!(turn.contains(says), "{model}: {turn}");
+    }
+}
+
 /// Labby's own environment does not reach a custom agent.
 #[tokio::test]
 async fn labbys_own_environment_does_not_reach_an_agent() {

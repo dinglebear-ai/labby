@@ -1193,6 +1193,27 @@ async fn instructions_delivered<S, P, A, M>(
     keep_extras(inner, session, &extras).await;
 }
 
+/// The agent is about to have a message in this session, so it keeps it from
+/// now on.
+async fn prompted<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let extras = {
+        let mut core = inner.dispatcher.lock();
+        let entry = core.sessions.get_mut(uri);
+        let Some(entry) = entry.filter(|entry| entry.extras.unprompted) else {
+            return;
+        };
+        entry.extras.unprompted = false;
+        entry.extras.clone()
+    };
+    keep_extras(inner, session, &extras).await;
+}
+
 /// Write a session's extras beside the index. A failure costs only a
 /// restart's copy, so it is logged and reaches clients, never fatal. A stored
 /// copy that could not be read back is left as it is.
@@ -1509,9 +1530,8 @@ async fn run_session<S, P, A, M>(
                 if matches!(
                     *action,
                     StateAction::ChatTurnStarted(_) | StateAction::ChatPendingMessageSet(_)
-                ) && let Some(entry) = inner.dispatcher.lock().sessions.get_mut(&uri)
-                {
-                    entry.unprompted = false;
+                ) {
+                    prompted(&inner, &uri, &session).await;
                 }
                 let context = MapContext {
                     provider: &inner.provider,
@@ -2190,7 +2210,7 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (id, owner, provider, directories, title, created_at, exits, unprompted, extras) = {
+    let (id, owner, provider, directories, title, created_at, exits, extras) = {
         let core = inner.dispatcher.lock();
         let Some(entry) = core.sessions.get(uri) else {
             if has_slot {
@@ -2229,12 +2249,12 @@ where
             (!entry.state.title.is_empty()).then(|| entry.state.title.clone()),
             created_at,
             exits,
-            entry.unprompted,
             entry.extras.clone(),
         )
     };
     let mut extras = extras;
     let is_new = resume.is_none() && fork.is_none();
+    extras.unprompted |= is_new;
     if resume.is_some() && std::mem::take(&mut extras.agent_archived) {
         // Starting a session takes it out of the agent's archive. Kept now,
         // so a Labby that stops halfway archives it again.
@@ -2261,7 +2281,6 @@ where
         fork,
         extras,
         created_at.is_none(),
-        unprompted,
     )
     .await;
     let (account_id, started) = match outcome {
@@ -2324,7 +2343,7 @@ where
         return Err("the agent exited while starting".into());
     }
     if is_new && let Some(entry) = inner.dispatcher.lock().sessions.get_mut(uri) {
-        entry.unprompted = true;
+        entry.extras.unprompted = true;
     }
     Ok((record, asked))
 }
@@ -2392,7 +2411,6 @@ async fn launch<S, P, A, M>(
     fork: Option<ForkPoint>,
     mut extras: SessionExtras,
     fresh: bool,
-    unprompted: bool,
 ) -> Result<(AccountId, crate::StartedSession), NotStarted>
 where
     S: SessionStore + 'static,
@@ -2443,6 +2461,8 @@ where
         }
         None => Vec::new(),
     };
+    // The host's own note, not a thing to start an agent with.
+    let unprompted = std::mem::take(&mut extras.unprompted);
     let mut request = StartSession {
         session_id: id.clone(),
         owner: owner.clone(),

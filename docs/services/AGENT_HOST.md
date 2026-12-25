@@ -415,7 +415,8 @@ these actions stop a running agent and open its session again with
   reported under `_meta.acp` too: it may still run what the session had before.
 - **Before the first message.** Claude and Codex know a session only once it
   had a message. When such an agent does not know a session without one, the
-  host has it start a new one, since nothing is lost.
+  host has it start a new one, since nothing is lost. That holds after a
+  restart of Labby too.
 
 ### A Claude session open elsewhere
 
@@ -542,8 +543,9 @@ agents' own history.
   A steering message that the agent already has cannot be taken back; removing
   it says so under `_meta.acp`.
 
-  A message's `model` is checked again when the message goes out. If the
-  setting changed while it was queued, its turn ends with a `chat/error` of the
+  A message's `model` is checked again when the message goes out, and only
+  then when no agent has run since Labby started and which setting is the model
+  is not known. If it is another one by then, its turn ends with a `chat/error` of the
   `errorType` `modelChanged`, and a steering message stays pending with the
   reason under `_meta.acp`.
 

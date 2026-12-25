@@ -83,9 +83,6 @@ pub(super) struct SessionEntry {
     /// Whether the agent can open this session again after it stops. One that
     /// cannot is not stopped for being idle: the conversation would be lost.
     reopens: bool,
-    /// Its agent opened it as a new one and has had no message in it since, so
-    /// it may have kept nothing of it.
-    pub(super) unprompted: bool,
     /// How many times this session's adapter has exited, so a start that
     /// raced an exit can tell.
     pub(super) exits: u64,
@@ -759,7 +756,6 @@ impl Core {
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
-                unprompted: false,
                 jobs,
             },
         );
