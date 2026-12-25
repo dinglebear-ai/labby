@@ -189,6 +189,7 @@ Local host mutations are additionally constrained by the product's local-action 
 
 - `ready` passes.
 - `missing` and `uninitialized` are advisory while access enforcement is disabled; the operator must use the explicit owner-bootstrap workflow before enabling enforcement.
+- `migration_required` (a valid store of an older schema) is advisory too. The message names `labby state access migrate` and both schema versions; owner bootstrap does not apply.
 - `insecure`, `corrupt`, `newer_schema`, `locked`, `read_only`, and `unavailable` are blocking failures.
 
 `setup repair` never creates, migrates, bootstraps, chmods, checkpoints, or repairs `access.db` or its SQLite sidecars. Access-store recovery requires an explicit access-control workflow so setup repair cannot silently change authorization state or ownership.

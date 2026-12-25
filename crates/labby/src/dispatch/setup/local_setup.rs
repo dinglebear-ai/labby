@@ -175,6 +175,7 @@ fn check_access_store(path: &Path) -> SetupCheck {
         AccessHealthStatus::Ready => (true, SetupSeverity::Advisory),
         AccessHealthStatus::Missing
         | AccessHealthStatus::Uninitialized
+        | AccessHealthStatus::MigrationRequired { .. }
         | AccessHealthStatus::Prepared => (false, SetupSeverity::Advisory),
         AccessHealthStatus::Insecure
         | AccessHealthStatus::Corrupt
@@ -189,7 +190,14 @@ fn check_access_store(path: &Path) -> SetupCheck {
         severity,
         path: path.display().to_string(),
         repaired: None,
-        message: (!ok).then(|| health.detail.to_string()),
+        message: match health.status {
+            AccessHealthStatus::MigrationRequired { found } => Some(format!(
+                "{}: {}",
+                health.detail,
+                crate::access::migration_guidance(found)
+            )),
+            _ => (!ok).then(|| health.detail.to_string()),
+        },
     }
 }
 

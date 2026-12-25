@@ -645,7 +645,7 @@ pub fn recovery_for_kind(
             action: AgentRecoveryAction::StartDependency,
             same_arguments: AgentSameArgumentsRetry::Never,
             guidance: format!(
-                "Labby's durable access store is not set up, so no authorization decision can be made and nothing ran. Do not run setup yourself. {ACCESS_SETUP_OPERATOR_GUIDANCE} {} Retry only after setup succeeds; do not retry unchanged before then.",
+                "Labby's durable access store is not set up, so no authorization decision can be made and nothing ran. Do not run setup yourself. If the message names a schema migration, ask the operator for that migration only; owner setup does not apply. Otherwise: {ACCESS_SETUP_OPERATOR_GUIDANCE} {} Retry only after setup succeeds; do not retry unchanged before then.",
                 pending_access_bootstrap_operator_guidance("")
             ),
             retry_after_ms: None,

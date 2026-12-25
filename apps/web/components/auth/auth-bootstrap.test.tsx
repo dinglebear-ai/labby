@@ -166,7 +166,7 @@ test('AuthBootstrap sends a token session to setup on the host where there is no
   const tokenOnly = renderGate()
   assert.match(tokenOnly, /No access yet/)
   // `labby setup` is refused while an offline bootstrap is pending.
-  assert.match(tokenOnly, /labby doctor.*bootstrap is pending.*otherwise run labby setup/)
+  assert.match(tokenOnly, /labby doctor.*pending bootstrap or a store migration.*otherwise run labby setup/)
   assert.doesNotMatch(tokenOnly, /LABBY_AUTH_ADMIN_EMAIL|sign in with it/)
   assertNoBootstrapForm(tokenOnly)
 

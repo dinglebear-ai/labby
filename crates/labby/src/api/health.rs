@@ -98,8 +98,9 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
 /// Stable codes for subsystems that are degraded but do not block serving.
 ///
 /// - recorded startup degradations (for example `artifacts_unavailable`);
-/// - `access_setup_pending`: the access store exists but is uninitialized or
-///   has a prepared owner bootstrap/migration that has not completed;
+/// - `access_setup_pending`: the access store exists but is uninitialized,
+///   needs the offline schema migration, or has a prepared owner bootstrap
+///   that has not completed;
 /// - `access_blocked`: the access store is insecure, corrupt, newer-schema,
 ///   locked, read-only, or unavailable.
 ///
@@ -118,7 +119,9 @@ async fn degraded_subsystems(state: &AppState) -> Vec<String> {
         AccessRuntimeStatus::Ready
         | AccessRuntimeStatus::SetupRequired(AccessSetupReason::Missing) => {}
         AccessRuntimeStatus::SetupRequired(
-            AccessSetupReason::Uninitialized | AccessSetupReason::ProofPending,
+            AccessSetupReason::Uninitialized
+            | AccessSetupReason::MigrationRequired { .. }
+            | AccessSetupReason::ProofPending,
         ) => {
             degraded.push("access_setup_pending".to_owned());
         }

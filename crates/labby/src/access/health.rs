@@ -7,6 +7,11 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 pub(crate) enum AccessHealthStatus {
     Missing,
     Uninitialized,
+    /// A valid store of an older schema. Its users and policy are kept, and
+    /// only the offline migration makes it usable again.
+    MigrationRequired {
+        found: i64,
+    },
     Prepared,
     Ready,
     Insecure,
@@ -28,6 +33,16 @@ impl AccessHealth {
     const fn new(status: AccessHealthStatus, detail: &'static str) -> Self {
         Self { status, detail }
     }
+}
+
+/// What the operator does about a store in
+/// [`AccessHealthStatus::MigrationRequired`]. Shared by every surface that
+/// reports it, so none of them advises owner setup instead.
+pub(crate) fn migration_guidance(found: i64) -> String {
+    format!(
+        "the access store is schema v{found} and this Labby needs v{}. Its users and access policy are kept. Stop Labby, run `labby state access migrate` with the approval described in docs/access-control/MIGRATION.md, and start Labby again. Do not repeat owner setup and do not delete the store.",
+        super::migrations::SCHEMA_VERSION
+    )
 }
 
 /// Inspects an access store without creating files, migrating schemas, changing pragmas, or
@@ -236,8 +251,8 @@ fn inspect_connection(connection: &Connection) -> AccessHealth {
     if version > 0 && version < super::migrations::SCHEMA_VERSION {
         return match super::migrations::validate_migratable(connection, version) {
             Ok(()) => AccessHealth::new(
-                AccessHealthStatus::Uninitialized,
-                "initialize_or_migrate_access_store",
+                AccessHealthStatus::MigrationRequired { found: version },
+                "migrate_access_store",
             ),
             Err(error) => classify_access_store_error(&error),
         };
@@ -500,8 +515,10 @@ mod tests {
         assert_eq!(
             inspect_connection(&connection),
             AccessHealth::new(
-                AccessHealthStatus::Uninitialized,
-                "initialize_or_migrate_access_store",
+                AccessHealthStatus::MigrationRequired {
+                    found: migrations::V8_SCHEMA_VERSION
+                },
+                "migrate_access_store",
             )
         );
     }
@@ -697,8 +714,10 @@ mod tests {
         assert_eq!(
             inspect_health(&path),
             AccessHealth::new(
-                AccessHealthStatus::Uninitialized,
-                "initialize_or_migrate_access_store"
+                AccessHealthStatus::MigrationRequired {
+                    found: super::super::migrations::V1_SCHEMA_VERSION
+                },
+                "migrate_access_store"
             )
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -754,8 +773,10 @@ mod tests {
         assert_eq!(
             inspect_health(&path),
             AccessHealth::new(
-                AccessHealthStatus::Uninitialized,
-                "initialize_or_migrate_access_store"
+                AccessHealthStatus::MigrationRequired {
+                    found: super::super::migrations::V2_SCHEMA_VERSION
+                },
+                "migrate_access_store"
             )
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -803,8 +824,8 @@ mod tests {
             assert_eq!(
                 inspect_health(&path),
                 AccessHealth::new(
-                    AccessHealthStatus::Uninitialized,
-                    "initialize_or_migrate_access_store"
+                    AccessHealthStatus::MigrationRequired { found: version },
+                    "migrate_access_store"
                 ),
                 "schema v{version}"
             );

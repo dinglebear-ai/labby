@@ -167,7 +167,9 @@ Supported code may emit additional stable kinds, including:
   re-observes access setup at startup. A prepared-but-unconsumed owner
   bootstrap reports the same kind and is finished with
   `labby auth bootstrap consume` or removed with
-  `labby auth bootstrap cleanup` while Labby is stopped. A blocked store
+  `labby auth bootstrap cleanup` while Labby is stopped. A store of an older
+  schema reports the same kind too, and its message names
+  `labby state access migrate` in place of owner setup. A blocked store
   (locked, corrupt, insecure, newer schema, read-only, unavailable) is a real
   outage and stays `service_unavailable`);
 - internal failures: `internal_error`, `server_error`, `decode_error`.

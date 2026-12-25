@@ -15,7 +15,7 @@ const ALLOWLIST_ADMISSION_DEADLINE: std::time::Duration = std::time::Duration::f
 use super::bootstrap::{BootstrapOutcome, BootstrapOwnerInput};
 use super::credential_verifier::{AccessCredentialAdapter, CredentialReadPool, LiveAuthority};
 use super::error::AccessStoreError;
-use super::health::{AccessHealthStatus, inspect_health};
+use super::health::{AccessHealthStatus, inspect_health, migration_guidance};
 use super::store::AccessStore;
 use super::{CredentialSnapshot, IssueCredentialInput, MutationOutcome};
 
@@ -71,10 +71,27 @@ impl FileStashOwnerAuthorization {
 pub(crate) enum AccessSetupReason {
     Missing,
     Uninitialized,
+    /// The store is valid but of an older schema. Owner setup does not apply;
+    /// the operator runs the offline migration, which keeps every user.
+    MigrationRequired {
+        found: i64,
+    },
     /// An owner bootstrap proof was prepared but not yet consumed. Both
     /// `labby setup` and browser owner setup refuse this state; the operator
     /// must consume or clean up the pending access bootstrap.
     ProofPending,
+}
+
+/// The part of an error message that says what is special about this state.
+impl std::fmt::Display for AccessSetupReason {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MigrationRequired { found } => {
+                write!(formatter, ": {}", migration_guidance(*found))
+            }
+            Self::Missing | Self::Uninitialized | Self::ProofPending => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,7 +113,7 @@ pub(crate) enum AccessRuntimeStatus {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum AccessRuntimeError {
-    #[error("access setup is required")]
+    #[error("access setup is required{0}")]
     SetupRequired(AccessSetupReason),
     #[error("access runtime is blocked")]
     Blocked(AccessBlockedReason),
@@ -189,6 +206,8 @@ pub(crate) enum OwnerBootstrapOffer {
     AlreadyOwned,
     /// A proof-based bootstrap is prepared; only proof consumption may finish it.
     ProofPending,
+    /// An older-schema store exists; the operator migrates it offline.
+    MigrationRequired,
     /// This process is not the lifecycle owner (or the store is unavailable).
     NotLifecycleOwner,
     /// The store is blocked for another typed reason.
@@ -617,6 +636,14 @@ impl AccessRuntime {
             tracing::warn!(?reason, "access runtime initialization blocked");
             state = RuntimeState::Blocked(reason);
         }
+        if let RuntimeState::SetupRequired(AccessSetupReason::MigrationRequired { found }) = state {
+            tracing::warn!(
+                found_schema = found,
+                required_schema = super::migrations::SCHEMA_VERSION,
+                "{}",
+                migration_guidance(found)
+            );
+        }
         let runtime = Self {
             sign_ins: Arc::default(),
             path: Arc::new(path),
@@ -645,6 +672,9 @@ impl AccessRuntime {
     /// it in a state the operation refuses.
     pub(crate) async fn owner_bootstrap_offer(&self) -> OwnerBootstrapOffer {
         match &*self.state.lock().await {
+            RuntimeState::SetupRequired(AccessSetupReason::MigrationRequired { .. }) => {
+                OwnerBootstrapOffer::MigrationRequired
+            }
             RuntimeState::SetupRequired(_) => OwnerBootstrapOffer::Available,
             RuntimeState::Prepared => OwnerBootstrapOffer::ProofPending,
             RuntimeState::Ready { .. } => OwnerBootstrapOffer::AlreadyOwned,
@@ -1121,6 +1151,9 @@ async fn observe_state(path: &Path) -> RuntimeState {
         AccessHealthStatus::Uninitialized => {
             RuntimeState::SetupRequired(AccessSetupReason::Uninitialized)
         }
+        AccessHealthStatus::MigrationRequired { found } => {
+            RuntimeState::SetupRequired(AccessSetupReason::MigrationRequired { found })
+        }
         AccessHealthStatus::Prepared => RuntimeState::Prepared,
         AccessHealthStatus::Ready => {
             match AccessStore::open_existing_current(path.to_path_buf()).await {
@@ -1488,7 +1521,14 @@ mod tests {
         let runtime = AccessRuntime::initialize(path.clone()).await;
         assert_eq!(
             runtime.status().await,
-            AccessRuntimeStatus::SetupRequired(AccessSetupReason::Uninitialized)
+            AccessRuntimeStatus::SetupRequired(AccessSetupReason::MigrationRequired {
+                found: super::super::migrations::V1_SCHEMA_VERSION
+            })
+        );
+        // Owner setup would be refused here, so it is not offered either.
+        assert_eq!(
+            runtime.owner_bootstrap_offer().await,
+            OwnerBootstrapOffer::MigrationRequired
         );
         let connection = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(

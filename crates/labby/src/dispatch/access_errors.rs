@@ -140,6 +140,7 @@ fn map_runtime_error_with_action(
             let reason_code = match reason {
                 AccessSetupReason::Missing => "missing",
                 AccessSetupReason::Uninitialized => "uninitialized",
+                AccessSetupReason::MigrationRequired { .. } => "migration_required",
                 AccessSetupReason::ProofPending => "proof_pending",
             };
             tracing::warn!(
@@ -147,7 +148,12 @@ fn map_runtime_error_with_action(
                 action,
                 reason = reason_code,
                 kind = ACCESS_SETUP_REQUIRED_KIND,
-                "access store setup is required; complete owner setup (browser owner setup, or `labby setup` then restart) or finish the pending access bootstrap"
+                "access store setup is required; {}",
+                match reason {
+                    AccessSetupReason::MigrationRequired { found } =>
+                        crate::access::migration_guidance(found),
+                    _ => "complete owner setup (browser owner setup, or `labby setup` then restart) or finish the pending access bootstrap".to_owned(),
+                }
             );
             setup_required(reason)
         }
@@ -221,6 +227,10 @@ fn setup_required(reason: AccessSetupReason) -> ToolError {
     let message = match reason {
         AccessSetupReason::Missing | AccessSetupReason::Uninitialized => format!(
             "access setup is required: this Labby server's access store has not been initialized, so nothing ran. {ACCESS_SETUP_OPERATOR_GUIDANCE} Retry after setup succeeds."
+        ),
+        AccessSetupReason::MigrationRequired { found } => format!(
+            "access setup is required, so nothing ran: {} This is a step for the operator of the Labby server. Retry after the migration succeeds.",
+            crate::access::migration_guidance(found)
         ),
         AccessSetupReason::ProofPending => format!(
             "access setup is required: an owner access bootstrap was prepared on this Labby server but not completed, so nothing ran. {} Then complete owner setup. Retry after setup succeeds.",
@@ -360,6 +370,33 @@ mod tests {
             assert!(message.contains(phrase), "{phrase}: {message}");
         }
         assert!(!message.contains("browser owner setup"), "{message}");
+    }
+
+    /// An older-schema store keeps its users, so its guidance names the
+    /// migration and both versions, and never sends anyone through setup.
+    #[test]
+    fn older_schema_names_the_migration_and_not_owner_setup() {
+        let mapped = map_runtime_error(
+            "gateway",
+            AccessRuntimeError::SetupRequired(AccessSetupReason::MigrationRequired { found: 8 }),
+        );
+        assert_eq!(mapped.kind(), "access_setup_required");
+        let message = mapped.user_message();
+        for phrase in [
+            "`labby state access migrate`",
+            "schema v8",
+            "needs v9",
+            "Do not repeat owner setup",
+        ] {
+            assert!(message.contains(phrase), "{phrase}: {message}");
+        }
+        for phrase in [
+            "`labby setup`",
+            "browser owner setup",
+            "not been initialized",
+        ] {
+            assert!(!message.contains(phrase), "{phrase}: {message}");
+        }
     }
 
     #[test]

@@ -47,6 +47,13 @@ fn project(health: AccessHealth) -> Finding {
             Severity::Warn,
             "Access store needs initialization or owner bootstrap before access enforcement.",
         ),
+        AccessHealthStatus::MigrationRequired { found } => finding(
+            Severity::Warn,
+            &format!(
+                "Access store needs a migration: {}",
+                crate::access::migration_guidance(found)
+            ),
+        ),
         AccessHealthStatus::Prepared => finding(
             Severity::Warn,
             "Access bootstrap is prepared; start Labby and consume the one-time proof.",
@@ -100,6 +107,10 @@ mod tests {
         let cases = [
             (AccessHealthStatus::Missing, Severity::Warn),
             (AccessHealthStatus::Uninitialized, Severity::Warn),
+            (
+                AccessHealthStatus::MigrationRequired { found: 8 },
+                Severity::Warn,
+            ),
             (AccessHealthStatus::Ready, Severity::Ok),
             (AccessHealthStatus::Insecure, Severity::Fail),
             (AccessHealthStatus::Corrupt, Severity::Fail),
