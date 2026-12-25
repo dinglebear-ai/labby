@@ -140,11 +140,22 @@ masking failed service restarts.
 readiness predicates pass. After that it returns 200 with `status: "ready"`
 only when nothing is degraded. It returns 200 with `status: "degraded"` and a
 `degraded` list of stable codes when an optional subsystem is unavailable. The
-codes are `artifacts_unavailable`, `access_setup_pending`, and
-`access_blocked`. `curl -f` accepts a degraded process. A gate that must refuse
-degraded deploys checks `status == "ready"`. For the cause, run
-`doctor system.checks` (`subsystem:<code>` findings) or `labby setup check`
-(`config` check).
+codes are:
+
+- `access_setup_pending` and `access_blocked`, read from the access store on
+  each probe;
+- `file_stash_unavailable`, for an enabled [File Stash](../services/STASH.md)
+  whose store is blocked. While its startup recovery runs, `/ready` is 503;
+- the codes recorded when a subsystem failed during startup, which are defined
+  in `crates/labby/src/runtime_health.rs`, for example `artifacts_unavailable`,
+  `access_unavailable`, `usage_telemetry_unavailable`, and
+  `gateway_import_degraded`.
+
+`curl -f` accepts a degraded process. A gate that must refuse degraded deploys
+checks `status == "ready"`. For the cause, run `doctor system.checks`
+(`capability:<code>` findings) or `labby setup check` (`config` check). A File
+Stash that recovery blocked after startup has no finding there; its cause is in
+the server log.
 
 ### Restarts
 

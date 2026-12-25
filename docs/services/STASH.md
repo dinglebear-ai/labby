@@ -192,8 +192,9 @@ WAL/SHM files, `blobs/`, `tmp/`, and `snapshot-id`. Retain the previous binary.
 Copying the database alone does not provide a restorable Stash snapshot.
 
 Start the qualified new binary while client traffic remains blocked and wait
-for Stash readiness. Run the following read-only comparison, replacing both
-absolute paths with the upgraded and preserved roots. This procedure requires
+until `/ready` answers 200 without `file_stash_unavailable` in `degraded`; with
+that code the Stash is blocked although the process serves. Run the following
+read-only comparison, replacing both absolute paths with the upgraded and preserved roots. This procedure requires
 zero pending uploads so restart recovery cannot change the baseline. Every
 difference count must be zero; version must be `3`, integrity must be `ok`, and
 the foreign-key check must return no rows.
@@ -257,8 +258,8 @@ cmp /absolute/stash/snapshot-id /absolute/backup/snapshot-id
 Verify authenticated listing and an existing binary resource before reopening
 client traffic. If verification fails, stop the new service, preserve the
 upgraded root separately, restore the complete matching backup, restore the
-previous binary, then start it and verify readiness. Never point an older
-binary at v3 state. Once client writes resume, restoring the pre-upgrade backup
+previous binary, then start it and verify readiness the same way. Never point an
+older binary at v3 state. Once client writes resume, restoring the pre-upgrade backup
 discards subsequent changes; preserve the upgraded state for recovery.
 
 ## Operations and metadata
@@ -387,6 +388,10 @@ and the scrub would remove them. Stop Labby and restore `metadata.sqlite3` and
 stored files and start empty, move the whole Stash root aside. Metadata older
 than the blobs beside it cannot be told apart from current metadata, and blobs it
 does not list are removed, so always restore the complete root.
+
+`/ready` answers 503 while recovery runs. A blocked Stash does not hold the rest
+of the gateway back: `/ready` answers 200 with `status: "degraded"` and the code
+`file_stash_unavailable`, and Stash operations answer `service_unavailable`.
 
 SQLite mutations retain one serialized transactional writer. Query-only work is
 distributed across a bounded four-connection read pool, with shared queue and
