@@ -242,8 +242,9 @@ terminal or another app. With the account that uses
   then the list leaves out chats newer than that start. An error for the whole
   request means that the same ids can be sent again.
 - If making a copy of someone's chat fails, the agent can have the copy without
-  telling Labby. For everyone else, chats last used during that attempt then
-  stay `busy` and out of the list until Labby restarts.
+  telling Labby. For everyone else, chats last used during that attempt or in
+  the 30 seconds after it then stay `busy` and out of the list until Labby
+  restarts.
 - A chat whose file the agent cannot read is not listed, and the file stays as
   it is.
 - A chat keeps the time it was last used and whether it is archived. The agents

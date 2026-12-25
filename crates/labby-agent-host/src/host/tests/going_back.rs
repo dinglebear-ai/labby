@@ -326,6 +326,9 @@ async fn a_copy_that_failed_to_start_is_not_another_persons_to_take() {
     };
     let busy = Some(crate::host::Skipped::Busy);
     assert_eq!(gets("acp-modes-copy", at).await, (0, busy));
+    // Its agent can still write to it as it stops.
+    let soon = at + jiff::SignedDuration::from_secs(5);
+    assert_eq!(gets("acp-modes-copy", soon).await, (0, busy));
     assert_eq!(gets("before", at - hour).await, (1, None));
     assert_eq!(gets("after", at + hour).await, (1, None));
 }

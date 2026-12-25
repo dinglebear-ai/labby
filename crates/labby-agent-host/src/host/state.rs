@@ -336,6 +336,10 @@ struct ClientRecord {
 
 type ClientKey = (OwnerId, String);
 
+/// How long after its start failed an agent can still write to a copy: Claude's
+/// does as it stops, about two seconds later.
+const STOPPING_SECONDS: i64 = 30;
+
 /// A copy or a new session that an agent makes for the session `uri`. Its id,
 /// and so whose it is, is not known until the start is over, and never if that
 /// fails: a copy can be there all the same.
@@ -356,7 +360,7 @@ impl Unnamed {
         at.is_none_or(|at| {
             let until = self
                 .until
-                .is_none_or(|until| at.as_second() <= until.as_second());
+                .is_none_or(|until| at.as_second() <= until.as_second() + STOPPING_SECONDS);
             until && at.as_second() >= self.since.as_second()
         })
     }
