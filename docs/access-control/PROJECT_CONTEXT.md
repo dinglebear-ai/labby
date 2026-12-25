@@ -1,7 +1,7 @@
 ---
 title: "Project Context and Session Binding Contract"
 created: "2026-08-22"
-updated: "2026-08-22"
+updated: "2026-12-25"
 status: "design"
 ---
 
@@ -82,6 +82,8 @@ Changing Project:
 3. fetches/resolves the new EffectiveWorkspace;
 4. updates route/context state; and
 5. never mutates another browser tab/session's authorization context implicitly.
+
+The web UI remembers the selection in the tab's `sessionStorage`, as a preference and never as access. It belongs to one signed-in identity: subject, Principal, Organization and any Project the server bound the session to. On each `/auth/session` response the UI selects it again only if that response lists the Team and Project; the capabilities and authority generation always come from the response. A selection that is no longer listed is erased and reported to the user. One that belongs to another identity is erased without naming it.
 
 Where practical, URL/navigation state should identify the selected Project so links are reproducible and do not depend on hidden global state. Authorization still happens server-side.
 
