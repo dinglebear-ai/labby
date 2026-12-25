@@ -1531,9 +1531,10 @@ Commands:
   list     List your accounts, defaults first. Tokens are never shown
   add      Add a Claude or Codex account by signing in to it in your browser
   login    Sign in again to an account you have, such as after its login expired
-  remove   Remove an account with its stored token or Codex login
+  remove   Remove an account with its stored token or Codex login. The machine's own login stays signed in
   default  Use an account for its provider's sessions that name none
   check    Check whether a session can start under an account
+  usage    Show how much of its plan an account has used and when each limit resets
 
 Options:
       --json
@@ -1613,6 +1614,8 @@ Add a Claude or Codex account by signing in to it in your browser.
 
 Prints a link to open on any device. Claude's page ends with a code to paste here; Codex shows a one-time code to type on its page. The server runs the agent program's own login (`claude setup-token`, `codex login`), so that program must be installed there.
 
+With `--machine-login` there is no sign-in: the account is the login the server's machine already has.
+
 Accounts belong to whoever is signed in, so use the same sign-in here (`labby auth login`) as in the client that starts the sessions.
 
 Usage: labby auth account add [OPTIONS] <PROVIDER> <LABEL>
@@ -1638,6 +1641,9 @@ Options:
 
           [default: auto]
           [possible values: auto, plain, color]
+
+      --machine-login
+          Use the login the server's machine already has (`~/.claude`, `~/.codex`) instead of a new one. Its config.toml must name you under `[agent_host]` `machine_login_owners`
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -1712,7 +1718,7 @@ Options:
 ## `labby auth account remove`
 
 ```text
-Remove an account with its stored token or Codex login
+Remove an account with its stored token or Codex login. The machine's own login stays signed in
 
 Usage: labby auth account remove [OPTIONS] <ACCOUNT>
 
@@ -1854,6 +1860,56 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `labby auth account usage`
+
+```text
+Show how much of its plan an account has used and when each limit resets.
+
+Codex is asked now, but not on the machine's own login. Claude reports its limits only while a chat runs, so for Claude these are the last ones reported.
+
+Usage: labby auth account usage [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `labby auth provider`
