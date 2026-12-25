@@ -272,3 +272,45 @@ async fn an_agent_at_work_is_not_stopped_at_a_limit() {
     // Nor when a subagent of its was refused.
     assert_eq!(stays("s1", |_, _| {}, Some("child")).await, "false ");
 }
+
+/// Each chat of a session has an agent of its own, and only one was refused.
+#[tokio::test]
+async fn an_added_chat_moves_by_itself_and_later_ones_follow_the_first() {
+    let (host, store, provider, pool, mut alice, _) = recorded(Some("work"), "s1").await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let mut add = async |chat: &str| {
+        let before = store.0.lock().unwrap().clone();
+        let params = json!({"channel": "ahp-session:/s1", "chat": chat});
+        let answer = alice.call("createChat", params).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+        let added = store.0.lock().unwrap().clone();
+        let mut added = added.into_keys().filter(|id| !before.contains_key(id));
+        added.next().unwrap()
+    };
+    let account = |id: &SessionId| {
+        let stored = store.0.lock().unwrap()[id].clone();
+        stored.account.unwrap().to_string()
+    };
+    let first = SessionId::new("s1");
+    let second = add("ahp-chat:/two").await;
+    assert_eq!(account(&second), "work");
+
+    *pool.1.lock().unwrap() = true;
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    events.send(quota(second.as_str(), None)).await.unwrap();
+    provider_saw(&provider, &format!("close {second}")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        (account(&first), account(&second)),
+        ("work".into(), "personal".into())
+    );
+    assert!(!provider.calls().contains(&"close s1".to_owned()));
+
+    events.send(quota("s1", None)).await.unwrap();
+    provider_saw(&provider, "close s1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(account(&first), "personal");
+    let third = add("ahp-chat:/three").await;
+    assert_eq!(account(&third), "personal");
+}

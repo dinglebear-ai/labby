@@ -2433,6 +2433,7 @@ async fn switch_account<S, P, A, M>(
             Err(error) => {
                 tracing::warn!(
                     surface = "agent_host",
+                    session = uri,
                     kind = error.kind(),
                     "could not move a session to another account"
                 );
@@ -2447,6 +2448,7 @@ async fn switch_account<S, P, A, M>(
         Err(error) => {
             tracing::warn!(
                 surface = "agent_host",
+                session = uri,
                 kind = error.kind(),
                 "could not look for another account"
             );

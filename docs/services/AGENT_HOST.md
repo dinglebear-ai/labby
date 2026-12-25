@@ -180,7 +180,8 @@ provider refuses a turn because the account's plan is used up:
   the background, such as a subagent, ends with the move.
 
 It moves every chat under an account of the pool, also one that was started
-under the account itself. Each move is a normal session under the other login:
+under the account itself. Each chat of a session with several has its own agent
+and moves by itself when its own turn is refused. Each move is a normal session under the other login:
 nothing hides it from the provider. Codex keeps a session's file in its
 account's `CODEX_HOME`, so Labby copies that file to the next account's,
 with the one it was forked from. The first account keeps its file, also when the
