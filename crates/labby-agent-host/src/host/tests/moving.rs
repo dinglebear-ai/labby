@@ -571,6 +571,24 @@ async fn somebody_else_cannot_finish_or_cancel_a_move() {
 }
 
 #[tokio::test]
+async fn a_session_with_several_chats_stays() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let second = json!({"channel": URI, "chat": "ahp-chat:/two"});
+    // One that is added on the way would be left behind.
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    let added = den.client().await.call("createChat", second).await;
+    assert!(added.get("error").is_none(), "{added}");
+    let why = step(&mut here, "commit", id.clone()).await.unwrap_err();
+    assert!(why.contains("several chats"), "{why}");
+    step(&mut there, "cancel", id).await.unwrap();
+    assert!(den.knows() && den.has_agent_session());
+    let why = step(&mut here, "offer", json!({})).await.unwrap_err();
+    assert!(why.contains("several chats"), "{why}");
+}
+
+#[tokio::test]
 async fn a_session_without_a_project_takes_its_own_folder_along() {
     let (den, mac) = (Machine::new(), Machine::new());
     let (mut here, mut there) = (den.client().await, mac.client().await);
@@ -686,7 +704,7 @@ async fn a_row_that_cannot_be_removed_does_not_undo_the_commit() {
     let (mut here, _) = den.session().await;
     let mut there = mac.client().await;
     let id = copy(&mut here, &mut there, &mac.uri_of()).await;
-    let broken = &den.store.2;
+    let broken = &den.store.3;
     broken.store(true, std::sync::atomic::Ordering::SeqCst);
     here.send(json!({
         "jsonrpc": "2.0", "id": 900, "method": "_labby/move/commit",
@@ -914,7 +932,7 @@ async fn settings_that_cannot_be_removed_keep_their_copy() {
     let offer = step(&mut here, "offer", json!({})).await.unwrap();
     receive(&mut there, &offer, &mac.uri_of()).await.unwrap();
     let id = json!({"move": offer["manifest"]["move"]});
-    let broken = &mac.store.2;
+    let broken = &mac.store.3;
     broken.store(true, std::sync::atomic::Ordering::SeqCst);
     step(&mut there, "cancel", id.clone()).await.unwrap();
     assert_eq!(waiting(&mac), 1);

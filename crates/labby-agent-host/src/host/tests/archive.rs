@@ -148,6 +148,8 @@ async fn an_archived_session_whose_agent_fails_to_start_goes_back_into_the_archi
     provider.fail_next_resume("acp-s1");
     alice.call("subscribe", json!({"channel": chat})).await;
     alice.dispatch(&chat, 2, turn("t1")).await;
+    // The message took it out for good, unless a client archives it again.
+    alice.dispatch("ahp-session:/s1", 3, archive(true)).await;
     alice.wait(|m| action_of(m, "chat/error")).await;
     saw_times(&provider, ARCHIVED, 2).await;
 }
@@ -242,12 +244,8 @@ async fn a_session_on_its_way_back_keeps_its_agent() {
     alice.initialize("c1").await;
     let chat = ready_session(&mut alice, "ahp-session:/s1").await;
     let dispatcher = host.dispatcher();
-    let cursors = json!([{"cursorId": "c1", "chat": chat, "truncate": {}}]);
-    dispatcher
-        .update_meta("ahp-session:/s1", |meta| {
-            meta.insert("acpCursors".to_owned(), cursors);
-        })
-        .unwrap();
+    let cursor = json!({"cursorId": "c1", "capabilities": {"rewind": {}}});
+    dispatcher.set_cuts("ahp-session:/s1", [(None, cursor)].into());
     let cut = json!({"type": "chat/truncated"});
     alice.call("subscribe", json!({"channel": chat})).await;
     alice.dispatch(&chat, 1, cut).await;
@@ -256,4 +254,64 @@ async fn a_session_on_its_way_back_keeps_its_agent() {
     saw_times(&provider, "close s1", 0).await;
     dispatcher.rewind_over("ahp-session:/s1");
     saw_times(&provider, "close s1", 1).await;
+}
+
+/// AHP leaves it open. A chat that someone goes on with is no longer put away.
+#[tokio::test]
+async fn a_clients_message_takes_a_session_out_of_the_archive() {
+    let (host, _, _, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    let dispatcher = host.dispatcher();
+    let archived = || {
+        dispatcher.lock().sessions["ahp-session:/s1"]
+            .extras
+            .archived
+    };
+    alice.dispatch("ahp-session:/s1", 1, archive(true)).await;
+    alice
+        .wait(|m| action_of(m, "session/isArchivedChanged"))
+        .await;
+    assert!(archived());
+    alice.dispatch(&chat, 2, turn("t1")).await;
+    alice
+        .wait(|m| {
+            action_of(m, "session/isArchivedChanged")
+                && m["params"]["action"]["isArchived"] == false
+        })
+        .await;
+    assert!(!archived());
+
+    // Work that the agent starts by itself does not.
+    alice.dispatch("ahp-session:/s1", 3, archive(true)).await;
+    alice
+        .wait(|m| m["params"]["origin"]["clientSeq"] == 3)
+        .await;
+    if let Some(open) = dispatcher.chat_state(&chat).unwrap().active_turn {
+        let done = json!({"type": "chat/turnComplete", "turnId": open.id, "duration": 1});
+        dispatcher
+            .dispatch(&chat, serde_json::from_value(done).unwrap())
+            .unwrap();
+    }
+    dispatcher
+        .dispatch(&chat, serde_json::from_value(turn("own")).unwrap())
+        .unwrap();
+    assert!(archived());
+}
+
+/// The same through the default chat, which stands for its session.
+#[tokio::test]
+async fn archiving_the_default_chat_is_kept_and_told_to_the_agent() {
+    let (host, store, provider, _) = host(quick());
+    let _reaper = host.run_reaper();
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, "ahp-session:/s1").await;
+    let archive = json!({"type": "chat/isArchivedChanged", "isArchived": true});
+    alice.dispatch(&chat, 1, archive).await;
+    unwatch(&alice, "ahp-session:/s1").await;
+    saw_times(&provider, ARCHIVED, 1).await;
+    let kept = store.get_extras(&SessionId::new("s1")).await.unwrap();
+    assert!(kept.archived);
 }

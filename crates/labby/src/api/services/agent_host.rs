@@ -9,34 +9,51 @@
 //!
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
-//! Codex accounts, and pick defaults) and the caller's own sign-in to a
-//! linked Labby, bound to the caller as owner.
+//! Codex accounts, pick defaults, and group them in pools) and the caller's own
+//! sign-in to a linked Labby, bound to the caller as owner. Its
+//! `agent_host.usage.report` shows a caller their own token use without
+//! `lab:admin`, and everyone's with it.
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Path, State};
 use axum::{
     Extension, Json,
-    http::HeaderMap,
-    response::Response,
+    http::{
+        Extensions, HeaderMap,
+        header::{AUTHORIZATION, COOKIE},
+    },
+    response::{IntoResponse as _, Response},
     routing::{get, post},
 };
+use futures::stream::SplitSink;
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
 use labby_agent_host::host::Connection;
 
-use labby_auth::VerifiedIdentity;
+use labby_auth::auth_context::VerifiedOAuthGrant;
+use labby_auth::middleware::{ProjectSessionRevalidationError, ProjectSessionRevalidator as _};
+use labby_auth::types::ProjectSessionBinding;
+use labby_auth::{AuthLayer, Authenticator, VerifiedIdentity};
+use labby_primitives::product_credential::BoundAccessGrant;
 
-use crate::access::AccessRuntime;
+use crate::access::identity_move::MoveRefusal;
+use crate::access::{AccessRuntime, PeriodicRevalidator};
 use crate::api::ActionRequest;
 use crate::api::error::ApiError;
 use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
+use crate::api::router::platform_admin_elevation::elevate_request;
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::state::AppState;
+use crate::dispatch::agent_events::{EventAuthorityDecision, EventAuthorizer, recheck_authority};
 use crate::dispatch::agent_host::peers::Links;
+use crate::dispatch::agent_host::usage::{self, UsageCaller};
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
+use crate::dispatch::codemode_notices::NoticeError;
 use crate::dispatch::error::ToolError;
 
 const MAX_MESSAGE_BYTES: usize = 4 << 20;
@@ -58,6 +75,10 @@ pub fn routes(_state: AppState) -> RouteGroup {
             descriptors.next().expect("agent host peer descriptor"),
             get(peer_upgrade),
         )
+        .route(
+            descriptors.next().expect("agent host device descriptor"),
+            post(device_action),
+        )
 }
 
 pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
@@ -70,7 +91,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes or checks the caller's Claude and Codex accounts, or reads their plan use",
+                "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; installs or removes Labby on the caller's devices over SSH",
             ),
         RouteDescriptor::new(
             "GET",
@@ -81,13 +102,31 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         )
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
-        .side_effects("AHP WebSocket relayed to a linked Labby's agent host as the caller"),
+        .side_effects(
+            "AHP WebSocket relayed to a linked Labby's agent host as the caller, or to the caller's device over SSH",
+        ),
+        RouteDescriptor::new(
+            "POST",
+            "/peers/{name}",
+            "agent_host_device_call",
+            "agent_host",
+            RouteAuth::V1,
+        )
+        .private_no_store()
+        .when("mounted only when API authentication is configured on a standalone host")
+        .side_effects(
+            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device",
+        ),
     ]
+}
+
+fn is_admin(auth: &AuthContext) -> bool {
+    auth.scopes.iter().any(|scope| scope == "lab:admin")
 }
 
 fn require_admin(auth: Option<Extension<AuthContext>>) -> Result<AuthContext, ApiError> {
     auth.map(|Extension(auth)| auth)
-        .filter(|auth| auth.scopes.iter().any(|scope| scope == "lab:admin"))
+        .filter(is_admin)
         .ok_or_else(|| {
             ApiError::new(ToolError::Forbidden {
                 message: "the agent host requires `lab:admin` scope".to_string(),
@@ -122,6 +161,28 @@ async fn agent_owner(
     }
 }
 
+/// The email of everyone who has signed in, for a report on everyone.
+async fn people(state: &AppState) -> BTreeMap<String, String> {
+    let Some(auth) = &state.oauth_state else {
+        return BTreeMap::new();
+    };
+    match auth.store.known_inbound_identities().await {
+        Ok(known) => (known.into_iter())
+            .filter(|person| !person.email.is_empty())
+            .map(|person| (person.subject, person.email))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(
+                surface = "api",
+                service = accounts::SERVICE,
+                %error,
+                "the names of people could not be read, so the usage report shows ids"
+            );
+            BTreeMap::new()
+        }
+    }
+}
+
 async fn handle_action(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -130,7 +191,20 @@ async fn handle_action(
     identity: Option<Extension<VerifiedIdentity>>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let auth = require_admin(auth)?;
+    let auth = match auth {
+        // Anyone who is signed in may see what they used themselves.
+        Some(Extension(auth)) if request.action == usage::REPORT => auth,
+        auth => require_admin(auth)?,
+    };
+    let caller = UsageCaller {
+        is_admin: is_admin(&auth),
+        people: if is_admin(&auth) && usage::is_for_everyone(&request.params) {
+            people(&state).await
+        } else {
+            BTreeMap::new()
+        },
+        agents: Arc::new(state.config.agent_host.clone()),
+    };
     let meta = dispatch_meta_from_headers(
         &headers,
         Some(&auth),
@@ -139,6 +213,7 @@ async fn handle_action(
     let identity = identity.map(|Extension(identity)| identity);
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let actor = auth.actor_key.clone();
     handle_action_with_meta(
         accounts::SERVICE,
         "api",
@@ -148,9 +223,15 @@ async fn handle_action(
         |action, params| async move {
             // Only a move needs the host; starting it for a list would be waste.
             let host = if action == accounts::MOVE_SESSION {
+                let gate = accounts::automations::AdministratorGate::new(
+                    Arc::clone(&state.access_runtime),
+                    state.oauth_state.clone(),
+                    state.bearer_token.is_some(),
+                );
                 let host = accounts::installation_host(
                     &state.config.agent_host,
                     state.oauth_state.as_ref(),
+                    gate,
                 );
                 Some(host.await?.0)
             } else {
@@ -158,9 +239,12 @@ async fn handle_action(
             };
             let context = AgentHostDispatchContext {
                 host,
+                actor,
                 owner,
                 accounts: accounts::installation_accounts(&state.config.agent_host).await?,
                 links,
+                caller,
+                devices: accounts::devices::installation_devices().await,
             };
             accounts::dispatch(&context, &action, params).await
         },
@@ -183,15 +267,173 @@ fn same_origin(headers: &HeaderMap) -> bool {
     matches!((origin_host, host), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
 }
 
+/// How often an open socket checks that its caller may still have it.
+const SIGNED_IN_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+/// The most a client is waited for to take its close.
+const CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A close code and its reason.
+type Close = (u16, &'static str);
+const SIGNED_OUT: Close = (
+    close_code::POLICY,
+    "you signed out, or are no administrator here any more",
+);
+const UNCHECKED: Close = (
+    close_code::AGAIN,
+    "Labby could not check your sign-in: open the connection again",
+);
+
+/// The sign-in a socket was opened with, asked again while it is open.
+struct SignedIn {
+    state: AppState,
+    subject: String,
+    proof: Proof,
+}
+
+/// What to ask whether a caller may still have what they opened.
+enum Proof {
+    /// An OAuth client's grant, which outlives its access tokens.
+    Grant(VerifiedOAuthGrant),
+    Product(PeriodicRevalidator, Box<ProjectSessionBinding>),
+    /// The cookie or token of the request, as if it was sent again.
+    Request(AuthLayer, HeaderMap),
+    /// The kernel names a caller on the Unix socket: no sign-in can end.
+    Kernel,
+}
+
+impl SignedIn {
+    fn new(
+        state: &AppState,
+        headers: &HeaderMap,
+        auth: &AuthContext,
+        extensions: &Extensions,
+    ) -> Result<Self, ApiError> {
+        let grant = extensions.get::<VerifiedOAuthGrant>();
+        let identity = extensions.get::<VerifiedIdentity>();
+        let proof = if let Some(grant) = grant.filter(|grant| grant.is_named()) {
+            Proof::Grant(grant.clone())
+        } else if !auth.via_session
+            && let Some(bound) = extensions.get::<BoundAccessGrant>()
+            && let Some(adapter) = state.access_credential_adapter.clone()
+        {
+            Proof::Product(PeriodicRevalidator(adapter), Box::new(bound.into()))
+        } else if let Some(layer) = extensions.get::<AuthLayer>() {
+            let mut kept = HeaderMap::new();
+            for name in [AUTHORIZATION, COOKIE] {
+                for value in headers.get_all(&name) {
+                    kept.append(name.clone(), value.clone());
+                }
+            }
+            Proof::Request(layer.clone(), kept)
+        } else if identity.is_some_and(|who| who.authenticator() == Authenticator::UnixPeer) {
+            Proof::Kernel
+        } else {
+            return Err(ApiError::new(ToolError::internal_message(
+                "the agent host cannot tell when this sign-in ends",
+            )));
+        };
+        Ok(Self {
+            state: state.clone(),
+            subject: auth.sub.clone(),
+            proof,
+        })
+    }
+
+    async fn ask(&self) -> EventAuthorityDecision {
+        use EventAuthorityDecision::{Current, RefreshRequired, Revoked};
+        match &self.proof {
+            Proof::Grant(grant) => match grant.is_current().await {
+                Ok(true) => match grant.renewable_email().await {
+                    Ok(Some(email)) => self.not_suspended(email).await,
+                    Ok(None) => Revoked,
+                    Err(_) => RefreshRequired,
+                },
+                Ok(false) => Revoked,
+                Err(_) => RefreshRequired,
+            },
+            // The scopes are part of what is compared.
+            Proof::Product(adapter, binding) => match adapter.revalidate(binding).await {
+                Ok(_) => Current,
+                Err(ProjectSessionRevalidationError::Denied) => Revoked,
+                Err(ProjectSessionRevalidationError::Unavailable) => RefreshRequired,
+            },
+            Proof::Request(layer, headers) => {
+                let mut request = axum::extract::Request::default();
+                *request.headers_mut() = headers.clone();
+                // A lookup that fails is refused like a sign-out, so one
+                // refusal does not settle it.
+                let Ok(mut request) = layer.authenticate(request).await else {
+                    return RefreshRequired;
+                };
+                elevate_request(&self.state, &mut request).await;
+                match request.extensions().get::<AuthContext>() {
+                    Some(auth) if is_admin(auth) && auth.sub == self.subject => Current,
+                    _ => RefreshRequired,
+                }
+            }
+            Proof::Kernel => Current,
+        }
+    }
+
+    /// Where a renewal would turn a suspended person away, so does this. It
+    /// only looks: the sign-in gate itself can also move an account.
+    async fn not_suspended(&self, email: String) -> EventAuthorityDecision {
+        use EventAuthorityDecision::{Current, RefreshRequired, Revoked};
+        let Some(auth) = &self.state.oauth_state else {
+            return RefreshRequired;
+        };
+        if !auth.inbound_provider.kind().open_to_anyone() {
+            return Current;
+        }
+        let issuer = auth.inbound_provider_binding().identity_issuer;
+        let identity =
+            labby_auth::verified_browser_session_identity(&issuer, &self.subject, &auth.config);
+        let Ok(identity) = identity else {
+            return Revoked;
+        };
+        let access = &self.state.access_runtime;
+        match access.sign_in_refusal(identity, email).await {
+            Ok(None) => Current,
+            Ok(Some(MoveRefusal::Busy | MoveRefusal::Undecided)) | Err(_) => RefreshRequired,
+            Ok(Some(_)) => Revoked,
+        }
+    }
+
+    /// Wait until the caller signed out or is no administrator any more, and
+    /// give what to tell them.
+    async fn ended(self) -> Close {
+        let mut misses = 0;
+        loop {
+            tokio::time::sleep(SIGNED_IN_CHECK).await;
+            match recheck_authority(&self, &mut misses).await {
+                None => {}
+                // Asking again as the request cannot tell these two apart.
+                Some(NoticeError::Unavailable) if !matches!(self.proof, Proof::Request(..)) => {
+                    return UNCHECKED;
+                }
+                Some(_) => return SIGNED_OUT,
+            }
+        }
+    }
+}
+
+impl EventAuthorizer for SignedIn {
+    fn check(&self) -> futures::future::BoxFuture<'_, EventAuthorityDecision> {
+        Box::pin(self.ask())
+    }
+}
+
 async fn upgrade(
     State(state): State<AppState>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
     identity: Option<Extension<VerifiedIdentity>>,
     client: Option<Extension<labby_auth::auth_context::AuthorizedClientId>>,
+    extensions: Extensions,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let auth = require_admin(auth)?;
+    let signed_in = SignedIn::new(&state, &headers, &auth, &extensions)?;
     if !same_origin(&headers) {
         return Err(ApiError::new(ToolError::Forbidden {
             message: "the agent host accepts browser connections only from this host's origin"
@@ -201,8 +443,13 @@ async fn upgrade(
     }
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let gate = accounts::automations::AdministratorGate::new(
+        Arc::clone(&state.access_runtime),
+        state.oauth_state.clone(),
+        state.bearer_token.is_some(),
+    );
     let (connector, tokens) =
-        accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref())
+        accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref(), gate)
             .await
             .map_err(ApiError::new)?;
     if let Some(tokens) = tokens {
@@ -210,11 +457,13 @@ async fn upgrade(
         // for; the agent's own token never gets here, having no `lab:admin`.
         tokens.connected(&owner, &auth.sub, client.is_some(), &auth.scopes);
     }
-    let connection = connector(owner);
+    let connection = connector(owner, auth.actor_key.clone());
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| pump(socket, connection)))
+        .on_upgrade(move |socket| async move {
+            pump(socket, connection, signed_in.ended()).await;
+        }))
 }
 
 /// A linked Labby's agent host, relayed as the caller (`peers.rs`). The
@@ -225,6 +474,7 @@ async fn peer_upgrade(
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
     identity: Option<Extension<VerifiedIdentity>>,
+    extensions: Extensions,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let auth = require_admin(auth)?;
@@ -235,35 +485,147 @@ async fn peer_upgrade(
             required_scopes: Vec::new(),
         }));
     }
+    let signed_in = SignedIn::new(&state, &headers, &auth, &extensions)?;
+    let upgrade = upgrade
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES);
     let identity = identity.map(|Extension(identity)| identity);
-    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref())
-        .map_err(ApiError::new)?;
-    let (request, sign_in) = links.request(&upstream).await.map_err(ApiError::new)?;
+    let owner = agent_owner(&state.access_runtime, &auth.sub, identity.clone()).await?;
+    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
+    // Linked Labbys do not depend on the devices.
+    let devices = accounts::devices::installation_devices()
+        .await
+        .inspect_err(|error| {
+            tracing::error!(service = accounts::SERVICE, %error, "the devices cannot be read");
+        });
+    if let Ok(devices) = devices
+        && devices.has(&owner, &upstream)
+    {
+        // A server can be linked under a device's name later on.
+        if let Ok(links) = &links
+            && links.has(&upstream).await
+        {
+            return Err(ApiError::new(ToolError::Conflict {
+                message: format!(
+                    "`{upstream}` is both a device of yours and a linked server: remove one of them"
+                ),
+                existing_id: upstream,
+            }));
+        }
+        let device = devices
+            .open_socket(&owner, &upstream)
+            .await
+            .map_err(ApiError::new)?;
+        return Ok(upgrade.on_upgrade(move |socket| async move {
+            let opened = std::time::Instant::now();
+            let ended = async {
+                tokio::select! {
+                    () = device.gone.cancelled() => {
+                        (close_code::POLICY, "the device was removed")
+                    }
+                    close = signed_in.ended() => close,
+                }
+            };
+            let ended_by = peers::relay(socket, device.socket, ended).await;
+            tracing::info!(
+                surface = "api",
+                service = accounts::SERVICE,
+                device = upstream,
+                ended_by,
+                seconds = opened.elapsed().as_secs(),
+                "a device's agent host closed"
+            );
+            // Closes the connection to the device.
+            drop(device.ssh);
+        }));
+    }
+    let links = links.map_err(ApiError::new)?;
+    let (request, link) = links.request(&upstream).await.map_err(ApiError::new)?;
     let peer = peers::open_peer(&upstream, request)
         .await
         .map_err(ApiError::new)?;
-    Ok(upgrade
-        .max_message_size(MAX_MESSAGE_BYTES)
-        .max_frame_size(MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| peers::relay(socket, peer, sign_in)))
+    Ok(upgrade.on_upgrade(move |socket| async move {
+        let ended = async {
+            let (code, reason) = tokio::select! {
+                reason = link.ended() => (close_code::POLICY, reason),
+                close = signed_in.ended() => close,
+            };
+            tracing::info!(
+                surface = "api",
+                service = accounts::SERVICE,
+                upstream,
+                reason,
+                "closing a linked Labby's agent host"
+            );
+            (code, reason)
+        };
+        let opened = std::time::Instant::now();
+        tracing::info!(
+            surface = "api",
+            service = accounts::SERVICE,
+            upstream,
+            "a linked Labby's agent host opened"
+        );
+        let ended_by = peers::relay(socket, peer, ended).await;
+        tracing::info!(
+            surface = "api",
+            service = accounts::SERVICE,
+            upstream,
+            ended_by,
+            seconds = opened.elapsed().as_secs(),
+            "a linked Labby's agent host closed"
+        );
+    }))
+}
+
+/// An account action for the agent host of the caller's own device, answered
+/// as that Labby answers it.
+async fn device_action(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    auth: Option<Extension<AuthContext>>,
+    identity: Option<Extension<VerifiedIdentity>>,
+    Json(request): Json<ActionRequest>,
+) -> Result<Response, ApiError> {
+    let auth = require_admin(auth)?;
+    let identity = identity.map(|Extension(identity)| identity);
+    let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let answer = async {
+        accounts::devices::installation_devices()
+            .await?
+            .call(&owner, &name, &request.action, &request.params)
+            .await
+    };
+    let answer = answer.await;
+    tracing::info!(
+        surface = "api",
+        service = accounts::SERVICE,
+        action = request.action,
+        device = name,
+        status = answer.as_ref().ok().map(|(status, _)| status.as_u16()),
+        kind = answer.as_ref().err().map(ToolError::kind),
+        "account action on a device"
+    );
+    let (status, body) = answer.map_err(ApiError::new)?;
+    Ok((status, Json(body)).into_response())
 }
 
 /// Copy text frames both ways until either side closes.
-async fn pump(socket: WebSocket, connection: Connection) {
+async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future<Output = Close>) {
     let Connection {
         inbound,
         mut outbound,
+        dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
-    let writer = async move {
+    let writer = async {
         while let Some(message) = outbound.recv().await {
             if sink.send(Message::Text(message.into())).await.is_err() {
                 break;
             }
         }
-        drop(sink.close().await);
     };
-    let reader = async move {
+    let reader = async {
         while let Some(Ok(message)) = source.next().await {
             match message {
                 Message::Text(text) => {
@@ -276,15 +638,37 @@ async fn pump(socket: WebSocket, connection: Connection) {
             }
         }
     };
-    tokio::select! {
-        () = writer => {}
-        () = reader => {}
+    let why = tokio::select! {
+        () = writer => dropped.get().map(|why| (close_code::AGAIN, why.as_str())),
+        () = reader => None,
+        close = signed_out => {
+            tracing::info!(
+                surface = "api",
+                service = accounts::SERVICE,
+                "closed an agent host connection whose sign-in ended"
+            );
+            Some(close)
+        }
+    };
+    drop(tokio::time::timeout(CLOSE_LIMIT, end(sink, why)).await);
+}
+
+/// Close a client's socket, saying WHY if there is a reason to give.
+async fn end(mut sink: SplitSink<WebSocket, Message>, why: Option<(u16, &str)>) {
+    if let Some((code, reason)) = why {
+        let frame = CloseFrame {
+            code,
+            reason: reason.into(),
+        };
+        drop(sink.send(Message::Close(Some(frame))).await);
     }
+    drop(sink.close().await);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use labby_auth::static_session::StaticBrowserSessionState;
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
@@ -300,7 +684,7 @@ mod tests {
     /// A host that cannot look anybody up, and an administrator who signs in.
     fn unreadable() -> (AppState, AuthContext) {
         let access = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
-        let state = AppState::new().with_access_runtime(std::sync::Arc::new(access));
+        let state = AppState::new().with_access_runtime(Arc::new(access));
         let auth = AuthContext {
             sub: "owner-subject".into(),
             actor_key: None,
@@ -321,6 +705,7 @@ mod tests {
         let (state, auth) = unreadable();
         let router = axum::Router::new()
             .route("/", get(upgrade))
+            .layer(Extension(AuthLayer::new()))
             .layer(Extension(auth))
             .layer(Extension(crate::access::test_support::browser(
                 "owner-subject",
@@ -337,6 +722,200 @@ mod tests {
         assert_eq!(response.status(), 503);
         let body = String::from_utf8(response.into_body().unwrap()).unwrap();
         assert!(body.contains("service_unavailable"), "{body}");
+    }
+
+    /// A socket lasts as long as its sign-in and its administrator's rights.
+    #[tokio::test]
+    async fn an_open_socket_ends_with_its_sign_in() {
+        let sessions = Arc::new(StaticBrowserSessionState::new(false));
+        let session = sessions.create().unwrap();
+        let layer = |scope: &str| {
+            AuthLayer::new()
+                .with_static_token(Some(Arc::from("made-up")))
+                .with_static_token_scopes(vec![scope.to_owned()])
+                .with_allow_session_cookie(true)
+                .with_static_browser_session_state(Some(Arc::clone(&sessions)))
+        };
+        let cookie = format!("{}={}", sessions.cookie_name(), session.session_id);
+        let (state, mut auth) = unreadable();
+        auth.sub = "static-bearer".into();
+        let signed_in = |scope: &str, headers: &HeaderMap| {
+            let mut extensions = Extensions::new();
+            extensions.insert(layer(scope));
+            SignedIn::new(&state, headers, &auth, &extensions)
+                .ok()
+                .unwrap()
+        };
+        let browser = headers(&[("cookie", &cookie), ("upgrade", "websocket")]);
+        let program = headers(&[("authorization", "Bearer made-up")]);
+
+        let here = signed_in("lab:admin", &browser);
+        let Proof::Request(_, headers) = &here.proof else {
+            panic!("a browser has only its cookie");
+        };
+        assert_eq!(headers.len(), 1);
+        assert_eq!(here.check().await, EventAuthorityDecision::Current);
+        let program = signed_in("lab:admin", &program);
+        assert_eq!(program.check().await, EventAuthorityDecision::Current);
+        let no_admin = signed_in("lab", &browser);
+        assert_ne!(no_admin.check().await, EventAuthorityDecision::Current);
+        let mut other = signed_in("lab:admin", &browser);
+        other.subject = "somebody-else".into();
+        assert_ne!(other.check().await, EventAuthorityDecision::Current);
+        sessions.revoke(&session.session_id);
+        assert_ne!(here.check().await, EventAuthorityDecision::Current);
+
+        // One refusal can be a lookup that failed.
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        assert_eq!(here.ended().await, SIGNED_OUT);
+        assert!(started.elapsed() >= SIGNED_IN_CHECK * 3);
+    }
+
+    /// Only the Unix socket has callers who never signed in.
+    #[tokio::test]
+    async fn a_socket_needs_a_way_to_see_a_sign_in_end() {
+        let (state, auth) = unreadable();
+        let mut extensions = Extensions::new();
+        let open =
+            |extensions: &Extensions| SignedIn::new(&state, &HeaderMap::new(), &auth, extensions);
+        assert!(open(&extensions).is_err());
+        let peer = VerifiedIdentity::local_credential(Authenticator::UnixPeer, "unix-peer:uid=1");
+        extensions.insert(peer.unwrap());
+        let peer = open(&extensions).ok().unwrap();
+        tokio::time::pause();
+        let ended = tokio::time::timeout(SIGNED_IN_CHECK * 100, peer.ended()).await;
+        assert!(ended.is_err());
+    }
+
+    /// An OAuth client is asked about its grant, not its short-lived token.
+    #[tokio::test]
+    async fn an_open_socket_ends_with_its_grant() {
+        use labby_auth::config::{AuthConfig, AuthMode, GoogleConfig};
+        use labby_auth::types::{RefreshTokenRow, RegisteredClient};
+
+        let directory = crate::access::test_support::secure_tempdir();
+        let root = directory.path().canonicalize().unwrap();
+        let key = labby_auth::at_rest::TokenEncryptionKey::from_encoded(&"11".repeat(32));
+        let config = AuthConfig {
+            mode: AuthMode::OAuth,
+            public_url: Some("https://lab.example.com".parse().unwrap()),
+            sqlite_path: root.join("auth.db"),
+            key_path: root.join("auth-key.pem"),
+            admin_emails: vec!["owner@corp.example".into()],
+            google: GoogleConfig {
+                client_id: "client".into(),
+                client_secret: "secret".into(),
+                callback_url: None,
+                callback_path: "/auth/google/callback".into(),
+                scopes: vec!["openid".into()],
+            },
+            token_encryption_key: Some(key.unwrap()),
+            ..Default::default()
+        };
+        let auth_state = labby_auth::state::AuthState::new(config).await.unwrap();
+        let store = auth_state.store.clone();
+        let now = jiff::Timestamp::now().as_second();
+        let client = RegisteredClient {
+            client_id: "vml".into(),
+            redirect_uris: vec!["http://127.0.0.1:7777/callback".into()],
+            created_at: now,
+            token_endpoint_auth_method: "none".into(),
+            token_endpoint_auth_methods: Vec::new(),
+            jwks: None,
+            jwks_uri: None,
+        };
+        store.register_client(client).await.unwrap();
+        let resource = "https://lab.example.com/mcp";
+        let saved = RefreshTokenRow {
+            refresh_token: "made-up".into(),
+            client_id: "vml".into(),
+            subject: "owner-subject".into(),
+            resource: resource.into(),
+            scope: "lab:admin".into(),
+            provider_refresh_token: None,
+            created_at: now,
+            expires_at: now + 3600,
+        };
+        store.upsert_refresh_token(saved).await.unwrap();
+        let address = async |email: &str| {
+            store
+                .upsert_google_provider_credential("owner-subject", Some(email), "made-up")
+                .await
+                .unwrap();
+        };
+        address("owner@corp.example").await;
+        let family = store.refresh_grant_family("made-up").await.unwrap();
+        let open = async |grant_family: Option<String>| {
+            let issued = usize::try_from(now).unwrap();
+            let token = auth_state
+                .signing_keys
+                .issue_access_token(&labby_auth::jwt::AccessClaims {
+                    iss: "https://lab.example.com".into(),
+                    sub: "owner-subject".into(),
+                    aud: resource.into(),
+                    exp: issued + 600,
+                    iat: issued,
+                    jti: "made-up".into(),
+                    scope: "lab:admin".into(),
+                    azp: "vml".into(),
+                    identity_issuer: Some("https://accounts.google.com".into()),
+                    grant_family,
+                    ..Default::default()
+                })
+                .unwrap();
+            let layer = AuthLayer::from_state(Arc::new(auth_state.clone()));
+            let sent = headers(&[("authorization", &format!("Bearer {token}"))]);
+            let mut request = axum::extract::Request::default();
+            *request.headers_mut() = sent.clone();
+            let request = layer.authenticate(request).await.unwrap();
+            let mut extensions = request.extensions().clone();
+            extensions.insert(layer);
+            let auth = extensions.get::<AuthContext>().unwrap().clone();
+            let state = unreadable().0.with_oauth_state(auth_state.clone());
+            SignedIn::new(&state, &sent, &auth, &extensions)
+                .ok()
+                .unwrap()
+        };
+        let named = open(family).await;
+        assert!(matches!(named.proof, Proof::Grant(_)));
+        // One that does not name its grant lasts as long as the token.
+        let unnamed = open(None).await;
+        assert!(matches!(unnamed.proof, Proof::Request(..)));
+
+        assert_eq!(named.check().await, EventAuthorityDecision::Current);
+        address("gone@corp.example").await;
+        assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
+        address("owner@corp.example").await;
+        assert_eq!(named.check().await, EventAuthorityDecision::Current);
+        store.revoke_refresh_token("made-up").await.unwrap();
+        assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
+        assert_eq!(unnamed.check().await, EventAuthorityDecision::Current);
+        assert_eq!(named.ended().await, SIGNED_OUT);
+    }
+
+    #[tokio::test]
+    async fn a_client_that_signed_out_is_told_so() {
+        use tokio_tungstenite::tungstenite::Message;
+
+        let route = get(|upgrade: WebSocketUpgrade| async move {
+            upgrade.on_upgrade(|socket| async move {
+                let (sink, _source) = socket.split();
+                end(sink, Some(SIGNED_OUT)).await;
+            })
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = axum::Router::new().route("/", route);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}/"))
+            .await
+            .unwrap();
+        let Some(Ok(Message::Close(Some(said)))) = client.next().await else {
+            panic!("closed without a reason");
+        };
+        server.abort();
+        assert_eq!(u16::from(said.code), 1008);
     }
 
     /// The identity has to reach the lookup: without it a moved person would
@@ -363,15 +942,43 @@ mod tests {
         assert_eq!(refused.error.kind(), "service_unavailable");
     }
 
+    /// Without `lab:admin` a person gets as far as the lookup for the report on
+    /// token use, and no further than the door for anything else.
+    #[tokio::test]
+    async fn only_the_usage_report_opens_without_admin() {
+        let ask = |action: &'static str| async move {
+            let (state, mut auth) = unreadable();
+            auth.scopes = vec!["lab".into()];
+            let request =
+                serde_json::from_value(serde_json::json!({ "action": action, "params": {} }))
+                    .unwrap();
+            let refused = handle_action(
+                State(state),
+                None,
+                HeaderMap::new(),
+                Some(Extension(auth)),
+                Some(Extension(crate::access::test_support::browser(
+                    "owner-subject",
+                ))),
+                Json(request),
+            )
+            .await
+            .unwrap_err();
+            refused.error.kind().to_owned()
+        };
+        assert_eq!(ask(usage::REPORT).await, "service_unavailable");
+        for action in ["agent_host.accounts.list", "agent_host.usage.reports", ""] {
+            assert_eq!(ask(action).await, "forbidden", "{action}");
+        }
+    }
+
     /// A bearer token has no login it could move from, so it needs no lookup.
     #[tokio::test]
     async fn only_people_who_sign_in_are_looked_up() {
         let access = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
-        let machine = VerifiedIdentity::local_credential(
-            labby_auth::Authenticator::StaticBearer,
-            "static-bearer",
-        )
-        .unwrap();
+        let machine =
+            VerifiedIdentity::local_credential(Authenticator::StaticBearer, "static-bearer")
+                .unwrap();
         let owner = agent_owner(&access, "static-bearer", Some(machine)).await;
         assert_eq!(owner.unwrap(), OwnerId::new("static-bearer"));
     }
@@ -440,5 +1047,74 @@ mod tests {
             ("origin", "https://evil.example"),
         ])));
         assert!(!same_origin(&headers(&[("origin", "https://labby.local")])));
+    }
+
+    /// A client that only sees its socket close cannot tell what to change.
+    #[tokio::test]
+    async fn a_dropped_client_is_told_why() {
+        let router = axum::Router::new().route(
+            "/",
+            get(|upgrade: WebSocketUpgrade| async {
+                upgrade.on_upgrade(|socket| async {
+                    let why = "this client fell behind".to_owned();
+                    end(socket.split().0, Some((close_code::AGAIN, &why))).await;
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/"))
+            .await
+            .unwrap();
+        let ended = socket.next().await.unwrap().unwrap();
+        server.abort();
+        let tokio_tungstenite::tungstenite::Message::Close(Some(frame)) = ended else {
+            panic!("no reason: {ended:?}");
+        };
+        assert_eq!(u16::from(frame.code), close_code::AGAIN);
+        assert_eq!(frame.reason.as_str(), "this client fell behind");
+    }
+
+    /// The other Labby's reason is the only one there is.
+    #[tokio::test]
+    async fn a_client_dropped_by_a_linked_labby_is_told_why() {
+        async fn serve(router: axum::Router) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            format!("ws://{address}/")
+        }
+        let linked = axum::Router::new().route(
+            "/",
+            get(|upgrade: WebSocketUpgrade| async {
+                upgrade.on_upgrade(|mut socket| async move {
+                    let frame = CloseFrame {
+                        code: close_code::AGAIN,
+                        reason: "this client fell behind".into(),
+                    };
+                    drop(socket.send(Message::Close(Some(frame))).await);
+                })
+            }),
+        );
+        let linked = serve(linked).await;
+        let relay = axum::Router::new().route(
+            "/",
+            get(move |upgrade: WebSocketUpgrade| async move {
+                let (peer, _) = tokio_tungstenite::connect_async(linked).await.unwrap();
+                upgrade.on_upgrade(|socket| async move {
+                    peers::relay(socket, peer, std::future::pending()).await;
+                })
+            }),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(serve(relay).await)
+            .await
+            .unwrap();
+        let ended = socket.next().await.unwrap().unwrap();
+        let tokio_tungstenite::tungstenite::Message::Close(Some(frame)) = ended else {
+            panic!("no reason: {ended:?}");
+        };
+        assert_eq!(u16::from(frame.code), close_code::AGAIN);
+        assert_eq!(frame.reason.as_str(), "this client fell behind");
     }
 }

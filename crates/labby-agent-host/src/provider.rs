@@ -66,7 +66,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
@@ -217,7 +217,11 @@ const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 /// Where an agent says that it archives, deletes and renames sessions.
 const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
 const DELETE_CAPABILITY: &str = "/sessionCapabilities/delete";
+const FORK_CAPABILITY: &str = "/sessionCapabilities/fork";
 const TITLE_CAPABILITY: &str = "/sessionCapabilities/title";
+
+/// Where an agent says that it takes more folders than its working directory.
+const DIRECTORIES_CAPABILITY: &str = "/sessionCapabilities/additionalDirectories";
 
 /// How long an agent may take to archive, rename or delete a session.
 const MANAGE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -236,6 +240,8 @@ pub struct ProviderConfig {
     pub custom: BTreeMap<String, LaunchSpec>,
     /// How long an adapter may take to answer `initialize`.
     pub initialize_timeout: Duration,
+    /// How long an adapter may take to open a session, with its history.
+    pub open_timeout: Duration,
     /// How long a stopping adapter gets before its process group is killed.
     pub shutdown_grace: Duration,
     /// Offer the draft ACP v2 to agents that speak it. The others are
@@ -250,6 +256,7 @@ impl Default for ProviderConfig {
             codex: LaunchSpec::new("codex-acp"),
             custom: BTreeMap::new(),
             initialize_timeout: Duration::from_secs(60),
+            open_timeout: Duration::from_mins(5),
             shutdown_grace: Duration::from_secs(3),
             acp_v2: false,
         }
@@ -307,6 +314,31 @@ struct ProcessKey {
     /// Environment the process starts with, sorted.
     env: Vec<(String, String)>,
 }
+
+/// An agent that did not start, and has not since.
+struct Failing {
+    times: u32,
+    /// When it may be tried again.
+    until: Instant,
+    /// The last reason, with the agent's own details, which only clients get.
+    why: String,
+    /// [`signed_in`] then. A new sign-in can be what it needed.
+    signed_in: Option<SystemTime>,
+}
+
+/// When the account that an agent starts with was last signed in to: Codex reads
+/// its login from a file. Claude's comes with each session, not with the start.
+async fn signed_in(key: &ProcessKey) -> Option<SystemTime> {
+    let (_, home) = key
+        .env
+        .iter()
+        .find(|(name, _)| name == crate::accounts::CODEX_HOME_ENV)?;
+    let login = PathBuf::from(home).join(crate::accounts::LOGIN_FILE);
+    tokio::fs::metadata(login).await.ok()?.modified().ok()
+}
+
+/// How many starts in a row fail before an agent is left alone for a while.
+const START_TRIES: u32 = 3;
 
 struct SessionEntry {
     process: Arc<AdapterProcess>,
@@ -389,6 +421,8 @@ pub struct AcpProviderRuntime {
     /// Providers whose agent turned ACP v2 down, so it is not offered again,
     /// with the `agentInfo` it had: another one means that it was updated.
     v1_only: Mutex<HashMap<ProviderKind, Value>>,
+    /// Agents whose last start failed.
+    failing: Mutex<HashMap<ProcessKey, Failing>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -416,6 +450,7 @@ impl AcpProviderRuntime {
             instructed: Mutex::default(),
             offers: Mutex::default(),
             v1_only: Mutex::default(),
+            failing: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -479,17 +514,21 @@ impl AcpProviderRuntime {
     /// their adapter when they finish, and later starts fail.
     pub async fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
-        lock(&self.sessions).clear();
-        let slots: Vec<ProcessSlot> = lock(&self.processes)
+        let mut running: Vec<Arc<AdapterProcess>> = lock(&self.processes)
             .drain()
-            .map(|(_, slot)| slot)
+            .filter_map(|(_, slot)| slot.get().cloned())
             .collect();
+        // One that was taken out runs on for the sessions it has.
+        for (_, entry) in lock(&self.sessions).drain() {
+            if !running.iter().any(|one| Arc::ptr_eq(one, &entry.process)) {
+                running.push(entry.process);
+            }
+        }
         // Each stop runs in its own task, so cancelling this call still stops
         // every adapter it drained.
         let grace = self.config.shutdown_grace;
-        let stops: Vec<_> = slots
+        let stops: Vec<_> = running
             .into_iter()
-            .filter_map(|slot| slot.get().cloned())
             .map(|process| tokio::spawn(async move { process.shutdown(grace).await }))
             .collect();
         for stop in stops {
@@ -524,7 +563,7 @@ impl AcpProviderRuntime {
                 }
                 Arc::clone(processes.entry(key.clone()).or_default())
             };
-            let started = slot.get_or_try_init(|| self.spawn(&key)).await.cloned();
+            let started = slot.get_or_try_init(|| self.try_spawn(&key)).await.cloned();
             if self.stopped.load(Ordering::Acquire) {
                 if let Ok(process) = &started {
                     process.shutdown(self.config.shutdown_grace).await;
@@ -557,6 +596,65 @@ impl AcpProviderRuntime {
                 }
             }
         }
+    }
+
+    /// [`Self::spawn`], unless it failed again and again just now: each message
+    /// of a person asks for a start.
+    async fn try_spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
+        let signed_in = signed_in(key).await;
+        if let Some(failing) = lock(&self.failing).get(key)
+            && failing.signed_in == signed_in
+            && let left = failing.until.saturating_duration_since(Instant::now())
+            && !left.is_zero()
+        {
+            let why = format!(
+                "the {} agent did not start {} times in a row, so Labby starts it again in {} s at the earliest; the last time",
+                key.provider.as_str(),
+                failing.times,
+                left.as_secs() + 1
+            );
+            let error = json!({"message": why, "data": failing.why});
+            return Err(AgentHostError::Provider(error.to_string()));
+        }
+        let started = self.spawn(key).await;
+        // Again: a start can renew the sign-in and still fail. A person who signs
+        // in during it waits as well, since the file does not say who wrote it.
+        let since = self::signed_in(key).await;
+        let mut all = lock(&self.failing);
+        match &started {
+            Ok(_) => drop(all.remove(key)),
+            Err(_) if self.stopped.load(Ordering::Acquire) => {}
+            Err(error) => {
+                let before = all
+                    .get(key)
+                    .filter(|failing| failing.signed_in == signed_in);
+                let times = before.map_or(0, |failing| failing.times) + 1;
+                let wait = match times.checked_sub(START_TRIES) {
+                    Some(more) => crate::retry_delay(more + 1),
+                    None => Duration::ZERO,
+                };
+                if !wait.is_zero() {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        action = "agent_set_aside",
+                        provider = key.provider.as_str(),
+                        account = key.account.as_ref().map(tracing::field::display),
+                        times,
+                        wait_ms = wait.as_millis(),
+                        %error,
+                        "an agent keeps failing to start; leaving it alone for a while"
+                    );
+                }
+                let failing = Failing {
+                    times,
+                    until: Instant::now() + wait,
+                    why: error.with_advice(),
+                    signed_in: since,
+                };
+                all.insert(key.clone(), failing);
+            }
+        }
+        started
     }
 
     /// Start an agent: with ACP v2 when that is on and the agent speaks it,
@@ -652,10 +750,15 @@ impl AcpProviderRuntime {
                 } else {
                     process.set_initialize_result(result);
                 }
-                let offered = [ARCHIVE_CAPABILITY, DELETE_CAPABILITY, TITLE_CAPABILITY]
-                    .into_iter()
-                    .filter(|pointer| process.advertises(pointer))
-                    .collect();
+                let offered = [
+                    ARCHIVE_CAPABILITY,
+                    DELETE_CAPABILITY,
+                    FORK_CAPABILITY,
+                    TITLE_CAPABILITY,
+                ]
+                .into_iter()
+                .filter(|pointer| process.advertises(pointer))
+                .collect();
                 lock(&self.offers).insert(key.provider, offered);
                 guard.disarm();
                 return Ok(Launch::Ready(process));
@@ -672,8 +775,8 @@ impl AcpProviderRuntime {
                 if v2 { "s 1 and 2" } else { " 1" }
             ))),
             // It answered with an error, as one does that has no v2.
-            Ok(Err(AgentHostError::Provider(error))) if v2 => {
-                tracing::debug!(error, "agent refused the ACP v2 initialize");
+            Ok(Err(error @ AgentHostError::Provider(_))) if v2 => {
+                tracing::debug!(%error, "agent refused the ACP v2 initialize");
                 Ok(Launch::Refused)
             }
             Ok(Err(error)) => Ok(Launch::Broken(error)),
@@ -683,9 +786,15 @@ impl AcpProviderRuntime {
             )))),
         };
         // Also when this future is dropped here, the adapter is stopped.
+        let exited = !process.is_alive();
         process.shutdown(self.config.shutdown_grace).await;
         guard.disarm();
-        outcome
+        match (outcome, process.why_not_started()) {
+            (Ok(Launch::Broken(AgentHostError::ProviderExited(_))), Some(why)) if exited => {
+                Ok(Launch::Broken(AgentHostError::ProviderExited(why)))
+            }
+            (outcome, _) => outcome,
+        }
     }
 
     fn entry(&self, session_id: &SessionId) -> Result<(Arc<AdapterProcess>, String)> {
@@ -723,16 +832,41 @@ impl AcpProviderRuntime {
             if in_use || !process.is_idle() {
                 return;
             }
-            processes.retain(|_, slot| {
-                !slot
-                    .get()
-                    .is_some_and(|running| Arc::ptr_eq(running, process))
-            });
+            without(&mut processes, process);
         }
         process.shutdown(self.config.shutdown_grace).await;
     }
 
+    /// Have later starts use another process than this one, which still ends
+    /// with its last session.
+    fn take_out(&self, process: &Arc<AdapterProcess>) {
+        without(&mut lock(&self.processes), process);
+    }
+
+    /// [`Self::open_session`], unless the agent takes too long over it.
     async fn open(
+        &self,
+        process: &AdapterProcess,
+        request: &StartSession,
+        params: Map<String, Value>,
+    ) -> Result<(String, Value)> {
+        let limit = self.config.open_timeout;
+        let opening = self.open_session(process, request, params);
+        if let Ok(opened) = tokio::time::timeout(limit, opening).await {
+            return opened;
+        }
+        // The part of a history that came is dropped.
+        let failed = json!({"failed": true});
+        self.history_marker(&request.session_id, HISTORY_LOADED_METHOD, failed)
+            .await;
+        Err(AgentHostError::Provider(format!(
+            "the {} agent did not open the session within {} s; try again, or start a new session",
+            process.provider().as_str(),
+            limit.as_secs()
+        )))
+    }
+
+    async fn open_session(
         &self,
         process: &AdapterProcess,
         request: &StartSession,
@@ -763,6 +897,25 @@ impl AcpProviderRuntime {
             "sessionId".to_owned(),
             Value::String(provider_session_id.clone()),
         );
+        self.check_status(process, request, provider_session_id)
+            .await?;
+        // ACP: take a session out of the archive before going on with it.
+        if process.advertises(ARCHIVE_CAPABILITY)
+            && let Err(error) = archive(process, provider_session_id, false).await
+        {
+            tracing::warn!(
+                surface = "agent_host",
+                session = %request.session_id,
+                kind = error.kind(),
+                %error,
+                "adapter session/unarchive failed"
+            );
+        }
+        if method == "session/load" {
+            // Before the route: a load that was given up on can still replay.
+            self.history_marker(&request.session_id, HISTORY_STARTED_METHOD, json!({}))
+                .await;
+        }
         // Routed before sending: session/load replays history before it answers.
         let fresh = process.register(
             provider_session_id,
@@ -770,6 +923,9 @@ impl AcpProviderRuntime {
             request.owner.clone(),
         );
         if !fresh {
+            let failed = json!({"failed": true});
+            self.history_marker(&request.session_id, HISTORY_LOADED_METHOD, failed)
+                .await;
             return Err(AgentHostError::Conflict(format!(
                 "adapter session {provider_session_id} is already open"
             )));
@@ -780,37 +936,31 @@ impl AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
-        self.check_status(process, request, provider_session_id)
-            .await?;
-        // ACP: take a session out of the archive before going on with it.
-        if process.advertises(ARCHIVE_CAPABILITY)
-            && let Err(error) = archive(process, provider_session_id, false).await
-        {
-            tracing::warn!(kind = error.kind(), "adapter session/unarchive failed");
-        }
         let result = if method == "session/load" {
-            self.load(process, &request.session_id, params).await?
+            self.load(process, &request.session_id, provider_session_id, params)
+                .await?
         } else {
+            let follow = Follow::Resume(provider_session_id.clone());
             process
-                .request(method, Value::Object(params), Follow::Nothing)
+                .request(method, Value::Object(params), follow)
                 .await?
         };
         route.keep();
         Ok((provider_session_id.clone(), result))
     }
 
-    /// `session/load`: open a session and show its history.
+    /// `session/load`: open a session and show its history, which the caller has
+    /// said begins.
     async fn load(
         &self,
         process: &AdapterProcess,
         session_id: &SessionId,
+        provider_session_id: &str,
         params: Map<String, Value>,
     ) -> Result<Value> {
-        self.history_marker(session_id, HISTORY_STARTED_METHOD, json!({}))
-            .await;
         // The reader ends the replay as it reads the answer, between the last
         // replayed update and the first current one.
-        let follow = Follow::Replay(session_id.clone());
+        let follow = Follow::Replay(session_id.clone(), provider_session_id.to_owned());
         let result = process
             .request("session/load", Value::Object(params), follow)
             .await;
@@ -833,7 +983,7 @@ impl AcpProviderRuntime {
         point: &ForkPoint,
         params: Map<String, Value>,
     ) -> Result<(String, Value)> {
-        if !process.advertises("/sessionCapabilities/fork") {
+        if !process.advertises(FORK_CAPABILITY) {
             return Err(AgentHostError::InvalidRequest(format!(
                 "the {} agent cannot fork a session",
                 process.provider().as_str()
@@ -850,16 +1000,27 @@ impl AcpProviderRuntime {
         }
         let mut params = params;
         params.insert("sessionId".to_owned(), json!(id));
-        match self.load(process, &request.session_id, params).await {
-            Ok(loaded) => Ok((id, loaded)),
-            Err(error @ AgentHostError::ProviderExited(_)) => Err(error),
+        let route = RouteGuard {
+            process,
+            provider_session_id: &id,
+            session_id: &request.session_id,
+            armed: true,
+        };
+        self.history_marker(&request.session_id, HISTORY_STARTED_METHOD, json!({}))
+            .await;
+        let loaded = self.load(process, &request.session_id, &id, params).await;
+        let result = match loaded {
+            Ok(loaded) => loaded,
+            Err(error @ AgentHostError::ProviderExited(_)) => return Err(error),
             Err(error) => {
-                let why = json!({"sessionId": id, "error": error.to_string()});
+                let why = json!({"sessionId": id, "error": error.with_advice()});
                 self.history_marker(&request.session_id, "session/load", why)
                     .await;
-                Ok((id, result))
+                result
             }
-        }
+        };
+        route.keep();
+        Ok((id, result))
     }
 
     /// Ask an agent that can say so whether it still has the session, so one
@@ -1026,10 +1187,14 @@ impl ProviderRuntime for AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
+        let mut mcp_servers = Vec::new();
         let opened = match session_params(&request, &session_env, |pointer| {
             process.advertises(pointer)
         }) {
             Ok((params, pending)) => {
+                let given = params.get("mcpServers").and_then(Value::as_array);
+                let names = given.into_iter().flatten();
+                mcp_servers.extend(names.filter_map(|one| Some(one["name"].as_str()?.to_owned())));
                 // Only a prompt that carried them counts as delivery, not a
                 // resume: an agent session resumed from outside never had them.
                 if let Some(text) = pending {
@@ -1086,6 +1251,8 @@ impl ProviderRuntime for AcpProviderRuntime {
                     result,
                     reopens: process.advertises("/loadSession")
                         || process.advertises("/sessionCapabilities/resume"),
+                    takes_directories: process.advertises(DIRECTORIES_CAPABILITY),
+                    mcp_servers,
                 });
             }
         }
@@ -1213,6 +1380,16 @@ impl ProviderRuntime for AcpProviderRuntime {
         }
     }
 
+    fn retire_login(&self, session_id: &SessionId) {
+        let Ok((process, _)) = self.entry(session_id) else {
+            return;
+        };
+        // Claude gets its login with each session.
+        if process.provider() == ProviderKind::Codex {
+            self.take_out(&process);
+        }
+    }
+
     async fn is_held_elsewhere(&self, session_id: &SessionId) -> bool {
         match self.entry(session_id) {
             Ok((process, id)) => process.is_held_elsewhere(&id).await,
@@ -1250,6 +1427,12 @@ impl ProviderRuntime for AcpProviderRuntime {
             lock(&self.instructions).insert(session_id.clone(), text);
         }
         true
+    }
+
+    fn cannot_fork(&self, provider: ProviderKind) -> bool {
+        let offers = lock(&self.offers);
+        let known = offers.get(&provider);
+        known.is_some_and(|offered| !offered.contains(&FORK_CAPABILITY))
     }
 
     fn knows_offers(&self, provider: ProviderKind) -> bool {
@@ -1378,15 +1561,22 @@ impl AcpProviderRuntime {
             process: &process,
             provider_session_id: &provider_session_id,
         };
+        let grace = self.config.shutdown_grace;
         let mut kept = false;
         let mut unclosed = None;
         if process.is_alive() {
             // Stop any running turn even when the adapter can't close sessions.
-            let cancel = json!({ "sessionId": provider_session_id });
-            if let Err(error) = process.notify("session/cancel", &cancel).await {
-                tracing::debug!(%error, "adapter session/cancel failed");
+            // One that hangs may take nothing at all.
+            let stop = async {
+                let cancel = json!({ "sessionId": provider_session_id });
+                if let Err(error) = process.notify("session/cancel", &cancel).await {
+                    tracing::debug!(%error, "adapter session/cancel failed");
+                }
+                self.settle_open_requests(&process, session_id).await;
+            };
+            if tokio::time::timeout(grace, stop).await.is_err() {
+                tracing::debug!(%session_id, "an adapter took no session/cancel");
             }
-            self.settle_open_requests(&process, session_id).await;
             if archived && process.advertises(ARCHIVE_CAPABILITY) {
                 // ACP: archiving an open session closes it too.
                 match archive(&process, &provider_session_id, true).await {
@@ -1399,7 +1589,7 @@ impl AcpProviderRuntime {
             } else if process.advertises("/sessionCapabilities/close") {
                 let params = json!({ "sessionId": provider_session_id });
                 let closing = process.request("session/close", params, Follow::Nothing);
-                match tokio::time::timeout(self.config.shutdown_grace, closing).await {
+                match tokio::time::timeout(grace, closing).await {
                     Ok(Ok(_)) => {}
                     // One it no longer has is closed.
                     Ok(Err(AgentHostError::Provider(error))) if is_unknown_session(&error) => {}
@@ -1414,7 +1604,10 @@ impl AcpProviderRuntime {
         // no more can, then settle what is left.
         process.unregister(&provider_session_id, session_id);
         if process.is_alive() {
-            self.settle_open_requests(&process, session_id).await;
+            let settle = self.settle_open_requests(&process, session_id);
+            if tokio::time::timeout(grace, settle).await.is_err() {
+                tracing::debug!(%session_id, "an adapter took no answers");
+            }
         }
         drop(reservation);
         self.stop_if_idle(&process).await;
@@ -1427,6 +1620,15 @@ impl AcpProviderRuntime {
             _ => Ok(kept),
         }
     }
+}
+
+/// Take `process` out of the ones that starts can use.
+fn without(processes: &mut HashMap<ProcessKey, ProcessSlot>, process: &Arc<AdapterProcess>) {
+    processes.retain(|_, slot| {
+        !slot
+            .get()
+            .is_some_and(|running| Arc::ptr_eq(running, process))
+    });
 }
 
 /// Open a session the agent names in its answer: `session/new` or
@@ -1462,7 +1664,7 @@ async fn create(
 }
 
 /// Whether an agent's error is ACP's "resource not found".
-fn is_unknown_session(error: &str) -> bool {
+pub(crate) fn is_unknown_session(error: &str) -> bool {
     serde_json::from_str::<Value>(error).is_ok_and(|error| error["code"] == -32002)
 }
 
@@ -1525,6 +1727,8 @@ fn initialize_params() -> Result<Value> {
     capabilities["session"]["promptSuggestions"] = json!({});
     capabilities["session"]["tokenUsage"] = json!({});
     capabilities["session"]["cursors"] = json!({});
+    // Unstable in ACP v1, where claude-agent-acp takes it.
+    capabilities["session"]["rewind"] = json!({});
     capabilities["plan"] = json!({});
     // Each subagent is shown as a chat of its own.
     capabilities["subagents"] = json!({});
@@ -1585,7 +1789,7 @@ fn check_prompt_content(process: &AdapterProcess, params: &Value) -> Result<()> 
 
 /// `session/new`, `session/load` and `session/resume` params without the id,
 /// and the instructions to put at the start of the first prompt when the
-/// agent takes no `systemPrompt`. `advertises` reads the agent's capabilities.
+/// agent takes no `systemPrompt`, behind what a side chat is told. `advertises` reads the agent's capabilities.
 ///
 /// Labby's MCP endpoints are Streamable HTTP, so they go only to an adapter
 /// that advertised `mcpCapabilities.http`, as ACP requires. A client's own
@@ -1601,6 +1805,17 @@ fn session_params(
         "cwd".to_owned(),
         Value::String(request.cwd.to_string_lossy().into_owned()),
     );
+    if !request.additional_directories.is_empty() {
+        if !advertises(DIRECTORIES_CAPABILITY) {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "the {} agent works in one folder only; remove the others from the session",
+                request.provider.as_str()
+            )));
+        }
+        let folders = request.additional_directories.iter();
+        let folders: Vec<_> = folders.map(|folder| folder.to_string_lossy()).collect();
+        params.insert("additionalDirectories".to_owned(), json!(folders));
+    }
     let servers: Vec<McpServer> = if advertises("/mcpCapabilities/http") {
         request.mcp_servers.iter().map(mcp_server).collect()
     } else {
@@ -1654,6 +1869,13 @@ fn session_params(
         } else {
             instructions = Some(prompt_text(prompt)?);
         }
+    }
+    // First, so that a replay can tell it from what the person wrote.
+    if let Some(context) = &request.extras.context {
+        instructions = Some(match instructions {
+            Some(text) => format!("{context}\n\n{text}"),
+            None => context.clone(),
+        });
     }
     Ok((params, instructions))
 }
@@ -1784,7 +2006,11 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[cfg(all(test, unix))]
+mod client_action_tests;
+#[cfg(all(test, unix))]
 mod conformance_tests;
+#[cfg(all(test, unix))]
+mod limit_tests;
 #[cfg(test)]
 mod rewind_tests;
 #[cfg(all(test, unix))]

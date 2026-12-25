@@ -1,17 +1,18 @@
 //! `agent_host.sessions.move`: take a session from one Labby to another.
 //!
-//! This Labby is one end, a linked one the other. It opens both agent hosts as
-//! the caller, its own in this process and the other over the link, and goes
-//! through the steps of `labby_agent_host`'s `host::moving`. That module says
+//! This Labby is one end, a linked one or a device the other. It opens both
+//! agent hosts as the caller, its own in this process and the other as
+//! `/v1/agent-host/peers/{name}` does, and goes through the steps of `labby_agent_host`'s `host::moving`. That module says
 //! why two agents can never both go on with the session. Only the Labby that
 //! has the link can do this, in either direction.
 
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::host::{Connection, MOVE_PART_BYTES};
-use labby_gateway::upstream::agent_host_peer::{PeerSocket, open_peer};
+use labby_gateway::upstream::agent_host_peer::open_peer;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::AgentHostDispatchContext;
@@ -58,15 +59,17 @@ pub(super) async fn move_session(
     if let Some(account) = optional_str(params, "account_id")? {
         wanted["account"] = json!(account);
     }
-    let connect = context.host.clone().ok_or_else(super::host_unavailable)?;
-    let (request, _sign_in) = context.links.clone()?.request(&name).await?;
-    let peer = open_peer(&name, request).await?;
-    let here = connect(context.owner.clone());
+    let connect = context
+        .host
+        .clone()
+        .ok_or_else(|| super::unavailable("it did not start"))?;
+    let other = other(context, &name).await?;
+    let here = Ends::from(connect(context.owner.clone(), context.actor.clone()));
     // On a task of its own: a client that hangs up must not stop the move
     // halfway.
     let moving = tokio::spawn(async move {
         let mut here = Side::open("this Labby", here).await?;
-        let mut there = Side::open(&format!("the linked Labby `{name}`"), over(peer)).await?;
+        let mut there = Side::open(&format!("the Labby `{name}`"), other).await?;
         let (from, to) = if leaves {
             (&mut here, &mut there)
         } else {
@@ -189,17 +192,41 @@ async fn copy(
     Ok(accepted["workingDirectories"].clone())
 }
 
+/// The two ends of a connection to a host.
+struct Ends {
+    inbound: mpsc::Sender<String>,
+    outbound: mpsc::Receiver<String>,
+}
+
+impl From<Connection> for Ends {
+    fn from(connection: Connection) -> Self {
+        let (received, outbound) = mpsc::channel(64);
+        let mut from = connection.outbound;
+        tokio::spawn(async move {
+            while let Some(text) = from.recv().await {
+                if received.send(text).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            inbound: connection.inbound,
+            outbound,
+        }
+    }
+}
+
 /// One of the two hosts.
 struct Side {
     name: String,
-    connection: Connection,
+    connection: Ends,
     asked: u64,
     /// Whether the last question was refused, and so changed nothing.
     refused: bool,
 }
 
 impl Side {
-    async fn open(name: &str, connection: Connection) -> Result<Self, ToolError> {
+    async fn open(name: &str, connection: Ends) -> Result<Self, ToolError> {
         let mut side = Self {
             name: name.to_owned(),
             connection,
@@ -278,8 +305,43 @@ impl Side {
     }
 }
 
-/// A linked Labby's socket as a connection. It closes when that is dropped.
-fn over(peer: PeerSocket) -> Connection {
+/// The agent host of the caller's device NAME, or else of the Labby linked by
+/// that name.
+async fn other(context: &AgentHostDispatchContext, name: &str) -> Result<Ends, ToolError> {
+    // Linked Labbys do not depend on the devices.
+    if let Ok(devices) = &context.devices
+        && devices.has(&context.owner, name)
+    {
+        if let Ok(links) = &context.links
+            && links.has(name).await
+        {
+            return Err(ToolError::Conflict {
+                message: format!(
+                    "`{name}` is both a device of yours and a linked server: remove one of them"
+                ),
+                existing_id: name.to_owned(),
+            });
+        }
+        let device = devices.open_socket(&context.owner, name).await?;
+        let (gone, ssh) = (device.gone, device.ssh);
+        return Ok(over(device.socket, async move {
+            gone.cancelled().await;
+            drop(ssh);
+        }));
+    }
+    let (request, link) = context.links.clone()?.request(name).await?;
+    let peer = open_peer(name, request).await?;
+    Ok(over(peer, async move {
+        link.ended().await;
+    }))
+}
+
+/// A socket as a connection. It closes when that is dropped, or once the
+/// caller may not have it any more, which is when `ended` is done.
+fn over<S>(peer: WebSocketStream<S>, ended: impl Future<Output = ()> + Send + 'static) -> Ends
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let (inbound, mut to_send) = mpsc::channel::<String>(4);
     let (received, outbound) = mpsc::channel(64);
     let (mut sink, mut source) = peer.split();
@@ -304,9 +366,10 @@ fn over(peer: PeerSocket) -> Connection {
         tokio::select! {
             () = up => {}
             () = down => {}
+            () = ended => {}
         }
     });
-    Connection { inbound, outbound }
+    Ends { inbound, outbound }
 }
 
 #[cfg(test)]
@@ -343,9 +406,7 @@ mod tests {
                 tell.send(reply.to_string()).await.unwrap();
             }
         });
-        Side::open(name, Connection { inbound, outbound })
-            .await
-            .unwrap()
+        Side::open(name, Ends { inbound, outbound }).await.unwrap()
     }
 
     fn plain(step: &str) -> Option<Result<Value, i64>> {

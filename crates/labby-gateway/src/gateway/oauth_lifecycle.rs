@@ -738,7 +738,8 @@ impl GatewayManager {
                 };
                 if started_epoch.is_some_and(|epoch| !epoch.is_current()) {
                     return Err(rmcp::transport::auth::AuthError::InternalError(
-                        "this sign-in was ended or replaced before it completed".into(),
+                        "this sign-in was ended or replaced before it completed: start it again"
+                            .into(),
                     ));
                 }
                 // Identity is already validated. Recheck credential epoch and

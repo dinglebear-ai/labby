@@ -46,6 +46,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::OpenOptions,
     io::Write as _,
+    num::{NonZeroU32, NonZeroUsize},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -1991,6 +1992,16 @@ pub struct AgentHostPreferences {
     /// default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub machine_login_owners: Vec<String>,
+    /// Most agents running at once, over all owners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_running_sessions: Option<NonZeroUsize>,
+    /// Most sessions created inside a minute, over all owners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_new_sessions_per_minute: Option<NonZeroUsize>,
+    /// Minutes since its last activity after which an agent with no turn and
+    /// no client is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_stop_minutes: Option<NonZeroU32>,
     /// Launch for Claude sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude: Option<labby_agent_host::provider::LaunchSpec>,
@@ -2000,6 +2011,26 @@ pub struct AgentHostPreferences {
     /// Other ACP agents, by provider name. They bring their own login.
     #[serde(flatten)]
     pub agents: BTreeMap<labby_agent_host::ProviderKind, CustomAgentPreferences>,
+}
+
+impl AgentHostPreferences {
+    /// The host's limits: the built-in ones, with those set here in place.
+    #[must_use]
+    pub fn limits(&self) -> labby_agent_host::host::Limits {
+        let mut limits = labby_agent_host::host::Limits::default();
+        if let Some(most) = self.max_running_sessions {
+            limits.max_running_sessions = most.get();
+        }
+        if let Some(most) = self.max_new_sessions_per_minute {
+            limits.storm_max_creations = most.get();
+        }
+        if let Some(minutes) = self.idle_stop_minutes {
+            limits.idle_timeout = Duration::from_mins(minutes.get().into());
+            // Looked at as often as it can pass, so a short one is kept.
+            limits.reap_interval = limits.reap_interval.min(limits.idle_timeout);
+        }
+        limits
+    }
 }
 
 /// One more ACP agent for the agent host.
@@ -3873,6 +3904,66 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         );
         assert_eq!(cfg.agent_host.machine_login_owners, ["someone"]);
         assert_eq!(cfg.agent_host.agents.len(), 1);
+    }
+
+    #[test]
+    fn agent_host_session_limits_default_and_take_overrides() {
+        let limits = parse_normalized_config("").agent_host.limits();
+        assert_eq!(limits.max_running_sessions, 100);
+        assert_eq!(limits.storm_max_creations, 60);
+        assert_eq!(limits.storm_window, Duration::from_mins(1));
+        assert_eq!(limits.idle_timeout, Duration::from_mins(30));
+        assert_eq!(limits.reap_interval, Duration::from_mins(5));
+
+        let raw = "[agent_host]\nmax_running_sessions = 60\nmax_new_sessions_per_minute = 40\nidle_stop_minutes = 120\n[agent_host.happier]\ncommand = \"happier\"\n";
+        let cfg = parse_normalized_config(raw);
+        assert_eq!(cfg.agent_host.agents.len(), 1);
+        let limits = cfg.agent_host.limits();
+        assert_eq!(limits.max_running_sessions, 60);
+        assert_eq!(limits.storm_max_creations, 40);
+        assert_eq!(limits.idle_timeout, Duration::from_hours(2));
+        assert_eq!(limits.reap_interval, Duration::from_mins(5));
+        // They are written back as they were read, and not when left out.
+        let again: LabConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(again.agent_host.limits().max_running_sessions, 60);
+        assert_eq!(again.agent_host.limits().storm_max_creations, 40);
+        assert_eq!(
+            again.agent_host.limits().idle_timeout,
+            Duration::from_hours(2)
+        );
+        let written = toml::to_string(&AgentHostPreferences::default()).expect("serialize");
+        assert_eq!(written, "");
+    }
+
+    #[test]
+    fn a_short_idle_stop_is_checked_as_often() {
+        let cfg = parse_normalized_config("[agent_host]\nidle_stop_minutes = 2\n");
+        let limits = cfg.agent_host.limits();
+        assert_eq!(limits.idle_timeout, Duration::from_mins(2));
+        assert_eq!(limits.reap_interval, Duration::from_mins(2));
+        assert_eq!(limits.terminal_timeout, Duration::from_mins(30));
+    }
+
+    #[test]
+    fn agent_host_session_limits_refuse_values_that_are_no_limit() {
+        for key in [
+            "max_running_sessions",
+            "max_new_sessions_per_minute",
+            "idle_stop_minutes",
+        ] {
+            for bad in ["0", "-1", "1.5", "\"5\""] {
+                let raw = format!("[agent_host]\n{key} = {bad}\n");
+                assert!(toml::from_str::<LabConfig>(&raw).is_err(), "{raw}");
+            }
+        }
+        let longest = parse_normalized_config("[agent_host]\nidle_stop_minutes = 4294967295\n");
+        assert_eq!(
+            longest.agent_host.limits().reap_interval,
+            Duration::from_mins(5)
+        );
+        assert!(
+            toml::from_str::<LabConfig>("[agent_host]\nidle_stop_minutes = 4294967296\n").is_err()
+        );
     }
 
     #[test]

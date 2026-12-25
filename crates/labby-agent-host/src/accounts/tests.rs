@@ -5,7 +5,7 @@ use super::*;
 
 /// A stand-in sealer: reversible, and refuses a value sealed under another
 /// account's `aad`.
-struct TestSealer;
+pub(super) struct TestSealer;
 
 impl SecretSealer for TestSealer {
     fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
@@ -294,6 +294,72 @@ async fn missing_codex_program_is_reported_not_raised() {
 }
 
 #[tokio::test]
+async fn a_token_that_cannot_be_opened_names_the_account_and_the_next_step() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let added = accounts
+        .add_claude(&jake, "my work", token("tok"))
+        .await
+        .unwrap();
+    let id = added.id.clone();
+    accounts
+        .blocking(move |connection| store::reseal(connection, &added.owner, &id, b"other key"))
+        .await
+        .unwrap();
+    let refused = accounts
+        .resolve(&jake, ProviderKind::Claude, Some(&added.id))
+        .await
+        .unwrap_err()
+        .to_string();
+    let health = accounts.check(&jake, &added.id).await.unwrap();
+    assert!(!health.ready);
+    for said in [refused, health.message] {
+        assert!(
+            said.contains("Claude account `my work`")
+                && said.contains("labby auth account login --provider claude 'my work'"),
+            "{said}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_login_is_explained_to_its_owner_only() {
+    let (_dir, accounts) = fixture();
+    let (jake, ada) = (owner("user-jake"), owner("user-ada"));
+    let (account, _) = accounts.add_codex(&jake, "work").await.unwrap();
+    let told = accounts
+        .login_refused(&jake, &account.id, "Your plan has ended.")
+        .await
+        .unwrap();
+    assert!(
+        told.contains(
+            "Codex did not accept the login of the account `work`: Your plan has ended. "
+        ) && told.contains("labby auth account login --provider codex work"),
+        "{told}"
+    );
+    assert_eq!(accounts.login_refused(&ada, &account.id, "").await, None);
+
+    let of_the_machine = Account {
+        machine_login: true,
+        ..account.clone()
+    };
+    let told = login::refused(&of_the_machine, "");
+    assert!(
+        told.contains("run `codex login` on the machine") && !told.contains("labby auth"),
+        "{told}"
+    );
+
+    // Else it would be read as an option.
+    let dashed = Account {
+        label: "-x".into(),
+        ..account
+    };
+    assert!(login::sign_in_again(&dashed).contains(" --provider codex -- -x`"));
+    let secret = accounts.add_codex(&jake, "sk-ant-oat01-made-up").await;
+    assert!(!secret.unwrap_err().to_string().contains("made-up"));
+}
+
+#[tokio::test]
 async fn claude_check_opens_the_sealed_token_only() {
     let (_dir, accounts) = fixture();
     let jake = owner("user-jake");
@@ -488,7 +554,7 @@ fn provider_names_round_trip_and_refuse_bad_names() {
 }
 
 /// Accounts on a made-up machine whose own logins only `user-jake` may use.
-fn on_a_machine() -> (tempfile::TempDir, Accounts) {
+pub(super) fn on_a_machine() -> (tempfile::TempDir, Accounts) {
     let (dir, mut accounts) = fixture();
     let codex_home = dir.path().join("home/.codex");
     std::fs::create_dir_all(&codex_home).unwrap();
@@ -764,4 +830,161 @@ async fn the_machines_login_never_leads_to_a_folder_or_token_of_labbys() {
         let record = accounts.owned(&jake, &added.id).await.unwrap();
         assert!(accounts.claude_token(&record).is_err());
     }
+}
+
+#[test]
+fn a_codex_session_is_copied_and_only_its_newest_copy_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    let day = "sessions/2026/12/25";
+    let id = "01a2abf9-7ca2-70d2-a50c-aa72af722c66";
+    let name = format!("rollout-2026-12-25T06-53-04-{id}.jsonl");
+    for home in [&a, &b] {
+        std::fs::create_dir_all(home.join(day)).unwrap();
+    }
+    std::fs::write(a.join(day).join(&name), "{}").unwrap();
+    std::fs::write(a.join(day).join("rollout-other.jsonl"), "other").unwrap();
+    // From when it ran under b before, compressed since.
+    std::fs::write(b.join(day).join(format!("{name}.zst")), "old").unwrap();
+    codex::copy_session(&a, &b, id).unwrap();
+    let files: Vec<_> = std::fs::read_dir(b.join(day))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files, [name.clone()]);
+    assert_eq!(std::fs::read(b.join(day).join(&name)).unwrap(), b"{}");
+    assert!(a.join(day).join(&name).exists());
+
+    let unknown = uuid::Uuid::new_v4().to_string();
+    let missing = codex::copy_session(&a, &b, &unknown);
+    assert!(matches!(missing, Err(AgentHostError::NotFound(_))));
+    assert!(codex::copy_session(&a, &b, "../x").is_err());
+}
+
+/// A delete takes no original from a fork that lives in the same home.
+#[test]
+fn a_copy_stays_while_a_fork_needs_it_or_may() {
+    let dir = tempfile::tempdir().unwrap();
+    let [first, fork] = [
+        "01a2ac1b-8af8-72f0-8b43-000000000001",
+        "01a2ac1b-8dda-7570-8118-000000000002",
+    ]
+    .map(str::to_owned);
+    let day = dir.path().join("sessions/2026/12/25");
+    let copy = |id: &str| codex::copy_in(dir.path(), id).unwrap();
+    assert_eq!(copy(&first), codex::Kept::Missing);
+    std::fs::create_dir_all(&day).unwrap();
+    let file = |id: &str| day.join(format!("rollout-x-{id}.jsonl"));
+    std::fs::write(file(&first), "{\"payload\":{}}\n").unwrap();
+    assert_eq!(copy(&first), codex::Kept::Free);
+    let meta = serde_json::json!({"payload": {"history_base": {"thread_id": first}}});
+    std::fs::write(file(&fork), format!("{meta}\n")).unwrap();
+    assert_eq!(copy(&first), codex::Kept::Needed);
+    assert_eq!(copy(&fork), codex::Kept::Free);
+
+    // Compressed, it cannot be read, and may be a fork of an earlier one only.
+    std::fs::rename(file(&fork), day.join(format!("rollout-x-{fork}.jsonl.zst"))).unwrap();
+    assert_eq!(copy(&first), codex::Kept::Unclear);
+    assert_eq!(copy(&fork), codex::Kept::Free);
+    let last = "01a2ac1b-8dda-7570-8118-000000000003";
+    std::fs::write(file(last), "{\"payload\":{}}\n").unwrap();
+    assert_eq!(copy(last), codex::Kept::Free);
+}
+
+/// A fork that moved took its original's file along. Deleting the original
+/// leaves that file while the fork is there.
+#[tokio::test]
+async fn deleting_a_chat_leaves_its_moved_fork_whole() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("jake");
+    let mut homes = Vec::new();
+    let mut ids = Vec::new();
+    for label in ["one", "two", "three"] {
+        let (account, login) = accounts.add_codex(&jake, label).await.unwrap();
+        homes.push(login.codex_home);
+        ids.push(account.id);
+    }
+    let [first, fork] = [1, 2].map(|n| uuid::Uuid::from_u128(n).to_string());
+    let day = homes[0].join("sessions/2026/12/25");
+    std::fs::create_dir_all(&day).unwrap();
+    let meta = serde_json::json!({"payload": {"history_base": {"thread_id": first}}});
+    std::fs::write(day.join(format!("rollout-x-{first}.jsonl")), "{}\n").unwrap();
+    std::fs::write(
+        day.join(format!("rollout-x-{fork}.jsonl")),
+        format!("{meta}\n"),
+    )
+    .unwrap();
+    codex::copy_session(&homes[0], &homes[1], &fork).unwrap();
+    codex::copy_session(&homes[0], &homes[2], &first).unwrap();
+
+    let copies = async |at: &AccountId, session: &str| {
+        let copies = accounts
+            .copies(&jake, ProviderKind::Codex, at, session)
+            .await?;
+        Ok::<_, AgentHostError>(
+            copies
+                .into_iter()
+                .map(|copy| copy.account_id)
+                .collect::<Vec<_>>(),
+        )
+    };
+    // The chat is with the third now. The first two still have the fork.
+    assert_eq!(
+        copies(&ids[2], &first).await.unwrap(),
+        Vec::<AccountId>::new()
+    );
+    let refused = copies(&ids[1], &first).await;
+    assert!(
+        matches!(refused, Err(AgentHostError::Conflict(_))),
+        "{refused:?}"
+    );
+    // With the fork gone, nothing needs the chat any more.
+    assert_eq!(copies(&ids[1], &fork).await.unwrap(), [ids[0].clone()]);
+    for home in &homes[..2] {
+        let day = home.join("sessions/2026/12/25");
+        std::fs::remove_file(day.join(format!("rollout-x-{fork}.jsonl"))).unwrap();
+    }
+    let mut left = copies(&ids[2], &first).await.unwrap();
+    left.sort_by_key(ToString::to_string);
+    let mut both = ids[..2].to_vec();
+    both.sort_by_key(ToString::to_string);
+    assert_eq!(left, both);
+}
+
+/// Codex 0.180 does not open a fork without the file of its original.
+#[test]
+fn a_codex_fork_brings_its_originals_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    let [first, second, third] = [1, 2, 3].map(|n| uuid::Uuid::from_u128(n).to_string());
+    let file = |home: &std::path::Path, id: &str| {
+        let folder = if id == first {
+            "archived_sessions"
+        } else {
+            "sessions/2026/12/25"
+        };
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+        home.join(folder).join(format!("rollout-x-{id}.jsonl"))
+    };
+    let meta = |base: Option<&str>| {
+        let base = base.map(|id| serde_json::json!({ "thread_id": id }));
+        format!(
+            "{}\n",
+            serde_json::json!({ "payload": { "history_base": base } })
+        )
+    };
+    std::fs::write(file(&a, &first), meta(None)).unwrap();
+    std::fs::write(file(&a, &second), meta(Some(&first)) + "more").unwrap();
+    std::fs::write(file(&a, &third), meta(Some(&second))).unwrap();
+    // The first one goes on under b, and an older copy of the second is there.
+    std::fs::write(file(&b, &first), meta(None) + "went on").unwrap();
+    std::fs::write(file(&b, &second), meta(Some(&first))).unwrap();
+    codex::copy_session(&a, &b, &third).unwrap();
+    let read = |id: &str| std::fs::read_to_string(file(&b, id)).unwrap();
+    assert_eq!(read(&first), meta(None) + "went on");
+    assert_eq!(read(&second), meta(Some(&first)) + "more");
+    assert_eq!(read(&third), meta(Some(&second)));
+
+    std::fs::remove_file(file(&a, &first)).unwrap();
+    assert!(codex::copy_session(&a, &b, &third).is_err());
 }

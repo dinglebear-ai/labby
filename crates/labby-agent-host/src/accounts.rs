@@ -9,20 +9,24 @@
 //!   reaches the adapter only as `CLAUDE_CODE_OAUTH_TOKEN`.
 //! - **Codex**: each account gets its own `CODEX_HOME`, where the login writes
 //!   `auth.json`. Codex refreshes it itself, so Labby holds no Codex token.
-//! - **The machine's own login** ([`machine`]): what `claude` or `codex` use
+//! - **The machine's own login** (`machine`): what `claude` or `codex` use
 //!   here without Labby, for the owners the configuration names.
 //!
 //! Each owner has at most one default account per provider. A session that
 //! names no account runs under the default, or under the only account when
-//! there is just one. Team accounts and pools are a later phase.
+//! there is just one. Accounts can be grouped in [`Pool`]s. Team accounts are a
+//! later phase.
 
 mod codex;
+mod login;
 mod machine;
+mod pools;
+pub(crate) use codex::LOGIN_FILE;
 mod sign_in;
 mod store;
 mod usage;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -31,13 +35,16 @@ use ahp_types::state::SessionConfigPropertySchema;
 use serde::Serialize;
 
 use crate::{
-    AccountId, AccountLaunch, AccountResolver, AgentHostError, OwnerId, ProviderKind, Result,
-    SecretValue,
+    AccountId, AccountLaunch, AccountResolver, AgentHostError, LimitReached, OwnerId, ProviderKind,
+    Result, SecretValue,
 };
 
 pub use codex::CodexLogin;
+pub(crate) use login::login_refused;
 pub(crate) use machine::{OTHER_LOGIN_ENV, is as is_machine_login};
+pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
+pub(crate) use usage::refused_at_limit;
 pub use usage::{AccountUsage, UsageWindow};
 
 /// The session config property that carries the account pick.
@@ -149,6 +156,8 @@ pub struct Accounts {
     sign_ins: sign_in::SignIns,
     claude_reports: usage::ClaudeReports,
     machine: machine::Machine,
+    /// Accounts that refused a turn at a limit their usage does not show.
+    refused: Arc<Mutex<HashMap<AccountId, pools::Refused>>>,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -191,6 +200,7 @@ impl Accounts {
             sign_ins: sign_in::SignIns::default(),
             claude_reports: usage::ClaudeReports::default(),
             machine: machine::Machine::default(),
+            refused: Arc::default(),
         })
     }
 
@@ -244,6 +254,12 @@ impl Accounts {
             store::insert(connection, &row)
         })
         .await
+        .inspect(|account| {
+            log(
+                account,
+                "added this machine's own login as an agent account",
+            )
+        })
     }
 
     /// Add a Claude account from a `claude setup-token` token.
@@ -265,6 +281,7 @@ impl Accounts {
         };
         self.blocking(move |connection| store::insert(connection, &row))
             .await
+            .inspect(|account| log(account, "added an agent account from a token"))
     }
 
     /// Add a Codex account: make its `CODEX_HOME` and return how to sign in.
@@ -287,7 +304,10 @@ impl Accounts {
             .blocking(move |connection| store::insert(connection, &row))
             .await;
         match inserted {
-            Ok(account) => Ok((account, CodexLogin::new(&self.codex_program, home))),
+            Ok(account) => {
+                log(&account, "added an agent account that is not signed in yet");
+                Ok((account, CodexLogin::new(&self.codex_program, home)))
+            }
             Err(error) => {
                 // Best effort: the row was never written, so nothing points here.
                 tokio::fs::remove_dir_all(&home).await.ok();
@@ -312,6 +332,7 @@ impl Accounts {
         let (owner, account) = (owner.clone(), account.clone());
         self.blocking(move |connection| store::set_default(connection, &owner, &account))
             .await
+            .inspect(|account| log(account, "made an agent account the default"))
     }
 
     /// Remove an account, its sealed token and, for Codex, its home. The
@@ -337,6 +358,7 @@ impl Accounts {
             let home = codex::home(&self.codex_root, account)?;
             crate::remove_tree(&home).await.ok();
         }
+        log(&removed, "removed an agent account");
         Ok(removed)
     }
 
@@ -345,10 +367,11 @@ impl Accounts {
         let record = self.owned(owner, account).await?;
         refuse_machine_login(&record.account)?;
         if record.account.provider != ProviderKind::Codex {
-            return Err(AgentHostError::InvalidRequest(
-                "only Codex accounts sign in through Labby; replace a Claude token by adding it again"
-                    .into(),
-            ));
+            return Err(AgentHostError::InvalidRequest(format!(
+                "only Codex has a login command to run on Labby's host; for the Claude account `{}`, {}",
+                record.account.label,
+                login::sign_in_again(&record.account)
+            )));
         }
         Ok(CodexLogin::new(
             &self.codex_program,
@@ -379,10 +402,8 @@ impl Accounts {
                     true,
                     "token stored; Claude validates it at session start".into(),
                 ),
-                Err(_) => (
-                    false,
-                    "stored token cannot be opened; add the account again".into(),
-                ),
+                Err(AgentHostError::Conflict(why)) => (false, why),
+                Err(error) => return Err(error),
             },
             ProviderKind::Codex => {
                 codex::status(
@@ -394,6 +415,16 @@ impl Accounts {
             // The store holds no accounts for custom agents.
             ProviderKind::Custom(_) => (false, "custom agents bring their own login".into()),
         };
+        // It can name the account's folder, never its login.
+        tracing::info!(
+            surface = "agent_host",
+            provider = provider.as_str(),
+            account = %account,
+            label = record.account.label,
+            ready,
+            result = message,
+            "checked an agent account"
+        );
         Ok(AccountHealth {
             account_id: account.clone(),
             ready,
@@ -405,14 +436,18 @@ impl Accounts {
     /// this is what its chats last reported.
     pub async fn usage(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountUsage> {
         let record = self.owned(owner, account).await?;
-        let (windows, message) = match record.account.provider {
-            ProviderKind::Claude => self.claude_reports.read(account),
+        let asked = Instant::now();
+        let ((windows, message), hidden) = match record.account.provider {
+            ProviderKind::Claude => (self.claude_reports.read(account), false),
             // Asking starts another Codex, which may refresh the login and is
             // stopped when it takes too long. Stopped between the two, it
             // would sign the machine out.
             ProviderKind::Codex if record.account.machine_login => (
-                Vec::new(),
-                Some("not known; Labby does not ask on this machine's own login, but `/status` in Codex shows it".into()),
+                (
+                    Vec::new(),
+                    Some("not known; Labby does not ask on this machine's own login, but `/status` in Codex shows it".into()),
+                ),
+                false,
             ),
             ProviderKind::Codex => {
                 let home = codex::home(&self.codex_root, account)?;
@@ -420,7 +455,8 @@ impl Accounts {
                 // Goes on when the caller leaves: Codex may be renewing the
                 // login, and a stop before it is saved signs the account out.
                 tokio::spawn(async move {
-                    let reading = usage::codex(&accounts.codex_program, &home).await;
+                    let reading = usage::codex(&accounts.codex_program, &home, &account).await;
+                    let reading = accounts.claude_reports.or_last(&account, asked, reading);
                     if let Err(gone @ AgentHostError::NotFound(_)) =
                         accounts.owned(&owner, &account).await
                     {
@@ -434,10 +470,14 @@ impl Accounts {
                 .map_err(join_error)??
             }
             // The store holds no accounts for custom agents.
-            ProviderKind::Custom(_) => (Vec::new(), None),
+            ProviderKind::Custom(_) => ((Vec::new(), None), false),
         };
         Ok(AccountUsage {
             account_id: account.clone(),
+            limit_reached: hidden
+                || windows
+                    .iter()
+                    .any(|window| window.limit_reached && !window.one_model),
             windows,
             message,
         })
@@ -465,6 +505,22 @@ impl Accounts {
         if accounts.is_empty() {
             return Ok(None);
         }
+        let mut choices: Vec<_> = accounts
+            .iter()
+            .map(|account| (account.id.as_str().into(), account.label.clone()))
+            .collect();
+        for pool in self.pools(owner).await? {
+            // An empty one could only fail.
+            let Some(active) = accounts
+                .iter()
+                .find(|account| Some(&account.id) == pool.active.as_ref())
+            else {
+                continue;
+            };
+            let label = format!("{} (pool, now {})", pool.label, active.label);
+            choices.push((pool.id.as_str().into(), label));
+        }
+        let (values, labels) = choices.into_iter().unzip();
         Ok(Some(SessionConfigPropertySchema {
             r#type: "string".into(),
             title: "Account".into(),
@@ -473,18 +529,8 @@ impl Accounts {
                 provider.as_str()
             )),
             default,
-            r#enum: Some(
-                accounts
-                    .iter()
-                    .map(|account| account.id.as_str().into())
-                    .collect(),
-            ),
-            enum_labels: Some(
-                accounts
-                    .iter()
-                    .map(|account| account.label.clone())
-                    .collect(),
-            ),
+            r#enum: Some(values),
+            enum_labels: Some(labels),
             enum_descriptions: None,
             read_only: None,
             items: None,
@@ -504,7 +550,7 @@ impl Accounts {
         let record = self
             .blocking(move |connection| store::get(connection, &id))
             .await?
-            .ok_or_else(|| AgentHostError::NotFound(format!("account {account}")))?;
+            .ok_or_else(|| store::no_account(account))?;
         if &record.account.owner != owner {
             return Err(AgentHostError::Forbidden);
         }
@@ -525,9 +571,28 @@ impl Accounts {
 
     fn claude_token(&self, record: &store::StoredAccount) -> Result<SecretValue> {
         let sealed = record.sealed.as_deref().ok_or_else(|| {
-            AgentHostError::NotFound(format!("token for account {}", record.account.id))
+            AgentHostError::Conflict(format!(
+                "the Claude account `{}` has no stored token; {}",
+                record.account.label,
+                login::sign_in_again(&record.account)
+            ))
         })?;
-        self.sealer.open(&aad(&record.account.id), sealed)
+        self.sealer
+            .open(&aad(&record.account.id), sealed)
+            .map_err(|error| {
+                tracing::warn!(
+                    surface = "agent_host",
+                    account = %record.account.id,
+                    label = record.account.label,
+                    kind = error.kind(),
+                    "a stored agent token could not be opened"
+                );
+                AgentHostError::Conflict(format!(
+                    "Labby cannot read the stored token of the Claude account `{}`, as when its encryption key was replaced; {}",
+                    record.account.label,
+                    login::sign_in_again(&record.account)
+                ))
+            })
     }
 
     async fn blocking<T: Send + 'static>(
@@ -555,6 +620,120 @@ impl AccountResolver for Accounts {
         self.session_config_property(owner, provider).await
     }
 
+    async fn after_limit(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+        began: Instant,
+    ) -> Result<Option<LimitReached>> {
+        self.next_in_pool(owner, account, began).await
+    }
+
+    async fn copy_session(
+        &self,
+        from: &AccountLaunch,
+        to: &AccountId,
+        session: &str,
+    ) -> Result<()> {
+        if from.env.contains_key(machine::CLAUDE_CONFIG_ENV) {
+            return Err(AgentHostError::InvalidRequest(
+                "this machine's own Claude login keeps its chats in a folder of its own, so this chat cannot go on under another account".into(),
+            ));
+        }
+        // Claude keeps its sessions in one place for all other accounts.
+        let Some(home) = from.env.get(CODEX_HOME_ENV) else {
+            return Ok(());
+        };
+        let from = PathBuf::from(home.expose());
+        let to = codex::home(&self.codex_root, to)?;
+        if !to.is_dir() {
+            return Err(AgentHostError::NotFound(
+                "the next account's Codex home".into(),
+            ));
+        }
+        let session = session.to_owned();
+        tokio::task::spawn_blocking(move || codex::copy_session(&from, &to, &session))
+            .await
+            .map_err(join_error)?
+    }
+
+    async fn login_refused(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+        why: &str,
+    ) -> Option<String> {
+        let account = self.owned(owner, account).await.ok()?.account;
+        tracing::warn!(
+            surface = "agent_host",
+            provider = account.provider.as_str(),
+            account = %account.id,
+            label = account.label,
+            "the provider did not accept an account's login"
+        );
+        Some(login::refused(&account, why))
+    }
+
+    async fn copies(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        session: &str,
+    ) -> Result<Vec<AccountLaunch>> {
+        let mut copies = Vec::new();
+        if provider != ProviderKind::Codex {
+            return Ok(copies);
+        }
+        for other in self.list(owner, Some(provider)).await? {
+            let found = async {
+                let launch = self.resolve(owner, provider, Some(&other.id)).await?;
+                let Some(home) = launch.env.get(CODEX_HOME_ENV) else {
+                    return Ok((launch, codex::Kept::Missing));
+                };
+                let (home, session) = (PathBuf::from(home.expose()), session.to_owned());
+                let copy = move || codex::copy_in(&home, &session);
+                let copy = tokio::task::spawn_blocking(copy)
+                    .await
+                    .map_err(join_error)??;
+                Ok::<_, AgentHostError>((launch, copy))
+            };
+            match found.await {
+                // Before anything is deleted. A fork that moved here may not
+                // have run yet, so Codex may not know of it.
+                Ok((_, codex::Kept::Needed)) if other.id == *account => {
+                    return Err(AgentHostError::Conflict(
+                        "a fork of this chat still needs it; delete the fork first".into(),
+                    ));
+                }
+                Ok(_) if other.id == *account => {}
+                Ok((_, codex::Kept::Missing)) => {}
+                Ok((launch, codex::Kept::Free)) => copies.push(launch),
+                Ok((_, copy)) => tracing::info!(
+                    surface = "agent_host",
+                    account = %other.id,
+                    agent_session = session,
+                    why = if copy == codex::Kept::Needed {
+                        "a fork there needs it"
+                    } else {
+                        "a later session there cannot be read, and may be a fork of it"
+                    },
+                    "kept a deleted chat's copy with an account"
+                ),
+                // Such as the machine's own login, which its owner may not use
+                // any more. That must not keep every other chat from going.
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    account = %other.id,
+                    kind = error.kind(),
+                    %error,
+                    "could not look for a deleted chat's copy with an account"
+                ),
+            }
+        }
+        Ok(copies)
+    }
+
     fn note_update(&self, account: &AccountId, began: Instant, params: &serde_json::Value) {
         self.claude_reports.note(account, began, params);
     }
@@ -580,7 +759,8 @@ impl AccountResolver for Accounts {
             });
         }
         let record = if let Some(requested) = requested {
-            self.owned(owner, requested).await?
+            let picked = self.picked(owner, requested).await?;
+            self.owned(owner, &picked).await?
         } else {
             let (owner, chosen) = (owner.clone(), owner.clone());
             let default = self
@@ -588,7 +768,8 @@ impl AccountResolver for Accounts {
                 .await?
                 .ok_or_else(|| {
                     AgentHostError::NotFound(format!(
-                        "no default {} account for {chosen}; add one or pick one",
+                        "no default {} account for {chosen}; pick an account for this chat, or add one under Settings, Agent accounts, or with `labby auth account add {} NAME`",
+                        provider.as_str(),
                         provider.as_str()
                     ))
                 })?;
@@ -596,8 +777,8 @@ impl AccountResolver for Accounts {
         };
         if record.account.provider != provider {
             return Err(AgentHostError::InvalidRequest(format!(
-                "account {} is a {} account, not {}",
-                record.account.id,
+                "account `{}` is a {} account, not {}; pick another",
+                record.account.label,
                 record.account.provider.as_str(),
                 provider.as_str()
             )));
@@ -635,6 +816,18 @@ fn aad(id: &AccountId) -> Vec<u8> {
     format!("labby-agent-host-account/v1/{id}").into_bytes()
 }
 
+/// Log what happened to `account`. Its label is the owner's own name for it.
+fn log(account: &Account, what: &str) {
+    tracing::info!(
+        surface = "agent_host",
+        provider = account.provider.as_str(),
+        account = %account.id,
+        label = account.label,
+        machine_login = account.machine_login,
+        "{what}"
+    );
+}
+
 /// Labby must not replace the login the machine's other programs use.
 fn refuse_machine_login(account: &Account) -> Result<()> {
     if account.machine_login {
@@ -656,11 +849,24 @@ fn valid_label(label: &str) -> Result<String> {
             "label must be 1 to {MAX_LABEL_CHARS} printable characters"
         )));
     }
+    // It is shown and logged as it is.
+    if label.starts_with("sk-ant-") {
+        return Err(AgentHostError::InvalidRequest(
+            "that is a token, not a name; give the account a name".into(),
+        ));
+    }
     Ok(label.to_owned())
 }
 
 fn join_error(error: tokio::task::JoinError) -> AgentHostError {
-    AgentHostError::Io(std::io::Error::other(error))
+    // Without what a bug says of itself: that can quote a value.
+    tracing::error!(
+        panicked = error.is_panic(),
+        "work on the accounts broke off"
+    );
+    AgentHostError::Io(std::io::Error::other(
+        "Labby broke off the work on the accounts",
+    ))
 }
 
 #[cfg(test)]

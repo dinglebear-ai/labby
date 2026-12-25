@@ -199,6 +199,9 @@
   border: 1px solid rgba(249, 168, 196, 0.35);
 }
 
+/* The default outline of a field or an unpicked choice does not show on this card. */
+.phoenix-approval :is([data-slot='input'], [data-slot='textarea'], [data-slot='checkbox'], [data-slot='radio-group-item']):not(:focus-visible, [data-state='checked']) { border-color: var(--aurora-border-strong); }
+
 .phoenix-approval-action { font: 500 13.5px/1.4 var(--font-mono); overflow-wrap: anywhere; }
 
 .phoenix-notice {
@@ -364,6 +367,8 @@
 
 .phoenix-choice-list { display: flex; flex-direction: column; gap: 2px; max-height: 236px; margin: 0 -4px; padding: 0 4px; overflow-y: auto; }
 .phoenix-choice-row {
+  /* Holds the hidden input of a radio or checkbox, which would stretch the panel otherwise. */
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -442,7 +447,7 @@
 
 @media (pointer: coarse) {
   .phoenix-agent-button { height: 44px; }
-  .phoenix-approval [data-slot="button"], .phoenix-choice-row, .phoenix-choice-chips button, .phoenix-choice-search { min-height: 44px; }
+  .phoenix-approval [data-slot="button"], .phoenix-approval [data-slot="input"], .phoenix-choice-row, .phoenix-choice-chips button, .phoenix-choice-search { min-height: 44px; }
   .phoenix-choice-chips button { border-radius: 22px; }
   .phoenix-agent-field > header > button { position: relative; }
   .phoenix-agent-field > header > button::after { content: ''; position: absolute; inset: -14px -12px; }

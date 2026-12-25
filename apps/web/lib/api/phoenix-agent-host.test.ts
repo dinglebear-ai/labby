@@ -37,6 +37,14 @@ test('a finished turn reads as the user message, its streamed answer and its too
   assert.deepEqual(view.approvals, [])
 })
 
+test('turns without a start time keep their place and claim no time', () => {
+  const turn = (id: string, startedAt?: string) => ({ id, ...(startedAt ? { startedAt } : {}), state: 'complete', message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: `${id} done` }] })
+  const view = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('old'), turn('now', startedAt), turn('elsewhere')] })
+  const inOrder = [...view.messages].sort((a, b) => (a.created_at_ms ?? 0) - (b.created_at_ms ?? 0))
+  assert.deepEqual(inOrder.map((message) => message.text), ['old', 'old done', 'now', 'now done', 'elsewhere', 'elsewhere done'])
+  assert.deepEqual(view.messages.map((message) => message.time_unknown ?? false), [true, true, false, false, true, true])
+})
+
 test('a running turn exposes its pending approval and question, and no final answer', () => {
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',
@@ -58,6 +66,19 @@ test('a running turn exposes its pending approval and question, and no final ans
   assert.equal(view.approvals[0].title, 'rm -rf build')
   assert.deepEqual(view.approvals[0].options.map((option) => option.kind), ['approve', 'deny'])
   assert.deepEqual(view.inputs, [{ requestId: 'q1', message: 'Which branch?' }])
+})
+
+test('a question that waits brings its choices and what was answered before', () => {
+  const questions = [{ id: 'color', message: 'Which color?', kind: 'single-select', options: [{ id: 'r', label: 'Red' }] }]
+  const answers = { color: { state: 'draft', value: { kind: 'selected', value: 'r' } } }
+  const inputs = (request: object, response?: string) => projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [],
+    activeTurn: { id: 't1', startedAt, message: { text: 'go' }, usage: undefined, responseParts: [{ kind: 'inputRequest', request, response }] },
+  }).inputs
+  assert.deepEqual(inputs({ id: 'q1', questions }), [{ requestId: 'q1', message: '', questions }])
+  assert.deepEqual(inputs({ id: 'q1#1', message: 'Please fix', questions, answers }), [{ requestId: 'q1#1', message: 'Please fix', questions, answers }])
+  assert.deepEqual(inputs({ id: 'q1', questions }, 'accept'), [])
 })
 
 test('only a web address that shows where it goes becomes a link', () => {
@@ -105,6 +126,7 @@ function fakeHost(lifecycle: 'ready' | 'failed' = 'ready', agents = [{ provider:
   const client = {
     connectionState: { status: 'connected' },
     initialize: async () => ({ protocolVersion: '1.1.0', serverSeq: 0, snapshots: [{ resource: 'ahp-root://', fromSeq: 0, state: { agents } }] }),
+    attachSubscription: () => empty,
     subscribe: async (uri: string) => ({
       result: {
         snapshot: uri.startsWith('ahp-chat:')
@@ -272,16 +294,17 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
       far.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
     }
   })()
-  const action = (channel: string, value: Record<string, unknown>) => {
+  const action = (channel: string, value: Record<string, unknown>, rejectionReason?: string) => {
     seq += 1
-    far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: seq, action: value } }))
+    far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: seq, action: value, ...(rejectionReason ? { rejectionReason } : {}) } }))
   }
   const open = async () => {
     const client = new AhpClient(near)
     client.connect()
     return client as unknown as AgentHostClient
   }
-  return { open, session, chat, subscribes, dispatched, created, action, close: () => far.close() }
+  const notify = (method: string, params: Record<string, unknown>) => far.send(JSON.stringify({ jsonrpc: '2.0', method, params }))
+  return { open, session, chat, subscribes, dispatched, created, action, notify, close: () => far.close() }
 }
 
 const modeSchema = (choices: string[]) => ({ type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: choices, sessionMutable: true } } })
@@ -343,6 +366,43 @@ test('a new chat is offered what its agent lists, and starts with the picks', as
   assert.equal(phoenix.settings(started.session_id)?.error, 'Mode was not changed: not for this account')
   assert.equal(host.created[0].provider, 'claude')
   assert.deepEqual(host.created[0].config, { mode: 'code' })
+  host.close()
+})
+
+test('an answer the agent host refuses says why and leaves the question open', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await phoenix.read(host.session)
+  host.action(host.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  host.action(host.chat, { type: 'chat/inputRequested', request: { id: 'q1', questions: [{ id: 'c', message: 'Which color?', kind: 'text' }] } })
+  await settle()
+  const answer = { type: 'chat/inputCompleted', requestId: 'q1', response: 'accept' }
+  const refused = assert.rejects(phoenix.answerInput(host.session, 'q1', 'accept'), { message: 'The question c needs an answer.' })
+  await settle()
+  assert.deepEqual(host.dispatched, [answer])
+  host.action(host.chat, answer, 'The question c needs an answer.')
+  await refused
+  assert.deepEqual((await phoenix.read(host.session)).inputs?.map((request) => request.requestId), ['q1'])
+  const taken = phoenix.answerInput(host.session, 'q1', 'accept')
+  await settle()
+  host.action(host.chat, answer)
+  await taken
+  assert.deepEqual((await phoenix.read(host.session)).inputs, [])
+  host.close()
+})
+
+test('a chat closed by another client ends the turn and the answer that wait on it', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await phoenix.read(host.session)
+  const turn = assert.rejects(phoenix.send(host.session, 'hi'), { message: 'This chat was closed somewhere else' })
+  host.action(host.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  host.action(host.chat, { type: 'chat/inputRequested', request: { id: 'q1', questions: [{ id: 'c', message: 'Which color?', kind: 'text' }] } })
+  await settle()
+  const answer = assert.rejects(phoenix.answerInput(host.session, 'q1', 'accept'), { message: 'This chat was closed somewhere else' })
+  await settle()
+  host.notify('root/sessionRemoved', { channel: 'ahp-root://', session: host.session })
+  await Promise.all([turn, answer])
   host.close()
 })
 

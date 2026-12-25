@@ -65,6 +65,11 @@ use turns::{ChatMapper, Shown, field, now_ms, text};
 /// The answer to a prompt the mapper sent, which it delivers to itself
 /// through the provider event channel.
 pub const PROMPT_RESULT_METHOD: &str = "_labby/prompt_result";
+/// What the id of a turn begins with that only shows a message.
+pub(crate) const NOTICE_TURN: &str = "notice-";
+/// Set in a [`PROMPT_RESULT_METHOD`] whose error says that the provider does not
+/// take the account's login: the agent's reason, or an empty text.
+pub(crate) const LOGIN_REFUSED: &str = "loginRefused";
 /// The answer to a steering request the mapper sent, delivered the same way.
 pub const STEER_RESULT_METHOD: &str = "_labby/steer_result";
 /// The answer to a settings change the mapper sent, delivered the same way.
@@ -87,6 +92,16 @@ const CAUGHT_UP_TIMEOUT: Duration = Duration::from_secs(10);
 /// counts as over. ACP v1 has no message that says so; v2 does, in
 /// [`AGENT_STATE_METHOD`].
 const QUIET_AFTER: Duration = Duration::from_secs(15);
+
+/// How long an agent may take to end a turn that a client stopped. The next
+/// message waits for that, and one that hangs would never let it go.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Says that [`CANCEL_TIMEOUT`] is over for a turn.
+const CANCEL_OVERDUE_METHOD: &str = "_labby/cancel_overdue";
+
+/// Says that the session of an agent that hangs is closed.
+const HUNG_CLOSED_METHOD: &str = "_labby/hung_closed";
 
 /// How long an unfinished tool call keeps such a turn open without output. A
 /// quiet tool can take long, but one whose end the agent never reports must
@@ -236,10 +251,15 @@ struct Live {
     cursors: Cursors,
     /// Those from before a replay that announces them again.
     replaced_cursors: Cursors,
+    /// Those from before the agent stopped to go back, for a copy that does not
+    /// last.
+    cursors_before: Option<Cursors>,
     /// The chat the session's turns run in.
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
     cancelled: Option<String>,
+    /// The agent did not answer that in time, so its session is being closed.
+    hangs: bool,
     /// A turn started before that answer came, or before the agent took the
     /// settings changed ahead of it or went back to an earlier point: its prompt
     /// waits, so the cancelled turn's last output cannot land in it and it runs
@@ -340,7 +360,33 @@ impl Live {
 
     /// Whether a new prompt has to wait for something the agent still does.
     fn holds_prompts(&self) -> bool {
-        self.cancelled.is_some() || self.is_changing() || self.rewinding.is_some()
+        self.cancelled.is_some() || self.hangs || self.is_changing() || self.rewinding.is_some()
+    }
+
+    /// Whether the host may approve an MCP tool call: the agent's mode is one
+    /// of Codex's own that write, and no other is on its way or among the
+    /// settings clients see, `shown`. A permission profile of the person's
+    /// configuration is a mode too, and can be for reading only.
+    fn may_approve(&self, shown: &Map<String, Value>) -> bool {
+        let restricts = |key: &str, value: &Value| match key {
+            config::MODE_KEY => value != "workspace-write" && value != "agent",
+            "collaboration_mode" => value != "default",
+            _ => false,
+        };
+        let changes = self.changes.iter().map(|(key, value)| (key, value));
+        self.config.contains_key(config::MODE_KEY)
+            && !self
+                .config
+                .iter()
+                .chain(
+                    self.changing
+                        .iter()
+                        .map(|change| (&change.key, &change.value)),
+                )
+                .chain(self.overdue.values().map(|(key, value)| (key, value)))
+                .chain(changes)
+                .chain(shown)
+                .any(|(key, value)| restricts(key, value))
     }
 
     /// Settings a client changed that the agent has not answered for yet.
@@ -422,6 +468,7 @@ impl Live {
             // The replay that was to name them again was cut off.
             self.cursors = std::mem::take(&mut self.replaced_cursors);
         }
+        self.cursors.age();
         *self = Self {
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),
@@ -430,6 +477,7 @@ impl Live {
             shown_before: self.shown_before || self.shown,
             children: self.children.stopped(),
             cursors: std::mem::take(&mut self.cursors),
+            cursors_before: self.cursors_before.take(),
             // Its request is answered with the exit, which puts the turns back.
             rewinding: self.rewinding.take(),
             refused_turn: self.refused_turn.take(),
@@ -457,6 +505,7 @@ pub struct AcpMapper {
     sessions: Arc<Mutex<HashMap<SessionId, Live>>>,
     config_timeout: Duration,
     rewind_timeout: Duration,
+    cancel_timeout: Duration,
     quiet_after: Duration,
     stuck_after: Duration,
     /// Who waits for the events sent so far, by the id in the event behind
@@ -480,6 +529,7 @@ impl AcpMapper {
             sessions: Arc::default(),
             config_timeout: CONFIG_TIMEOUT,
             rewind_timeout: REWIND_TIMEOUT,
+            cancel_timeout: CANCEL_TIMEOUT,
             waiting: Arc::default(),
             quiet_after: QUIET_AFTER,
             stuck_after: STUCK_AFTER,
@@ -489,6 +539,12 @@ impl AcpMapper {
     #[cfg(test)]
     pub(crate) fn with_rewind_timeout(mut self, limit: Duration) -> Self {
         self.rewind_timeout = limit;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_cancel_timeout(mut self, limit: Duration) -> Self {
+        self.cancel_timeout = limit;
         self
     }
 
@@ -629,53 +685,52 @@ impl AcpMapper {
         turn_id: &str,
         message: &Value,
         shown: Shown,
+        started_ms: i64,
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
-        let now = now_ms();
-        let blocks = prompt::to_acp_prompt(message);
+        let blocks = prompt::to_acp_prompt(message, &annotations(context, message));
         let (actions, send) = self.with(context.session, |live| {
             live.chat = Some(chat.to_owned());
             live.cursors.reopen(turn_id);
             // It was written for a chat that the agent did not go back to.
             let refused = live.refused_turn.take_if(|(refused, _)| refused == turn_id);
             match refused.map_or(blocks, |(_, why)| Err(why)) {
-                Err(reason) => (live.refuse(turn_id, now, shown, &reason), None),
+                Err(reason) => (live.refuse(turn_id, started_ms, shown, &reason), None),
                 Ok(blocks) if live.holds_prompts() => {
                     let mut after = live.pending_keys();
                     after.extend(live.together.keys().cloned());
                     live.deferred = Some(Deferred {
                         turn_id: turn_id.to_owned(),
-                        started_ms: now,
+                        started_ms,
                         shown,
                         blocks,
                         after,
                     });
                     (Vec::new(), None)
                 }
-                Ok(blocks) => (live.mapper().begin_local(turn_id, now, shown), Some(blocks)),
+                Ok(blocks) => (
+                    live.mapper().begin_local(turn_id, started_ms, shown),
+                    Some(blocks),
+                ),
             }
         });
         self.publish(context.dispatcher, context.session, actions);
         if let Some(blocks) = send {
-            self.send_prompt(context.provider, context.session, turn_id, blocks)
-                .await;
+            self.send_prompt(context, turn_id, blocks).await;
         }
     }
 
-    async fn send_prompt<P>(
-        &self,
-        provider: &P,
-        session: &SessionId,
-        turn_id: &str,
-        blocks: Vec<Value>,
-    ) where
+    async fn send_prompt<P>(&self, context: &MapContext<'_, P>, turn_id: &str, blocks: Vec<Value>)
+    where
         P: ProviderRuntime + Clone + 'static,
     {
-        self.with(session, |live| live.shown = true);
+        self.with(context.session, |live| live.shown = true);
+        let uri = context.dispatcher.session_uri(context.session);
+        context.dispatcher.prompted(&uri);
         self.spawn_request(
-            provider,
-            session,
+            context.provider,
+            context.session,
             "session/prompt",
             // The mark stays here: with it, the answer of an ACP v2 agent names
             // the message that opened this turn.
@@ -749,7 +804,26 @@ impl AcpMapper {
                     if matches!(error, crate::AgentHostError::Provider(_)) {
                         tag["refused"] = json!(true);
                     }
-                    tag["error"] = json!(error.to_string());
+                    // Asked here, because the text for people leaves out the
+                    // code that says so.
+                    if answer_method == PROMPT_RESULT_METHOD
+                        && let crate::AgentHostError::Provider(said) = &error
+                        && let Some(why) = crate::accounts::login_refused(said)
+                    {
+                        tag[LOGIN_REFUSED] = json!(why);
+                    }
+                    // The host logs an exit.
+                    if !matches!(error, crate::AgentHostError::ProviderExited(_)) {
+                        tracing::warn!(
+                            surface = "agent_host",
+                            %session,
+                            method,
+                            kind = error.kind(),
+                            %error,
+                            "the agent refused a request"
+                        );
+                    }
+                    tag["error"] = json!(error.with_advice());
                 }
             }
             let answer = ProviderEvent::Notification {
@@ -781,6 +855,7 @@ impl AcpMapper {
             return;
         }
         let result = field(params, "result");
+        self.prompt_used(dispatcher, session, turn_id, params);
         // ACP v2 has the reason in an answer that is no error itself.
         let failed = text(result, "stopReason") == Some("error");
         let error = text(params, "error")
@@ -793,10 +868,7 @@ impl AcpMapper {
             })
             .unwrap_or_else(|| turn_id.to_owned());
         let counted = self.with(session, |live| live.mapper().is_counted());
-        let usage = result
-            .get("usage")
-            .filter(|usage| usage.is_object())
-            .map(|usage| prompt_usage(dispatcher, chat.as_deref(), &visible, usage, counted));
+        let usage = prompt_usage(dispatcher, chat.as_deref(), &visible, result, counted);
         let actions = self.with(session, |live| {
             if live.cancelled.as_deref() == Some(turn_id) {
                 live.cancelled = None;
@@ -885,18 +957,34 @@ impl AcpMapper {
                         return None;
                     }
                     let turn = live.mapper().active_turn_id().map(str::to_owned);
-                    Some((turn, live.mapper().is_counted()))
+                    let said = turn
+                        .as_deref()
+                        .and_then(|id| live.mapper().last_message(id));
+                    let said = said.map(str::to_owned);
+                    Some((turn, live.mapper().is_counted(), said))
                 });
-                let Some((turn, counted)) = open else {
+                let Some((turn, counted, said)) = open else {
                     return;
                 };
                 // Read without the mapper's lock, which a starting session
                 // takes while it holds the host's.
-                let usage = field(params, "usage");
                 let mut actions = Vec::new();
                 let ended = turn.as_deref();
-                if let Some(turn) = ended.filter(|_| usage.is_object()) {
-                    let usage = prompt_usage(dispatcher, chat.as_deref(), turn, usage, counted);
+                if let Some(turn) = ended
+                    && let Some(usage) =
+                        prompt_usage(dispatcher, chat.as_deref(), turn, params, counted)
+                {
+                    if let Some(chat) = chat.as_deref()
+                        && field(params, "usage").is_object()
+                    {
+                        let stopped = text(params, "stopReason") != Some("end_turn");
+                        dispatcher.record_usage(chat, Some(turn), |record, at| {
+                            record.answered(at, params, stopped);
+                            if let Some(said) = &said {
+                                record.said(at, said);
+                            }
+                        });
+                    }
                     actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
                 }
                 self.with(session, |live| {
@@ -970,7 +1058,12 @@ impl AcpMapper {
         let Some((turn_id, blocks)) = deferred else {
             return;
         };
-        self.send_prompt(provider, session, &turn_id, blocks).await;
+        let context = MapContext {
+            provider,
+            dispatcher,
+            session,
+        };
+        self.send_prompt(&context, &turn_id, blocks).await;
         // A steer sent while the turn waited goes out behind its prompt.
         if let Some(chat) = self.chat_of(dispatcher, session) {
             let context = MapContext {
@@ -1014,7 +1107,7 @@ impl AcpMapper {
                 .map_err(|error| error.to_string())
                 .and_then(|started| context.dispatcher.dispatch(chat, started));
             let Err(error) = started else {
-                self.start_turn(context, chat, &turn_id, message, Shown::default())
+                self.start_turn(context, chat, &turn_id, message, Shown::default(), now_ms())
                     .await;
                 return;
             };
@@ -1040,8 +1133,10 @@ impl AcpMapper {
         if sent {
             return;
         }
-        match prompt::to_acp_prompt(message) {
+        match prompt::to_acp_prompt(message, &annotations(context, message)) {
             Ok(blocks) => {
+                let uri = context.dispatcher.session_uri(context.session);
+                context.dispatcher.prompted(&uri);
                 self.spawn_request(
                     context.provider,
                     context.session,
@@ -1147,9 +1242,93 @@ impl AcpMapper {
         self.publish(dispatcher, session, actions);
     }
 
+    /// Record what an answered prompt used. Also when a client stopped it or
+    /// its turn is over, since the tokens are spent all the same.
+    fn prompt_used(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        turn_id: &str,
+        params: &Value,
+    ) {
+        let Some(chat) = self.chat_of(dispatcher, session) else {
+            return;
+        };
+        let (turn, message) = self.with(session, |live| {
+            let mapper = live.mapper();
+            // A steered prompt goes on in the turn now on screen.
+            let steered = mapper.active_origin_id() == Some(turn_id);
+            let shown = mapper.active_turn_id().filter(|_| steered);
+            let turn = shown.unwrap_or(turn_id);
+            (
+                turn.to_owned(),
+                mapper.last_message(turn).map(str::to_owned),
+            )
+        });
+        let result = field(params, "result");
+        let stopped = text(params, "error").is_some()
+            || matches!(text(result, "stopReason"), Some("cancelled" | "error"));
+        dispatcher.record_usage(&chat, Some(&turn), |usage, at| {
+            usage.answered(at, result, stopped);
+            if let Some(message) = &message {
+                usage.said(at, message);
+            }
+        });
+    }
+
+    /// Record one model call's tokens, or what the session has cost so far.
+    /// Not what an agent reads out again of a chat's history.
+    fn update_used(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        update: &Value,
+    ) {
+        let kind = text(update, "sessionUpdate");
+        let cost = update.get("cost").filter(|cost| cost.is_object());
+        if kind != Some("token_usage") && (kind != Some("usage_update") || cost.is_none()) {
+            return;
+        }
+        let found = self.with(session, |live| {
+            let lane = live.lane(child)?;
+            if lane.history.is_some() {
+                return None;
+            }
+            let mapper = lane.mapper();
+            let turn = mapper.active_turn_id();
+            let message = turn.and_then(|turn| mapper.last_message(turn));
+            Some((
+                turn.map(str::to_owned),
+                message.map(str::to_owned),
+                child.and_then(|id| Some(live.children.get(id)?.chat.clone())),
+            ))
+        });
+        let Some((turn, message, worker)) = found else {
+            return;
+        };
+        let chat = match child {
+            Some(_) => worker,
+            None => self.chat_of(dispatcher, session),
+        };
+        let Some(chat) = chat else {
+            return;
+        };
+        dispatcher.record_usage(&chat, turn.as_deref(), |usage, at| {
+            match cost {
+                Some(cost) => usage.cost(at, cost),
+                None => usage.call(at, text(update, "model"), field(update, "usage")),
+            }
+            if let Some(message) = &message {
+                usage.said(at, message);
+            }
+        });
+    }
+
     fn session_update(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
         let update = field(params, "update");
         let child = self.with(session, |live| live.child_of(params));
+        self.update_used(dispatcher, session, child.as_deref(), update);
         if text(update, "sessionUpdate") == Some("subagent_update") {
             self.subagent_update(dispatcher, session, child.as_deref(), params);
             return;
@@ -1216,11 +1395,11 @@ impl AcpMapper {
         }
         // The commands also pass through below, for clients that show them all.
         if text(update, "sessionUpdate") == Some("available_commands_update") {
-            let commands = offers::commands(update);
+            let commands = offers::commands(session, update);
             self.with(session, |live| live.commands = commands);
         }
         if text(update, "sessionUpdate") == Some("prompt_suggestions_update") {
-            suggest(dispatcher, session, offers::suggestions(update));
+            suggest(dispatcher, session, offers::suggestions(session, update));
             if update.get("_meta").is_some() || params.get("_meta").is_some() {
                 pass_through(
                     dispatcher,
@@ -1245,12 +1424,13 @@ impl AcpMapper {
         child: Option<&str>,
         params: &Value,
     ) {
-        let update = field(params, "update");
+        let spawn = self.with(session, |live| live.spawn_call(child, params));
+        let update = field(spawn.as_ref().unwrap_or(params), "update");
         let now = now_ms();
         if child.is_none() && self.with(session, |live| live.mapper().opens_turn(update)) {
             self.open_waiting(dispatcher, session);
         }
-        let origins = self.with(session, |live| live.refer(child, params));
+        let origins = self.with(session, |live| live.refer(child, update));
         for id in origins {
             self.show_child(dispatcher, session, &id);
         }
@@ -1273,10 +1453,18 @@ impl AcpMapper {
                 }
             }
         });
+        if child.is_none() && text(update, "sessionUpdate") == Some("usage_update") {
+            let context = json!({"used": field(update, "used"), "size": field(update, "size")});
+            let context = mapped.is_none().then_some(context);
+            set_meta(dispatcher, session, CONTEXT_KEY, context);
+        }
         let shown = without_mark(params);
         // Extension metadata, or content with no typed home, still reaches
         // clients beside what the update mapped to.
-        let extended = unmapped || update.get("_meta").is_some() || params.get("_meta").is_some();
+        let extended = unmapped
+            || spawn.is_some()
+            || update.get("_meta").is_some()
+            || params.get("_meta").is_some();
         match mapped {
             Some(actions) => {
                 self.publish_in(dispatcher, session, child, actions);
@@ -1310,7 +1498,7 @@ impl AcpMapper {
         let Some(chat) = self.chat_of(dispatcher, session) else {
             return;
         };
-        let turn_id = format!("notice-{}", uuid::Uuid::new_v4());
+        let turn_id = format!("{NOTICE_TURN}{}", uuid::Uuid::new_v4());
         let actions = [
             json!({
                 "type": "chat/turnStarted",
@@ -1823,7 +2011,12 @@ impl AcpMapper {
         self.finish_children(dispatcher, session, failed);
         if !failed {
             // A load that failed partway shows no half-replayed history.
+            let first = self.with(session, |live| !live.shown_before);
             self.load_turns(dispatcher, session, None, chat.turns);
+            dispatcher.forget_use(&dispatcher.session_uri(session));
+            if first {
+                dispatcher.shows_all(&dispatcher.session_uri(session));
+            }
             if let Some(title) = title {
                 dispatcher.agent_titled(&dispatcher.session_uri(session), &title, true);
             }
@@ -1841,7 +2034,7 @@ impl AcpMapper {
         dispatcher: &Dispatcher,
         session: &SessionId,
         child: Option<&str>,
-        turns: Vec<ahp_types::state::Turn>,
+        mut turns: Vec<ahp_types::state::Turn>,
     ) {
         let chat = match child {
             None => self.chat_of(dispatcher, session),
@@ -1860,6 +2053,23 @@ impl AcpMapper {
         }
         if child.is_none() {
             self.with(session, |live| live.shown_before = true);
+        }
+        // A replay does not say when a turn ran, only when it was replayed.
+        for turn in &mut turns {
+            turn.started_at = None;
+            turn.duration = None;
+        }
+        let said = self.with(session, |live| {
+            let lane = live.lane(child);
+            lane.map(|lane| lane.mapper().messages())
+        });
+        dispatcher.restore_use(
+            &dispatcher.session_uri(session),
+            &mut turns,
+            &said.unwrap_or_default(),
+        );
+        if child.is_none() {
+            dispatcher.restore_replies(&dispatcher.session_uri(session), &mut turns);
         }
         let loaded = json!({"type": "chat/turnsLoaded", "turns": turns});
         self.publish_in(dispatcher, session, child, vec![loaded]);
@@ -1921,18 +2131,88 @@ impl AcpMapper {
         if !due {
             return;
         }
-        let events = self.events.clone();
         let check = ProviderEvent::Notification {
             session_id: session.clone(),
             method: QUIET_METHOD.to_owned(),
             params: json!({"child": child}),
         };
+        self.send_after(after, check);
+    }
+
+    /// Give the mapper `event` later.
+    fn send_after(&self, wait: Duration, event: ProviderEvent) {
+        let events = self.events.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(after).await;
-            if events.send(check).await.is_err() {
+            tokio::time::sleep(wait).await;
+            if events.send(event).await.is_err() {
                 tracing::debug!(surface = "agent_host", "provider event sink closed");
             }
         });
+    }
+
+    /// An agent that did not end the stopped turn `prompt` hangs. Its session is
+    /// closed, and [`Self::hung_closed`] goes on from there: every session's
+    /// events wait behind this one.
+    fn cancel_overdue<P>(&self, context: &MapContext<'_, P>, prompt: Option<&str>)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let hangs = self.with(context.session, |live| {
+            let hangs = live.cancelled.is_some() && live.cancelled.as_deref() == prompt;
+            hangs && !std::mem::replace(&mut live.hangs, true)
+        });
+        if !hangs {
+            return;
+        }
+        let (provider, session) = (context.provider.clone(), context.session.clone());
+        let (events, waited) = (self.events.clone(), self.cancel_timeout);
+        tokio::spawn(async move {
+            let closed = provider.close(&session).await;
+            // One that is not there, or being closed, needs it no more.
+            let failed = closed
+                .err()
+                .filter(|error| !matches!(error, crate::AgentHostError::NotFound(_)));
+            let outcome = if failed.is_none() {
+                "closed its session"
+            } else {
+                "it did not confirm that its session is closed"
+            };
+            tracing::warn!(
+                surface = "agent_host",
+                action = "cancel_overdue",
+                %session,
+                waited_ms = waited.as_millis(),
+                error = failed.as_ref().map(tracing::field::display),
+                outcome,
+                "the agent did not end a stopped turn"
+            );
+            let closed = ProviderEvent::Notification {
+                session_id: session,
+                method: HUNG_CLOSED_METHOD.to_owned(),
+                params: json!({"closed": failed.is_none()}),
+            };
+            if events.send(closed).await.is_err() {
+                tracing::debug!(surface = "agent_host", "provider event sink closed");
+            }
+        });
+    }
+
+    /// The session of an agent that hung is closed: go on as if the agent had
+    /// exited, unless it did meanwhile. The next message starts it again.
+    fn hung_closed(&self, session: &SessionId, closed: bool) {
+        if !self.with(session, |live| live.hangs) {
+            return;
+        }
+        let reason = if closed {
+            "the agent did not stop when it was asked to, so Labby closed it; send a message to start it again"
+        } else {
+            "the agent did not stop when it was asked to and did not let Labby close the chat, so it may still be working on the message that was stopped; if it goes on, start a new session"
+        };
+        let exited = ProviderEvent::Exited {
+            session_id: session.clone(),
+            reason: reason.to_owned(),
+        };
+        self.send_after(Duration::ZERO, exited);
     }
 
     /// End a turn the agent started by itself once it has been quiet, with no
@@ -2024,6 +2304,43 @@ impl AcpMapper {
         if asks && !cancelled {
             self.open_for_request(dispatcher, session, child);
         }
+        if asks
+            && !cancelled
+            && let Some((answer, server)) = self.approve(dispatcher, session, child, &params)
+        {
+            let provider = context.provider.clone();
+            let session = session.clone();
+            let call = text(field(&params, "toolCall"), "toolCallId");
+            let tool = call.and_then(|call| {
+                self.with(&session, |live| {
+                    live.lane(child)?.mapper().mcp_tool(call).map(str::to_owned)
+                })
+            });
+            // Every session's events wait behind this one.
+            run_apart(async move {
+                match provider.respond(&session, request_id, Ok(answer)).await {
+                    Ok(()) => tracing::info!(
+                        surface = "agent_host",
+                        session = %session,
+                        server = ?server,
+                        tool = ?tool,
+                        "approved an MCP tool call as the session's client asked"
+                    ),
+                    // The text is the host's own, with nothing of the call.
+                    Err(error) => tracing::warn!(
+                        surface = "agent_host",
+                        session = %session,
+                        server = ?server,
+                        tool = ?tool,
+                        kind = error.kind(),
+                        error = %error,
+                        "the approval of an MCP tool call was not delivered"
+                    ),
+                }
+            })
+            .await;
+            return;
+        }
         let shown = match method.as_str() {
             "session/request_permission" => {
                 self.permission(dispatcher, session, child, &request_id, &params)
@@ -2052,12 +2369,10 @@ impl AcpMapper {
                     ),
                     // NotFound: the runtime settled it already. Anything else
                     // leaves the cancelled prompt waiting on the agent.
-                    Err(error) => tracing::warn!(
-                        surface = "agent_host",
-                        session = %session,
-                        method = %method,
-                        kind = error.kind(),
-                        "could not answer a request that reached a cancelled turn"
+                    Err(error) => undelivered(
+                        &session,
+                        "the answer to a request of a stopped turn",
+                        &error,
                     ),
                 }
             })
@@ -2069,6 +2384,50 @@ impl AcpMapper {
                 json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
             );
         }
+    }
+
+    /// The answer to Codex's question whether a tool of an MCP server may run,
+    /// when a client asked at the session's start that the host approves that
+    /// server's calls, and that server. Only in a mode known to write.
+    fn approve(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        params: &Value,
+    ) -> Option<(Value, String)> {
+        let uri = dispatcher.session_uri(session);
+        // It has a client's change before the session's queue gets to it.
+        let shown = dispatcher.session_state(&uri)?.config?.values;
+        let server = self.with(session, |live| {
+            if !live.may_approve(&shown) {
+                return None;
+            }
+            let lane = live.lane(child)?;
+            let server = lane.mapper().approval_server(params)?.to_owned();
+            let call = text(field(params, "toolCall"), "toolCallId")?;
+            // Another question about the call is open.
+            (!lane.parked.contains_key(call)).then_some(server)
+        })?;
+        if !dispatcher.approves_mcp_server(&uri, &server) {
+            return None;
+        }
+        // Only this call: a lasting answer would hold in read-only mode too.
+        let option = field(params, "options")
+            .as_array()?
+            .iter()
+            .find(|option| text(option, "kind") == Some("allow_once"))
+            .and_then(|option| text(option, "optionId"))?;
+        let actions = self.with(session, |live| {
+            Some(
+                live.lane(child)?
+                    .mapper()
+                    .approved_by_setting(field(params, "toolCall")),
+            )
+        })?;
+        self.publish_in(dispatcher, session, child, actions);
+        let answer = json!({"outcome": {"outcome": "selected", "optionId": option}});
+        Some((answer, server))
     }
 
     fn permission(
@@ -2359,11 +2718,7 @@ impl AcpMapper {
                     .respond(context.session, id, Ok(answer))
                     .await
                 {
-                    tracing::debug!(
-                        surface = "agent_host",
-                        kind = error.kind(),
-                        "form answer not delivered"
-                    );
+                    undelivered(context.session, "a form's answer", &error);
                 }
             }
             Some(Err(request)) => {
@@ -2421,11 +2776,7 @@ impl AcpMapper {
             .respond(context.session, parked.request_id, Ok(answer))
             .await
         {
-            tracing::debug!(
-                surface = "agent_host",
-                kind = error.kind(),
-                "permission answer not delivered"
-            );
+            undelivered(context.session, "a permission's answer", &error);
         }
         self.ask_next(context, parked.next).await;
     }
@@ -2480,6 +2831,15 @@ fn set_instead(now: Option<&Value>) -> String {
         || NOT_OFFERED.to_owned(),
         |now| format!("the agent set it to {now} instead"),
     )
+}
+
+/// The session's comments on files, if the message names any.
+fn annotations<P>(context: &MapContext<'_, P>, message: &Value) -> prompt::Annotations {
+    if !prompt::names_annotations(message) {
+        return prompt::Annotations::default();
+    }
+    let session = context.dispatcher.session_uri(context.session);
+    context.dispatcher.annotations(&session)
 }
 
 /// A change's settings in the order they go to the agent: `mode` last, since
@@ -2558,15 +2918,25 @@ fn keep_newer_steer(dispatcher: &Dispatcher, chat: Option<&str>, started: &mut V
     }
 }
 
-/// `chat/usage` for a prompt's token counts, keeping the context-window
-/// report already on the turn.
+/// `chat/usage` for the token counts and the model in the `answer` that ended a
+/// turn, keeping the context-window report already on it.
 fn prompt_usage(
     dispatcher: &Dispatcher,
     chat: Option<&str>,
     turn_id: &str,
-    usage: &Value,
+    answer: &Value,
     counted: bool,
-) -> Value {
+) -> Option<Value> {
+    let usage = Some(field(answer, "usage")).filter(|usage| usage.is_object());
+    // Claude's and Codex's adapters list the models here. AHP has room for one,
+    // so with several, such as a subagent's own, none is named.
+    let model = match field(field(field(answer, "_meta"), "quota"), "model_usage").as_array() {
+        Some(models) if models.len() == 1 => text(&models[0], "model").filter(|m| !m.is_empty()),
+        _ => None,
+    };
+    if usage.is_none() && !(counted && model.is_some()) {
+        return None;
+    }
     let shown = chat
         .and_then(|chat| dispatcher.chat_state(chat))
         .and_then(|state| state.active_turn)
@@ -2576,25 +2946,32 @@ fn prompt_usage(
         .as_ref()
         .and_then(|usage| usage.meta.clone())
         .unwrap_or_default();
-    meta.insert("acp".to_owned(), usage.clone());
-    if counted {
-        // The model calls' own counts stand.
-        let mut info = serde_json::to_value(shown).unwrap_or_default();
-        info["_meta"] = json!(meta);
-        return info;
-    }
     // What a resumed turn used before is still part of it.
     let mut info = serde_json::to_value(shown)
         .ok()
         .and_then(|shown| shown.as_object().cloned())
         .unwrap_or_default();
+    if let Some(usage) = usage {
+        meta.insert("acp".to_owned(), usage.clone());
+    }
+    if let Some(model) = model {
+        info.entry("model").or_insert_with(|| json!(model));
+        // Codex counts each call without saying which model it was.
+        let counts = meta.get_mut("tokenUsage").and_then(Value::as_array_mut);
+        for count in counts.into_iter().flatten() {
+            if count["model"].is_null() {
+                count["model"] = json!(model);
+            }
+        }
+    }
     info.insert("_meta".to_owned(), json!(meta));
-    for (from, to) in turns::TOKEN_COUNTS {
-        if let Some(count) = usage.get(from).and_then(Value::as_u64) {
+    // The model calls' own counts stand.
+    for (from, to) in turns::TOKEN_COUNTS.iter().filter(|_| !counted) {
+        if let Some(count) = usage.and_then(|usage| usage.get(*from)?.as_u64()) {
             turns::add_count(&mut info, to, count);
         }
     }
-    Value::Object(info)
+    Some(Value::Object(info))
 }
 
 /// The answers a client drafted on an open input request.
@@ -2720,6 +3097,10 @@ const AUTH_KEY: &str = "acpAuth";
 const QUOTA_KEY: &str = "acpQuota";
 const OFFERS_KEY: &str = "acpOffers";
 
+/// The session `_meta` key for the context window the agent reported with no
+/// turn open, such as after a replay. A turn that reports its own removes it.
+const CONTEXT_KEY: &str = "acpContext";
+
 /// Forget what only the last run of the agent said.
 pub(crate) fn forget_run(dispatcher: &Dispatcher, session: &SessionId) {
     suggest(dispatcher, session, Vec::new());
@@ -2776,6 +3157,7 @@ where
                     &start.turn_id,
                     &message,
                     Shown::default(),
+                    now_ms(),
                 )
                 .await;
                 self.send_waiting_steer(&context, channel).await;
@@ -2791,8 +3173,20 @@ where
                 if let Some(turn) = active {
                     let message = serde_json::to_value(&turn.message).unwrap_or_default();
                     let shown = Shown::of(&turn);
-                    self.start_turn(&context, channel, &resume.turn_id, &message, shown)
-                        .await;
+                    // It lasts from its first start, as clients compute its end.
+                    let started_ms = turn
+                        .started_at
+                        .parse::<jiff::Timestamp>()
+                        .map_or_else(|_| now_ms(), jiff::Timestamp::as_millisecond);
+                    self.start_turn(
+                        &context,
+                        channel,
+                        &resume.turn_id,
+                        &message,
+                        shown,
+                        started_ms,
+                    )
+                    .await;
                     self.send_waiting_steer(&context, channel).await;
                 }
             }
@@ -2831,16 +3225,25 @@ where
                 self.publish(context.dispatcher, context.session, actions);
                 self.settle_cursors(context.dispatcher, context.session);
                 self.watch_quiet(context.session, None, self.quiet_after);
-                if let Err(error) = context
+                // First: one that reads nothing more can hold up the next step.
+                let prompt = self.with(context.session, |live| live.cancelled.clone());
+                if let Some(prompt) = prompt {
+                    let overdue = ProviderEvent::Notification {
+                        session_id: context.session.clone(),
+                        method: CANCEL_OVERDUE_METHOD.to_owned(),
+                        params: json!({"turnId": prompt}),
+                    };
+                    self.send_after(self.cancel_timeout, overdue);
+                }
+                let stop = context
                     .provider
-                    .notify(context.session, "session/cancel", json!({}))
-                    .await
-                {
-                    tracing::debug!(
-                        surface = "agent_host",
-                        kind = error.kind(),
-                        "cancel not delivered"
-                    );
+                    .notify(context.session, "session/cancel", json!({}));
+                let stopped = tokio::time::timeout(self.cancel_timeout, stop).await;
+                if let Err(error) = stopped.unwrap_or_else(|_| {
+                    let why = "it takes no messages".to_owned();
+                    Err(crate::AgentHostError::Provider(why))
+                }) {
+                    undelivered(context.session, "a stop", &error);
                 }
                 self.sync_background(context.dispatcher, context.session);
             }
@@ -2874,6 +3277,20 @@ where
                 let message = serde_json::to_value(&pending.message).unwrap_or_default();
                 self.steer(&context, channel, &pending.id, &message).await;
             }
+            // ACP cannot take one back.
+            StateAction::ChatPendingMessageRemoved(removed)
+                if removed.kind == PendingMessageKind::Steering
+                    && self.with(context.session, |live| {
+                        live.steering.contains_key(&removed.id)
+                    }) =>
+            {
+                pass_through(
+                    context.dispatcher,
+                    context.session,
+                    json!({"method": "chat/pendingMessageRemoved", "pendingId": removed.id,
+                        "error": "the agent already has this message"}),
+                );
+            }
             _ => {}
         }
     }
@@ -2895,10 +3312,22 @@ where
         // The closed adapter answers nothing it was asked, so no cancel,
         // deferred turn or question waits on it.
         self.stop(dispatcher, session);
+        let goes_back = dispatcher.is_rewinding(&dispatcher.session_uri(session));
         self.lock()
-            .get(session)
-            .map(|live| live.lost.clone())
+            .get_mut(session)
+            .map(|live| {
+                if goes_back && live.cursors_before.is_none() {
+                    live.cursors_before = Some(live.cursors.clone());
+                }
+                live.lost.clone()
+            })
             .unwrap_or_default()
+    }
+
+    fn settings_kept(&self, session: &SessionId, settings: &Map<String, Value>) {
+        self.with(session, |live| {
+            live.lost.retain(|key, _| !settings.contains_key(key));
+        });
     }
 
     fn turn_failed(&self, session: &SessionId, turn_id: &str) {
@@ -2926,7 +3355,7 @@ where
         };
         let caught_up = tokio::time::timeout(CAUGHT_UP_TIMEOUT, wait).await.is_ok();
         if !caught_up {
-            tracing::warn!(surface = "agent_host", "agent events are far behind");
+            tracing::warn!(surface = "agent_host", %session, "agent events are far behind");
         }
         waiting().remove(&id);
         caught_up
@@ -2949,6 +3378,19 @@ where
             live.config = config::values(&result);
         });
         result
+    }
+
+    fn is_working(&self, session: &SessionId) -> bool {
+        self.lock()
+            .get_mut(session)
+            .is_some_and(|live| live.deferred.is_some() || live.mapper().active_turn_id().is_some())
+    }
+
+    fn is_on_turn(&self, session: &SessionId, turn: &str) -> bool {
+        self.lock().get_mut(session).is_some_and(|live| {
+            live.cancelled.as_deref() != Some(turn)
+                && live.mapper().active_origin_id() == Some(turn)
+        })
     }
 
     fn confirmed(&self, session: &SessionId) -> Map<String, Value> {
@@ -3023,6 +3465,16 @@ where
     async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
         let (dispatcher, session) = (context.dispatcher, context.session);
         let uri = dispatcher.session_uri(session);
+        if let ProviderEvent::Notification { method, params, .. } = &event
+            && method == CAUGHT_UP_METHOD
+            && let Some(id) = text(params, "id")
+        {
+            let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(waiting) = waiting.remove(id) {
+                // One that waits no more needs no answer.
+                let _late = waiting.send(());
+            }
+        }
         if dispatcher.has_session(&uri) {
             self.take_event(&context, event).await;
         }
@@ -3042,9 +3494,21 @@ impl AcpMapper {
         match event {
             ProviderEvent::Notification { method, params, .. } => match method.as_str() {
                 HISTORY_STARTED_METHOD => self.with(session, |live| {
-                    live.root.history = Some(History::new(ChatMapper::new(true)));
-                    live.replaced_cursors = std::mem::take(&mut live.cursors);
+                    let begun = History::new(ChatMapper::new(true));
+                    let cursors = std::mem::take(&mut live.cursors);
+                    if live.root.history.replace(begun).is_none() {
+                        live.replaced_cursors = cursors;
+                    } else {
+                        // Also what the first one said of its subagents.
+                        live.children = live.children.stopped();
+                    }
                 }),
+                CANCEL_OVERDUE_METHOD => {
+                    self.cancel_overdue(context, text(&params, "turnId"));
+                }
+                HUNG_CLOSED_METHOD => {
+                    self.hung_closed(session, field(&params, "closed") == &json!(true));
+                }
                 QUIET_METHOD => self.end_quiet(dispatcher, session, text(&params, "child")),
                 HISTORY_LOADED_METHOD => {
                     let failed = params.get("failed").and_then(Value::as_bool) == Some(true);
@@ -3068,20 +3532,15 @@ impl AcpMapper {
                                 .await;
                         }
                     }
-                    self.send_rewind(context.provider, session).await;
+                    self.send_rewind(context.provider, dispatcher, session)
+                        .await;
                 }
-                CAUGHT_UP_METHOD => {
-                    let waiting = text(&params, "id").and_then(|id| {
-                        let mut waiting =
-                            self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-                        waiting.remove(id)
-                    });
-                    if let Some(waiting) = waiting {
-                        // One that waits no more needs no answer.
-                        let _late = waiting.send(());
-                    }
+                // Answered already, whether or not the session is still there.
+                CAUGHT_UP_METHOD => {}
+                REWIND_DUE_METHOD => {
+                    self.send_rewind(context.provider, dispatcher, session)
+                        .await
                 }
-                REWIND_DUE_METHOD => self.send_rewind(context.provider, session).await,
                 PROMPT_TAKEN_METHOD => {
                     if let (Some(message), Some(turn)) =
                         (text(&params, "messageId"), text(&params, "turnId"))
@@ -3166,6 +3625,24 @@ impl AcpMapper {
         }
         self.sync_background(dispatcher, session);
     }
+}
+
+/// Log that the agent did not get what a client sent it. One that is not running
+/// needs it no more.
+fn undelivered(session: &SessionId, what: &str, error: &crate::AgentHostError) {
+    use crate::AgentHostError::{NotFound, ProviderExited};
+    if matches!(error, NotFound(_) | ProviderExited(_)) {
+        tracing::debug!(surface = "agent_host", %session, what, %error, "not delivered");
+        return;
+    }
+    tracing::warn!(
+        surface = "agent_host",
+        %session,
+        what,
+        kind = error.kind(),
+        %error,
+        "the agent did not get what a client sent it"
+    );
 }
 
 /// Run `work` on a task of its own and return once it has been polled, which

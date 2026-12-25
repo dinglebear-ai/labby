@@ -129,7 +129,10 @@ impl Core {
         )
         .map_err(invalid)?;
         let session = match &params.claim {
-            TerminalClaim::Session(claim) => self.sessions.get(&claim.session),
+            // The chat can have folders of its own.
+            TerminalClaim::Session(claim) => self
+                .session_of(&claim.chat)
+                .and_then(|agent| self.sessions.get(&agent)),
             TerminalClaim::Client(_) => None,
         };
         debug_assert!(session.is_none_or(|session| session.owner == owner));
@@ -256,7 +259,7 @@ impl Core {
             };
             for conn in terminal.subs {
                 if let Some(conn) = self.conns.get_mut(&conn) {
-                    conn.subs.remove(&uri);
+                    conn.forget(&uri);
                 }
             }
             owners.insert(terminal.owner);
@@ -273,8 +276,28 @@ impl Core {
         });
     }
 
+    /// Tell who watches the terminals of a chat which session it is in now.
+    pub(super) fn terminals_moved(&mut self, chat: &str, to: &str) {
+        let claims: Vec<(String, TerminalClaim)> = self
+            .terminals
+            .iter()
+            .filter_map(|(uri, terminal)| match &terminal.state.claim {
+                TerminalClaim::Session(claim) if claim.chat == chat => {
+                    let mut claim = claim.clone();
+                    to.clone_into(&mut claim.session);
+                    Some((uri.clone(), TerminalClaim::Session(claim)))
+                }
+                _ => None,
+            })
+            .collect();
+        for (uri, claim) in claims {
+            let claimed = json!({"type": "terminal/claimed", "claim": super::to_value(&claim)});
+            self.commit_internal(&uri, action(claimed));
+        }
+    }
+
     /// Close the terminals held by a client that nobody has watched for
-    /// [`Limits::idle_timeout`](super::Limits::idle_timeout). One that a chat
+    /// [`Limits::terminal_timeout`](super::Limits::terminal_timeout). One that a chat
     /// holds stays as long as the chat.
     pub(in crate::host) fn close_unwatched_terminals(&mut self) {
         for terminal in self.terminals.values_mut() {
@@ -282,7 +305,7 @@ impl Core {
                 terminal.watched = Instant::now();
             }
         }
-        let timeout = self.limits.idle_timeout;
+        let timeout = self.limits.terminal_timeout;
         self.close_terminals(|_, terminal| {
             matches!(terminal.state.claim, TerminalClaim::Client(_))
                 && terminal.watched.elapsed() >= timeout
@@ -304,7 +327,8 @@ impl Core {
                 let known = self
                     .chats
                     .get(&claim.chat)
-                    .is_some_and(|chat| chat.session == claim.session)
+                    .is_some_and(|chat| self.shown_in(&chat.session) == claim.session)
+                    && self.chat_is_open(&claim.chat)
                     && self.channel_owner(&claim.session) == Some(owner);
                 (!known).then(|| format!("no chat {} in session {}", claim.chat, claim.session))
             }
@@ -397,10 +421,12 @@ impl Core {
         self.commit_internal(uri, action(exited));
     }
 
-    /// The root state as `owner` sees it, with the owner's terminals.
+    /// The root state as `owner` sees it, with the owner's terminals and
+    /// number of sessions.
     pub(super) fn root_for(&self, owner: &OwnerId) -> RootState {
         let terminals = self.terminals_of(owner);
         let mut root = self.root.clone();
+        root.active_sessions = Some(self.session_count(owner));
         if !terminals.is_empty() {
             root.terminals = Some(terminals);
         }
@@ -440,15 +466,7 @@ impl Core {
                 "serverSeq": self.seq,
             }),
         );
-        let watching: Vec<ConnId> = self
-            .root_subs
-            .iter()
-            .filter(|conn| self.conns.get(conn).is_some_and(|c| &c.owner == owner))
-            .copied()
-            .collect();
-        for conn in watching {
-            self.send(conn, message.clone());
-        }
+        self.send_root(owner, &message);
     }
 
     /// Whether `uri` has changed after `floor` in a way the replay ring does
@@ -463,13 +481,16 @@ impl Core {
     }
 
     /// The clients that have yet to take much of what was sent to them.
-    fn behind(&self, terminal: &TerminalEntry) -> Vec<ConnId> {
+    fn behind(&self, uri: &str, terminal: &TerminalEntry) -> Vec<ConnId> {
         let is_behind = |conn: &ConnId| {
-            let sender = self.conns.get(conn).and_then(|conn| conn.tx.as_ref());
-            sender.is_some_and(|tx| {
+            let Some(entry) = self.conns.get(conn) else {
+                return false;
+            };
+            let queue_is_long = entry.tx.as_ref().is_some_and(|tx| {
                 let most = MAX_BEHIND.min(tx.max_capacity() / 2);
                 tx.max_capacity() - tx.capacity() > most
-            })
+            });
+            queue_is_long || entry.windows.waits(uri)
         };
         terminal.subs.iter().copied().filter(is_behind).collect()
     }
@@ -509,15 +530,10 @@ impl Dispatcher {
                 let Some(terminal) = core.terminals.get(uri).filter(|t| t.inc == inc) else {
                     return;
                 };
-                let behind = core.behind(terminal);
+                let behind = core.behind(uri, terminal);
                 if behind.is_empty() || Instant::now() >= deadline {
                     for conn in behind {
-                        tracing::warn!(
-                            surface = "agent_host",
-                            action = "connection.overflow",
-                            "dropping an AHP client that does not take a terminal's output"
-                        );
-                        core.close(conn);
+                        core.drop_client(conn, "does not take a terminal's output");
                     }
                     core.commit_internal(
                         uri,

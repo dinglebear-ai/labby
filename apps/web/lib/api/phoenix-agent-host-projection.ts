@@ -44,7 +44,43 @@ export type PhoenixPendingApproval = {
 }
 
 /** A question the agent asked that waits for an answer, or a link it wants opened. */
-export type PhoenixPendingInput = { requestId: string; message: string; link?: PhoenixLink }
+export type PhoenixPendingInput = {
+  requestId: string
+  /** What is asked as a whole. Empty when the questions say it all. */
+  message: string
+  link?: PhoenixLink
+  questions?: PhoenixQuestion[]
+  /** What was typed before, when the agent host asks again. */
+  answers?: PhoenixAnswers
+}
+
+export type PhoenixQuestion = {
+  id: string
+  title?: string
+  message: string
+  required?: boolean
+  kind: 'text' | 'number' | 'integer' | 'boolean' | 'single-select' | 'multi-select'
+  options?: Array<{ id: string; label: string; description?: string; recommended?: boolean }>
+  /** Whether a choice also takes an answer that is typed. */
+  allowFreeformInput?: boolean
+  min?: number
+  max?: number
+  format?: string
+  defaultValue?: string | number | boolean
+}
+
+export type PhoenixAnswer = { state: 'skipped'; freeformValues?: string[] } | {
+  state: 'draft' | 'submitted'
+  value:
+    | { kind: 'text'; value: string }
+    | { kind: 'number'; value: number }
+    | { kind: 'boolean'; value: boolean }
+    | { kind: 'selected'; value: string; freeformValues?: string[] }
+    | { kind: 'selected-many'; value: string[]; freeformValues?: string[] }
+}
+
+/** By question id. */
+export type PhoenixAnswers = Record<string, PhoenixAnswer>
 
 /** A link an agent asks the operator to open. */
 export type PhoenixLink = {
@@ -109,13 +145,17 @@ function userText(turn: TurnLike): string {
   return labels.length ? `Attached: ${labels.join(', ')}` : ''
 }
 
-function projectTurn(turn: TurnLike, index: number, finished: boolean, view: PhoenixChatView) {
+function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
   const started = Date.parse(turn.startedAt ?? '')
+  const timed = Number.isFinite(started)
+  // A turn from before Labby restarted has no start time, and stays behind the one above it.
+  const above = Math.max(view.messages.at(-1)?.created_at_ms ?? 0, view.events.at(-1)?.received_at_ms ?? 0)
   // One millisecond per part keeps the server's order when start times tie.
-  const base = Number.isFinite(started) ? started : index * 1_000_000
+  const base = timed ? started : above + 1
+  const time = timed ? {} : { time_unknown: true as const }
   let tick = 0
   const at = () => base + ++tick
-  view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, turn_id: turn.id })
+  view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, ...time, turn_id: turn.id })
   const answer: string[] = []
   const push = (method: string, params: Record<string, unknown>) => {
     view.events.push({ method, params: { turnId: turn.id, ...params }, received_at_ms: at(), sequence: view.events.length })
@@ -156,10 +196,13 @@ function projectTurn(turn: TurnLike, index: number, finished: boolean, view: Pho
         })
       }
     } else if (part.kind === 'inputRequest') {
-      const request = part.request as { id: string; message?: string; url?: string; questions?: Array<{ message?: string }> }
+      const request = part.request as { id: string; message?: string; url?: string; questions?: PhoenixQuestion[]; answers?: PhoenixAnswers }
       const message = request.message ?? request.questions?.map((question) => question.message).filter(Boolean).join('\n') ?? (request.url ? 'The agent asks you to open a link' : 'The agent asked a question')
       push('item/completed', { item: { type: 'inputRequest', id: request.id, text: message } })
-      if (part.response === undefined && !finished) view.inputs.push({ requestId: request.id, message, ...(request.url ? { link: agentLink(request.url) } : {}) })
+      if (part.response === undefined && !finished) {
+        const questions = request.questions?.length ? { message: request.message ?? '', questions: request.questions, ...(request.answers ? { answers: request.answers } : {}) } : { message }
+        view.inputs.push({ requestId: request.id, ...questions, ...(request.url ? { link: agentLink(request.url) } : {}) })
+      }
     } else if (part.kind === 'error') {
       push('error', { message: errorText(part) })
     } else if (part.kind === 'systemNotification') {
@@ -181,7 +224,7 @@ function projectTurn(turn: TurnLike, index: number, finished: boolean, view: Pho
     }
   }
   if (!finished) return
-  if (answer.length) view.messages.push({ role: 'assistant', text: answer.join(''), created_at_ms: at(), turn_id: turn.id })
+  if (answer.length) view.messages.push({ role: 'assistant', text: answer.join(''), created_at_ms: at(), ...time, turn_id: turn.id })
   if (turn.state === 'cancelled') push('turn/status', { message: 'Stopped' })
 }
 
@@ -189,10 +232,10 @@ function projectTurn(turn: TurnLike, index: number, finished: boolean, view: Pho
 export function projectAgentHostChat(chat: AgentHostChat | undefined): PhoenixChatView {
   const view: PhoenixChatView = { messages: [], events: [], approvals: [], inputs: [], running: false }
   if (!chat) return view
-  chat.turns.forEach((turn, index) => projectTurn(turn, index, true, view))
+  chat.turns.forEach((turn) => projectTurn(turn, true, view))
   if (chat.activeTurn) {
     view.running = true
-    projectTurn(chat.activeTurn, chat.turns.length, false, view)
+    projectTurn(chat.activeTurn, false, view)
   }
   const last = chat.turns.at(-1)
   if (!view.running && last?.state === 'error') {

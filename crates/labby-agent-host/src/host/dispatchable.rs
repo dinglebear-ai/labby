@@ -8,20 +8,28 @@
 //! rules follow go-ahp's `internal/reducer/validate.go` and the "Server
 //! Validation of Client Actions" tables of the AHP channel specifications.
 
+use std::collections::HashMap;
+
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
-    ChatInteractivity, ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState,
+    ChatInputRequest, ChatInteractivity, ChatState, ConfirmationOptionKind, Customization, Message,
+    PendingMessage, PendingMessageKind, ResponsePart, RootState, SessionActiveClient,
     SessionLifecycle, SessionState, ToolCallContributor, ToolCallState, TurnState,
 };
 
 use serde_json::Value;
 
-use crate::map::CURSORS_KEY;
-
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
+const AUTOMATION_PREFIX: &str = "ahp-automation:/";
+const AUTOMATION_RUN_PREFIX: &str = "ahp-automation-run:/";
+
+/// The channel of an owner's automations.
+pub(super) const AUTOMATIONS_URI: &str = "ahp-automations://";
+const ANNOTATIONS_PREFIX: &str = "ahp-annotations:/";
 const WATCH_PREFIX: &str = "ahp-resource-watch:/";
 const TERMINAL_PREFIX: &str = "ahp-terminal:/";
+const CHANGESET_PREFIX: &str = "ahp-changeset:/";
 
 /// Client-dispatchable action types on the channels this host serves.
 const CLIENT_DISPATCHABLE: &[&str] = &[
@@ -58,11 +66,21 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "chat/inputAnswerChanged",
     "chat/inputCompleted",
     "chat/truncated",
+    "automation/createRequested",
+    "automation/updateRequested",
+    "automation/removed",
+    "automationRun/cancelRequested",
+    "annotations/set",
+    "annotations/updated",
+    "annotations/removed",
+    "annotations/entrySet",
+    "annotations/entryRemoved",
     "terminal/input",
     "terminal/resized",
     "terminal/claimed",
     "terminal/titleChanged",
     "terminal/cleared",
+    "changeset/filesReviewChanged",
 ];
 
 /// The kind of channel a URI names.
@@ -71,9 +89,16 @@ pub(super) enum Kind {
     Root,
     Session,
     Chat,
+    Automations,
+    AutomationRun,
+    /// The comments on files in a session.
+    Annotations,
+    /// OpenTelemetry data about the owner's sessions.
+    Telemetry,
     /// A file watch, which only the host sends actions on.
     Watch,
     Terminal,
+    Changeset,
 }
 
 impl Kind {
@@ -82,8 +107,13 @@ impl Kind {
             Self::Root => "root",
             Self::Session => "session",
             Self::Chat => "chat",
+            Self::Automations => "automation",
+            Self::AutomationRun => "automation run",
+            Self::Annotations => "annotations",
+            Self::Telemetry => "telemetry",
             Self::Watch => "resource watch",
             Self::Terminal => "terminal",
+            Self::Changeset => "changeset",
         }
     }
 }
@@ -96,13 +126,53 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if uri.strip_prefix(CHAT_PREFIX).is_some_and(valid_id) {
         Some(Kind::Chat)
+    } else if uri == AUTOMATIONS_URI {
+        Some(Kind::Automations)
+    } else if uri
+        .strip_prefix(AUTOMATION_RUN_PREFIX)
+        .is_some_and(valid_id)
+    {
+        Some(Kind::AutomationRun)
+    } else if uri.strip_prefix(ANNOTATIONS_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Annotations)
+    } else if super::state::is_telemetry(uri) {
+        Some(Kind::Telemetry)
     } else if uri.strip_prefix(WATCH_PREFIX).is_some_and(valid_id) {
         Some(Kind::Watch)
     } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
         Some(Kind::Terminal)
+    } else if uri.strip_prefix(CHANGESET_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Changeset)
     } else {
         None
     }
+}
+
+/// The identifier part of an automation's URI, which is not a channel.
+pub(super) fn automation_id_of(uri: &str) -> Option<&str> {
+    uri.strip_prefix(AUTOMATION_PREFIX)
+        .filter(|id| valid_id(id))
+}
+
+/// A fresh automation run URI.
+pub(super) fn new_run_uri() -> String {
+    format!("{AUTOMATION_RUN_PREFIX}{}", uuid::Uuid::new_v4())
+}
+
+/// The annotations channel of a session.
+pub(crate) fn annotations_uri(session: &str) -> String {
+    let id = session_id_of(session).unwrap_or_default();
+    format!("{ANNOTATIONS_PREFIX}{id}")
+}
+
+/// The session URI whose annotations channel this is.
+pub(super) fn session_of_annotations(uri: &str) -> Option<String> {
+    uri.strip_prefix(ANNOTATIONS_PREFIX).map(session_uri)
+}
+
+/// The id in a chat URI.
+pub(super) fn chat_id_of(uri: &str) -> Option<&str> {
+    uri.strip_prefix(CHAT_PREFIX)
 }
 
 /// The identifier part of a session URI.
@@ -126,11 +196,21 @@ pub(super) fn new_watch_uri() -> String {
     format!("{WATCH_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
+/// A fresh changeset URI.
+pub(super) fn new_changeset_uri() -> String {
+    changeset_uri(&uuid::Uuid::new_v4().to_string())
+}
+
+/// The changeset URI with this id.
+pub(super) fn changeset_uri(id: &str) -> String {
+    format!("{CHANGESET_PREFIX}{id}")
+}
+
 /// A local path as a `file://` URI, percent-encoding what a URI path cannot
 /// carry as is.
 pub(crate) fn file_uri(path: &std::path::Path) -> String {
     let mut uri = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
+    for &byte in path.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {
             uri.push(char::from(byte));
         } else {
@@ -194,8 +274,16 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if action_type.starts_with("chat/") {
         Some(Kind::Chat)
+    } else if action_type.starts_with("automation/") {
+        Some(Kind::Automations)
+    } else if action_type.starts_with("automationRun/") {
+        Some(Kind::AutomationRun)
+    } else if action_type.starts_with("annotations/") {
+        Some(Kind::Annotations)
     } else if action_type.starts_with("terminal/") {
         Some(Kind::Terminal)
+    } else if action_type.starts_with("changeset/") {
+        Some(Kind::Changeset)
     } else {
         None
     }
@@ -204,6 +292,9 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
 /// State a client action is checked against.
 pub(super) struct Env<'a> {
     pub(super) client_id: &'a str,
+    /// What runs the channel. For a chat beside its session's first this is not
+    /// the `session` clients see.
+    pub(super) agent: Option<&'a SessionState>,
     pub(super) root: &'a RootState,
     /// The target session, or for a chat action its session.
     pub(super) session: Option<&'a SessionState>,
@@ -212,29 +303,32 @@ pub(super) struct Env<'a> {
     pub(super) cancellable: bool,
     /// The session's agent is still going back to an earlier point.
     pub(super) rewinding: bool,
+    /// Why the session's agent cannot be stopped and started again now.
+    pub(super) reopen_refusal: Option<&'static str>,
+    /// The chat lacks history that its agent has.
+    pub(super) partial: bool,
+    pub(super) cuts: Option<&'a Cuts>,
 }
 
-/// The agent's cursor for a cut of `chat` that keeps the turns up to `kept`:
-/// the newest one the session lists for exactly that cut.
-pub(super) fn rewind_point<'a>(
-    session: &'a SessionState,
-    chat: &str,
-    kept: Option<&str>,
-) -> Option<&'a Value> {
-    let cursors = session.meta.as_ref()?.get(CURSORS_KEY)?.as_array()?;
-    cursors.iter().rev().find(|cursor| {
-        cursor.get("chat").and_then(Value::as_str) == Some(chat)
-            && cursor
-                .get("truncate")
-                .is_some_and(|cut| cut.get("turnId").and_then(Value::as_str) == kept)
-    })
+/// The agent's cursor for each cut of the session's own chat it can follow, by
+/// the last turn that stays.
+pub(crate) type Cuts = HashMap<Option<String>, Value>;
+
+/// Whether the agent takes a listed cursor for `method`.
+pub(crate) fn takes(cursor: &Value, method: &str) -> bool {
+    cursor["capabilities"][method].is_object()
 }
 
-/// `None` when the host should accept the action, otherwise the reason it
-/// rejects it.
-pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Option<String> {
-    if matches!(action, StateAction::Unknown(_)) {
-        return Some("unknown action type".to_owned());
+/// Why a client cannot send this action to this kind of channel at all.
+pub(super) fn misplaced(kind: Kind, action: &StateAction) -> Option<String> {
+    if let StateAction::Unknown(raw) = action {
+        let known = raw["type"]
+            .as_str()
+            .filter(|known| CLIENT_DISPATCHABLE.contains(known));
+        return Some(known.map_or_else(
+            || "unknown action type".to_owned(),
+            |known| format!("a field of {known} is missing or of the wrong type"),
+        ));
     }
     let action_type = type_of(action);
     if !CLIENT_DISPATCHABLE.contains(&action_type.as_str()) {
@@ -246,16 +340,39 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
             kind.as_str()
         ));
     }
+    None
+}
+
+/// `None` when the host should accept the action, otherwise the reason it
+/// rejects it.
+pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Option<String> {
+    // An answer that lacks its value is no known action, but is told why.
+    if let (Kind::Chat, StateAction::Unknown(raw), Some(chat)) = (kind, action, env.chat)
+        && let Some(reason) = input_refusal(chat, raw)
+    {
+        return Some(reason);
+    }
+    if let Some(reason) = misplaced(kind, action) {
+        return Some(reason);
+    }
     match kind {
         Kind::Root => validate_root(env, action),
         Kind::Session => env
             .session
             .and_then(|session| validate_session(env, session, action)),
         Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
+        // `server/automations.rs` checks these.
+        Kind::Automations | Kind::AutomationRun => None,
+        // `Core` has them.
+        Kind::Annotations => None,
+        // No action applies to it.
+        Kind::Telemetry => None,
         // No client action has this scope.
         Kind::Watch => None,
         // The host checks the rest against its clients and the shell.
         Kind::Terminal => None,
+        // Marking files as reviewed needs nothing, and unknown ones are ignored.
+        Kind::Changeset => None,
     }
 }
 
@@ -288,7 +405,43 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
         StateAction::SessionActiveClientRemoved(removed) if removed.client_id != env.client_id => {
             Some("a client can only remove its own active-client entry".to_owned())
         }
+        StateAction::SessionActiveClientSet(set) => client_offer_refusal(&set.active_client),
+        StateAction::SessionWorkingDirectorySet(set) => {
+            folder_refusal(env, session, &set.directory)
+        }
+        StateAction::SessionWorkingDirectoryReplaced(replace) => {
+            match folder_index(session, &replace.directory) {
+                None => Some(NO_SUCH_FOLDER.to_owned()),
+                Some(0) => Some(PRIMARY_STAYS.to_owned()),
+                Some(_) => folder_refusal(env, session, &replace.replacement),
+            }
+        }
+        StateAction::SessionWorkingDirectoryRemoved(removed) => {
+            match folder_index(session, &removed.directory) {
+                None => Some(NO_SUCH_FOLDER.to_owned()),
+                Some(0) => Some(PRIMARY_STAYS.to_owned()),
+                Some(_) => env.reopen_refusal.map(str::to_owned),
+            }
+        }
+        StateAction::SessionMcpServerStartRequested(start) => {
+            server_refusal(env, session, &start.id)
+        }
+        StateAction::SessionMcpServerStopRequested(stop) => server_refusal(env, session, &stop.id),
+        StateAction::SessionMcpServerBackgroundRequested(_) => {
+            Some("no MCP server holds up this session's messages".to_owned())
+        }
+        StateAction::SessionCustomizationToggled(toggle) => {
+            Some(if lists_server(session, &toggle.id) {
+                "an MCP server is turned on and off with session/mcpServerStartRequested and session/mcpServerStopRequested".to_owned()
+            } else {
+                format!("the session has no customization {:?}", toggle.id)
+            })
+        }
         StateAction::SessionConfigChanged(change) => {
+            // Until its agent has run, it only shows what another one offered.
+            if session.lifecycle != SessionLifecycle::Ready {
+                return Some("session is not ready".to_owned());
+            }
             let Some(config) = session.config.as_ref() else {
                 return Some("the session has no configuration".to_owned());
             };
@@ -311,6 +464,113 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
         }
         _ => None,
     }
+}
+
+/// ACP has an agent keep the folder its session started in.
+const PRIMARY_STAYS: &str =
+    "the agent keeps the folder its session started in; start or fork a session to work in another";
+
+const NO_SUCH_FOLDER: &str =
+    "the session lists no such working directory; name one from its workingDirectories";
+
+fn folder_index(session: &SessionState, directory: &str) -> Option<usize> {
+    let mut folders = session.working_directories.iter().flatten();
+    folders.position(|folder| folder == directory)
+}
+
+/// Why the session's agent cannot get this folder too.
+fn folder_refusal(env: &Env<'_>, session: &SessionState, directory: &str) -> Option<String> {
+    let path = uri_path(directory);
+    let mut listed = session.working_directories.iter().flatten();
+    if let Some(same) =
+        listed.find(|one| *one == directory || (path.is_some() && uri_path(one) == path))
+    {
+        // It has the folder already. Under another spelling it would be listed twice.
+        return (same != directory).then(|| format!("the session lists this folder as {same}"));
+    }
+    let agent = env.root.agents.iter();
+    let takes_more = agent
+        .filter(|agent| agent.provider == session.provider)
+        .filter_map(|agent| agent.capabilities.as_ref())
+        .any(|can| can.multiple_working_directories.is_some());
+    if !takes_more {
+        return Some("the agent works in one folder only, as far as this host knows; start a session in the other folder instead".to_owned());
+    }
+    if session
+        .working_directories
+        .iter()
+        .flatten()
+        .next()
+        .is_none()
+    {
+        return Some("the session runs in a private folder and takes no other".to_owned());
+    }
+    if path.is_none() {
+        return Some("a working directory must be a local file: URI".to_owned());
+    }
+    env.reopen_refusal.map(str::to_owned)
+}
+
+const SERVER_PREFIX: &str = "mcp:";
+
+/// The customization id of an MCP server, by its name.
+pub(super) fn server_id(name: &str) -> String {
+    format!("{SERVER_PREFIX}{name}")
+}
+
+/// The name of the MCP server with this customization id.
+pub(super) fn server_name(id: &str) -> Option<&str> {
+    id.strip_prefix(SERVER_PREFIX)
+}
+
+pub(super) fn lists_server(session: &SessionState, id: &str) -> bool {
+    let mut listed = session.customizations.iter().flatten();
+    listed.any(|one| matches!(one, Customization::McpServer(server) if server.id == id))
+}
+
+fn server_refusal(env: &Env<'_>, session: &SessionState, id: &str) -> Option<String> {
+    if !lists_server(session, id) {
+        return Some(format!("the session lists no MCP server {id:?}"));
+    }
+    env.reopen_refusal.map(str::to_owned)
+}
+
+/// Why a client cannot bring what it offers to a session: nothing would hand
+/// it to the agent.
+pub(super) fn client_offer_refusal(client: &SessionActiveClient) -> Option<String> {
+    if !client.tools.is_empty() {
+        return Some("this host cannot give a client's tools to the agent; offer them as an MCP server in createSession's _meta.acp.mcpServers".to_owned());
+    }
+    (client.customizations.iter().flatten().next().is_some())
+        .then(|| "this host cannot give a client's customizations to the agent".to_owned())
+}
+
+/// Why a message cannot go out as it says: the agent answers with the model it
+/// is set to, whatever a message names.
+pub(super) fn message_refusal(session: Option<&SessionState>, message: &Message) -> Option<String> {
+    if message.agent.is_some() {
+        return Some("this host cannot pick a custom agent for a message".to_owned());
+    }
+    let model = message.model.as_ref()?;
+    let offered = session.and_then(|session| session.meta.as_ref()?.get("acpSession"));
+    let key = offered.and_then(crate::map::config::model_option);
+    let config = session.and_then(|session| session.config.as_ref());
+    let current = config.and_then(|config| config.values.get(key.unwrap_or("model")));
+    let Some(current) = current else {
+        if offered.is_none() {
+            // No agent has run since this host started, so which setting is the
+            // model is not known. This is asked again once one does.
+            return None;
+        }
+        return Some("the agent has no model setting, so a message cannot name a model".to_owned());
+    };
+    let plain = model.config.iter().flatten().next().is_none();
+    (!plain || current.as_str() != Some(model.id.as_str())).then(|| {
+        format!(
+            "the agent is not set to model {:?} with these settings; change them with session/configChanged first",
+            model.id
+        )
+    })
 }
 
 /// Whether a turn can start at this time: an RFC 3339 timestamp that any turn's
@@ -385,7 +645,7 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             {
                 return Some(format!("no pending message {id}"));
             }
-            None
+            message_refusal(env.agent, &start.message)
         }
         StateAction::ChatTurnCancelled(cancel) => (active.map(|turn| turn.id.as_str())
             != Some(cancel.turn_id.as_str()))
@@ -395,11 +655,35 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                 return Some("a turn is already in progress".to_owned());
             }
             let resumable = resumable_turn(chat) == Some(resume.turn_id.as_str());
-            (!resumable).then(|| format!("turn {} is not a resumable errored turn", resume.turn_id))
+            if !resumable {
+                return Some(format!(
+                    "turn {} is not a resumable errored turn",
+                    resume.turn_id
+                ));
+            }
+            let again = chat.turns.iter().find(|turn| turn.id == resume.turn_id);
+            again.and_then(|turn| message_refusal(env.agent, &turn.message))
         }
         StateAction::ChatToolCallConfirmed(confirm) => {
             match tool_call(chat, &confirm.turn_id, &confirm.tool_call_id) {
-                Some(ToolCallState::PendingConfirmation(_)) => None,
+                Some(ToolCallState::PendingConfirmation(_)) if confirm.edited_tool_input.is_some() => {
+                    // Approving would run what the person had changed.
+                    Some("the agent takes no edited tool input; deny the call and say what to change in a message".to_owned())
+                }
+                Some(ToolCallState::PendingConfirmation(_)) if confirm.user_suggestion.is_some() => {
+                    Some("the agent takes no suggestion with an answer; send it as a message".to_owned())
+                }
+                Some(ToolCallState::PendingConfirmation(call)) => {
+                    let wanted = if confirm.approved {
+                        ConfirmationOptionKind::Approve
+                    } else {
+                        ConfirmationOptionKind::Deny
+                    };
+                    let picked = confirm.selected_option_id.as_ref()?;
+                    let mut offered = call.options.iter().flatten();
+                    (!offered.any(|option| option.id == *picked && option.kind == wanted))
+                        .then(|| format!("the agent offers no such answer {picked:?}"))
+                }
                 Some(_) => Some("tool call not pending confirmation".to_owned()),
                 None => Some("tool call not found in the active turn".to_owned()),
             }
@@ -420,68 +704,83 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         StateAction::ChatToolCallContentChanged(change) => {
             client_tool(chat, env.client_id, &change.turn_id, &change.tool_call_id)
         }
-        StateAction::ChatWorkingDirectorySet(set) => env
-            .session
-            .filter(|session| {
-                !session
-                    .working_directories
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains(&set.directory)
-            })
-            .map(|_| {
-                "a chat working directory must be one of the session's working directories"
-                    .to_owned()
-            }),
-        StateAction::ChatPendingMessageSet(set) => set
-            .id
-            .is_empty()
-            .then(|| "pending message id is required".to_owned()),
+        // Its agent would go on where it runs.
+        StateAction::ChatWorkingDirectorySet(_) | StateAction::ChatWorkingDirectoryRemoved(_) => {
+            Some(
+                "a chat keeps the folders it was opened with; change the session's instead"
+                    .to_owned(),
+            )
+        }
+        StateAction::ChatPendingMessageSet(set) if set.id.is_empty() => {
+            Some("pending message id is required".to_owned())
+        }
+        StateAction::ChatPendingMessageSet(set) => message_refusal(env.agent, &set.message),
         StateAction::ChatPendingMessageRemoved(removed) => {
             pending(chat, &removed.id, Some(&removed.kind))
                 .is_none()
                 .then(|| format!("no pending message {}", removed.id))
         }
         StateAction::ChatConfigChanged(change) => {
-            let schema = chat
-                .config
-                .as_ref()
-                .and_then(|config| config.schema.as_ref())
-                .or_else(|| {
-                    env.session
-                        .and_then(|s| s.config.as_ref())
-                        .map(|c| &c.schema)
-                });
-            let Some(schema) = schema else {
-                return Some("the chat has no configuration schema".to_owned());
+            let Some(config) = env.agent.and_then(|agent| agent.config.as_ref()) else {
+                return Some("the chat has no configuration".to_owned());
             };
-            change
-                .config
-                .keys()
-                .find_map(|key| match schema.properties.get(key) {
+            if env
+                .agent
+                .is_some_and(|agent| agent.lifecycle != SessionLifecycle::Ready)
+            {
+                return Some("session is not ready".to_owned());
+            }
+            if change.replace == Some(true)
+                && let Some(dropped) = chat
+                    .config
+                    .iter()
+                    .flat_map(|own| own.values.keys())
+                    .find(|key| !change.config.contains_key(*key))
+            {
+                return Some(format!(
+                    "replace leaves out chat config property {dropped:?}, which cannot be unset"
+                ));
+            }
+            change.config.iter().find_map(|(key, value)| {
+                match config.schema.properties.get(key) {
                     None => Some(format!("unknown chat config property {key:?}")),
                     Some(property) if property.chat_mutable != Some(true) => {
                         Some(format!("config property {key:?} is not chatMutable"))
                     }
-                    Some(_) => None,
-                })
+                    Some(_) => crate::map::config::refusal(config, key, value),
+                }
+            })
         }
-        StateAction::ChatInputAnswerChanged(change) => (!open_input(chat, &change.request_id))
-            .then(|| format!("no open input request {}", change.request_id)),
-        StateAction::ChatInputCompleted(complete) => (!open_input(chat, &complete.request_id))
-            .then(|| format!("no open input request {}", complete.request_id)),
+        StateAction::ChatInputAnswerChanged(_) | StateAction::ChatInputCompleted(_) => {
+            input_refusal(chat, &serde_json::to_value(action).unwrap_or_default())
+        }
         // Without the agent going back too, it would go on answering with
         // history the chat no longer shows.
         StateAction::ChatTruncated(_) if active.is_some() => {
             Some("a turn is in progress; stop it first".to_owned())
         }
         StateAction::ChatTruncated(_) if env.rewinding => {
-            Some("the agent is still going back to an earlier point".to_owned())
+            Some("the agent is still going back to an earlier point, or deletes the session".to_owned())
+        }
+        // The agent would lose what nobody has seen.
+        StateAction::ChatTruncated(cut)
+            if env.partial
+                && cut.turn_id.is_none()
+                && env.cuts.is_none_or(|cuts| !cuts.contains_key(&None)) =>
+        {
+            Some("the chat does not show its whole history, so it cannot be cut as a whole".to_owned())
         }
         StateAction::ChatTruncated(cut) => env
-            .session
-            .and_then(|session| rewind_point(session, &chat.resource, cut.turn_id.as_deref()))
-            .is_none()
+            .agent
+            .filter(|session| session.default_chat.as_deref() == Some(chat.resource.as_str()))
+            .is_none_or(|_| {
+                let listed = env.cuts.is_some_and(|cuts| cuts.contains_key(&cut.turn_id));
+                // A cut of all of it needs no cursor: the session goes on in a
+                // new one of its agent. A chat that shows nothing may only not
+                // have its history yet.
+                let whole = cut.turn_id.is_none() && !chat.turns.is_empty();
+                !listed && !whole
+            })
             .then(|| {
                 "the agent cannot go back to this point; `_meta.acpCursors` lists where it can, with a `truncate` each".to_owned()
             }),
@@ -543,13 +842,168 @@ fn client_tool(
     }
 }
 
-fn open_input(chat: &ChatState, request_id: &str) -> bool {
-    chat.active_turn.as_ref().is_some_and(|turn| {
-        turn.response_parts.iter().any(|part| {
-            matches!(part, ResponsePart::InputRequest(input)
-                if input.response.is_none() && input.request.id == request_id)
-        })
+fn open_input<'a>(chat: &'a ChatState, request_id: &str) -> Option<&'a ChatInputRequest> {
+    let parts = &chat.active_turn.as_ref()?.response_parts;
+    parts.iter().find_map(|part| match part {
+        ResponsePart::InputRequest(input)
+            if input.response.is_none() && input.request.id == request_id =>
+        {
+            Some(&input.request)
+        }
+        _ => None,
     })
+}
+
+/// Why a client's `chat/inputAnswerChanged` or `chat/inputCompleted` is refused.
+/// It says what a valid answer looks like, and never repeats the one given.
+fn input_refusal(chat: &ChatState, action: &Value) -> Option<String> {
+    let completes = match action["type"].as_str()? {
+        "chat/inputAnswerChanged" => false,
+        "chat/inputCompleted" => true,
+        _ => return None,
+    };
+    let Some(request_id) = action["requestId"].as_str() else {
+        return Some("requestId is required, the `id` of an open input request".to_owned());
+    };
+    let Some(request) = open_input(chat, request_id) else {
+        return Some(format!("no open input request {request_id}"));
+    };
+    let questions = serde_json::to_value(&request.questions).unwrap_or_default();
+    let questions = questions.as_array().map_or(&[][..], Vec::as_slice);
+    if !completes {
+        let Some(id) = action["questionId"].as_str() else {
+            return Some("questionId is required, the `id` of one of the questions".to_owned());
+        };
+        // Without an answer, the draft is cleared.
+        return match action.get("answer") {
+            Some(answer) => answer_refusal(questions, id, answer),
+            None => None,
+        };
+    }
+    let response = action["response"].as_str();
+    if !matches!(response, Some("accept" | "decline" | "cancel")) {
+        return Some("response must be \"accept\", \"decline\" or \"cancel\"".to_owned());
+    }
+    let answers = match action.get("answers") {
+        None => &serde_json::Map::new(),
+        Some(Value::Object(answers)) => answers,
+        Some(_) => return Some("answers must be an object of answers by question id".to_owned()),
+    };
+    // Nobody reads the answers otherwise, and there has to be a way out.
+    if response != Some("accept") {
+        return None;
+    }
+    if let Some(refusal) = answers
+        .iter()
+        .find_map(|(id, answer)| answer_refusal(questions, id, answer))
+    {
+        return Some(refusal);
+    }
+    let had = serde_json::to_value(&request.answers).unwrap_or_default();
+    questions
+        .iter()
+        .filter(|question| question["required"] == true)
+        .find_map(|question| {
+            let id = question["id"].as_str()?;
+            let answer = answers.get(id).unwrap_or(&had[id]);
+            // Own words without a choice count: only the form's schema says
+            // whether they are enough.
+            let own_words =
+                question["allowFreeformInput"] == true && own_words(answer).is_some_and(|own| own);
+            (answer["state"] != "submitted" && !own_words).then(|| {
+                format!(
+                    "the required question {id:?} has no submitted answer; {}",
+                    valid_answer(question)
+                )
+            })
+        })
+}
+
+/// Whether an answer, or the value in one, has text of the person's own; `None`
+/// when `freeformValues` is no list of texts.
+fn own_words(from: &Value) -> Option<bool> {
+    match from.get("freeformValues") {
+        None => Some(false),
+        Some(own) => {
+            let own: Option<Vec<&str>> = own.as_array()?.iter().map(Value::as_str).collect();
+            Some(own?.iter().any(|text| !text.is_empty()))
+        }
+    }
+}
+
+/// Why `answer` is none for the question `id`.
+fn answer_refusal(questions: &[Value], id: &str, answer: &Value) -> Option<String> {
+    let Some(question) = questions.iter().find(|question| question["id"] == id) else {
+        let ids: Vec<&Value> = questions.iter().map(|question| &question["id"]).collect();
+        return Some(format!(
+            "no question {id:?} in this input request; it asks {}",
+            Value::from_iter(ids.into_iter().cloned())
+        ));
+    };
+    let value = &answer["value"];
+    let wrong = match answer["state"].as_str() {
+        // Text beside it can also be why it was skipped.
+        Some("skipped") if own_words(answer).is_some() => return None,
+        Some("skipped") => "has freeformValues that are no list of texts",
+        Some("draft" | "submitted") if value.is_null() => "has no value",
+        Some("draft" | "submitted") => {
+            let given = &value["value"];
+            let options = question["options"].as_array();
+            let listed = |given: &Value| {
+                options.is_some_and(|options| options.iter().any(|option| option["id"] == *given))
+            };
+            let own = own_words(value);
+            let own_words = own == Some(true);
+            let (kind, fits, offered) = match question["kind"].as_str() {
+                Some("text") => ("text", given.is_string(), true),
+                Some("number" | "integer") => ("number", given.is_number(), true),
+                Some("boolean") => ("boolean", given.is_boolean(), true),
+                Some("single-select") => {
+                    ("selected", given.is_string(), listed(given) || own_words)
+                }
+                Some("multi-select") => {
+                    let given = given.as_array();
+                    let texts = given.is_some_and(|given| given.iter().all(Value::is_string));
+                    let offered = given.is_some_and(|given| given.iter().all(listed));
+                    ("selected-many", texts, offered)
+                }
+                _ => return None,
+            };
+            if value["kind"] != kind || !fits {
+                "has a value of the wrong kind"
+            } else if own.is_none() {
+                "has freeformValues that are no list of texts"
+            } else if own_words && question["allowFreeformInput"] != true {
+                "has freeformValues, which it does not allow"
+            } else if !offered {
+                "picks something that is not one of its options"
+            } else {
+                return None;
+            }
+        }
+        _ => "has no valid state",
+    };
+    Some(format!(
+        "the answer to question {id:?} {wrong}; {}",
+        valid_answer(question)
+    ))
+}
+
+/// What an answer to `question` looks like.
+fn valid_answer(question: &Value) -> String {
+    let value = match question["kind"].as_str() {
+        Some("text") => r#"{"kind": "text", "value": "<text>"}"#,
+        Some("number") => r#"{"kind": "number", "value": <number>}"#,
+        Some("integer") => r#"{"kind": "number", "value": <whole number>}"#,
+        Some("boolean") => r#"{"kind": "boolean", "value": <true or false>}"#,
+        Some("single-select") => r#"{"kind": "selected", "value": "<option id>"}"#,
+        _ => r#"{"kind": "selected-many", "value": ["<option id>"]}"#,
+    };
+    let own = match question["allowFreeformInput"].as_bool() {
+        Some(true) => r#"; the value can have "freeformValues": ["<text>"] too"#,
+        _ => "",
+    };
+    format!(r#"a valid one is {{"state": "submitted", "value": {value}}}{own}"#)
 }
 
 /// A pending message's kind, where absent means queued.
@@ -599,6 +1053,14 @@ mod tests {
         assert_eq!(uri_path("file://remote/srv"), None);
         assert_eq!(uri_path("relative"), None);
         assert_eq!(uri_path("file:///bad%zz"), None);
+        #[cfg(unix)]
+        {
+            // Names that are not text stay apart, and name no other file.
+            use std::os::unix::ffi::OsStrExt as _;
+            let uri = |name| file_uri(std::ffi::OsStr::from_bytes(name).as_ref());
+            assert_eq!(uri(b"/x\xfe"), "file:///x%FE");
+            assert_eq!(uri_path(&uri(b"/x\xff")), None);
+        }
     }
 
     #[test]
@@ -614,9 +1076,13 @@ mod tests {
             client_id: "c",
             root: &root,
             session: None,
+            agent: None,
             chat: None,
             cancellable: false,
             rewinding: false,
+            reopen_refusal: None,
+            partial: false,
+            cuts: None,
         };
         let action: StateAction = serde_json::from_value(
             serde_json::json!({"type":"root/activeSessionsChanged","activeSessions":3}),
@@ -657,9 +1123,13 @@ mod tests {
             client_id: "c",
             root: &root,
             session: None,
+            agent: None,
             chat: Some(&chat),
             cancellable: false,
             rewinding: false,
+            reopen_refusal: None,
+            partial: false,
+            cuts: None,
         };
         for truncate in [
             serde_json::json!({"type": "chat/truncated"}),
@@ -672,5 +1142,169 @@ mod tests {
                 "{action:?}"
             );
         }
+    }
+
+    /// Why the host refuses `action` in a chat that asks three questions.
+    fn refused(action: Value) -> Option<String> {
+        let root = RootState {
+            agents: vec![],
+            active_sessions: None,
+            terminals: None,
+            config: None,
+            meta: None,
+        };
+        let chat: ChatState = serde_json::from_value(serde_json::json!({
+            "resource": "ahp-chat:/c", "title": "", "status": 0, "modifiedAt": "", "turns": [],
+            "activeTurn": {
+                "id": "t1", "startedAt": "2026-12-25T00:00:00Z",
+                "message": {"text": "hi", "origin": {"kind": "user"}},
+                "responseParts": [{"kind": "inputRequest", "request": {
+                    "id": "r1",
+                    "questions": [
+                        {"kind": "text", "id": "name", "message": "Name?", "required": true},
+                        {"kind": "single-select", "id": "color", "message": "Color?",
+                            "options": [{"id": "red", "label": "Red"}]},
+                        {"kind": "multi-select", "id": "tags", "message": "Tags?",
+                            "options": [{"id": "a", "label": "A"}], "allowFreeformInput": true},
+                    ],
+                }}],
+            },
+        }))
+        .unwrap();
+        let env = Env {
+            client_id: "c",
+            root: &root,
+            session: None,
+            agent: None,
+            chat: Some(&chat),
+            cancellable: false,
+            rewinding: false,
+            reopen_refusal: None,
+            partial: false,
+            cuts: None,
+        };
+        let action: StateAction = serde_json::from_value(action).unwrap();
+        validate(Kind::Chat, &env, &action)
+    }
+
+    #[test]
+    fn an_answer_that_does_not_fit_its_question_is_refused_with_what_would() {
+        let change = |id: &str, answer: Value| {
+            refused(serde_json::json!({
+                "type": "chat/inputAnswerChanged", "requestId": "r1", "questionId": id, "answer": answer,
+            }))
+        };
+        let answer = |kind: &str, value: Value| serde_json::json!({"state": "submitted", "value": {"kind": kind, "value": value}});
+        let text = r#"a valid one is {"state": "submitted", "value": {"kind": "text", "value": "<text>"}}"#;
+        for (state, value) in [("submitted", None), ("draft", Some(Value::Null))] {
+            let mut empty = serde_json::json!({"state": state});
+            if let Some(value) = value {
+                empty["value"] = value;
+            }
+            assert_eq!(
+                change("name", empty).unwrap(),
+                format!(r#"the answer to question "name" has no value; {text}"#)
+            );
+        }
+        let wrong =
+            format!(r#"the answer to question "name" has a value of the wrong kind; {text}"#);
+        assert_eq!(change("name", answer("number", 77.into())).unwrap(), wrong);
+        assert_eq!(change("name", answer("text", 77.into())).unwrap(), wrong);
+        let bare = serde_json::json!({"state": "submitted", "value": {"kind": "text"}});
+        assert_eq!(change("name", bare).unwrap(), wrong);
+        let unlisted = change("color", answer("selected", "secret".into())).unwrap();
+        assert!(unlisted.contains("not one of its options"), "{unlisted}");
+        assert!(!unlisted.contains("secret"), "{unlisted}");
+        let unknown = change("other", answer("text", "secret".into())).unwrap();
+        assert_eq!(
+            unknown,
+            r#"no question "other" in this input request; it asks ["name","color","tags"]"#
+        );
+
+        let own = |id: &str, own: Value| {
+            let mut answer = if id == "color" {
+                serde_json::json!({"state": "draft", "value": {"kind": "selected", "value": "red"}})
+            } else {
+                answer("selected-many", serde_json::json!(["a"]))
+            };
+            answer["value"]["freeformValues"] = own;
+            change(id, answer)
+        };
+        assert_eq!(own("tags", serde_json::json!(["mine"])), None);
+        for odd in [serde_json::json!("mine"), serde_json::json!([7])] {
+            assert!(
+                own("tags", odd.clone())
+                    .unwrap()
+                    .contains("no list of texts")
+            );
+            let skipped = serde_json::json!({"state": "skipped", "freeformValues": odd});
+            assert!(
+                change("tags", skipped)
+                    .unwrap()
+                    .contains("no list of texts")
+            );
+        }
+        let not_allowed = own("color", serde_json::json!(["mine"])).unwrap();
+        assert!(not_allowed.contains("does not allow"), "{not_allowed}");
+        let blank = serde_json::json!({"state": "submitted", "value": {
+            "kind": "selected-many", "value": ["gone"], "freeformValues": ["mine"],
+        }});
+        assert!(
+            change("tags", blank)
+                .unwrap()
+                .contains("not one of its options")
+        );
+
+        for (id, fits) in [
+            ("name", answer("text", "Ada".into())),
+            ("color", answer("selected", "red".into())),
+            ("color", serde_json::json!({"state": "skipped"})),
+            (
+                "tags",
+                serde_json::json!({"state": "draft", "value": {
+                    "kind": "selected-many", "value": [], "freeformValues": ["mine"],
+                }}),
+            ),
+        ] {
+            assert_eq!(change(id, fits), None, "{id}");
+        }
+        let cleared = serde_json::json!({
+            "type": "chat/inputAnswerChanged", "requestId": "r1", "questionId": "name",
+        });
+        assert_eq!(refused(cleared), None);
+    }
+
+    #[test]
+    fn a_form_is_accepted_only_with_its_required_answers_submitted() {
+        let complete = |response: &str, answers: Value| {
+            refused(serde_json::json!({
+                "type": "chat/inputCompleted", "requestId": "r1", "response": response, "answers": answers,
+            }))
+        };
+        let name = |state: &str| serde_json::json!({"name": {"state": state, "value": {"kind": "text", "value": "Ada"}}});
+        let missing = r#"the required question "name" has no submitted answer; a valid one is {"state": "submitted", "value": {"kind": "text", "value": "<text>"}}"#;
+        assert_eq!(complete("accept", serde_json::json!({})).unwrap(), missing);
+        assert_eq!(complete("accept", name("draft")).unwrap(), missing);
+        assert_eq!(complete("accept", name("submitted")), None);
+        assert_eq!(complete("decline", serde_json::json!({})), None);
+        let half = serde_json::json!({"name": {"state": "submitted", "value": {"kind": "number", "value": 7}}});
+        assert_eq!(complete("cancel", half), None);
+        let lacking = complete(
+            "accept",
+            serde_json::json!({"name": {"state": "submitted"}}),
+        )
+        .unwrap();
+        assert!(lacking.contains("has no value"), "{lacking}");
+        let odd = complete("maybe", serde_json::json!({})).unwrap();
+        assert_eq!(odd, r#"response must be "accept", "decline" or "cancel""#);
+        let gone = refused(serde_json::json!({
+            "type": "chat/inputCompleted", "requestId": "r0", "response": "accept",
+        }));
+        assert_eq!(gone.as_deref(), Some("no open input request r0"));
+        let malformed = refused(serde_json::json!({"type": "chat/turnCancelled"}));
+        assert_eq!(
+            malformed.as_deref(),
+            Some("a field of chat/turnCancelled is missing or of the wrong type")
+        );
     }
 }

@@ -432,7 +432,9 @@ async fn shutdown_waits_until_every_shell_has_stopped() {
 #[tokio::test]
 async fn a_terminal_nobody_watches_is_closed_in_time() {
     let limits = Limits {
-        idle_timeout: Duration::from_secs(2),
+        // An agent's idle time says nothing of a terminal.
+        idle_timeout: Duration::ZERO,
+        terminal_timeout: Duration::from_secs(2),
         reap_interval: Duration::from_millis(100),
         ..Limits::default()
     };
@@ -581,4 +583,45 @@ async fn a_reconnect_brings_back_what_was_missed() {
     // It is live again.
     alice.dispatch(T1, 2, input("echo ba''ck\r")).await;
     shows(&mut alice, T1, "back").await;
+}
+
+/// A session's other chats hold terminals like its first, also after they moved.
+#[tokio::test]
+async fn a_terminal_goes_where_its_chat_goes() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let (s1, s2, two) = ("ahp-session:/s1", "ahp-session:/s2", "ahp-chat:/two");
+    ready_session(&mut alice, s1).await;
+    ready_session(&mut alice, s2).await;
+    let added = alice
+        .call("createChat", json!({"channel": s1, "chat": two}))
+        .await;
+    assert!(added.get("error").is_none(), "{added}");
+    open(&mut alice, T1, by_chat(s1, two)).await;
+    let to = json!({"kind": "session", "session": s2});
+    let moved = alice
+        .call("moveChat", json!({"channel": two, "destination": to}))
+        .await;
+    assert!(moved.get("error").is_none(), "{moved}");
+    let claimed = alice.wait(|m| action_of(m, "terminal/claimed")).await;
+    assert_eq!(claimed["params"]["action"]["claim"], by_chat(s2, two));
+    alice.call("disposeSession", json!({"channel": s1})).await;
+    alice.dispatch(T1, 1, input("echo sti''ll\r")).await;
+    shows(&mut alice, T1, "still").await;
+    alice.call("disposeChat", json!({"channel": two})).await;
+    let gone = alice.call("subscribe", json!({"channel": T1})).await;
+    assert!(gone.get("error").is_some(), "{gone}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_terminal_is_stopped_before_labby_when_memory_runs_out() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = with_terminal(&host, "alice").await;
+    let own = std::fs::read_to_string("/proc/self/oom_score_adj").unwrap();
+    let more = (own.trim().parse::<i32>().unwrap() + 500).min(1000);
+    let ask = input("echo score=$(cat /proc/self/oom_score_adj)\r");
+    alice.dispatch(T1, 1, ask).await;
+    shows(&mut alice, T1, &format!("score={more}")).await;
 }

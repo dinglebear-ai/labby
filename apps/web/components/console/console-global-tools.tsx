@@ -2,13 +2,13 @@
 
 import { FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
-import { ArrowUp, ArrowUpRight, Bot, File, Folder, MessageSquareText, MessagesSquare, Paperclip, Send, Settings, Square, Terminal, X } from 'lucide-react'
+import { ArrowDownUp, ArrowUp, ArrowUpRight, Bot, File, Folder, MessageSquareText, MessagesSquare, Paperclip, Send, Settings, Square, Terminal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
 import { agentHostWorkingFolder, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
-import type { PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
+import type { PhoenixAnswers, PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeline'
@@ -175,9 +175,31 @@ export function PhoenixAvailability() {
     return () => { void agentHost.release(watched) }
   }, [agentHost, open, sessionId])
 
+  // A question, or what is wrong with its answer, comes into view once; then the panel stays put while it is answered.
+  const asked = inputs[0] && `${sessionId}:${inputs[0].requestId}`
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-  }, [messages, sending])
+    if (asked) scrollRef.current?.querySelector('[data-phoenix-question]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }, [asked, open])
+  useEffect(() => {
+    if (!asked) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
+  }, [asked, messages, sending])
+  // What else waits while a question is answered, in the order the cards show.
+  const [visited, setVisited] = useState<string[]>([])
+  const cards = [
+    ...approvals.map((approval) => ({ id: `${sessionId}:${approval.toolCallId}`, label: 'New approval request' })),
+    ...inputs.map((request) => ({ id: `${sessionId}:${request.requestId}`, label: 'New question' })),
+  ]
+  const missed = asked ? cards.findIndex((card) => card.id !== asked && !visited.includes(card.id)) : -1
+  const showMissed = () => {
+    const card = scrollRef.current?.querySelectorAll<HTMLElement>('[data-phoenix-approval]')[missed]
+    if (card) {
+      card.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      // The button goes away, and the keyboard goes on from the card.
+      card.tabIndex = -1
+      card.focus({ preventScroll: true })
+    }
+    setVisited((current) => [...current, cards[missed].id])
+  }
 
   useEffect(() => {
     if (!sending || !sessionId) return
@@ -373,12 +395,21 @@ export function PhoenixAvailability() {
     })
   }
 
-  const answerInput = async (request: PhoenixPendingInput, response: 'accept' | 'decline') => {
+  // Why an answer was not taken, said at its question.
+  const [unanswered, setUnanswered] = useState<{ id: string; reason: string }>()
+  const answerInput = async (request: PhoenixPendingInput, response: 'accept' | 'decline', answers?: PhoenixAnswers) => {
     if (!sessionId) return
-    setInputs((current) => current.filter((entry) => entry.requestId !== request.requestId))
-    await agentHost.answerInput(sessionId, request.requestId, response).catch((reason: unknown) => {
-      setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that question')
-    })
+    setError(undefined)
+    setUnanswered(undefined)
+    const requestGeneration = requestGenerationRef.current
+    try {
+      // The question stays, with what was typed, until the agent host has the answer.
+      await agentHost.answerInput(sessionId, request.requestId, response, answers)
+      // A dropped connection stops following the turn, which goes on with the answer.
+      if (requestGeneration === requestGenerationRef.current) setSending(true)
+    } catch (reason) {
+      if (requestGeneration === requestGenerationRef.current) setUnanswered({ id: `${sessionId}:${request.requestId}`, reason: reason instanceof Error ? reason.message : 'Phoenix could not answer that question' })
+    }
   }
 
   const retryFrom = (index: number) => {
@@ -506,10 +537,11 @@ export function PhoenixAvailability() {
           {approval.detail && approval.detail !== approval.title ? <span className="phoenix-meta">{approval.detail}</span> : null}
           <div className="flex flex-wrap gap-1.5">{approval.options.map((option) => <Button key={option.id} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => void answerApproval(approval, option.id)}>{option.label}</Button>)}</div>
         </section>)}
-        {inputs.map((request) => <PhoenixAgentQuestion key={request.requestId} request={request} onAnswer={(response) => void answerInput(request, response)}/>)}
+        {inputs.map((request) => <PhoenixAgentQuestion key={`${sessionId}:${request.requestId}`} request={request} problem={unanswered?.id === `${sessionId}:${request.requestId}` ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}
       </div>
+      {missed >= 0 && <Button data-visible-label size="sm" variant="outline" className="mx-3.5 mb-2 shrink-0 self-center" onClick={showMissed}><ArrowDownUp aria-hidden size={13}/>{cards[missed].label}</Button>}
       <div aria-label="Suggested prompts" className="phoenix-suggest">{suggestions.map((suggestion) => <button key={suggestion} type="button" disabled={sending} onClick={() => void sendTurn(suggestion)} className="phoenix-chip">{suggestion}</button>)}</div>
       <form ref={composerRef} onSubmit={submit} className="phoenix-composer">
         {error && <p role="alert" className="text-xs text-aurora-status-error">{error}</p>}

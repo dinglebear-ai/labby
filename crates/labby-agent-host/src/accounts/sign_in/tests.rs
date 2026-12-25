@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::super::tests::{fixture, owner};
-use super::super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV};
+use super::super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV, pools};
 use super::*;
 use crate::AccountResolver as _;
 
@@ -45,6 +45,31 @@ fn signing_in_home(dir: &tempfile::TempDir) -> std::path::PathBuf {
 /// Codex homes in `dir`, of accounts and of sign-ins.
 fn homes(dir: &tempfile::TempDir) -> usize {
     std::fs::read_dir(dir.path().join("codex")).map_or(0, Iterator::count)
+}
+
+/// Agents can write in the shared temporary folder, also from a sandbox.
+#[tokio::test]
+async fn a_sign_in_keeps_its_settings_in_labbys_private_folder() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (dir, accounts) = signing_in();
+    let jake = owner("user-jake");
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let started = accounts.sign_in(&jake, new(provider, "work")).await;
+        let folder = signing_in_home(&dir);
+        for private in [folder.as_path(), folder.parent().unwrap()] {
+            let mode = private.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", private.display());
+        }
+        accounts.cancel_sign_in(&jake, &started.unwrap().sign_in_id);
+        for _ in 0..200 {
+            if homes(&dir) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(homes(&dir), 0, "the folder stayed");
+    }
 }
 
 #[tokio::test]
@@ -125,6 +150,10 @@ async fn a_failed_claude_sign_in_says_why_without_the_token() {
         .to_string();
     assert!(
         error.contains("OAuth error: Invalid code [hidden]"),
+        "{error}"
+    );
+    assert!(
+        error.ends_with("start it again and paste the new code"),
         "{error}"
     );
     assert_eq!(accounts.list(&jake, None).await.unwrap(), []);
@@ -258,6 +287,7 @@ async fn a_cancelled_or_refused_codex_sign_in_leaves_nothing() {
         error.contains("device code request failed with status 403"),
         "{error}"
     );
+    assert!(error.contains("ChatGPT's security settings"), "{error}");
     assert_eq!(homes(&dir), 0);
 }
 
@@ -333,6 +363,16 @@ async fn after_signing_in_again_the_old_logins_use_is_not_shown() {
     let old_chat = std::time::Instant::now();
     accounts.note_update(&id, old_chat, &report);
     assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows.len(), 1);
+    let refused = || accounts.refused.lock().unwrap().contains_key(&id);
+    let left_alone = pools::Refused {
+        until: jiff::Timestamp::now() + Duration::from_hours(1),
+        again: 0,
+    };
+    accounts
+        .refused
+        .lock()
+        .unwrap()
+        .insert(id.clone(), left_alone);
     let started = accounts
         .sign_in(&jake, SignInFor::Existing(id.clone()))
         .await
@@ -341,6 +381,7 @@ async fn after_signing_in_again_the_old_logins_use_is_not_shown() {
         .finish_sign_in(&jake, &started.sign_in_id, code("good#state"))
         .await
         .unwrap();
+    assert!(!refused());
     // The chat goes on under the old login, and says so again.
     accounts.note_update(&id, old_chat, &report);
     assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows, []);

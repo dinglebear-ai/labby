@@ -2,7 +2,7 @@
 //!
 //! The `session/new`, `session/load` or `session/resume` result carries the
 //! agent's modes and config options. Each becomes a `sessionMutable` property
-//! of the session config: every option under its own id, and the modes under
+//! of the session config, `chatMutable` too since each chat has its own agent: every option under its own id, and the modes under
 //! `mode`, unless an option has the id or the category `mode`. That option then
 //! sets the mode and the modes are ignored. A client's `session/configChanged` goes to the agent as
 //! `session/set_mode` or `session/set_config_option`, and the agent's
@@ -46,6 +46,15 @@ pub(crate) fn mode_option(result: &Value) -> Option<&str> {
                 || option_id(option) == Some(MODE_KEY)
         })
         .find_map(option_id)
+}
+
+/// The config option that sets the agent's model, by its id or its category.
+pub(crate) fn model_option(result: &Value) -> Option<&str> {
+    let is_model = |option: &&Value| {
+        option.get("category").and_then(Value::as_str) == Some("model")
+            || option_id(option) == Some("model")
+    };
+    options(result).iter().filter(is_model).find_map(option_id)
 }
 
 /// Put a mode the agent changed to while starting into its session result.
@@ -94,13 +103,19 @@ fn choices(option: &Value) -> Vec<&Value> {
 /// Most settings a session offers, and most choices one offers. A longer list
 /// is cut, and the agent's own full list stays under `_meta.acpSession`.
 const MAX_SETTINGS: usize = 64;
-const MAX_CHOICES: usize = 512;
+pub(crate) const MAX_CHOICES: usize = 512;
 /// Longest setting id; an option with a longer one is left out.
 const MAX_ID_BYTES: usize = 128;
 
-fn property(title: &str, description: Option<&Value>, values: &[&Value], value_key: &str) -> Value {
+fn property(
+    title: &str,
+    description: Option<&Value>,
+    values: &[&Value],
+    value_key: &str,
+    most: usize,
+) -> Value {
     // A choice with no string value cannot be set, so it is left out.
-    let offered: Vec<(&str, &str, &str)> = values
+    let mut offered: Vec<(&str, &str, &str)> = values
         .iter()
         .filter_map(|choice| {
             let value = choice.get(value_key)?.as_str()?;
@@ -113,8 +128,9 @@ fn property(title: &str, description: Option<&Value>, values: &[&Value], value_k
                     .unwrap_or_default(),
             ))
         })
-        .take(MAX_CHOICES)
         .collect();
+    let cut = offered.len() > most;
+    offered.truncate(most);
     let mut property = json!({
         "type": "string",
         "title": title,
@@ -122,10 +138,15 @@ fn property(title: &str, description: Option<&Value>, values: &[&Value], value_k
         "enum": offered.iter().map(|(value, ..)| value).collect::<Vec<_>>(),
         "enumLabels": offered.iter().map(|(_, label, _)| label).collect::<Vec<_>>(),
         "sessionMutable": true,
+        "chatMutable": true,
     });
     // Parallel to `enum`, so a choice the agent says nothing about is empty.
     if offered.iter().any(|(.., about)| !about.is_empty()) {
         property["enumDescriptions"] = offered.iter().map(|(.., about)| *about).collect();
+    }
+    if cut {
+        // `sessionConfigCompletions` finds the rest.
+        property["enumDynamic"] = json!(true);
     }
     property
 }
@@ -133,6 +154,18 @@ fn property(title: &str, description: Option<&Value>, values: &[&Value], value_k
 /// The session config the ACP result describes; `None` when it offers neither
 /// modes nor config options. An option that makes no sense is left out alone.
 pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
+    config_of(result, MAX_CHOICES)
+}
+
+/// Setting `key` with every choice the ACP result lists for it.
+pub(crate) fn whole_property(
+    result: &Value,
+    key: &str,
+) -> Option<ahp_types::state::SessionConfigPropertySchema> {
+    config_of(result, usize::MAX)?.schema.properties.remove(key)
+}
+
+fn config_of(result: &Value, most: usize) -> Option<SessionConfigState> {
     let mut properties = Map::new();
     let mut values = Map::new();
     if let Some(modes) = modes_of(result) {
@@ -144,7 +177,7 @@ pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
             .collect();
         properties.insert(
             MODE_KEY.to_owned(),
-            property("Mode", None, &available, "id"),
+            property("Mode", None, &available, "id", most),
         );
         if let Some(current) = modes.get("currentModeId").filter(|mode| mode.is_string()) {
             values.insert(MODE_KEY.to_owned(), current.clone());
@@ -161,9 +194,15 @@ pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
         let description = option.get("description").and_then(Value::as_str);
         let boolean = option.get("type").and_then(Value::as_str) == Some("boolean");
         let schema = if boolean {
-            json!({"type": "boolean", "title": title, "description": description, "sessionMutable": true})
+            json!({"type": "boolean", "title": title, "description": description, "sessionMutable": true, "chatMutable": true})
         } else {
-            property(title, option.get("description"), &choices(option), "value")
+            property(
+                title,
+                option.get("description"),
+                &choices(option),
+                "value",
+                most,
+            )
         };
         properties.insert(id.to_owned(), schema);
         let current = option.get("currentValue").filter(|current| {

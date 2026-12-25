@@ -50,6 +50,13 @@ pub(super) fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
+/// Whether a replayed message is Claude's note that the person stopped the reply
+/// above it.
+fn is_interruption(message: &str) -> bool {
+    let message = message.trim();
+    message.starts_with("[Request interrupted by user") && message.ends_with(']')
+}
+
 /// A message with `body` as its text and `kind` as its origin.
 pub(super) fn message_of(body: &str, kind: &str) -> Value {
     json!({"text": body, "origin": {"kind": kind}})
@@ -94,12 +101,19 @@ struct Call {
     id: String,
     name: String,
     display_name: String,
+    /// The agent gave no name, so `name` is the title.
+    unnamed: bool,
     status: Option<String>,
     /// ACP's tool kind (execute, read, edit, ...).
     kind: Option<String>,
+    /// The MCP server whose tool it calls, as Codex names it.
+    mcp_server: Option<String>,
+    mcp_tool: Option<String>,
     input: Option<String>,
     readied: bool,
     asked: bool,
+    /// The host answered its question, as a client had asked for.
+    by_setting: bool,
     finished: bool,
     started_at: Option<i64>,
     ended_at: Option<i64>,
@@ -365,6 +379,23 @@ impl ChatMapper {
 
     pub(super) fn active_turn_id(&self) -> Option<&str> {
         self.turn.as_ref().map(|turn| turn.id.as_str())
+    }
+
+    /// The agent's id of the last message it sent in the turn `id`.
+    pub(super) fn last_message(&self, id: &str) -> Option<&str> {
+        let said = |noted: &&Noted| !noted.user && noted.turn == id;
+        let noted = self.past.messages.iter().rev().find(said)?;
+        Some(&noted.id)
+    }
+
+    /// The agent's ids of the messages it sent, by turn.
+    pub(super) fn messages(&self) -> HashMap<String, Vec<String>> {
+        let mut said = HashMap::<_, Vec<_>>::new();
+        for noted in self.past.messages.iter().filter(|noted| !noted.user) {
+            let turn = said.entry(noted.turn.clone()).or_default();
+            turn.push(noted.id.clone());
+        }
+        said
     }
 
     /// The chat shows the turn `id`.
@@ -641,6 +672,24 @@ impl ChatMapper {
         Some((turn.clone(), side))
     }
 
+    /// Where a cursor is that the agent announces now. An agent that does not
+    /// tell prompts again names the last thing before one, which can be turns
+    /// up: it said nothing in one that was stopped at once.
+    pub(super) fn place_now(&self, anchor: &Value) -> Option<(String, Side)> {
+        let (turn, side) = self.place_of(anchor)?;
+        let mut since = self.past.ended.iter().rev();
+        let silent = side == Side::After
+            && since
+                .by_ref()
+                .take_while(|(id, _)| *id != turn)
+                .all(|(_, last)| last.is_none());
+        let new = self.turn.as_ref().filter(|new| new.entities.is_empty());
+        Some(match new {
+            Some(new) if silent => (new.id.clone(), Side::Before),
+            _ => (turn, side),
+        })
+    }
+
     /// How far down the open turn a cursor's anchor is: the entity it names, and
     /// whether it is behind that one.
     pub(super) fn depth_of(&self, anchor: &Value) -> Option<(usize, bool)> {
@@ -905,6 +954,44 @@ impl ChatMapper {
         self.flush_steer(now_ms())
     }
 
+    /// The MCP server that Codex asks about in an approval of one of its tools.
+    pub(super) fn approval_server<'a>(&'a self, params: &'a Value) -> Option<&'a str> {
+        if field(field(params, "_meta"), "is_mcp_tool_approval") != true {
+            return None;
+        }
+        let tool_call = field(params, "toolCall");
+        let id = text(tool_call, "toolCallId")?;
+        let call = self.turn.as_ref()?.calls.get(id);
+        call.and_then(|call| call.mcp_server.as_deref())
+            // A question that Codex could not tie to a call names it itself.
+            .or_else(|| text(field(tool_call, "rawInput"), "serverName"))
+    }
+
+    /// The MCP tool a call of the turn runs, if Codex named one.
+    pub(super) fn mcp_tool(&self, call: &str) -> Option<&str> {
+        self.turn.as_ref()?.calls.get(call)?.mcp_tool.as_deref()
+    }
+
+    /// The host approved the call because a client had asked for that, so it
+    /// runs without a question.
+    pub(super) fn approved_by_setting(&mut self, tool_call: &Value) -> Vec<Value> {
+        let mut actions = Vec::new();
+        let Some(turn) = self.turn.as_mut() else {
+            return actions;
+        };
+        let turn_id = turn.id.clone();
+        let known = text(tool_call, "toolCallId").is_some_and(|id| turn.calls.contains_key(id));
+        let call = call_of(turn, tool_call);
+        if !known {
+            call.started_at = Some(now_ms());
+            call.input = tool_call.get("rawInput").map(Value::to_string);
+            actions.push(tool_start(&turn_id, call));
+        }
+        call.by_setting = true;
+        actions.push(tool_ready(&turn_id, call));
+        actions
+    }
+
     /// Puts the call in pending confirmation with the offered options,
     /// starting it first if no update named it yet.
     pub(super) fn confirmation_ready(
@@ -933,6 +1020,7 @@ impl ChatMapper {
             call.input = Some(raw.to_string());
         }
         call.asked = true;
+        call.by_setting = false;
         // A fresh confirmation waits on its own answer.
         call.readied = false;
         let invocation = match asked.description.filter(|more| !more.trim().is_empty()) {
@@ -1088,7 +1176,7 @@ impl ChatMapper {
         self.orphans += 1;
         let id = format!("user-{at}-{}", self.orphans);
         let noted = self.pending_id.take();
-        let message = message_of(&body, self.pending_from);
+        let message = message_of(crate::side_chat::without_context(&body), self.pending_from);
         if self.live_child && (self.split_waits() || !self.deferred_steer.is_empty()) {
             // Ending the turn now would strand its question or its tool.
             self.deferred_steer.push(DeferredSteer {
@@ -1122,6 +1210,11 @@ impl ChatMapper {
             actions = self.open_pending_user();
             self.pending_message = message.map(str::to_owned);
         }
+        // So does another message of an agent that names its messages.
+        let id = text(update, "messageId");
+        if id.is_some() && self.pending_id.is_some() && id != self.pending_id.as_deref() {
+            actions.extend(self.open_pending_user());
+        }
         let Some(body) = text(field(update, "content"), "text") else {
             // An attachment passes through, but still marks where the user
             // spoke, so the answer after it opens a turn of its own.
@@ -1136,6 +1229,10 @@ impl ChatMapper {
             self.unmapped = true;
             return Some(actions);
         };
+        if is_interruption(body) {
+            actions.extend(self.close_active("cancelled", at, None));
+            return Some(actions);
+        }
         match &mut self.pending_user {
             Some((held, _)) if mark["replace"] == true => body.clone_into(held),
             Some((held, _)) => held.push_str(body),
@@ -1316,6 +1413,12 @@ impl ChatMapper {
         if let Some(input) = &arrived {
             call.input = Some(input.clone());
         }
+        if field(field(update, "_meta"), "is_mcp_tool_call") == true
+            && let Some(server) = text(field(update, "rawInput"), "server")
+        {
+            call.mcp_server = Some(server.to_owned());
+            call.mcp_tool = text(field(update, "rawInput"), "tool").map(str::to_owned);
+        }
         // A content list, even an empty one, replaces the call's content.
         let mut blocks = content_blocks(update);
         for named in sessions_named(update) {
@@ -1326,7 +1429,16 @@ impl ChatMapper {
             }
         }
         if update.get("content").is_some_and(Value::is_array) {
+            // But a chat's origin names its call for good, so the link stays.
+            let adds = field(update, MARK)["adds"] == true;
+            let mut kept = std::mem::take(&mut call.content);
+            kept.retain(|block| adds || text(block, "type") == Some("subagent"));
+            kept.retain(|link| {
+                let chat = link.get("resource");
+                chat.is_none() || blocks.iter().all(|block| block.get("resource") != chat)
+            });
             call.content = blocks.clone();
+            call.content.append(&mut kept);
         }
         let meta = field(update, "_meta");
         let terminal_block = field(update, "content").as_array().and_then(|blocks| {
@@ -1514,6 +1626,21 @@ impl ChatMapper {
                 Some("tool_call_update") => !self.is_left(update),
                 _ => false,
             }
+    }
+
+    /// Whether a call with this id can still show a link: it is not over, and
+    /// nothing hides what the agent sends.
+    pub(super) fn takes_link(&self, id: &str) -> bool {
+        match &self.turn {
+            Some(turn) if turn.calls.contains_key(id) => !turn.calls[id].finished,
+            turn => (turn.is_some() || !self.silenced) && !self.left_calls.iter().any(|l| l == id),
+        }
+    }
+
+    /// Whether the open turn shows this tool call.
+    pub(super) fn has_call(&self, id: &str) -> bool {
+        let turn = self.turn.as_ref();
+        turn.is_some_and(|turn| turn.calls.contains_key(id))
     }
 
     /// Whether the agent reports the open turn's tokens call by call.
@@ -1752,8 +1879,7 @@ fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {
     let title = text(update, "title").unwrap_or(&id).to_owned();
     let name = text(field(field(update, "_meta"), "claudeCode"), "toolName")
         .or_else(|| text(update, "name"))
-        .unwrap_or(&title)
-        .to_owned();
+        .map(str::to_owned);
     turn.waiting = None;
     turn.parts.push(Part {
         id: id.clone(),
@@ -1762,7 +1888,8 @@ fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {
     });
     let call = turn_call(turn, &id);
     call.id.clone_from(&id);
-    call.name = name;
+    call.unnamed = name.is_none();
+    call.name = name.unwrap_or_else(|| title.clone());
     call.display_name = title;
     call.kind = text(update, "kind").map(str::to_owned);
     call
@@ -1800,6 +1927,9 @@ fn tool_start(turn_id: &str, call: &Call) -> Value {
         "displayName": call.display_name,
     });
     extend(&mut action, call_meta(call));
+    if call.unnamed {
+        action["_meta"]["labby"]["unnamed"] = json!(true);
+    }
     action
 }
 
@@ -1810,7 +1940,7 @@ fn tool_ready(turn_id: &str, call: &mut Call) -> Value {
         "turnId": turn_id,
         "toolCallId": call.id,
         "invocationMessage": call.display_name,
-        "confirmed": "not-needed",
+        "confirmed": if call.by_setting { "setting" } else { "not-needed" },
     });
     if let Some(input) = &call.input {
         action["toolInput"] = json!(input);
@@ -1834,10 +1964,12 @@ fn tool_content(turn_id: &str, call: &Call) -> Value {
 fn tool_complete(turn_id: &str, call: &mut Call, raw_output: Option<&Value>) -> Value {
     let success = call.status.as_deref() == Some("completed");
     let mut content = call_content(call);
-    if content.is_empty()
+    if content
+        .iter()
+        .all(|block| text(block, "type") == Some("subagent"))
         && let Some(output) = raw_output.and_then(output_text)
     {
-        content = vec![json!({"type": "text", "text": output})];
+        content.insert(0, json!({"type": "text", "text": output}));
     }
     let message = content_text(&content);
     call.finished = true;

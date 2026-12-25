@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{CODEX_HOME_ENV, codex};
+use super::{CODEX_HOME_ENV, codex, login};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 
-const CLAUDE_CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
+pub(super) const CLAUDE_CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// What picks another login, or another folder to look for one in. An agent on
 /// the machine's login gets none of these from the adapter's configured
@@ -148,10 +148,11 @@ impl Machine {
         program: &std::path::Path,
     ) -> Result<(bool, String)> {
         self.allow(owner)?;
-        let (folder, args, sign_in) = match provider {
-            ProviderKind::Codex => (self.codex_home()?, ["login", "status"], "codex login"),
-            _ => (self.claude_home()?, ["auth", "status"], "claude auth login"),
+        let (folder, args) = match provider {
+            ProviderKind::Codex => (self.codex_home()?, ["login", "status"]),
+            _ => (self.claude_home()?, ["auth", "status"]),
         };
+        let sign_in = login::on_the_machine(provider);
         let mut command = codex::program(program, folder);
         let env = self.env(provider)?;
         command

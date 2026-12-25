@@ -524,7 +524,7 @@ where
 {
     async fn offer(&self) -> Result<Value, RpcError> {
         // The caller may be here for the first time since a restart.
-        restore(self.inner, self.conn).await;
+        restore(self.inner, self.conn).await?;
         let turn = self.inner.moves.turn.lock().await;
         if let Some(left) = self.left().await? {
             self.remove().await;
@@ -539,8 +539,8 @@ where
         let (tell, held) = oneshot::channel();
         let (hold, released) = oneshot::channel();
         {
-            let core = self.inner.dispatcher.lock();
-            core.deletable(self.conn, self.uri)?;
+            let mut core = self.inner.dispatcher.lock();
+            core.has_started(self.conn, self.uri)?;
             core.at_rest(self.uri).map_err(refused)?;
             core.enqueue(
                 self.uri,
@@ -779,15 +779,17 @@ where
             core.at_rest(self.uri)?;
             let same = core.refreshed_record(self.uri).is_some_and(|now| {
                 now.title == held.record.title
+                    && now.account == held.record.account
+                    && now.provider_session_id == held.record.provider_session_id
                     && now.working_directories == held.record.working_directories
             }) && core
                 .sessions
                 .get(self.uri)
                 .is_some_and(|entry| entry.extras == held.extras);
             if !same {
-                return Err("its title or settings changed".to_owned());
+                return Err("its title, account or settings changed".to_owned());
             }
-            core.dispose_session(self.conn, self.uri, None)
+            core.dispose_session(self.conn, self.uri)
                 .map_err(|error| error.message)
         });
         if let Err(why) = removed {
@@ -836,7 +838,7 @@ where
         if back {
             self.keep_workspace().await;
             let mut core = self.inner.dispatcher.lock();
-            drop(core.dispose_session(self.conn, self.uri, None));
+            drop(core.dispose_session(self.conn, self.uri));
         }
     }
 
@@ -873,7 +875,7 @@ where
     /// The agent session of the session that the caller has here under this id.
     fn agent_session(&self) -> Option<String> {
         let mut core = self.inner.dispatcher.lock();
-        core.deletable(self.conn, self.uri).ok()?;
+        core.has_started(self.conn, self.uri).ok()?;
         core.refreshed_record(self.uri)?.provider_session_id
     }
 
@@ -1135,7 +1137,7 @@ where
 
     async fn finish(&self, asked: Finish) -> Result<Value, RpcError> {
         let _turn = self.inner.moves.turn.lock().await;
-        restore(self.inner, self.conn).await;
+        restore(self.inner, self.conn).await?;
         let folder = waiting_folder(self.inner, &self.session)?;
         if self.agent_session().as_ref() == Some(&asked.agent_session) {
             // Asked again, after an answer that got lost.
@@ -1231,7 +1233,7 @@ where
             drop(crate::remove_tree(&self.kept_files()?).await);
             drop(tokio::fs::remove_file(&kept.main).await);
         }
-        restore(self.inner, self.conn).await;
+        restore(self.inner, self.conn).await?;
         tracing::info!(
             surface = "agent_host",
             action = "session.moved_here",
