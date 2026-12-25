@@ -797,17 +797,21 @@ bytes of responses being read. A response reserves what it has delivered so far,
 not its maximum: a JSON or error body until it is parsed, an SSE stream its
 largest buffered event until the stream closes.
 
-| Budget | Total | Share of one upstream |
-|--------|-------|-----------------------|
-| Calls, reads, and streams | 80 MiB | 56 MiB |
-| Connection upkeep: `initialize`, `server/discover`, `ping`, and the `tools`, `resources`, `resources/templates`, `prompts`, and `skills` listings | 48 MiB | 24 MiB |
+| Budget | Total | Share of one upstream | Headroom in each |
+|--------|-------|-----------------------|------------------|
+| Calls, reads, and streams | 80 MiB | 56 MiB | 16 MiB |
+| Connection upkeep: `initialize`, `server/discover`, `ping`, notifications, relayed cancellations, and the `tools`, `resources`, `resources/templates`, `prompts`, and `skills` listings | 48 MiB | 24 MiB | 8 MiB |
 
 All connections of one upstream use its share together, so one upstream's large
 or slow answers cannot take the whole total, and call traffic cannot take what
 connects and heartbeats need. A share is raised to the configured
-response cap when that is larger. A response that needs more than is free waits
-up to one second for it and then fails with `response_budget_exhausted`, even
-when long-lived SSE streams hold the reservations.
+response cap when that is larger, up to the total. The headroom is the part of a
+total or share that only one response at a time may use once the rest is taken,
+so large answers that arrive together finish one after another; endless streams
+(a GET stream, `subscriptions/listen`, `events/stream`) never use it. A response
+that still needs more than is free waits up to one second for it and then fails
+with `response_budget_exhausted`, even when long-lived SSE streams hold the
+reservations.
 
 The ordinary cap applies to `call_tool` and ordinary `read_resource`; the Skills
 cap applies to manifest-bound resource reads. `skills/list` and `skills/get`
