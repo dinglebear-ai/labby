@@ -196,6 +196,22 @@ files.
 runtime state. `labby server status` reports upstream discovery and process
 state through the shared gateway lifecycle operation.
 
+### Gateway runtime state file
+
+The gateway records the processes of its stdio upstreams in
+`config.runtime.json`, next to `config.toml`. The file is generated; do not edit
+it. When its content is damaged, whether invalid JSON or not text at all, the
+next command that needs it (for example `labby server add` or
+`labby gateway reload`) fails once with `is corrupt and was quarantined at`,
+followed by the path of the untouched copy,
+`config.runtime.corrupt-<timestamp>.json`. Run the command again: the gateway
+starts from an empty record and writes a new file. The copy is only kept for
+inspection and can be deleted.
+
+`failed to read gateway runtime state` is a different case: the file could not
+be read, for example because of its permissions. Nothing is moved; fix the
+cause and retry.
+
 ## Operator notifications
 
 Settings → Notifications shows a read-only inbox. `GET /v1/notifications`
