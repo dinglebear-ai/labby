@@ -73,7 +73,10 @@ async fn chosen_chats_become_sessions_without_an_agent() {
     // The first message goes on with the agent's own chat.
     let snapshot = alice.call("subscribe", json!({"channel": uri})).await;
     let state = &snapshot["result"]["snapshot"]["state"];
-    assert_eq!(state["_meta"], json!({"acpAccount": "machine-1"}));
+    assert_eq!(
+        state["_meta"],
+        json!({"acpAccount": "machine-1", "acpUnread": true})
+    );
     let own = state["defaultChat"].clone();
     alice.call("subscribe", json!({"channel": own})).await;
     alice.dispatch(own.as_str().unwrap(), 1, turn("t1")).await;

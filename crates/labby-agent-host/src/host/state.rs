@@ -245,6 +245,9 @@ pub(super) struct ForkSource {
 /// The key in a session's `_meta` with the id of the account it runs under.
 const ACCOUNT_KEY: &str = "acpAccount";
 
+/// The key there that is `true` while the chat lacks messages its agent has.
+const UNREAD_KEY: &str = "acpUnread";
+
 impl SessionEntry {
     /// When the session last changed: its newest chat change, else its creation.
     fn modified_at(&self) -> &str {
@@ -1500,6 +1503,12 @@ impl Core {
                 .account
                 .as_ref()
                 .map(|account| Map::from_iter([(ACCOUNT_KEY.to_owned(), json!(account.as_str()))]));
+            // One with no message yet has no history.
+            let unread = !extras.unprompted && record.provider_session_id.is_some();
+            if unread {
+                let meta = state.meta.get_or_insert_default();
+                meta.insert(UNREAD_KEY.to_owned(), json!(true));
+            }
             if extras.first_closed {
                 state.chats.clear();
                 state.default_chat = None;
@@ -1526,13 +1535,8 @@ impl Core {
             let servers = self.servers(&uri, &extras, &self.next_servers(&extras));
             if let Some(entry) = self.sessions.get_mut(&uri) {
                 entry.state.customizations = serde_json::from_value(servers).ok();
-                // One with no message yet has no history.
-                entry.unread = !extras.unprompted
-                    && entry
-                        .record
-                        .as_ref()
-                        .is_some_and(|record| record.provider_session_id.is_some());
-                entry.partial = entry.unread;
+                entry.unread = unread;
+                entry.partial = unread;
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
                 let extras = &entry.extras;
@@ -1846,9 +1850,20 @@ impl Core {
 
     /// Whether the chat lacks history that the agent's session has.
     pub(super) fn set_partial(&mut self, uri: &str, partial: bool) {
-        if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.partial = partial;
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        if std::mem::replace(&mut entry.partial, partial) == partial {
+            return;
         }
+        // Fails only for a session that is gone.
+        drop(self.update_meta(uri, |meta| {
+            if partial {
+                meta.insert(UNREAD_KEY.to_owned(), json!(true));
+            } else {
+                meta.remove(UNREAD_KEY);
+            }
+        }));
     }
 
     /// The agent deleted the session: remove it here too, also when the client

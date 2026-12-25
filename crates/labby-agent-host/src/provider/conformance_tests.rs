@@ -1235,8 +1235,11 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
     let mut agent = connect_over(dir.path(), store.clone(), custom, "helper").await;
     let before = listed(&mut agent).await;
     let stored = rows(&store).await;
-    open_chat(&mut agent).await;
+    // Until then a client can tell it from a chat without messages.
+    let state = open_chat(&mut agent).await;
+    assert_eq!(state["_meta"]["acpUnread"], true);
     let (dispatcher, chat) = (agent.dispatcher.clone(), agent.chat.clone());
+    let unread = || is_unread(&dispatcher);
     let turns = || dispatcher.chat_state(&chat).unwrap().turns;
     eventually(|| !turns().is_empty()).await;
     let shown = serde_json::to_string(&turns()).unwrap();
@@ -1244,6 +1247,7 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
         shown.contains("what is up") && shown.contains("the sky"),
         "{shown}"
     );
+    eventually(|| !unread()).await;
     let asked = |method: &str| {
         let method = format!("\"{method}\"");
         recorded(&transcript)
@@ -1315,6 +1319,43 @@ async fn opening_a_chat_the_agent_does_not_open_shows_its_messages() {
         shown.contains("what is up") && shown.contains("the sky"),
         "{shown}"
     );
+    agent.runtime.shutdown().await;
+}
+
+/// Whether the one session says that its chat lacks messages.
+fn is_unread(dispatcher: &crate::host::Dispatcher) -> bool {
+    let state = dispatcher.session_state(CustomAgent::SESSION).unwrap();
+    state
+        .meta
+        .is_some_and(|meta| meta.contains_key("acpUnread"))
+}
+
+/// A chat that cannot be read and whose message fails still says that it lacks
+/// messages: the failed turn is not all of it. A chat without any does not.
+#[tokio::test]
+async fn a_chat_that_cannot_be_read_goes_on_saying_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory().unwrap();
+    let initialize = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}});
+    let (spec, _) = mock_agent(dir.path(), &json!({"initialize": initialize}));
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store.clone(), custom, "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    open_chat(&mut agent).await;
+    assert!(!is_unread(&agent.dispatcher));
+    one_turn(&mut agent).await;
+    assert!(!is_unread(&agent.dispatcher));
+    agent.runtime.shutdown().await;
+
+    let profile = json!({"initialize": initialize, "on": {
+        "session/load": {"error": {"code": -32000, "message": "not now"}}}});
+    let (spec, _) = mock_agent(dir.path(), &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    open_chat(&mut agent).await;
+    let failed = one_turn(&mut agent).await;
+    assert!(failed.contains("not now"), "{failed}");
+    assert!(is_unread(&agent.dispatcher));
     agent.runtime.shutdown().await;
 }
 
