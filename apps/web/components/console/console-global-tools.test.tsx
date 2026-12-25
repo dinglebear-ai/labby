@@ -1163,3 +1163,30 @@ test('a chat title is saved only when it was changed', async () => {
     await chat.close()
   }
 })
+
+test('a message counts as copied only when the browser copied it', async () => {
+  const chat = await openChatCalled('Weekly report')
+  const copy = () => act(async () => {
+    [...document.querySelectorAll<HTMLButtonElement>('[data-phoenix-panel] button')].find((each) => each.getAttribute('aria-label') === 'Copy answer')!.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  const ticked = () => (document.querySelector('[data-phoenix-panel]')?.textContent ?? '').includes('✓')
+  const clipboard = (value: unknown) => Object.defineProperty(navigator, 'clipboard', { configurable: true, value })
+  const copied: string[] = []
+  try {
+    for (const missing of [undefined, { writeText: async () => { throw new Error('blocked') } }]) {
+      clipboard(missing)
+      await copy()
+      assert.equal(ticked(), false, 'nothing claims a copy')
+      assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /did not let Phoenix copy/)
+    }
+    clipboard({ writeText: async (text: string) => { copied.push(text) } })
+    await copy()
+    assert.equal(copied.length, 1)
+    assert.equal(ticked(), true)
+    assert.equal(document.querySelector('[role=alert]')?.textContent, undefined)
+  } finally {
+    Reflect.deleteProperty(navigator, 'clipboard')
+    await chat.close()
+  }
+})
