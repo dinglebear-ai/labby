@@ -397,6 +397,26 @@ def validate_provisioning_guide(failures: list[str]) -> None:
             failures.append(f"{host_path}: trust table omits {pin}")
 
 
+def validate_readme_skill_list(failures: list[str]) -> None:
+    """Compare the skills that README says APM deploys with the package's skills."""
+    skill_root = "plugins/labby/.apm/skills"
+    packaged = {path.parent.name for path in (ROOT / skill_root).glob("*/SKILL.md")}
+    if not packaged:
+        failures.append(f"{skill_root}: no packaged skills found")
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    section = readme.partition("\n#### Install through APM\n")[2].partition("\n#")[0]
+    sentence = re.search(r"That\s+deploys\s(.*?)\sinto\s", section, re.DOTALL)
+    listed = set(re.findall(r"`([^`]+)`", sentence[1])) if sentence else set()
+    if not listed:
+        failures.append("README.md: no list of the skills that APM deploys")
+        return
+    for skill in sorted(packaged - listed):
+        failures.append(f"README.md: skills deployed by APM omit {skill}")
+    for skill in sorted(listed - packaged):
+        failures.append(f"README.md: skills deployed by APM list {skill}, which is not packaged")
+
+
 def generated_cli_help() -> dict[tuple[str, ...], str]:
     """Map every public command path to its generated Clap help."""
     help_text = (ROOT / "docs/generated/cli-help.md").read_text(encoding="utf-8")
@@ -610,6 +630,7 @@ def main() -> int:
     validate_auth_bypass_guidance(failures)
     validate_install_config_deployment_contracts(failures)
     validate_provisioning_guide(failures)
+    validate_readme_skill_list(failures)
     validate_shipped_skill_cli_examples(failures)
     validate_documented_cli_commands(failures)
     validate_documented_just_recipes(failures)
