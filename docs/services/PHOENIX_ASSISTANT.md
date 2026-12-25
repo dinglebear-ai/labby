@@ -110,7 +110,9 @@ Phoenix cannot start code reviews, read account diagnostics or show MCP Apps inl
 
 `apps/web/lib/api/phoenix-agent-host-projection.ts` turns AHP chat state into the
 messages and events the panel renders, in the host's order. A tool invoked between
-two pieces of assistant text shows between them.
+two pieces of assistant text shows between them. A turn's start time comes from the
+clock of the client that sent it, so it is shown with the message but never moves a
+turn above an earlier one.
 
 ## Attachments
 
@@ -134,6 +136,7 @@ The focused suite covers:
 
 - multi-part assistant responses cannot lose their first chunk;
 - chronological `text -> tool -> text` rendering;
+- turns in the host's order, whatever clock their start times came from;
 - reasoning remains collapsed in its chronological slot;
 - consecutive identical calls group into one icon-only node;
 - context usage parsing;

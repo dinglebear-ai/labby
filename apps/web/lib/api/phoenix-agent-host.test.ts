@@ -45,6 +45,22 @@ test('turns without a start time keep their place and claim no time', () => {
   assert.deepEqual(view.messages.map((message) => message.time_unknown ?? false), [true, true, false, false, true, true])
 })
 
+test('turns keep the order of the host when a start time is earlier than, equal to or close to the one before', () => {
+  const at = (ms: number) => new Date(Date.parse(startedAt) + ms).toISOString()
+  const turn = (id: string, startedAt: string) => ({ id, startedAt, state: 'complete', message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: `${id} ` }, { kind: 'reasoning', id: `r-${id}`, content: 'hm' }, { kind: 'markdown', content: 'done' }] })
+  const view = projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [turn('one', at(0)), turn('behind', at(-300_000)), turn('tied', at(0)), turn('close', at(2)), turn('later', at(60_000))],
+    activeTurn: { ...turn('running', at(-86_400_000)), state: undefined },
+  })
+  const places = [...view.messages.map((message) => [message.turn_id, message.created_at_ms ?? 0] as const), ...view.events.map((event) => [(event.params as { turnId: string }).turnId, event.received_at_ms ?? 0] as const)]
+  assert.equal(new Set(places.map(([, place]) => place)).size, places.length, 'no two entries share a place')
+  const inOrder = places.sort((a, b) => a[1] - b[1]).map(([id]) => id)
+  assert.deepEqual(inOrder.filter((id, index) => id !== inOrder[index - 1]), ['one', 'behind', 'tied', 'close', 'later', 'running'])
+  const shown = view.messages.filter((message) => message.role === 'user').map((message) => message.sent_at_ms ?? message.created_at_ms)
+  assert.deepEqual(shown, [0, -300_000, 0, 2, 60_000, -86_400_000].map((ms) => Date.parse(startedAt) + ms), 'the time shown is the one the turn came with')
+})
+
 test('a running turn exposes its pending approval and question, and no final answer', () => {
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',

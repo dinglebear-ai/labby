@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import React, { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { projectAgentHostChat } from '../../lib/api/phoenix-agent-host-projection.ts'
 import { PhoenixConversation } from './phoenix-conversation.tsx'
 
 const noop = () => undefined
@@ -18,6 +19,14 @@ test('a new turn does not claim a previous turn\'s unfinished stream', () => {
   />)
   assert.match(html, /Unfinished first answer/)
   assert.match(html, /Second answer/)
+})
+
+test('a turn from a sender whose clock is behind shows below the turns before it, with the time it came with', () => {
+  const turn = (id: string, startedAt: string) => ({ id, startedAt, state: 'complete', message: { text: `${id} question` }, responseParts: [{ kind: 'markdown', content: `${id} answer` }] })
+  const { messages, events } = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('First', '2026-12-19T10:05:00.000Z'), turn('Second', '2026-12-19T10:00:00.000Z')] })
+  const html = renderToStaticMarkup(<PhoenixConversation messages={messages} events={events} onCopy={noop} onRetry={noop} onEdit={noop}/>)
+  assert.deepEqual(html.match(/(First|Second) (question|answer)/g), ['First question', 'First answer', 'Second question', 'Second answer'])
+  assert.deepEqual([...html.matchAll(/dateTime="([^"]+?):\d\d\.\d+Z"/g)].map((match) => match[1]), ['2026-12-19T10:05', '2026-12-19T10:05', '2026-12-19T10:00', '2026-12-19T10:00'])
 })
 
 for (const suffix of ['second', 'partial']) {
