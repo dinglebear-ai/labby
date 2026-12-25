@@ -12,6 +12,10 @@ export interface AgentAccount {
   /** It is the login the server's machine already has, not one of its own. */
   machine_login?: boolean
   created_at: string
+  /** The Labby it belongs to, when it is borrowed. */
+  borrowed?: { labby: string; name: string; withdrawn: boolean }
+  /** Whether the machines that joined this Labby can use it. */
+  shared?: boolean
 }
 
 /** How to sign a Codex account in, run on the Labby host. */
@@ -106,6 +110,10 @@ export interface AgentPool {
   active: string | null
   /** Whether a chat whose account reaches its limit moves to another account of the pool. */
   switch_at_limit: boolean
+  /** The name of the Labby it is borrowed from, which is where it is changed. */
+  borrowed_from?: string
+  /** Whether the machines that joined this Labby can use it. */
+  shared?: boolean
 }
 
 /** An agent host action, on this gateway or on one of the caller's `device`s. */

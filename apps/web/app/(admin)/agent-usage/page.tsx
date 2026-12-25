@@ -1,5 +1,7 @@
-import { AgentUsagePage } from '@/components/orbit/pages/workspace/agent-usage-page'
+import { Suspense } from 'react'
+
+import { AgentActivityPage } from '@/components/orbit/pages/workspace/agent-activity-page'
 
 export default function Page(): React.ReactElement {
-  return <AgentUsagePage />
+  return <Suspense><AgentActivityPage /></Suspense>
 }

@@ -284,6 +284,34 @@ pub(super) fn take_login(from: &Path, home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether `home` holds a Codex login.
+pub(super) fn has_login(home: &Path) -> bool {
+    home.join(LOGIN_FILE).is_file()
+}
+
+/// Which ChatGPT account and workspace is signed in, as a hash that is the same
+/// on every machine. `None` when nobody is, or the login does not say, as one
+/// by API key.
+pub(super) fn identity(home: &Path) -> Option<String> {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+
+    let login = std::fs::read(home.join(LOGIN_FILE)).ok()?;
+    let login: serde_json::Value = serde_json::from_slice(&login).ok()?;
+    let claims = login["tokens"]["id_token"].as_str()?.split('.').nth(1)?;
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(claims.trim_end_matches('='))
+        .ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
+    let who = &claims["https://api.openai.com/auth"];
+    let user = who["chatgpt_user_id"]
+        .as_str()
+        .or(who["user_id"].as_str())?;
+    let workspace = who["chatgpt_account_id"].as_str().unwrap_or_default();
+    let digest = sha2::Sha256::digest(format!("labby-codex-login/v1/{user}/{workspace}"));
+    Some(super::hex(&digest[..16]))
+}
+
 /// Remove sign-in homes a Labby that was killed left behind.
 pub(super) fn remove_left_behind(root: &Path) {
     let old = |entry: &std::fs::DirEntry| {

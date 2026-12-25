@@ -136,6 +136,8 @@ impl IntoResponse for ApiError {
             | "not_connected"
             | "invalid_provider_output"
             | "device_command_failed"
+            | "device_join_failed"
+            | "device_outdated"
             | "device_not_ready"
             | "device_sign_in_refused"
             | "device_unreachable"

@@ -31,6 +31,8 @@ async function open(reply: Reply, usageReply: (call: Call) => Response | Promise
     const call = { url: String(url), ...JSON.parse(String(init?.body)) } as Call
     calls.push(call)
     if (call.action === 'agent_host.accounts.usage') return usageReply(call)
+    // The machines have their own test file.
+    if (call.action === 'agent_host.relay.status') return Response.json({ name: 'main', machines: [], joined: null })
     if (call.action === 'agent_host.pools.list') {
       if (!poolsFailOnce) return Response.json(pools)
       poolsFailOnce = false
@@ -470,6 +472,32 @@ test('a pool list that loads after a failure takes the message away', async () =
     await page.click('Make Codex work the default')
     assert.equal(document.querySelector('[role=alert]'), null)
     assert.ok(page.button('New pool'))
+  } finally { await page.unmount() }
+})
+
+test('an own account is shared or not, and a borrowed one is changed where it belongs', async () => {
+  let shared = false
+  const borrowed = { ...claude, id: 'id-3', label: 'team', is_default: false, borrowed: { labby: 'x', name: 'tower', withdrawn: false } }
+  const gone = { ...borrowed, id: 'id-4', label: 'old', borrowed: { ...borrowed.borrowed, withdrawn: true } }
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([{ ...claude, shared }, borrowed, gone])
+    if (call.action === 'agent_host.relay.share') {
+      shared = call.params.shared as unknown as boolean
+      return Response.json({})
+    }
+    throw new Error(call.action)
+  })
+  try {
+    await page.click('Share Claude personal with your machines')
+    await page.click('Stop sharing Claude personal')
+    assert.deepEqual(page.calls.filter((call) => call.action === 'agent_host.relay.share').map((call) => call.params), [{ id: 'id-1', shared: true }, { id: 'id-1', shared: false }])
+    const text = page.container.textContent ?? ''
+    assert.match(text, /borrowed from tower/)
+    assert.match(text, /no longer shared by tower/)
+    assert.equal(page.button('Remove Claude team'), undefined)
+    assert.equal(page.button('Sign in to Claude team again'), undefined)
+    assert.equal(page.button('Share Claude team with your machines'), undefined)
+    assert.ok(page.button('Remove Claude old'))
   } finally { await page.unmount() }
 })
 

@@ -215,6 +215,8 @@ impl Core {
             mcp_servers: session.extras.mcp_servers.clone(),
             stopped_mcp_servers: session.extras.stopped_mcp_servers.clone(),
             system_prompt: session.extras.system_prompt.clone(),
+            // It can hold what the other chat read.
+            read_only: session.extras.read_only || agent.extras.read_only,
             ..SessionExtras::default()
         };
         if provider == agent.provider {

@@ -185,8 +185,11 @@ pub(super) async fn configure_only(
 /// `.env` cannot turn off OAuth that a service manager or container sets, so a token-only
 /// setup would make the token the owner of a server whose people sign in.
 fn refuse_oauth_from_environment() -> Result<()> {
-    if crate::config::env_key_set_outside_dotenv("LABBY_AUTH_MODE")
-        && std::env::var("LABBY_AUTH_MODE").is_ok_and(|mode| mode == "oauth")
+    use labby_auth::config::AuthMode;
+    const KEY: &str = "LABBY_AUTH_MODE";
+    if crate::config::env_key_set_outside_dotenv(KEY)
+        && let Ok(mode) = std::env::var(KEY)
+        && AuthMode::parse(Some(&mode), KEY)? == AuthMode::OAuth
     {
         return Err(refused_before_writing(
             "LABBY_AUTH_MODE=oauth is set in the environment, so this Labby signs people in and its owner is set up in the Labby web UI; nothing was changed. For a token-only server, remove that variable and run setup again".into(),

@@ -39,13 +39,16 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
 use ahp_types::state::Turn;
 
+pub use automations::webhook::Signed as SignedWebhook;
 pub use automations::{Admission, OwnerGate};
 pub use moving::PART_BYTES as MOVE_PART_BYTES;
 pub use owners::Limits;
+pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};
 pub use server::{
     ChatPage, Connection, Connector, Dispatcher, Host, ImportedChat, ListedChat, MAX_CHATS,
     Skipped, agent_info, default_agents,
 };
+pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
 pub use window::Outbound;
 
 pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
@@ -111,6 +114,8 @@ enum Job {
     /// Write the session's extras beside the index. Who waits hears whether
     /// that worked.
     PersistExtras(Option<tokio::sync::oneshot::Sender<bool>>),
+    /// Note that the agent was sent the message of this run.
+    Asked(String),
     /// Tell the agent whether the session is archived, if it is stopped.
     Archive,
     /// Tell the agent the title a client gave the session.
@@ -186,27 +191,46 @@ struct NotStarted {
     held_elsewhere: bool,
     /// The agent does not know the session, as Codex says of an archived one.
     unknown: bool,
+    /// For the record of activity.
+    reason: crate::usage::Reason,
+    /// The account it was to start under, once that was known.
+    account: Option<AccountId>,
+    /// It failed so often that it is left alone this long.
+    set_aside: Option<std::time::Duration>,
 }
 
 impl<T: Into<String>> From<T> for NotStarted {
     fn from(message: T) -> Self {
         let message = message.into();
         Self {
+            reason: crate::usage::Reason::of("providerUnavailable", &message),
             logged: message.clone(),
             message,
             held_elsewhere: false,
             unknown: false,
+            account: None,
+            set_aside: None,
         }
     }
 }
 
 impl From<crate::AgentHostError> for NotStarted {
     fn from(error: crate::AgentHostError) -> Self {
+        let held_elsewhere = matches!(error, crate::AgentHostError::HeldElsewhere);
+        let message = error.with_advice();
+        let kind = if held_elsewhere {
+            HELD_ELSEWHERE
+        } else {
+            "providerUnavailable"
+        };
         Self {
-            held_elsewhere: matches!(error, crate::AgentHostError::HeldElsewhere),
+            reason: crate::usage::Reason::of(kind, &message),
+            held_elsewhere,
             unknown: crate::provider::says_unknown(&error),
-            message: error.with_advice(),
+            message,
             logged: error.to_string(),
+            account: None,
+            set_aside: None,
         }
     }
 }

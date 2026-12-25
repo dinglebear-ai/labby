@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-mod automations;
+pub(super) mod automations;
 mod import;
 
 pub use import::{ChatPage, ImportedChat, ListedChat, MAX_CHATS, Skipped};
@@ -36,7 +36,7 @@ use super::{
     GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Reopen, Rewind,
 };
 use crate::mcp_token::McpTokens;
-use crate::usage::{Place, Usage};
+use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
@@ -95,6 +95,19 @@ impl Dispatcher {
     #[must_use]
     pub fn session_state(&self, uri: &str) -> Option<SessionState> {
         self.lock().session_state(uri)
+    }
+
+    /// What the sessions of `owner`, or of everyone, do now.
+    #[must_use]
+    pub fn live(&self, owner: Option<&OwnerId>) -> super::Live {
+        self.lock().live(owner)
+    }
+
+    /// The sessions of `owner`, or of everyone, that run a further chat of
+    /// another one, which is the one people see.
+    #[must_use]
+    pub fn further_chats(&self, owner: Option<&OwnerId>) -> HashSet<String> {
+        self.lock().further_chats(owner)
     }
 
     /// Whether the host still has a session.
@@ -596,6 +609,14 @@ where
                             // waits for that starts in the next account.
                             let mut core = inner.dispatcher.lock();
                             if !core.of_subagent(&uri, params) {
+                                core.record_event(
+                                    &uri,
+                                    Some(&account),
+                                    Event {
+                                        reason: Some(Reason::Limit),
+                                        ..Event::new(EventKind::AtLimit)
+                                    },
+                                );
                                 core.enqueue(&uri, Job::AtLimit(account, began));
                             }
                         }
@@ -818,7 +839,8 @@ where
         core.index_is_unread(conn) && (method == "listSessions" || core.names_unknown(raw))
     };
     let read = if unread {
-        restore(inner, conn).await
+        let owner = inner.dispatcher.lock().owner_of(conn);
+        restore(inner, owner).await
     } else {
         Ok(())
     };
@@ -860,8 +882,9 @@ where
                     )
                 })?
                 .to_owned();
+            let owner = inner.dispatcher.lock().owner_of(conn);
             // It works without: what is not known is only left out.
-            drop(restore(inner, conn).await);
+            drop(restore(inner, owner).await);
             let initial = p.initial_subscriptions.unwrap_or_default();
             inner
                 .dispatcher
@@ -870,7 +893,8 @@ where
         }
         "reconnect" => {
             let p: ReconnectParams = params(raw)?;
-            let read = restore(inner, conn).await;
+            let owner = inner.dispatcher.lock().owner_of(conn);
+            let read = restore(inner, owner).await;
             // Its answer says which are gone, and these can still be there. The
             // client can go on with `initialize`.
             if !p
@@ -1195,6 +1219,7 @@ where
             extras.instructions_delivered = source.extras.instructions_delivered;
         }
         extras.context = source.extras.context;
+        extras.read_only = source.extras.read_only;
         if extras.agent_options.is_empty() {
             extras.agent_options = source.extras.agent_options;
         }
@@ -1820,7 +1845,7 @@ where
 /// works.
 pub(super) async fn restore<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
-    conn: ConnId,
+    owner: Option<OwnerId>,
 ) -> Result<(), RpcError>
 where
     S: SessionStore + 'static,
@@ -1828,7 +1853,7 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let Some(owner) = inner.dispatcher.lock().owner_of(conn) else {
+    let Some(owner) = owner else {
         return Ok(());
     };
     // A disposal during the read makes the listing stale: read it again.
@@ -2147,6 +2172,7 @@ async fn run_job<S, P, A, M>(
         }
         Job::ReadHistory(permit) => read_history(inner, uri, session, permit).await,
         Job::Archive => sync_archive(inner, uri).await,
+        Job::Asked(run) => automations::asked(inner, &run).await,
         Job::Rename => {
             let waits = {
                 let core = inner.dispatcher.lock();
@@ -3187,6 +3213,14 @@ async fn switch_account<S, P, A, M>(
                 limit.pool
             ),
             Err(error) => {
+                let event = Event {
+                    reason: Some(Reason::of("", &error.with_advice())),
+                    to_account: Some(&to),
+                    ..Event::new(EventKind::AccountMoveFailed)
+                };
+                let core = inner.dispatcher.lock();
+                core.record_event(uri, Some(account), event);
+                drop(core);
                 tracing::warn!(
                     surface = "agent_host",
                     session = uri,
@@ -3291,6 +3325,11 @@ where
         "moved a session to another account"
     );
     let mut core = inner.dispatcher.lock();
+    let event = Event {
+        to_account: moved.account.as_ref(),
+        ..Event::new(EventKind::AccountMoved)
+    };
+    core.record_event(uri, record.account.as_ref(), event);
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
     }
@@ -3697,6 +3736,10 @@ where
     let (resumed, forked) = (resume.is_some(), fork.is_some());
     let outcome = attach_quietly(inner, uri, account, resume, fork, reading, has_slot).await;
     let elapsed_ms = began.elapsed().as_millis();
+    // One that only reads the history is no start a person asked for.
+    if !reading || outcome.is_err() {
+        record_start(inner, uri, &outcome, resumed, began);
+    }
     match &outcome {
         Ok((record, _)) => tracing::info!(
             surface = "agent_host",
@@ -3722,6 +3765,42 @@ where
         ),
     }
     outcome
+}
+
+/// Note how the start of a session's agent went in the record of activity.
+fn record_start<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    outcome: &Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>,
+    resumed: bool,
+    began: Instant,
+) {
+    let ms = |time: std::time::Duration| i64::try_from(time.as_millis()).ok();
+    let (account, event) = match outcome {
+        Ok((record, _)) => {
+            let kind = if resumed {
+                EventKind::StartedAgain
+            } else {
+                EventKind::Started
+            };
+            let amount = ms(began.elapsed());
+            let event = Event::new(kind);
+            (record.account.as_ref(), Event { amount, ..event })
+        }
+        Err(why) => {
+            let (kind, amount) = match why.set_aside {
+                Some(left) => (EventKind::SetAside, ms(left)),
+                None => (EventKind::StartFailed, ms(began.elapsed())),
+            };
+            let event = Event {
+                reason: Some(why.reason),
+                amount,
+                ..Event::new(kind)
+            };
+            (why.account.as_ref(), event)
+        }
+    };
+    inner.dispatcher.lock().record_event(uri, account, event);
 }
 
 /// [`attach`], without a word in the log.
@@ -3794,6 +3873,7 @@ where
         inner.dispatcher.lock().agent_archived(uri, false);
         keep_extras(inner, &id, &extras).await;
     }
+    let read_only = extras.read_only;
     // Also none for a new session: an earlier one with its id may have left
     // some.
     let kept = (!extras.is_empty() || created_at.is_none()).then(|| extras.clone());
@@ -3811,7 +3891,6 @@ where
     if resume.is_some() {
         read_past_use(&inner.dispatcher, uri, &owner, &id).await;
     }
-    let began = Instant::now();
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
     let asked_for = resume.clone();
@@ -3829,7 +3908,7 @@ where
         reading,
     )
     .await;
-    let (account_id, started) = match outcome {
+    let (account_id, picked, started) = match outcome {
         Ok(started) => started,
         Err(why) => {
             if let Some(folder) = &new_folder {
@@ -3871,6 +3950,7 @@ where
         title,
         created_at: created_at.unwrap_or(now),
         updated_at: updated_at.unwrap_or(now),
+        read_only,
     };
     let stored = if taken {
         Err(crate::AgentHostError::Conflict(
@@ -3896,7 +3976,7 @@ where
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err(error.into());
     }
-    if !hand_over(inner, uri, &record, started, exits, began, reading) {
+    if !hand_over(inner, uri, &record, started, exits, picked, reading) {
         // The adapter exited before the handoff, or the one before it was only
         // reported gone now and this one still runs.
         drop_adapter(inner, &id).await;
@@ -3961,15 +4041,15 @@ async fn read_past_use(dispatcher: &Dispatcher, uri: &str, owner: &OwnerId, id: 
 }
 
 /// Make the started adapter the session's, unless one exited since the start
-/// began, which `exits` counts. Returns whether it is, and then the slot
-/// reserved for it is handed over.
+/// began, which `exits` counts. Its login was picked at `picked`. Returns whether
+/// it is, and then the slot reserved for it is handed over.
 fn hand_over<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
     record: &SessionRecord,
     started: crate::StartedSession,
     exits: u64,
-    began: Instant,
+    picked: Instant,
     reading: bool,
 ) -> bool
 where
@@ -3985,7 +4065,7 @@ where
     }
     // The attached count takes the reserved slot over under the same lock the
     // cap check takes, so no other start sees it free in between.
-    core.set_attached(uri, Some(record.clone()), started.reopens, began);
+    core.set_attached(uri, Some(record.clone()), started.reopens, picked);
     core.takes_directories(record.provider, started.takes_directories);
     inner.starting.fetch_sub(1, Ordering::SeqCst);
     if reading {
@@ -4039,7 +4119,7 @@ async fn launch<S, P, A, M>(
     mut extras: SessionExtras,
     fresh: bool,
     reading: bool,
-) -> Result<(AccountId, crate::StartedSession), NotStarted>
+) -> Result<(AccountId, Instant, crate::StartedSession), NotStarted>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -4079,6 +4159,9 @@ where
                 "no account to start an agent under"
             );
         })?;
+    // Not before: picking a borrowed account can tell that its login is new, and
+    // this agent runs under that one.
+    let picked = Instant::now();
     let account_id = launch.account_id.clone();
     tracing::info!(
         surface = "agent_host",
@@ -4100,7 +4183,7 @@ where
     let tokens = inner.mcp_tokens.get();
     let tokens = tokens.filter(|_| runs(crate::mcp_token::LABBY_MCP_SERVER));
     let mut own = None;
-    let mcp_servers = match tokens.map(|tokens| tokens.issue(owner, id)) {
+    let mcp_servers = match tokens.map(|tokens| tokens.issue(owner, id, extras.read_only)) {
         Some(Ok(mut endpoint)) => {
             if provider == ProviderKind::Codex && approves_own(&extras) {
                 endpoint.name = crate::mcp_token::unique_name();
@@ -4182,12 +4265,20 @@ where
                 && let Some(why) = crate::accounts::login_refused(said)
                 && let Some(told) = inner.accounts.login_refused(owner, &account_id, &why).await
             {
-                return Err(told.into());
+                return Err(NotStarted {
+                    reason: Reason::SignIn,
+                    account: Some(account_id),
+                    ..told.into()
+                });
             }
-            return Err(error.into());
+            return Err(NotStarted {
+                set_aside: inner.provider.left_alone(provider, &account_id),
+                account: Some(account_id),
+                ..error.into()
+            });
         }
     };
-    Ok((account_id, started))
+    Ok((account_id, picked, started))
 }
 
 /// The folder a session with no working directory runs in: `root/` and the

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ahp_types::state::SessionConfigPropertySchema;
 use serde::{Deserialize, Serialize};
@@ -195,6 +195,9 @@ pub struct SessionRecord {
     pub created_at: jiff::Timestamp,
     /// Last change.
     pub updated_at: jiff::Timestamp,
+    /// Its agent can look things up and change nothing. Kept with the session
+    /// itself, so that no session comes back without it.
+    pub read_only: bool,
 }
 
 /// A secret string whose `Debug` output is redacted. Never log or persist
@@ -345,6 +348,12 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// The webhook conversation it goes on for: later events of it come here.
+    pub conversation: Option<String>,
+    /// The agent reads what others wrote, so it can look things up and change
+    /// nothing, whoever goes on with it. Stored as [`SessionRecord::read_only`].
+    #[serde(skip)]
+    pub read_only: bool,
     /// The automation and run the session was started for.
     pub automation: Option<ahp_types::state::AutomationSessionOrigin>,
     /// The agent opened the session as a new one and has had no message in it
@@ -418,6 +427,7 @@ impl SessionExtras {
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && self.conversation.is_none()
             && self.automation.is_none()
             && !self.unprompted
             && !self.unopened
@@ -447,6 +457,8 @@ impl fmt::Debug for SessionExtras {
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("conversation", &self.conversation)
+            .field("read_only", &self.read_only)
             .field("automation", &self.automation)
             .field("unprompted", &self.unprompted)
             .field("unopened", &self.unopened)
@@ -593,6 +605,12 @@ pub trait ProviderRuntime: Send + Sync {
     /// that reads its login only once takes no more starts, so that the next one
     /// reads the login of then. Its open sessions stay in it until they close.
     fn retire_login(&self, _session_id: &SessionId) {}
+
+    /// How long the agent is still left alone because it kept failing to
+    /// start, if it is.
+    fn left_alone(&self, _provider: ProviderKind, _account: &AccountId) -> Option<Duration> {
+        None
+    }
 
     /// Stop a session; the adapter exits when it has no sessions left. An
     /// error says that the session may still run in it.
@@ -951,12 +969,12 @@ pub trait AccountResolver: Send + Sync {
     }
 
     /// The `params` of an update, or of how a turn ended, from an agent that
-    /// runs under `account` and began to start at `began`. They can say how
+    /// runs under `account`, whose login was picked at `began`. They can say how
     /// much of its plan is left. Called for every update, so it must not block.
     fn note_update(&self, _account: &AccountId, _began: Instant, _params: &Value) {}
 
     /// A turn under `account` was refused at a limit of its plan. Its agent
-    /// began to start at `began`. `None` leaves the chat where it is.
+    /// has the login picked at `began`. `None` leaves the chat where it is.
     fn after_limit(
         &self,
         _owner: &OwnerId,

@@ -1543,6 +1543,22 @@ async fn run_http(
         bearer_token_configured,
         "building http router"
     );
+    #[cfg(feature = "gateway")]
+    if state.trusted_host_verifier.is_none()
+        && let Some(installation) = state.installation_id.as_deref()
+    {
+        crate::dispatch::agent_host::relay::start(
+            state.config.agent_host.clone(),
+            state.oauth_state.clone(),
+            crate::dispatch::agent_host::automations::AdministratorGate::new(
+                Arc::clone(&state.access_runtime),
+                state.oauth_state.clone(),
+                state.bearer_token.is_some(),
+            ),
+            installation.to_owned(),
+            state.config.public_urls().app,
+        );
+    }
     let mut effective_mcp_config = mcp_config.clone();
     effective_mcp_config.host = Some(host.to_string());
     effective_mcp_config.port = Some(port);
@@ -1648,6 +1664,8 @@ async fn run_http(
     if let Some(manager) = code_mode_shutdown {
         manager.shutdown_code_mode_runner_pool().await;
     }
+    #[cfg(feature = "gateway")]
+    crate::dispatch::agent_host::relay::shut_down().await;
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::shutdown_installation_host().await;
     hosted_result?;

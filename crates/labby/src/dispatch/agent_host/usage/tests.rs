@@ -78,6 +78,8 @@ async fn fixture(is_admin: bool) -> Fixture {
             actor: None,
             owner: ann,
             accounts: Arc::new(accounts),
+            made_by: None,
+            relay: None,
             links: peers::Links::new(None, "ann-subject", None),
             devices: Ok(Devices::open(folder.path(), "no-ssh-here".into()).unwrap()),
             host: None,

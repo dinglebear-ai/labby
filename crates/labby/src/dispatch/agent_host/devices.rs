@@ -10,6 +10,7 @@
 //! A device belongs to whoever added it. Its chats there are one owner's, the
 //! static token's, so another person here must not open them through it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -30,6 +31,7 @@ use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{optional_str, require_str};
 use ssh::{Ssh, failed, quoted};
 
+pub(super) mod sharing;
 mod ssh;
 
 /// Installs or removes Labby on the machine it runs on, or reads its token.
@@ -201,12 +203,23 @@ impl Device {
     }
 }
 
+/// Whether another person here added the machine of DEVICE too.
+fn is_somebody_elses_too(devices: &[Device], device: &Device) -> bool {
+    devices.iter().any(|other| {
+        other.owner != device.owner && other.is_at(&device.ssh, device.labby.as_deref())
+    })
+}
+
 /// The installation's devices.
 #[derive(Clone, Debug)]
 pub struct Devices {
     file: PathBuf,
     ssh: Ssh,
     devices: Arc<Mutex<Vec<Device>>>,
+    /// Held while a device joins the relay.
+    sharing: Arc<tokio::sync::Mutex<()>>,
+    /// Told when the setup of a device is over.
+    set_up: tokio::sync::watch::Sender<()>,
 }
 
 /// A device's agent host, open. Dropping it closes the connection.
@@ -265,6 +278,8 @@ impl Devices {
                 known_hosts: ssh::known_hosts(directory),
             },
             devices: Arc::new(Mutex::new(devices)),
+            sharing: Arc::default(),
+            set_up: tokio::sync::watch::Sender::default(),
         })
     }
 
@@ -514,6 +529,7 @@ impl Devices {
                 Ok(())
             });
             drop(done.await);
+            this.set_up.send_replace(());
         }));
         Ok(device.view())
     }
@@ -754,6 +770,15 @@ impl Devices {
         }
     }
 
+    /// The devices of OWNER that Labby is installed on.
+    pub fn names(&self, owner: &OwnerId) -> Vec<String> {
+        let devices = self.lock();
+        let theirs = devices.iter().filter(|device| {
+            device.owner == owner.as_str() && device.state == State::Ready && device.place.is_some()
+        });
+        theirs.map(|device| device.name.clone()).collect()
+    }
+
     /// Whether no other device here is the machine of DEVICE, which is being
     /// removed; if one is, only the record of DEVICE goes. The machine says which
     /// one it is: a setup that failed did not learn that, and another SSH name
@@ -907,10 +932,14 @@ impl Devices {
         params: &Value,
     ) -> Result<(axum::http::StatusCode, Value), ToolError> {
         // Its own devices and links are not this Labby's to change.
-        let taken = ["agent_host.accounts.", "agent_host.chats."];
+        let taken = [
+            "agent_host.accounts.",
+            "agent_host.chats.",
+            super::activity::PREFIX,
+        ];
         if !taken.iter().any(|group| action.starts_with(group)) {
             return Err(ToolError::InvalidParam {
-                message: "a device takes only the agent_host.accounts and agent_host.chats actions"
+                message: "a device takes only the agent_host.accounts, agent_host.chats and agent_host.activity actions"
                     .into(),
                 param: "action".into(),
             });
@@ -920,6 +949,115 @@ impl Devices {
         let answer = self.call_ready(&device, &place, action, params).await;
         self.asked(&device, started, &answer);
         answer
+    }
+
+    /// Have the Labby on OWNER's device NAME join this one. The code goes in the
+    /// request's body, through the tunnel: never on a command line, in a log or
+    /// in `devices.json`.
+    pub(super) async fn join(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        params: &Value,
+    ) -> Result<(), ToolError> {
+        let (device, place) = self.ready(owner, name)?;
+        let started = Instant::now();
+        let answer = self
+            .call_ready(&device, &place, "agent_host.relay.join", params)
+            .await;
+        self.asked(&device, started, &answer);
+        let (status, body) = answer?;
+        if status.is_success() {
+            return Ok(());
+        }
+        let said = |key: &str| body[key].as_str().unwrap_or_default();
+        if said("kind") == "unknown_action" {
+            return Err(failed(
+                "device_outdated",
+                format!(
+                    "the Labby on `{name}` ({}) is too old to borrow accounts: update it, then try again",
+                    place.version
+                ),
+            ));
+        }
+        let why: String = said("message").chars().take(MAX_MESSAGE).collect();
+        Err(failed(
+            "device_join_failed",
+            if why.is_empty() {
+                format!(
+                    "the Labby on `{name}` did not join this one (HTTP {})",
+                    status.as_u16()
+                )
+            } else {
+                format!("the Labby on `{name}` did not join this one: {why}")
+            },
+        ))
+    }
+
+    /// The installation ID of the Labby on OWNER's device NAME, if it is ready
+    /// and nobody else here has that machine: all of them are one owner there,
+    /// so each could use what the others share with it.
+    fn only_theirs(&self, owner: &OwnerId, name: &str) -> Result<String, ToolError> {
+        let (device, _) = self.ready(owner, name)?;
+        if is_somebody_elses_too(&self.lock(), &device) {
+            return Err(ToolError::Conflict {
+                message: format!(
+                    "`{name}` is a device of somebody else here too, who could use your accounts there: share no accounts with it"
+                ),
+                existing_id: name.to_string(),
+            });
+        }
+        device.labby.ok_or_else(|| {
+            failed(
+                "device_outdated",
+                format!("the Labby on `{name}` did not say which installation it is: remove the device and add it again"),
+            )
+        })
+    }
+
+    /// The installation ID of the Labby on each of OWNER's devices, by name.
+    pub(super) fn labbys(&self, owner: &OwnerId) -> HashMap<String, String> {
+        self.lock()
+            .iter()
+            .filter(|device| device.owner == owner.as_str())
+            .filter_map(|device| Some((device.name.clone(), device.labby.clone()?)))
+            .collect()
+    }
+
+    /// Whether OWNER still has the device NAME with the Labby LABBY on it, and
+    /// nobody else here does. Unlike [`Self::only_theirs`], also while it is away.
+    fn has_alone(&self, owner: &OwnerId, name: &str, labby: &str) -> bool {
+        let devices = self.lock();
+        devices.iter().any(|device| {
+            device.is(owner, name)
+                && device.state != State::Removing
+                && device.labby.as_deref() == Some(labby)
+                && !is_somebody_elses_too(&devices, device)
+        })
+    }
+
+    /// Returns once the setup of OWNER's device NAME is over, well or not.
+    pub(super) async fn settled(&self, owner: &OwnerId, name: &str) {
+        let mut set_up = self.set_up.subscribe();
+        while self
+            .find(owner, name)
+            .is_some_and(|device| device.state == State::Installing)
+            && set_up.changed().await.is_ok()
+        {}
+    }
+
+    /// The devices two people here added, each with its owner, its name and the
+    /// installation ID of its Labby.
+    pub(super) fn of_two(&self) -> Vec<(OwnerId, String, String)> {
+        let devices = self.lock();
+        devices
+            .iter()
+            .filter(|device| is_somebody_elses_too(&devices, device))
+            .filter_map(|device| {
+                let owner = OwnerId::new(device.owner.clone());
+                Some((owner, device.name.clone(), device.labby.clone()?))
+            })
+            .collect()
     }
 
     async fn call_ready(

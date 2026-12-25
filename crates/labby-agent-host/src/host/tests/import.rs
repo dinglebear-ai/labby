@@ -287,6 +287,7 @@ async fn an_archived_chat_is_read_where_it_is_and_a_message_takes_it_out() {
             title: None,
             created_at: now,
             updated_at: now,
+            read_only: false,
         },
     );
     let filed = SessionExtras {

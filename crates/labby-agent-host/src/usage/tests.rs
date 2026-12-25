@@ -523,7 +523,7 @@ async fn a_damaged_file_says_what_to_do() {
 fn turns_are_dropped_only_past_the_bound_and_are_told_as_lost() {
     let mut recorder = Recorder::new("here".into());
     let who = Who::new("ann", ProviderKind::Codex);
-    let turns = recorder::MAX_ROWS + 3;
+    let turns = MAX_ROWS + 3;
     for n in 0..turns {
         let turn = format!("t{n}");
         let now = i64::try_from(n).unwrap() + 1;
@@ -531,7 +531,7 @@ fn turns_are_dropped_only_past_the_bound_and_are_told_as_lost() {
         recorder.call(&who.at(Some(&turn)), None, &call(1, 0, 1), now);
     }
     let batch = recorder.batch();
-    assert_eq!(batch.rows.len(), recorder::MAX_ROWS);
+    assert_eq!(batch.rows.len(), MAX_ROWS);
     assert_eq!(batch.lost.iter().map(|lost| lost.turns).sum::<i64>(), 3);
     recorder.saved(&batch);
     assert!(recorder.batch_is_empty());
@@ -853,6 +853,37 @@ async fn copies_that_claim_too_much_are_refused_as_a_whole() {
             .unwrap(),
         0
     );
+}
+
+#[tokio::test]
+async fn what_was_copied_is_known_after_a_restart_for_each_labby_and_person() {
+    let folder = folder();
+    let owner = OwnerId::new("ann");
+    let nobody = HashSet::new();
+    let writer = Usage::start(folder.path(), "writer", None).await;
+    let rows = ["a", "b", "c"].map(|id| UsageRow {
+        machine: "here".into(),
+        ..row(id, "ann", now_ms())
+    });
+    let saved = writer.save_copies("here", &owner, &nobody, rows.to_vec());
+    assert_eq!(saved.await.unwrap(), 3);
+    drop(writer);
+    let usage = started(folder.path()).await;
+    let first = usage.not_copied("home", &owner, 2).await.unwrap();
+    assert_eq!(first.rows.len(), 2);
+    // It did not arrive, so it is still to be sent.
+    let again = usage.not_copied("home", &owner, 2).await.unwrap();
+    assert_eq!(again, first);
+    usage.copied("home", &owner, first.cursor).await.unwrap();
+    drop(usage);
+    let usage = started(folder.path()).await;
+    let rest = usage.not_copied("home", &owner, 2).await.unwrap();
+    assert_eq!(rest.rows.len(), 1);
+    usage.copied("home", &owner, rest.cursor).await.unwrap();
+    let none = usage.not_copied("home", &owner, 2).await.unwrap();
+    assert_eq!(none.rows, []);
+    let other = usage.not_copied("other", &owner, 9).await.unwrap();
+    assert_eq!(other.rows.len(), 3);
 }
 
 /// A caller that gives up, as a chat that opens does after half a second, must

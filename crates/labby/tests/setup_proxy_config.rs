@@ -457,14 +457,22 @@ fn advised_setup_leaves_an_oauth_server_alone() {
     assert!(!state.join("access.db").exists());
 
     let unseen = root.join("unseen");
-    let refused = advised_setup(&root, &unseen, &["--auth", "bearer"])
-        .env("LABBY_AUTH_MODE", "oauth")
-        .output()
-        .unwrap();
-    assert!(!refused.status.success());
-    let why = setup_failure(&refused);
-    assert!(why.contains("LABBY_AUTH_MODE=oauth"), "{why}");
-    assert!(!unseen.exists(), "a refused setup created durable state");
+    // Written as Labby itself takes it, and as something it does not take.
+    for (mode, names) in [
+        ("oauth", "LABBY_AUTH_MODE=oauth"),
+        (" OAuth ", "LABBY_AUTH_MODE=oauth"),
+        ("OAUTH", "LABBY_AUTH_MODE=oauth"),
+        ("google", "LABBY_AUTH_MODE must be"),
+    ] {
+        let refused = advised_setup(&root, &unseen, &["--auth", "bearer"])
+            .env("LABBY_AUTH_MODE", mode)
+            .output()
+            .unwrap();
+        assert!(!refused.status.success(), "{mode}");
+        let why = setup_failure(&refused);
+        assert!(why.contains(names), "{mode}: {why}");
+        assert!(!unseen.exists(), "a refused setup created durable state");
+    }
 }
 
 #[test]

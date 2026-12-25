@@ -9,17 +9,22 @@ use ahp_types::commands::{
 };
 use ahp_types::state::{
     AutomationCancelledRunLifecycle, AutomationCompletedRunLifecycle, AutomationDefinition,
-    AutomationFailedRunLifecycle, AutomationManualRunOrigin, AutomationPendingRunLifecycle,
-    AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState, AutomationRunningRunLifecycle,
-    ErrorInfo,
+    AutomationEventTrigger, AutomationFailedRunLifecycle, AutomationManualRunOrigin,
+    AutomationPendingRunLifecycle, AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState,
+    AutomationRunningRunLifecycle, AutomationTriggeredRunOrigin, ErrorInfo,
 };
 use jiff::Timestamp;
 
 use super::*;
-use crate::host::automations::{Admission, AutomationRecord, OwnerGate, RunRecord};
+use crate::host::automations::webhook::{self, Verdict, WEBHOOK};
+use crate::host::automations::{
+    Admission, Answered, AutomationRecord, OwnerGate, RunRecord, webhooks_of,
+};
 use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
-use crate::host::state::{AutomationAction, RunEnd, Signal};
+use crate::host::state::{AutomationAction, Conversation, RunEnd, Signal};
 use crate::store::SqliteSessionStore;
+
+pub(crate) mod webhooks;
 
 /// How soon to look again for a run that waits for room.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -146,6 +151,8 @@ fn new_run(
             primary_session: None,
             meta: None,
         },
+        event: None,
+        answered: None,
     }
 }
 
@@ -158,7 +165,7 @@ fn ended(run: &RunRecord, end: RunEnd) -> Option<RunRecord> {
     };
     let completed_at = Timestamp::now().to_string();
     let lifecycle = match end {
-        RunEnd::Completed(usage) => {
+        RunEnd::Completed(usage, _) => {
             AutomationRunLifecycle::Completed(AutomationCompletedRunLifecycle {
                 started_at: started_at.unwrap_or_else(|| created_at.clone()),
                 created_at,
@@ -180,6 +187,7 @@ fn ended(run: &RunRecord, end: RunEnd) -> Option<RunRecord> {
     };
     let mut run = run.clone();
     run.state.lifecycle = lifecycle;
+    run.answered = None;
     Some(run)
 }
 
@@ -202,6 +210,12 @@ fn plan(agents: &[AgentInfo], definition: &AutomationDefinition) -> Result<Plan,
         .any(|directory| dispatchable::uri_path(directory).is_none())
     {
         return Err("working directories must be local file: URIs".to_owned());
+    }
+    if provider != ProviderKind::Claude && webhooks_of(definition).any(webhook::only_reads) {
+        return Err(format!(
+            "the {} agent cannot be kept to reading; choose Claude, or set the webhook's `readOnly` to false if you alone write what its events say",
+            provider.as_str()
+        ));
     }
     let mut config = template.config.clone().unwrap_or_default();
     let account = take_account(&mut config);
@@ -234,6 +248,15 @@ where
             record.not_ahead_of(Timestamp::now());
         }
         for run in &mut runs {
+            if run.event.is_some() && run.wait_again() {
+                tracing::info!(
+                    surface = "agent_host",
+                    action = "automation.queue",
+                    automation = last_part(&run.state.automation),
+                    run = last_part(&run.state.resource),
+                    "Labby stopped before the agent was asked, so the run starts again"
+                );
+            }
             if matches!(run.state.lifecycle, AutomationRunLifecycle::Running(_)) {
                 let why = error_info(
                     HOST_RESTARTED,
@@ -382,6 +405,34 @@ async fn claim<S, P, A, M>(
     Ok(())
 }
 
+/// What the owner asks now of an event that waited, or why it is not to be
+/// answered any more. `None` for a run that no event made.
+fn asked_now<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    run: &RunRecord,
+) -> Option<Result<(AutomationEventTrigger, webhook::Event), String>> {
+    let event = run.event.as_ref()?;
+    let id = &run.trigger()?.trigger_id;
+    let record = inner
+        .dispatcher
+        .lock()
+        .automation(&run.owner, &run.state.automation)?;
+    let gone = |why: &str| Some(Err(format!("{why} after its event came")));
+    if record.is_switched_off(Timestamp::now()) {
+        return gone("the automation was turned off");
+    }
+    let Some(trigger) = record.webhooks().find(|trigger| trigger.id == *id) else {
+        return gone("its webhook was removed");
+    };
+    match webhook::read(trigger, event.id.clone(), event.body.clone()) {
+        Verdict::Run(event) => Some(Ok((trigger.clone(), *event))),
+        Verdict::Skip(why) | Verdict::Unreadable(why) => {
+            gone(&format!("its webhook was changed ({why})"))
+        }
+        Verdict::Forged => None,
+    }
+}
+
 /// Start a run's session, or record why it cannot. It goes on waiting when
 /// there is no room for it now.
 async fn start<S, P, A, M>(
@@ -395,13 +446,70 @@ async fn start<S, P, A, M>(
     M: Mapper<P>,
 {
     let triggered = run.trigger().is_some();
-    let starting = inner.starting.load(Ordering::SeqCst);
-    if !inner.dispatcher.lock().has_room(starting, triggered) {
+    let answered = match asked_now(inner, &run) {
+        None => None,
+        Some(Ok((trigger, mut event))) => {
+            let call = event.answered.take();
+            run.event = Some(Arc::new(event));
+            call.map(|call| Answered { trigger, call })
+        }
+        Some(Err(why)) => {
+            let end = RunEnd::Failed(error_info("webhookChanged", why));
+            drop(settle(inner, automations, &run.state.resource, end).await);
+            return;
+        }
+    };
+    let has_room = |running: bool| {
+        let starting = inner.starting.load(Ordering::SeqCst);
+        running || inner.dispatcher.lock().has_room(starting, triggered)
+    };
+    let no_room = || {
         automations.waits(
             &run,
             "too many agents are running",
             "it starts when one stops; scheduled runs use at most half of the places",
         );
+    };
+    let conversation = run.event.as_ref().and_then(|e| e.conversation.clone());
+    let mut known = None;
+    if let Some(conversation) = &conversation {
+        let find = || {
+            let core = inner.dispatcher.lock();
+            core.conversation_of(&run, conversation)
+        };
+        let mut found = find();
+        if matches!(found, Conversation::New) {
+            // Its session may not have been read back since Labby started.
+            if !has_room(false) {
+                no_room();
+                return;
+            }
+            if restore(inner, Some(run.owner.clone())).await.is_err() {
+                automations.waits(
+                    &run,
+                    "its conversation's session could not be looked up",
+                    "Labby tries again every few seconds; check that it can read its session index",
+                );
+                return;
+            }
+            found = find();
+        }
+        match found {
+            Conversation::New => {}
+            Conversation::Open { session, running } => known = Some((session, running)),
+            Conversation::Busy => {
+                automations.waits(
+                    &run,
+                    "its conversation is busy",
+                    "it goes on when the turn or run before it is over; answer or stop that one if it is stuck",
+                );
+                return;
+            }
+        }
+    }
+    let running = known.as_ref().is_some_and(|(_, running)| *running);
+    if !has_room(running) {
+        no_room();
         return;
     }
     let refused = match automations.gate.admits(&run.owner).await {
@@ -442,7 +550,7 @@ async fn start<S, P, A, M>(
             return;
         }
     };
-    if !inner.storm.admit_quietly(&inner.limits, triggered) {
+    if known.is_none() && !inner.storm.admit_quietly(&inner.limits, triggered) {
         automations.waits(
             &run,
             "too many sessions were created in the last minute",
@@ -450,7 +558,13 @@ async fn start<S, P, A, M>(
         );
         return;
     }
-    let session = dispatchable::session_uri(&uuid::Uuid::new_v4().to_string());
+    let continued = known.is_some();
+    let session = known.map_or_else(
+        || dispatchable::session_uri(&uuid::Uuid::new_v4().to_string()),
+        |(session, _)| session,
+    );
+    let waited = run.clone();
+    run.answered = answered;
     if let AutomationRunLifecycle::Pending(pending) = &run.state.lifecycle {
         run.state.lifecycle = AutomationRunLifecycle::Running(AutomationRunningRunLifecycle {
             created_at: pending.created_at.clone(),
@@ -459,7 +573,16 @@ async fn start<S, P, A, M>(
     }
     run.state.sessions = vec![session.clone()];
     run.state.primary_session = Some(session.clone());
-    // Stored first: after a stop from here on, it counts as started.
+    let mut message = record.definition.message;
+    if let Some(event) = &run.event {
+        message.text = event.told(&message.text);
+    }
+    if inner.dispatcher.lock().is_ending() {
+        // Stored as started, it would have failed after the restart.
+        return;
+    }
+    // Stored first: after a stop from here on, it counts as started. Only one
+    // whose event still stands there starts again.
     if let Err(error) = automations.store.put_run(&run).await {
         automations.waits(
             &run,
@@ -471,6 +594,31 @@ async fn start<S, P, A, M>(
         );
         return;
     }
+    let event = run.event.take();
+    if continued {
+        let goes_on = {
+            let mut core = inner.dispatcher.lock();
+            // It can have been deleted, put away or gone back since.
+            let now = conversation.map(|conversation| core.conversation_of(&run, &conversation));
+            let same =
+                matches!(now, Some(Conversation::Open { session: now, .. }) if now == session);
+            if same {
+                core.set_run(&run);
+                core.continue_run_session(&run, &session, &message);
+            }
+            same
+        };
+        if !goes_on {
+            automations.waits(
+                &run,
+                "the session of its conversation changed just then",
+                "Labby looks for it again within a few seconds",
+            );
+            // Unstored, it still starts again after a restart, for its event.
+            drop(automations.store.put_run(&waited).await);
+            return;
+        }
+    }
     automations.waits_no_more(&uri);
     tracing::info!(
         surface = "agent_host",
@@ -478,18 +626,24 @@ async fn start<S, P, A, M>(
         automation = last_part(&run.state.automation),
         run = last_part(&uri),
         session = last_part(&session),
-        provider = plan.provider.as_str(),
+        // A conversation keeps the agent it began with.
+        provider = (!continued).then(|| plan.provider.as_str()),
+        continued,
         "a run starts"
     );
+    if continued {
+        return;
+    }
     let jobs = {
         let mut core = inner.dispatcher.lock();
         core.set_run(&run);
         core.create_run_session(
             &run,
             &session,
+            event.as_deref(),
             plan.provider,
             plan.directories,
-            record.definition.message,
+            &message,
             Job::Create {
                 account: plan.account,
                 resume: None,
@@ -500,6 +654,23 @@ async fn start<S, P, A, M>(
         )
     };
     tokio::spawn(run_session(Arc::downgrade(inner), session, jobs));
+}
+
+/// The agent is sent the message of a run. If that has an event, a restart must
+/// not send it again.
+pub(super) async fn asked<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, run: &str) {
+    let Some(automations) = inner.automations.get() else {
+        return;
+    };
+    if let Err(error) = automations.store.forget_event(run).await {
+        tracing::warn!(
+            surface = "agent_host",
+            action = "automation.start",
+            run = last_part(run),
+            kind = error.kind(),
+            "could not store that a run's agent was asked; if Labby restarts before the run's end is stored, it is asked again"
+        );
+    }
 }
 
 /// Record how a run ended. The caller holds the change lock. Fails for a run
@@ -514,6 +685,10 @@ async fn settle<S, P, A, M>(
     let Some(before) = inner.dispatcher.lock().run(uri) else {
         return Ok(());
     };
+    let answer = match &end {
+        RunEnd::Completed(_, answer) => Some(answer.clone()),
+        _ => None,
+    };
     let Some(run) = ended(&before, end) else {
         return Ok(());
     };
@@ -521,19 +696,37 @@ async fn settle<S, P, A, M>(
         if before.state.sessions.is_empty() {
             return Err(error);
         }
-        // It has ended all the same. After a restart it shows as failed.
+        // It has ended all the same.
         tracing::warn!(
             surface = "agent_host",
             action = "automation.settle",
             automation = last_part(&run.state.automation),
             run = last_part(uri),
             kind = error.kind(),
-            "could not store how a run ended; after a restart it shows as failed"
+            "could not store how a run ended; after a restart it shows as failed, or starts again if its event was still stored"
         );
     }
     automations.waits_no_more(uri);
     log_ended(&run);
     inner.dispatcher.lock().set_run(&run);
+    if let Some((answered, answer)) = before.answered.zip(answer) {
+        let record = {
+            let core = inner.dispatcher.lock();
+            core.automation(&run.owner, &run.state.automation)
+        };
+        let holds = record.is_some_and(|record| {
+            !record.is_switched_off(Timestamp::now())
+                && record.webhooks().any(|now| *now == answered.trigger)
+        });
+        match answer {
+            Ok(answer) if holds => {
+                let call = answered.call.with_answer(&answer);
+                webhooks::call(automations, &run, "answered", call);
+            }
+            Ok(_) => webhooks::withheld(&run, "its webhook was changed while the agent worked"),
+            Err(why) => webhooks::withheld(&run, why),
+        }
+    }
     Ok(())
 }
 
@@ -591,7 +784,7 @@ pub(super) async fn dispatch<S, P, A, M>(
             let record = change(inner, automations, &owner, resource, |record, agents| {
                 let record = record.ok_or("there is no such automation")?;
                 let next = record.update(update.changes.clone(), Timestamp::now())?;
-                if update.changes.session.is_some() {
+                if update.changes.session.is_some() || update.changes.triggers.is_some() {
                     plan(agents, &next.definition)?;
                 }
                 Ok(next)
@@ -753,10 +946,11 @@ pub(super) async fn command<S, P, A, M>(
             core.show_more_runs(&owner, &p.automation, p.cursor.as_deref())
                 .map(|()| json!({}))
         }),
-        // Schedules are not in this list, and this host has no other triggers.
+        // Schedules are not in this list.
         _ => params(raw).and_then(|p: ListAutomationTriggerDefinitionsParams| {
             let agents = inner.dispatcher.lock().agents();
-            pick_agent(&agents, p.provider.as_deref()).map(|_| json!({"items": []}))
+            pick_agent(&agents, p.provider.as_deref())
+                .map(|_| json!({"items": [webhook::definition()]}))
         }),
     })
 }

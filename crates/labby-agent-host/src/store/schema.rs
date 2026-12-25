@@ -6,7 +6,7 @@ use crate::{AgentHostError, Result};
 
 /// "LAHS": marks the file as a Labby agent host session index.
 const APPLICATION_ID: i64 = 0x4c41_4853;
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// What a client added to a session (its MCP servers and instructions),
 /// sealed with the installation's key.
@@ -46,7 +46,7 @@ const V2_TO_V3_ROWS: &str = "
 
 /// Automations and their runs. A run whose `state` is gone is past the history
 /// limit; its row still answers for the client request that made it.
-const V4: &str = "
+pub(super) const V4: &str = "
     CREATE TABLE agent_automations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         owner TEXT NOT NULL,
@@ -84,6 +84,20 @@ const FORMER_OWNERS: &str = "
         PRIMARY KEY (provider_session_id, provider)) WITHOUT ROWID;
 ";
 
+/// The event a run was made of, until the run starts, the address and sealed
+/// key of each webhook trigger that has them, and whether a session only reads.
+const V5: &str = "
+    ALTER TABLE agent_automation_runs ADD COLUMN event TEXT;
+    ALTER TABLE agent_sessions ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE agent_webhooks (
+        address TEXT PRIMARY KEY NOT NULL,
+        owner TEXT NOT NULL,
+        automation TEXT NOT NULL,
+        trigger_id TEXT NOT NULL,
+        sealed BLOB NOT NULL,
+        UNIQUE(owner, automation, trigger_id));
+";
+
 /// Create the schema in an empty file, bring an older file forward,
 /// accept a file at the current version, and refuse anything else rather than
 /// guess at it.
@@ -100,6 +114,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
         tx.execute_batch(SESSIONS_V3)?;
         tx.execute_batch(V2)?;
         tx.execute_batch(V4)?;
+        tx.execute_batch(V5)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if application == APPLICATION_ID && (1..SCHEMA_VERSION).contains(&version) {
@@ -111,7 +126,10 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
             tx.execute_batch(SESSIONS_V3)?;
             tx.execute_batch(V2_TO_V3_ROWS)?;
         }
-        tx.execute_batch(V4)?;
+        if version < 4 {
+            tx.execute_batch(V4)?;
+        }
+        tx.execute_batch(V5)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
         return Err(AgentHostError::Conflict(format!(

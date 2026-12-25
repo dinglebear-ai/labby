@@ -278,7 +278,7 @@ fn what_cannot_be_done_is_refused_with_the_reason() {
         (json!({"triggers": many}), "at most"),
         (
             json!({"triggers": [{"kind": "event", "id": "e", "type": "t", "title": "T", "events": []}]}),
-            "event triggers",
+            "no trigger type",
         ),
         (
             json!({"triggers": [{"kind": "schedule", "id": "a", "schedule": schedule, "misfirePolicy": "later"}]}),

@@ -2315,3 +2315,36 @@ async fn a_chat_that_arrives_is_not_imported_meanwhile() {
     step(&mut there, "finish", id).await.unwrap();
     assert!(mac.knows());
 }
+
+#[tokio::test]
+async fn a_chat_that_may_only_read_stays_so() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    {
+        let dispatcher = den.host.dispatcher();
+        let mut core = dispatcher.lock();
+        core.sessions.get_mut(URI).unwrap().extras.read_only = true;
+    }
+    change(&den, URI, |record| record.read_only = true);
+    let mut there = mac.client().await;
+    let mut offer = step(&mut here, "offer", json!({})).await.unwrap();
+    // Without a word on it, or with one that is not known, nothing is taken.
+    let chat = offer["manifest"]["chats"][0].as_object_mut().unwrap();
+    assert_eq!(
+        chat.remove("readOnly").or(chat.remove("read_only")),
+        Some(json!(true))
+    );
+    receive(&mut there, &offer, &mac.uri_of())
+        .await
+        .unwrap_err();
+    let cancel = json!({"move": offer["manifest"]["move"]});
+    step(&mut here, "cancel", cancel).await.unwrap();
+
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    step(&mut there, "finish", id).await.unwrap();
+    let row = mac.store.0.lock().unwrap()[&SessionId::new("m1")].clone();
+    assert!(row.read_only);
+    let dispatcher = mac.host.dispatcher();
+    assert!(dispatcher.lock().sessions[URI].extras.read_only);
+}

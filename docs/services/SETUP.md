@@ -272,6 +272,10 @@ For a fresh bearer-only server, explicit setup creates the durable first owner
 for its static credential, with or without `--deployment`. A Labby that is already
 running sees its owner after a restart. Setup preserves an existing owner and refuses a blocked
 access store. OAuth deployments retain their authenticated owner-bootstrap flow.
+Bearer-only setup refuses when `LABBY_AUTH_MODE=oauth` is in its own environment.
+It cannot see a value that only the server's service or container sets, so do not
+run it on such a server: the token would become the owner instead of the person
+who signs in.
 Browser token sign-in exchanges the configured bearer for an HttpOnly session
 cookie; the bearer is not retained by the browser, and restarting Labby invalidates
 those derived sessions. Mixed browser identities must be signed out before

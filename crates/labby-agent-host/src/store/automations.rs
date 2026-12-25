@@ -4,11 +4,14 @@
 //! allows one run for each occurrence of a trigger and each client request, so
 //! neither can start twice, whatever stops in between.
 
+use std::sync::Arc;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::SqliteSessionStore;
+use crate::accounts::SecretSealer;
 use crate::host::automations::{AutomationRecord, RUN_HISTORY_LIMIT, RunRecord};
-use crate::{OwnerId, Result};
+use crate::{AgentHostError, OwnerId, Result, SecretValue};
 
 fn put(db: &Connection, record: &AutomationRecord) -> Result<()> {
     db.execute(
@@ -27,8 +30,9 @@ fn insert_run(db: &Connection, run: &RunRecord) -> Result<()> {
     let trigger = run.trigger();
     db.execute(
         "INSERT INTO agent_automation_runs
-            (resource, owner, automation, request_id, trigger_id, scheduled_for, over, state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (resource, owner, automation, request_id, trigger_id, scheduled_for, over, state,
+             event)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             run.state.resource,
             run.owner.as_str(),
@@ -38,6 +42,7 @@ fn insert_run(db: &Connection, run: &RunRecord) -> Result<()> {
             trigger.and_then(|origin| origin.scheduled_for.as_ref()),
             run.is_over(),
             serde_json::to_string(&run.state)?,
+            run.event.as_ref().map(serde_json::to_string).transpose()?,
         ],
     )?;
     Ok(())
@@ -63,12 +68,14 @@ fn prune(tx: &Transaction<'_>, owner: &str, automation: &str) -> Result<()> {
 }
 
 /// What `read` makes of a row, or nothing when it cannot: one damaged row
-/// does not stop the other automations.
+/// does not stop the other automations. The row begins with its resource, and
+/// `next` says what its owner can do.
 fn readable<R, T>(
-    row: rusqlite::Result<R>,
+    row: rusqlite::Result<(String, R)>,
+    next: &str,
     read: impl FnOnce(R) -> serde_json::Result<T>,
 ) -> Option<Result<T>> {
-    let row = match row {
+    let (resource, row) = match row {
         Ok(row) => row,
         Err(error) => return Some(Err(error.into())),
     };
@@ -77,12 +84,59 @@ fn readable<R, T>(
             tracing::error!(
                 surface = "agent_host",
                 action = "automation.load",
+                %resource,
                 category = ?error.classify(),
-                "left out an automation or run that cannot be read"
+                next,
+                "left out an automation or run whose row in sessions.sqlite3 is damaged"
             );
         })
         .ok()
         .map(Ok)
+}
+
+pub(super) fn load(db: &Connection) -> Result<(Vec<AutomationRecord>, Vec<RunRecord>)> {
+    let mut query = db.prepare("SELECT resource, record FROM agent_automations ORDER BY id")?;
+    let records = query
+        .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?
+        .filter_map(|row| {
+            let next = "it does not run; create it again if it is still needed";
+            readable(row, next, |record| serde_json::from_str(&record))
+        })
+        .collect::<Result<_>>()?;
+    let mut query = db.prepare(
+        "SELECT resource, owner, request_id, state, event FROM agent_automation_runs
+         WHERE state IS NOT NULL ORDER BY id",
+    )?;
+    let runs = query
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                (
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get(4)?,
+                ),
+            ))
+        })?
+        .filter_map(|row| {
+            readable(
+                row,
+                "it does not start or go on; run its automation again if that is needed",
+                |(owner, request_id, state, event): (String, _, _, Option<String>)| {
+                    let event = event.map(|event| serde_json::from_str(&event));
+                    Ok(RunRecord {
+                        owner: OwnerId::new(owner),
+                        request_id,
+                        state: serde_json::from_str(&state)?,
+                        event: event.transpose()?,
+                        answered: None,
+                    })
+                },
+            )
+        })
+        .collect::<Result<_>>()?;
+    Ok((records, runs))
 }
 
 impl SqliteSessionStore {
@@ -103,38 +157,27 @@ impl SqliteSessionStore {
     /// Every automation, oldest first, and the runs kept for them, oldest
     /// first.
     pub(crate) async fn load_automations(&self) -> Result<(Vec<AutomationRecord>, Vec<RunRecord>)> {
-        self.run(|db| {
-            let mut query = db.prepare("SELECT record FROM agent_automations ORDER BY id")?;
-            let records = query
-                .query_map([], |row| row.get::<_, String>(0))?
-                .filter_map(|record| readable(record, |record| serde_json::from_str(&record)))
-                .collect::<Result<_>>()?;
-            let mut query = db.prepare(
-                "SELECT owner, request_id, state FROM agent_automation_runs
-                 WHERE state IS NOT NULL ORDER BY id",
-            )?;
-            let runs = query
-                .query_map([], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
-                })?
-                .filter_map(|row| {
-                    readable(row, |(owner, request_id, state): (String, _, _)| {
-                        Ok(RunRecord {
-                            owner: OwnerId::new(owner),
-                            request_id,
-                            state: serde_json::from_str(&state)?,
-                        })
-                    })
-                })
-                .collect::<Result<_>>()?;
-            Ok((records, runs))
-        })
-        .await
+        self.run(load).await
     }
 
     pub(crate) async fn put_automation(&self, record: &AutomationRecord) -> Result<()> {
         let record = record.clone();
-        self.run(move |db| put(db, &record)).await
+        self.transact(move |tx| {
+            put(tx, &record)?;
+            // A webhook that is gone does not come back with its old key.
+            let ids: Vec<&str> = record.webhooks().map(|kept| kept.id.as_str()).collect();
+            tx.execute(
+                "DELETE FROM agent_webhooks WHERE owner = ?1 AND automation = ?2
+                 AND trigger_id NOT IN (SELECT value FROM json_each(?3))",
+                params![
+                    record.owner.as_str(),
+                    record.resource,
+                    serde_json::to_string(&ids)?
+                ],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
     /// Remove an automation and its runs.
@@ -143,6 +186,7 @@ impl SqliteSessionStore {
         self.transact(move |tx| {
             for (table, column) in [
                 ("agent_automation_runs", "automation"),
+                ("agent_webhooks", "automation"),
                 ("agent_automations", "resource"),
             ] {
                 tx.execute(
@@ -170,21 +214,36 @@ impl SqliteSessionStore {
         .await
     }
 
-    /// Store where a run is now.
+    /// Store where a run is now. The stored event goes when `run` has none.
     pub(crate) async fn put_run(&self, run: &RunRecord) -> Result<()> {
         let run = run.clone();
         self.transact(move |tx| {
             tx.execute(
-                "UPDATE agent_automation_runs SET over = ?2, state = ?3 WHERE resource = ?1",
+                "UPDATE agent_automation_runs SET over = ?2, state = ?3,
+                 event = CASE WHEN ?4 THEN event END WHERE resource = ?1",
                 params![
                     run.state.resource,
                     run.is_over(),
-                    serde_json::to_string(&run.state)?
+                    serde_json::to_string(&run.state)?,
+                    run.event.is_some()
                 ],
             )?;
             if run.is_over() {
                 prune(tx, run.owner.as_str(), &run.state.automation)?;
             }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Keep a run's event no longer.
+    pub(crate) async fn forget_event(&self, resource: &str) -> Result<()> {
+        let resource = resource.to_owned();
+        self.transact(move |tx| {
+            tx.execute(
+                "UPDATE agent_automation_runs SET event = NULL WHERE resource = ?1",
+                params![resource],
+            )?;
             Ok(())
         })
         .await
@@ -216,8 +275,97 @@ impl SqliteSessionStore {
     }
 }
 
+/// Binds a sealed key to its address.
+const WEBHOOK_AAD: &str = "labby-agent-host/webhook/v1:";
+
+/// A webhook trigger that has an address, and the key its sender signs with.
+pub(crate) struct Webhook {
+    pub(crate) owner: OwnerId,
+    pub(crate) automation: String,
+    pub(crate) trigger_id: String,
+    pub(crate) key: SecretValue,
+}
+
+impl SqliteSessionStore {
+    fn webhook_sealer(&self) -> Result<Arc<dyn SecretSealer>> {
+        self.sealer.clone().ok_or_else(|| {
+            AgentHostError::Conflict("this host has no key to seal webhook keys with".to_owned())
+        })
+    }
+
+    /// Give a trigger a key in place of the one before, and return its address,
+    /// which stays the same.
+    pub(crate) async fn put_webhook(&self, webhook: Webhook) -> Result<String> {
+        let sealer = self.webhook_sealer()?;
+        self.transact(move |tx| {
+            let (owner, automation) = (webhook.owner.as_str(), &webhook.automation);
+            let known = tx
+                .query_row(
+                    "SELECT address FROM agent_webhooks
+                     WHERE owner = ?1 AND automation = ?2 AND trigger_id = ?3",
+                    params![owner, automation, webhook.trigger_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let address = known.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+            let aad = format!("{WEBHOOK_AAD}{address}");
+            let sealed = sealer.seal(aad.as_bytes(), webhook.key.expose().as_bytes())?;
+            tx.execute(
+                "INSERT INTO agent_webhooks (address, owner, automation, trigger_id, sealed)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(address) DO UPDATE SET sealed = excluded.sealed",
+                params![address, owner, automation, webhook.trigger_id, sealed],
+            )?;
+            Ok(address)
+        })
+        .await
+    }
+
+    pub(crate) async fn webhook(&self, address: &str) -> Result<Option<Webhook>> {
+        let sealer = self.webhook_sealer()?;
+        let address = address.to_owned();
+        self.run(move |db| {
+            let row = db
+                .query_row(
+                    "SELECT owner, automation, trigger_id, sealed FROM agent_webhooks
+                     WHERE address = ?1",
+                    [&address],
+                    |row| {
+                        let sealed: Vec<u8> = row.get(3)?;
+                        Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, sealed))
+                    },
+                )
+                .optional()?;
+            row.map(|(owner, automation, trigger_id, sealed)| {
+                let aad = format!("{WEBHOOK_AAD}{address}");
+                Ok(Webhook {
+                    owner: OwnerId::new(owner),
+                    automation,
+                    trigger_id,
+                    key: sealer.open(aad.as_bytes(), &sealed)?,
+                })
+            })
+            .transpose()
+        })
+        .await
+    }
+}
+
 #[cfg(test)]
 impl SqliteSessionStore {
+    /// Fail to store new runs, as a full disk would.
+    pub(crate) async fn refuse_runs(&self, refuse: bool) {
+        let sql = if refuse {
+            "CREATE TRIGGER refuse_new BEFORE INSERT ON agent_automation_runs
+             BEGIN SELECT RAISE(FAIL, 'disk full'); END"
+        } else {
+            "DROP TRIGGER refuse_new"
+        };
+        self.run(move |db| Ok(db.execute_batch(sql)?))
+            .await
+            .unwrap();
+    }
+
     /// Fail every later change to a run, as a full disk would.
     pub(crate) async fn refuse_run_changes(&self, refuse: bool) {
         let sql = if refuse {

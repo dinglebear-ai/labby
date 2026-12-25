@@ -389,6 +389,7 @@ fn session(
         title: chat.title,
         created_at: at,
         updated_at: at,
+        read_only: false,
     };
     // Both, so that the agent is not told to archive it again.
     let extras = SessionExtras {

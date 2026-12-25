@@ -178,6 +178,9 @@ struct Chat {
     title: Option<String>,
     created_at: jiff::Timestamp,
     updated_at: jiff::Timestamp,
+    /// Its agent may change nothing, as in one that a webhook started. Not
+    /// optional, so that no Labby takes such a chat for another.
+    read_only: bool,
     folders: Vec<Folder>,
     /// The folder that Labby made for it, when it has no other.
     workspace: Option<PathBuf>,
@@ -822,7 +825,7 @@ where
 {
     async fn offer(&self) -> Result<Value, RpcError> {
         // The caller may be here for the first time since a restart.
-        restore(self.inner, self.conn).await?;
+        restore(self.inner, Some(self.owner.clone())).await?;
         let turn = self.inner.moves.turn.lock().await;
         if let Some(left) = self.left().await? {
             self.remove(&left).await;
@@ -861,6 +864,7 @@ where
                     title: chat.record.title.clone(),
                     created_at: chat.record.created_at,
                     updated_at: chat.record.updated_at,
+                    read_only: chat.record.read_only || chat.extras.read_only,
                     folders: (chat.record.working_directories.iter())
                         .map(|folder| Folder {
                             path: folder.to_string_lossy().into_owned(),
@@ -1424,7 +1428,7 @@ where
         }
         self.check_chats(&manifest, &extras)?;
         // It may have left from here, and a restart brought some of it back.
-        restore(self.inner, self.conn).await?;
+        restore(self.inner, Some(self.owner.clone())).await?;
         let turn = self.inner.moves.turn.lock().await;
         let left = self.left().await?;
         if let Some(left) = &left {
@@ -1784,7 +1788,7 @@ where
 
     async fn finish(&self, asked: Finish) -> Result<Value, RpcError> {
         let _turn = self.inner.moves.turn.lock().await;
-        restore(self.inner, self.conn).await?;
+        restore(self.inner, Some(self.owner.clone())).await?;
         let folder = waiting_folder(self.inner, &self.session)?;
         if self.agent_session().as_ref() == Some(&asked.agent_session) {
             // Asked again, after an answer that got lost.
@@ -1880,7 +1884,7 @@ where
                 drop(crate::remove_tree(&kept.main).await);
             }
         }
-        restore(self.inner, self.conn).await?;
+        restore(self.inner, Some(self.owner.clone())).await?;
         tracing::info!(
             surface = "agent_host",
             action = "session.moved_here",
@@ -2141,6 +2145,7 @@ fn records_here(
             title: chat.title.clone(),
             created_at: chat.created_at,
             updated_at: chat.updated_at,
+            read_only: chat.read_only,
         });
     }
     Ok((records, moved))

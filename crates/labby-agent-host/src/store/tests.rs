@@ -11,6 +11,7 @@ fn record(id: &str, owner: &str, updated_s: i64) -> SessionRecord {
         title: Some("Example session".into()),
         created_at: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
         updated_at: jiff::Timestamp::from_second(1_700_000_000 + updated_s).unwrap(),
+        read_only: false,
     }
 }
 
@@ -19,6 +20,7 @@ async fn put_get_round_trips_every_field() {
     let store = SqliteSessionStore::memory().unwrap();
     let mut session = record("s1", "owner-a", 0);
     session.updated_at = jiff::Timestamp::now();
+    session.read_only = true;
     store.put_session(&session).await.unwrap();
     assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
     assert_eq!(
@@ -134,7 +136,7 @@ fn unreadable_rows_surface_as_errors() {
         .lock()
         .unwrap()
         .execute(
-            "INSERT INTO agent_sessions VALUES ('bad','a','codex',NULL,NULL,'not json',NULL,0,0)",
+            "INSERT INTO agent_sessions VALUES ('bad','a','codex',NULL,NULL,'not json',NULL,0,0,0)",
             [],
         )
         .unwrap();
@@ -206,7 +208,7 @@ async fn an_agent_session_let_go_of_stays_its_owners() {
 }
 
 /// Seals by tagging the AAD, so a row opened under another session fails.
-struct TagSealer;
+pub(crate) struct TagSealer;
 
 impl SecretSealer for TagSealer {
     fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
@@ -228,6 +230,7 @@ impl SecretSealer for TagSealer {
 
 fn extras() -> SessionExtras {
     SessionExtras {
+        read_only: false,
         config: serde_json::from_value(serde_json::json!({
             "schema": {"type": "object", "properties": {"mode": {"type": "string", "title": "Mode", "enum": ["plan"], "sessionMutable": true}}},
             "values": {"mode": "plan"},
@@ -250,6 +253,7 @@ fn extras() -> SessionExtras {
         archived: true,
         agent_archived: true,
         replaced_title: Some("Its own".into()),
+        conversation: Some("c".into()),
         automation: Some(ahp_types::state::AutomationSessionOrigin {
             automation: "ahp-automation:/a".into(),
             run: "ahp-automation-run:/r".into(),
@@ -374,7 +378,7 @@ fn a_version_1_index_is_brought_forward() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let tables: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name = 'agent_session_extras'",
@@ -402,7 +406,7 @@ fn old_index(path: &Path, version: i64) {
         "CREATE TABLE agent_sessions (
             id TEXT PRIMARY KEY NOT NULL,
             owner TEXT NOT NULL,
-            provider TEXT NOT NULL CHECK(provider IN ('claude','codex')),
+            provider TEXT NOT NULL {check},
             account TEXT,
             provider_session_id TEXT,
             working_directories TEXT NOT NULL,
@@ -415,18 +419,29 @@ fn old_index(path: &Path, version: i64) {
          {extras}
          PRAGMA application_id = 1279346771;
          PRAGMA user_version = {version};",
-        extras = if version >= 2 {
-            "CREATE TABLE agent_session_extras (id TEXT PRIMARY KEY NOT NULL, sealed BLOB NOT NULL);"
+        check = if version < 3 {
+            "CHECK(provider IN ('claude','codex'))"
         } else {
             ""
         },
+        extras = [
+            "CREATE TABLE agent_session_extras (id TEXT PRIMARY KEY NOT NULL, sealed BLOB NOT NULL);",
+            schema::V4,
+            "INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
+                VALUES ('x', 'o', 'r', 1, NULL);",
+        ][..match version {
+            1 => 0,
+            2 => 1,
+            _ => 3,
+        }]
+            .concat(),
     ))
     .unwrap();
 }
 
 #[tokio::test]
 async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
-    for version in [1, 2] {
+    for version in [1, 2, 4] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.sqlite3");
         old_index(&path, version);
@@ -438,6 +453,7 @@ async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
             .unwrap();
         assert_eq!(old.provider, ProviderKind::Codex, "version {version}");
         assert_eq!(old.title.as_deref(), Some("Old"));
+        assert!(!old.read_only);
         let mut session = record("new", "owner-a", 0);
         session.provider = ProviderKind::from_name("happier").unwrap();
         store.put_session(&session).await.unwrap();
@@ -493,6 +509,7 @@ async fn extras_of_another_shape_are_not_quoted() {
 
 #[tokio::test]
 async fn a_damaged_automation_does_not_take_the_others_with_it() {
+    let log = crate::test_log::TestLog::start();
     let store = SqliteSessionStore::memory().unwrap();
     let definition = serde_json::from_value(serde_json::json!({
         "title": "T", "message": {"text": "go", "origin": {"kind": "automation"}},
@@ -507,16 +524,21 @@ async fn a_damaged_automation_does_not_take_the_others_with_it() {
     )
     .unwrap();
     store.put_automation(&record).await.unwrap();
-    let damage = "INSERT INTO agent_automations (owner, resource, record) VALUES ('o', 'r', '{');
+    let damage =
+        "INSERT INTO agent_automations (owner, resource, record) VALUES ('o', 'r', '{\"secret');
         INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
-        VALUES ('x', 'o', 'r', 0, '{')";
+        VALUES ('x', 'o', 'r', 0, '{\"secret')";
     store
         .run(move |db| Ok(db.execute_batch(damage)?))
         .await
         .unwrap();
-    let (records, runs) = store.load_automations().await.unwrap();
+    // Here and not on the store's thread, whose lines the test cannot read.
+    let (records, runs) = automations::load(&store.db.lock().unwrap()).unwrap();
     assert_eq!(records, [record]);
     assert_eq!(runs, []);
+    log.line(&["ERROR", "resource=r", "create it again"]);
+    log.line(&["ERROR", "resource=x", "run its automation again"]);
+    assert!(!log.text().contains("secret"), "{}", log.text());
 }
 
 /// Chats added in one go: those the index has already are left out, whoever has

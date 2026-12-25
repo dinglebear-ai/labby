@@ -136,6 +136,11 @@ the owner of the token that link uses. So leave an owner off the list when a
 link uses their token, unless everyone on the other Labby may use the login. The
 static token's owner, `static-bearer`, is also everyone who holds that token.
 
+This login stays on its machine: it cannot be shared with your other machines, and
+a shared pool goes to them without it. When you pick it in a shared pool, they
+stay on another account of that pool, and a limit they reach doesn't move this
+machine off its login.
+
 The list decides who can pick the login in Labby. It is not a wall against
 people with `lab:admin`: their agents run as the same user on the same machine,
 so a command they run there can still reach `~/.claude` and `~/.codex`. Give
@@ -210,13 +215,26 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
 | `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
+| `agent_host.webhooks.open` | `automation`, `trigger_id` | gives a [webhook](#webhooks) its address and a new signing key |
 | `agent_host.pools.list` | none | lists the caller's [pools](#pools), each with `id`, `provider`, `label`, `accounts`, `active` and `switch_at_limit` |
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
 | `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
-| `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). The one action here that needs no `lab:admin`, except for `everyone` |
+| `agent_host.relay.status` | none | returns this Labby's `name`, the `machines` that joined it with their `loans`, and `joined`: the Labby this machine joined, with its `state` (`connecting`, `connected`, `waiting` or `ended`), `reason` and `retry_in_seconds` |
+| `agent_host.relay.invite` | `machine`, `accounts_only` (default `true`; `false` also lets it open agent hosts here and on the other machines) | makes a one-time join code for another of the caller's machines |
+| `agent_host.relay.remove` | `machine` | removes a machine that joined; its key stops working (destructive) |
+| `agent_host.relay.share` | `id` of an account or pool, `shared` (default `true`) | shares it with the caller's joined machines, or stops that |
+| `agent_host.relay.join` | `code`, `url` when the code does not hold it, `accounts_only` (default `true`; `false` also lets the other side open this machine's agent host) | joins this machine to another Labby |
+| `agent_host.relay.leave` | none | leaves that Labby (destructive) |
+| `agent_host.relay.retry` | none | tries the connection and every paused account again at once |
+| `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). It and the `agent_host.activity` actions need no `lab:admin`, except for `everyone`, `linked` and `labby` |
+| `agent_host.activity.report` | any of `since`, `until`, `by`, `only`, `tool`, `everyone`, `linked`, `labby` and `time_zone` | returns how turns went; see [Session activity](#session-activity) |
+| `agent_host.activity.sessions` | the same but `by`, and `search`, `sort`, `limit` and `offset` | returns every session with what it did |
+| `agent_host.activity.session` | `session`, and `everyone` or `labby` | returns the newest turns of one session and what happened to its agent |
+| `agent_host.activity.now` | `everyone`, `linked` or `labby` | returns the sessions that run now, and agents that are not started for a while |
 
-`help` and `schema` describe these actions. A token is never returned.
+`help` and `schema` describe these actions. A token is never returned. A
+webhook's key is, once, for the sender's settings.
 
 ### Chats from outside Labby
 
@@ -353,6 +371,62 @@ subagents stay behind. Codex can refuse to go on with a
 session of another login; the turn then fails with what it says, and a new
 session is the way on.
 
+### Share accounts with your other machines
+
+One Labby, your main one, can hold the accounts, and your other Labbys use them.
+They also open each other's chats through it, without a direct connection. Only
+the main Labby needs an address the others can reach, starting with `https://`.
+
+On the main Labby, share an account or a pool and make a code:
+
+```sh
+labby auth account relay share work --server https://labby.example
+labby auth account relay invite laptop --server https://labby.example
+```
+
+On the other machine, join within 10 minutes and paste the code:
+
+```sh
+labby auth account relay join
+labby auth account relay status
+```
+
+What you share there is now in this machine's own list, so its chats can pick it.
+Sharing or unsharing later reaches every joined machine by itself.
+
+The web UI does the same under Settings › Agent accounts: **Share** on an account or
+a pool, and **Your other machines** for the codes, what each machine uses, when it was
+last seen, and removing one. For a [device](#devices) nobody copies a code: turn on
+**Share my accounts with it** when you add it, or **Share accounts** later.
+
+- **Claude** works at once. The main Labby sends the login when a chat starts, and
+  the machine keeps it in memory only.
+- **Codex** needs one sign-in on each machine, with the same ChatGPT account:
+  `labby auth account login NAME` there. A Codex login works on the machine it was
+  made on and is not sent.
+- **Pools** are changed on the main Labby. In a Codex pool a machine uses the
+  active account if it is signed in to it, and else one it is signed in to. A
+  shared account cannot be put in a pool of the machine's own.
+
+`GET /v1/agent-host/peers/{name}` opens the agent host of a joined machine by the
+name you gave it, and from a joined machine that of the main Labby or of another
+one. The main Labby's name is `name` under `[agent_host]`, or its host's name.
+Nobody can do that until you allow it, because a chat can run any command on its
+machine and so reach every account there, shared or not. `invite --open-chats`
+lets the machine open chats on the main Labby and on your other machines, and
+`join --open-chats` lets them open chats on this one.
+
+When the main Labby is away, chats that run go on. A new chat starts with a login
+the machine still has on loan, for up to 12 hours. Without one, a chat that named
+the account fails and says when the next try is; a chat that named none starts
+under this machine's own account. `status` shows the state, and `retry` does not
+wait for the next try.
+
+`remove NAME` on the main Labby, or `leave` on the machine, ends it. Chats that
+already run there keep their login until they stop. The design, with every wait
+and what follows a crash, is in
+[AGENT_HOST_RELAY.md](../design/AGENT_HOST_RELAY.md).
+
 ### Token use
 
 Workspace, Agent usage, and `labby auth account tokens` show how many tokens
@@ -396,6 +470,12 @@ another person named an account, a pool or a chat.
   used, also a small one that the agent runs beside the main one.
   A turn that a client stopped shows them only after a restart: the agent counts
   it once it is closed.
+- **Other machines.** A machine that [joined this Labby](#share-accounts-with-your-other-machines)
+  sends what its owner's chats used there, after each contact and at least every
+  5 minutes while both run. It counts here for that machine and person, once, and
+  what is missing after either was away is sent later. A machine that joined with
+  `--accounts-only` sends the use of borrowed accounts only.
+  `labby auth account relay status` says when all was last sent, or why not.
 - **What is stored.** Counts, times and ids, with the agent's own id of the
   turn's last message. No prompt, reply, title or path.
 - **When saving fails,** chats go on. Labby keeps the rows in memory and in
@@ -405,6 +485,57 @@ another person named an account, a pool or a chat.
   line when saving works again. After 10,000 waiting rows the oldest are
   given up and counted as lost.
 
+### Session activity
+
+Workspace, Agent usage, has three views. **Overview** shows what runs now and
+how turns went over a time: how many finished, failed or were stopped, why they
+failed, how long they took and waited for a person, which tools they called, and
+what happened to agents. **Sessions** lists every session, and **Tokens and cost**
+is the [token use](#token-use). A number leads to the sessions behind it, and a
+session to its turns. `labby auth account activity` shows the same in a terminal,
+and what runs now with `--now`.
+
+A person sees their own sessions. `--everyone` adds the others', and `--linked`
+those on every [linked Labby](#linked-labbys) and [device](#devices) the person is
+signed in to; both need `lab:admin`. An administrator then sees how other
+people's sessions went, but not their titles or how they named an account.
+
+- **What runs now.** A session waits for a person, works, or is idle. One that
+  works and whose agent said nothing for 10 minutes is shown as one that may be
+  stuck. That can also be a long tool call, which is named with its time.
+- **Turns.** A turn finished, was stopped by a person, failed, or was cut short
+  because Labby itself stopped; that one counts as failed. A turn that goes on
+  after an error is one turn, retried. After a restart of Labby it counts as a new
+  one, which then has the tokens and cost of both. A subagent's turns are counted apart, and its tool calls with those of
+  the turn it works for.
+- **Why.** An agent's own error message can hold anything, so only one of a few
+  fixed reasons is kept, such as `limit`, `sign_in`, `provider_down` or
+  `agent_exited`. `other` is what fits none; the log has the message.
+- **Times.** The middle and the 95th percentile are right to about 5%. Tools
+  can run side by side, so their times can add up to more than the turn. The
+  time that a chat waited for a person counts for none of them. How long a turn
+  took is not known while it runs, or when Labby's own stop cut it short. A sum
+  with such turns is shown as at least what is known, or as `unknown`.
+- **Tools.** Only names are kept. One with a space or a slash is counted as
+  `(unnamed)`, and what comes after 64 different tools in a turn as `(other)`.
+- **What happened to agents** belongs to a session, not to a turn. When only the
+  turns of a tool, model, outcome or reason are shown, it is that of the
+  sessions they are in.
+- **Sessions without numbers** were brought over from another place, or ran
+  before Labby recorded this. They are listed, and their numbers are `unknown`, not
+  zero.
+- **Linked Labbys** each answer for themselves within 10 seconds. One that is
+  off, too old, refuses or sends what this one cannot read is named, and the others' numbers stand without it.
+- **What is stored.** Counts, times, fixed words, ids, and the names of tools and
+  models. No title, prompt, reply, command or path.
+- **How long.** Turns, tools and events are kept for 400 days. The token use of
+  a turn is kept.
+- **When saving fails,** chats go on and the rows wait, as for token use. Reports
+  leave them out until they are saved, and say that saving fails and why. After 10,000 waiting rows the oldest are
+  given up, and the report says how many, whatever it is narrowed to.
+- **When the index of sessions cannot be read,** sessions with records are still
+  shown, without their titles, and the page says so.
+
 ## Files and limits
 
 Everything lives under `<root>/agent-host/`:
@@ -412,8 +543,8 @@ Everything lives under `<root>/agent-host/`:
 | Path | Holds |
 | --- | --- |
 | `sessions.sqlite3` | the session index, and the [automations](#automations) and their runs |
-| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens |
-| `usage.sqlite3` | what each turn used, see [Token use](#token-use) |
+| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens; what is shared, hashes of join codes and relay keys, and a joined machine's own sealed relay key |
+| `usage.sqlite3` | what each turn used and how it went, see [Token use](#token-use) and [Session activity](#session-activity) |
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
@@ -433,8 +564,11 @@ code:
 | Idle stop | 30 minutes, checked every 5, or as often as a shorter idle stop | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
 | Automations | 100 for each owner, 50 triggers and 32 KiB each | the change is refused with the reason |
 | Runs started by a schedule | half of the running agents and of the new sessions a minute | the run waits as `pending`, so people can still start sessions. All owners share this half, so runs that wait for an answer can hold up others |
+| A webhook's request | 256 KiB, 10 seconds to arrive, 16 at once for all webhooks and 4 for one | 413, 408, or 429 with `Retry-After` |
+| Runs of a webhook | `mostPerHour`, 30 unless set, at most 100; and 100 waiting or running for one automation | 429 with `Retry-After` |
 | Runs a client asks for | as many waiting or running for each owner as agents can run | `runAutomation` answers Conflict |
 | `listSessions` page | 100 sessions | the default and largest page |
+| Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
 | Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
@@ -715,6 +849,10 @@ accept an SSH key of the OS user this Labby runs as. The
   chats there. Every connection is
   an `ssh` of its own, so there is nothing to repair after sleep or a restart:
   open it again.
+- **Accounts.** It has its own logins. It can also use the ones you share here,
+  once you turn that on for it (`agent_host.devices.share`). Then anybody who uses
+  that machine as the SSH user can use them too. This Labby needs a public
+  `https://` address for it. Removing the device ends it.
 - **Whose it is.** A device belongs to who added it, and nobody else sees or
   opens it. That is not a wall between administrators: the SSH key is this
   Labby's, so another administrator can add the same machine, and gets the
@@ -1368,22 +1506,22 @@ settings share one 30 second limit, since Stop waits behind them.
 
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
-session index is at version 3 since these agents exist, and at version 4 since
-there are automations, and an older Labby refuses to open it, and also refuses a
-configuration with such a table: to go back, remove the `[agent_host.<name>]` tables and move
+session index is at version 3 since these agents exist, at version 4 since there
+are automations, and at version 5 since there are webhooks, and an older Labby
+refuses to open it, and also refuses a configuration with such a table: to go
+back, remove the `[agent_host.<name>]` tables and move
 `agent-host/sessions.sqlite3` aside, which drops the session list but not the
 agents' own history.
 
 ## Automations
 
-An automation starts a session with a set message, on a schedule or when a
-client asks. Its owner's clients create, change, remove and run it on the
+An automation starts a session with a set message, on a schedule, when a
+client asks or when a [webhook](#webhooks) arrives. Its owner's clients create, change, remove and run it on the
 `ahp-automations://` channel, and follow or cancel each run on the run's own.
 
 - **Schedules** are the five cron fields that AHP names, in a named time zone.
   A time the clocks skip has no run, and one they repeat has two. When both day
-  fields are limited, either one matching is enough. There are no event
-  triggers, so `listAutomationTriggerDefinitions` is empty.
+  fields are limited, either one matching is enough.
 - **One occurrence makes at most one run**, and so does one `requestId`. Both
   are written to `sessions.sqlite3` before a session starts. A run that was
   going on when Labby stopped has failed (`hostRestarted`) and is not started
@@ -1415,7 +1553,7 @@ client asks. Its owner's clients create, change, remove and run it on the
 - **Labby's tools** come from the owner's OAuth connection to this process, so
   a run after a restart has none until that client connected again.
 - **Refused, with the reason:** a model or custom agent (name the model in
-  `session.config`), customizations, event triggers, and more than one working
+  `session.config`), customizations, event triggers of another type than `webhook`, and more than one working
   directory where the agent takes one.
 - **History** keeps the last 100 ended runs of each automation. An entry shows
   25 until `fetchAutomationRuns` asks for more.
@@ -1424,6 +1562,109 @@ client asks. Its owner's clients create, change, remove and run it on the
   and `session` ids. A line about a run that waits, failed or was skipped says
   why and what to do. A failure the agent reported is named by its `error_type`
   only: its text can hold what was said, and is in the run and its session.
+
+### Webhooks
+
+A webhook is an automation's event trigger of the type `webhook`, with the one
+event `received`. A service such as Roam or GitHub sends a signed request to
+the webhook's own address, and Labby starts a run whose message is the
+automation's text and the event as JSON. `listAutomationTriggerDefinitions`
+describes its `config`, in which fields of the event are named by JSON pointer:
+
+| Field | Means |
+| --- | --- |
+| `signature` | `standard` for [Standard Webhooks](https://www.standardwebhooks.com/), or `github` |
+| `only` | fields and the values each may have. Required: it says who may start a run |
+| `never` | fields and the values that start no run |
+| `matches` | text fields and a pattern that each must hold |
+| `conversation` | fields; events that agree in all of them go to one session. A list of pointers stands for the first that is there |
+| `eventId` | the field that tells one event from another, when the request's own id does not |
+| `mostPerHour` | most runs in an hour |
+| `readOnly` | on unless it is `false`: see below |
+| `calls` | tools Labby calls when an event came and when its answer is ready: see below |
+
+To connect a sender, create the automation, call `agent_host.webhooks.open`, and
+give the sender the address and key it returns. The key is sealed at rest and
+shown only then. Opening the webhook again makes a new key, which cuts off a
+sender that has the old one, and keeps the address. Removing the trigger ends
+both. A sender that fixes the key itself cannot be used.
+
+- **Checks come first**, and cost no agent: the address, the size, the
+  signature, the age (5 minutes, `standard` only), then `only`, `never` and
+  `matches`. An event makes one run, however often it comes. GitHub signs no
+  time and no id, so its requests are told apart by their body: a second event
+  with the same bytes is taken for the first, unless `eventId` names a field
+  that differs.
+- **Answers.** 202 once the event is stored, also for a repeated one; 204 for
+  an event the filters leave out, or while the automation is off; 400, 401, 404, 408 and 413 for one that cannot
+  be used; 429 and 503 with `Retry-After` for one to send again later. That is
+  503 also while the owner may have no automations.
+- **A conversation** has one session and one run at a time, in the order the
+  events came, also after a restart. A new session starts when its last one was
+  deleted, archived, or failed and its agent is gone. Its agent stops after 5
+  minutes with nothing to do, and the next event reattaches it. A session keeps
+  the agent, folder and account it began with when the automation changes.
+- **Changes hold for events that wait.** Each is read again with the webhook's
+  `config` when its run starts. One that it no longer takes, or whose webhook was
+  removed or turned off, fails as `webhookChanged`. A new key does not drop events
+  that came before: if a key leaked, turn the automation off, open the webhook
+  again, and turn it on once the waiting runs have failed. An event is stored as it came,
+  unsealed, until its agent is asked, and then stands in the session's history.
+- **After a restart** an event whose agent was not asked yet starts again. One
+  whose agent was asked fails as `hostRestarted` and is not repeated. Labby
+  notes this right after it happens, so an event can start again when Labby stops
+  in the moment before the note, or when the disk is full. The same goes for a run
+  that you cancel just as Labby stops.
+- **A run that fails is not tried again,** also when the account has reached a
+  limit or has to be signed in to again. The events that wait then each fail the
+  same way, so turn the automation off until the account works.
+- **Sessions only read.** Others can write what an event says, so a webhook's
+  sessions, their forks and their chats get web search and Labby's
+  `codemode_read`, which calls only tools that declare that they change nothing.
+  Another tool of Labby's asks you first, unless the session's mode approves
+  everything. They get no files, shell, plugins, other MCP servers or settings of
+  the host's user, and `@file` in an event attaches nothing. Only Claude can be kept to this; an automation for another
+  agent is refused until `readOnly` is `false`. Turn it off only where `only`
+  leaves events that you alone write.
+- **What they read can still reach the sender** where an answer goes back to
+  them, so ask for a draft when others write the events.
+- **Labby can make two tool calls itself**, with your access, so that the session
+  needs no tool that writes: `calls.received` once an event is stored, such as a
+  reaction, and `calls.answered` with what the agent said last. Each is
+  `{"tool": "upstream::tool", "arguments": {}}`. You write the tool and its
+  arguments; `{"$event": "/data/chatId"}` in them stands for a short text or
+  number of the event, and `{"$answer": true}` for the answer. Neither can choose
+  the tool or add an argument. A call is made once and never again, since a
+  repeat could post twice, so one that fails, takes over 30 seconds or is cut off
+  by a restart is lost. No answer is sent when somebody wrote to the agent or
+  answered its question while it worked, since it may be for them, when the
+  webhook changed meanwhile, or when the agent said nothing after its last tool
+  call. The log says which
+  (`webhook.call`), but for a restart. Calls need Code Mode on.
+
+**GitHub.** In the repository's settings add a webhook with the address, the key
+as its secret and the content type `application/json`; Labby answers 400 to the
+form that GitHub offers first. Choose single events there. Their names come in a
+header that Labby does not read, so give each kind of event a trigger of its own
+or tell them apart by a field that only one has. GitHub's first `ping` gets 204.
+This `config` answers comments that begin with `@labby`, from one person, in one
+session for each issue or pull request, and sends the answer to a Roam chat:
+
+```json
+{
+  "signature": "github",
+  "only": {"/action": ["created"], "/comment/user/login": ["octocat"]},
+  "matches": {"/comment/body": "(?i)^@labby\\b"},
+  "conversation": ["/repository/full_name", ["/issue/number", "/pull_request/number"]],
+  "calls": {"answered": {"tool": "roam::chat_post",
+    "arguments": {"chatId": "<your own chat>", "text": {"$answer": true}}}}
+}
+```
+
+An answer posted on GitHub instead is written by your account, so one that itself
+begins with `@labby` would start another run, and in a public repository everyone
+can read what the session looked up. For failed workflow runs use
+`"only": {"/action": ["completed"], "/workflow_run/conclusion": ["failure"]}`.
 
 ## Windowed delivery
 

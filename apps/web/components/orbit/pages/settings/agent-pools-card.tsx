@@ -17,6 +17,7 @@ import {
   type AgentPool,
   type AgentProvider,
 } from '@/lib/api/agent-accounts-client'
+import { shareWithMachines } from '@/lib/api/agent-relay-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
 
@@ -133,8 +134,8 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
         <SettingsRow
           key={pool.id}
           label={pool.label}
-          description={`${providerNames[pool.provider]} · ${pool.accounts.length ? pool.accounts.map(nameOf).join(', ') : 'no accounts left'}${pool.switch_at_limit ? ' · moves chats at a limit' : ''}${pool.accounts.length && !pool.active ? ' · pick an account; until then no new session starts with this pool' : ''}`}
-          control={
+          description={`${providerNames[pool.provider]} · ${pool.accounts.length ? pool.accounts.map(nameOf).join(', ') : 'no accounts left'}${pool.switch_at_limit ? ' · moves chats at a limit' : ''}${pool.accounts.length && !pool.active ? ' · pick an account; until then no new session starts with this pool' : ''}${pool.shared ? ' · shared with your machines' : ''}${pool.borrowed_from ? ` · borrowed from ${pool.borrowed_from}` : ''}`}
+          control={pool.borrowed_from ? undefined : (
             <>
               {pool.accounts.length ? (
                 <Select value={pool.active ?? ''} disabled={busy} onValueChange={(active) => void run(() => updateAgentPool(pool.id, { active }))}>
@@ -145,9 +146,10 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
                 </Select>
               ) : null}
               <OrbitButton id={openerId(pool.id)} aria-label={`Edit ${named(pool)}`} disabled={busy || draft !== undefined} onClick={() => open({ of: pool, provider: pool.provider, label: pool.label, accounts: pool.accounts, switchAtLimit: pool.switch_at_limit })}>Edit</OrbitButton>
+              <OrbitButton aria-label={pool.shared ? `Stop sharing ${named(pool)}` : `Share ${named(pool)} with your machines`} disabled={busy} onClick={() => void run(() => shareWithMachines(pool.id, !pool.shared))}>{pool.shared ? 'Stop sharing' : 'Share'}</OrbitButton>
               <OrbitButton aria-label={`Remove ${named(pool)}`} disabled={busy} onClick={() => setRemoving(pool)}>Remove</OrbitButton>
             </>
-          }
+          )}
         />
       ))}
       {draft ? (
