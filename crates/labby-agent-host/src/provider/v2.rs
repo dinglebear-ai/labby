@@ -101,6 +101,7 @@ pub(super) fn v1_view(result: &Value) -> Value {
             "archive",
             "delete",
             "fork",
+            "options",
             "systemPrompt",
             "title",
         ] {
@@ -345,6 +346,7 @@ impl Translator {
                 }
                 Asked::Setup(text(&params, "sessionId").map(str::to_owned))
             }
+            "session/options" => Asked::Setup(None),
             "session/prompt" => {
                 let id = text(&params, "sessionId").unwrap_or_default().to_owned();
                 let session = self.session(&id);

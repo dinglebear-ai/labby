@@ -32,10 +32,10 @@ mod types;
 
 pub use error::{AgentHostError, Result};
 pub use types::{
-    AccountId, AccountLaunch, AccountResolver, ForkPoint, KeptReply, LimitReached, McpEndpoint,
-    OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, ProviderRuntime, SecretValue,
-    SessionExtras, SessionId, SessionRecord, SessionStore, SignInSpec, StartSession,
-    StartedSession, StoredSession, Turnstile,
+    AccountId, AccountLaunch, AccountResolver, ForkPoint, KeptLook, KeptReply, LimitReached,
+    Looked, McpEndpoint, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, ProviderRuntime,
+    SecretValue, SessionExtras, SessionId, SessionRecord, SessionStore, SignInSpec, StartSession,
+    StartedSession, StoredSession, Turnstile, UsableAccount,
 };
 
 /// How long to wait before the try after `failures` failed ones: longer each

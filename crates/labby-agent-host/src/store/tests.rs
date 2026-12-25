@@ -346,7 +346,7 @@ fn a_version_1_index_is_brought_forward() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let tables: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name = 'agent_session_extras'",
@@ -489,4 +489,54 @@ async fn a_damaged_automation_does_not_take_the_others_with_it() {
     let (records, runs) = store.load_automations().await.unwrap();
     assert_eq!(records, [record]);
     assert_eq!(runs, []);
+}
+
+fn look(owner: &str, account: &str, model: &str) -> KeptLook {
+    KeptLook {
+        owner: OwnerId::new(owner),
+        provider: ProviderKind::Claude,
+        account: AccountId::new(account),
+        looked: crate::Looked {
+            offers: Some(serde_json::json!({"configOptions": [{"id": model}]})),
+            agent: serde_json::json!({"version": "1"}),
+        },
+        at: "2026-12-25T12:00:00Z".parse().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn looks_are_kept_sealed_for_their_owner_and_account() {
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let (alice, bob) = (look("alice", "a", "opus"), look("bob", "a", "haiku"));
+    for one in [&look("alice", "a", "older"), &alice, &bob] {
+        store.put_look(one).await.unwrap();
+    }
+    let mut kept = store.looks().await.unwrap();
+    kept.sort_by_key(|one| one.owner.to_string());
+    assert_eq!(kept, [alice, bob.clone()]);
+
+    // A row that was given to someone else does not open.
+    let moved = "UPDATE agent_looks SET owner = 'eve' WHERE owner = 'alice'";
+    let done = store.run(move |db| Ok(db.execute(moved, [])?)).await;
+    assert_eq!(done.unwrap(), 1);
+    assert_eq!(store.looks().await.unwrap(), [bob.clone()]);
+    store
+        .delete_look(&bob.owner, bob.provider, &bob.account)
+        .await
+        .unwrap();
+    assert_eq!(store.looks().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_store_without_a_sealer_keeps_no_looks() {
+    let store = SqliteSessionStore::memory().unwrap();
+    store.put_look(&look("alice", "a", "opus")).await.unwrap();
+    let rows = store.run(|db| {
+        Ok(db.query_row("SELECT count(*) FROM agent_looks", [], |row| {
+            row.get::<_, i64>(0)
+        })?)
+    });
+    assert_eq!(rows.await.unwrap(), 0);
 }

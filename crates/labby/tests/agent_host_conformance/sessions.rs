@@ -741,6 +741,26 @@ async fn settings(host: &Host, report: &Report, peer: &Peer, session: &Session) 
         })
         .await;
     report
+        .check("request/resolveSessionConfig/ok-before-a-session", async {
+            let params = json!({"channel": ROOT, "provider": "planner"});
+            let mut last = Value::Null;
+            // Labby asks the agent in the background once a client is there.
+            for _ in 0..500 {
+                let result: ResolveSessionConfigResult =
+                    peer.call("resolveSessionConfig", params.clone()).await?;
+                last = serde_json::to_value(result).map_err(text)?;
+                if last["schema"]["properties"]["model"]["enum"] == json!(["deep", "quick"]) {
+                    return ensure(
+                        host.sent("planner", "session/new").is_empty(),
+                        "a session was started for it".to_owned(),
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(format!("{last}"))
+        })
+        .await;
+    report
         .check("request/resolveSessionConfig/refused", async {
             let params = json!({"channel": ROOT, "provider": "nobody"});
             peer.refused(

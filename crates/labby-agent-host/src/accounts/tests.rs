@@ -1077,3 +1077,68 @@ fn a_codex_fork_brings_its_originals_along() {
     std::fs::remove_file(file(&a, &first)).unwrap();
     assert!(codex::copy_session(&a, &b, &third).is_err());
 }
+
+#[tokio::test]
+async fn usable_accounts_are_those_signed_in_and_a_new_sign_in_shows() {
+    let (dir, accounts) = fixture();
+    let (jake, eli) = (owner("user-jake"), owner("user-eli"));
+    let claude = accounts
+        .add_claude(&jake, "personal", token("tok-one"))
+        .await
+        .unwrap();
+    let (codex, _) = accounts.add_codex(&eli, "work").await.unwrap();
+    let usable = async || accounts.usable().await.unwrap();
+
+    // Codex is not signed in yet, and nobody's login is in what tells them apart.
+    let first = usable().await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!((&first[0].owner, &first[0].account), (&jake, &claude.id));
+    assert!(!first[0].login.contains("tok"), "{first:?}");
+    assert_eq!(usable().await, first);
+
+    let home = dir.path().join("codex").join(codex.id.as_str());
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(LOGIN_FILE), "{}").unwrap();
+    assert_eq!(usable().await.len(), 2);
+    let sealed = accounts.sealed(&claude.id, &token("tok-two")).unwrap();
+    let (of, id) = (jake.clone(), claude.id.clone());
+    let reseal =
+        move |connection: &mut rusqlite::Connection| store::reseal(connection, &of, &id, &sealed);
+    accounts.blocking(reseal).await.unwrap();
+    let now = usable().await;
+    let now = now.iter().find(|one| one.account == claude.id).unwrap();
+    assert_ne!(now.login, first[0].login);
+}
+
+#[tokio::test]
+async fn a_session_runs_under_the_account_it_names_or_the_default() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let first = accounts
+        .add_claude(&jake, "one", token("tok-one"))
+        .await
+        .unwrap();
+    let second = accounts
+        .add_claude(&jake, "two", token("tok-two"))
+        .await
+        .unwrap();
+    let under = async |who: &OwnerId, provider, asked: Option<&AccountId>| {
+        accounts.runs_under(who, provider, asked).await
+    };
+    assert_eq!(
+        under(&jake, ProviderKind::Claude, None).await,
+        Some(first.id.clone())
+    );
+    assert_eq!(
+        under(&jake, ProviderKind::Claude, Some(&second.id)).await,
+        Some(second.id)
+    );
+    assert_eq!(
+        under(&jake, ProviderKind::Codex, Some(&first.id)).await,
+        None
+    );
+    assert_eq!(
+        under(&owner("user-eli"), ProviderKind::Claude, Some(&first.id)).await,
+        None
+    );
+}

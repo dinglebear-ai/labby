@@ -6,7 +6,7 @@ use crate::{AgentHostError, Result};
 
 /// "LAHS": marks the file as a Labby agent host session index.
 const APPLICATION_ID: i64 = 0x4c41_4853;
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// What a client added to a session (its MCP servers and instructions),
 /// sealed with the installation's key.
@@ -67,6 +67,16 @@ const V4: &str = "
         UNIQUE(owner, automation, trigger_id, scheduled_for));
 ";
 
+/// What agents said of new sessions, sealed with the installation's key.
+const V5: &str = "
+    CREATE TABLE agent_looks (
+        owner TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        account TEXT NOT NULL,
+        sealed BLOB NOT NULL,
+        PRIMARY KEY(owner, provider, account));
+";
+
 /// Create the schema in an empty file, bring an older file forward,
 /// accept a file at the current version, and refuse anything else rather than
 /// guess at it.
@@ -83,6 +93,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
         tx.execute_batch(SESSIONS_V3)?;
         tx.execute_batch(V2)?;
         tx.execute_batch(V4)?;
+        tx.execute_batch(V5)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if application == APPLICATION_ID && (1..SCHEMA_VERSION).contains(&version) {
@@ -94,7 +105,10 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
             tx.execute_batch(SESSIONS_V3)?;
             tx.execute_batch(V2_TO_V3_ROWS)?;
         }
-        tx.execute_batch(V4)?;
+        if version < 4 {
+            tx.execute_batch(V4)?;
+        }
+        tx.execute_batch(V5)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
         return Err(AgentHostError::Conflict(format!(

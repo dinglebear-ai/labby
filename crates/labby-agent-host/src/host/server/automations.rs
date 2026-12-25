@@ -481,6 +481,8 @@ async fn start<S, P, A, M>(
         provider = plan.provider.as_str(),
         "a run starts"
     );
+    let (owner, provider) = (&run.owner, plan.provider);
+    let runs_under = looks::runs_under(inner, owner, provider, plan.account.as_ref()).await;
     let jobs = {
         let mut core = inner.dispatcher.lock();
         core.set_run(&run);
@@ -490,6 +492,7 @@ async fn start<S, P, A, M>(
             plan.provider,
             plan.directories,
             record.definition.message,
+            runs_under.as_ref(),
             Job::Create {
                 account: plan.account,
                 resume: None,

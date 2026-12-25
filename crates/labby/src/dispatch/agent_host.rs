@@ -895,6 +895,7 @@ pub async fn installation_host(
         // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
+        drop(host.run_looks());
         Ok((host.connector(), tokens, runtime, scheduler, host.dispatcher()))
     })
     .await

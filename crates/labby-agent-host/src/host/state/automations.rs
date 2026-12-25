@@ -505,6 +505,7 @@ impl Core {
         provider: ProviderKind,
         working_directories: Vec<String>,
         message: Message,
+        runs_under: Option<&AccountId>,
         job: Job,
     ) -> mpsc::UnboundedReceiver<Job> {
         let extras = SessionExtras {
@@ -515,7 +516,16 @@ impl Core {
             ..SessionExtras::default()
         };
         let owner = run.owner.clone();
-        let jobs = self.open_session(owner, uri, provider, working_directories, None, extras, job);
+        let jobs = self.open_session(
+            owner,
+            uri,
+            provider,
+            working_directories,
+            None,
+            extras,
+            runs_under,
+            job,
+        );
         self.automations
             .waiting
             .insert(uri.to_owned(), run.state.resource.clone());
