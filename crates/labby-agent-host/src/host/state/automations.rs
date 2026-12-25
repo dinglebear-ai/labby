@@ -324,13 +324,19 @@ impl Core {
     ) -> u64 {
         // A client's request changes nothing by itself.
         apply_action_to_automation(self.catalogue(owner), action);
-        let subscribers = self.automations.subs.iter().copied();
-        let subscribers = subscribers
-            .filter(|conn| self.conns.get(conn).is_some_and(|c| c.owner == *owner))
-            .collect();
         let (origin, from) = origin.unzip();
         let key = ring_key(owner, AUTOMATIONS_URI);
-        self.publish(&key, AUTOMATIONS_URI, action, origin, from, subscribers)
+        let envelope = self.stamp(&key, AUTOMATIONS_URI, to_value(action), origin);
+        let message = notification("action", envelope);
+        let subscribers = self.automations.subs.iter().copied();
+        let mut subscribers: Vec<ConnId> = subscribers
+            .filter(|conn| self.conns.get(conn).is_some_and(|c| c.owner == *owner))
+            .collect();
+        subscribers.extend(from.filter(|from| !subscribers.contains(from)));
+        for conn in subscribers {
+            self.send(conn, message.clone());
+        }
+        self.seq
     }
 
     fn publish_automation(&mut self, at: usize) {
