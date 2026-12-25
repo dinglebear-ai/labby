@@ -44,6 +44,7 @@ export interface CreateSnippetInput {
   description?: string
   force?: boolean
   expected_digest?: string
+  shadow_builtin?: boolean
 }
 
 export interface SnippetRemoveResult {
