@@ -1218,6 +1218,7 @@ mod tests {
         let context = AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+            links: peers::Links::new(None, "user-test", None),
         };
         let params = json!({ "provider": "claude", "label": "here", "machine_login": true });
         let added = dispatch(&context, "agent_host.accounts.add", params).await;
