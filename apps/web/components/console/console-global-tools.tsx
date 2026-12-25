@@ -8,7 +8,7 @@ import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
 import { agentHostWorkingFolder, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
-import type { PhoenixAnswers, PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
+import type { PhoenixAnswers, PhoenixApprovalOption, PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeline'
@@ -454,14 +454,14 @@ export function PhoenixAvailability() {
   }
 
   // The agent host never approves on its own; the operator answers here.
-  const answerApproval = async (approval: PhoenixPendingApproval, optionId: string) => {
+  const answerApproval = async (approval: PhoenixPendingApproval, option: PhoenixApprovalOption) => {
     if (!sessionId) return
     const requestGeneration = requestGenerationRef.current
     setError(undefined)
     const id = askId(sessionId, approval)
     setAnswering((current) => [...current, id])
     try {
-      await agentHost.confirm(sessionId, approval, optionId)
+      await agentHost.confirm(sessionId, approval, option)
       setListed((current) => current.filter((entry) => askId(sessionId, entry) !== id))
     } catch (reason) {
       if (requestGeneration === requestGenerationRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that approval')
@@ -623,7 +623,7 @@ export function PhoenixAvailability() {
       <div ref={scrollRef} role="log" aria-live="polite" className="aurora-scrollbar phoenix-chat">
         {messages.length === 0 && <p className="phoenix-meta">Connected to this Labby's agent host. Ask a question, or start with a suggestion below.</p>}
         <PhoenixConversation messages={messages} events={events} copiedIndex={copiedIndex} onRetry={retryFrom} onCopy={(text, index) => { void copyMessage(text, index) }} onEdit={editFrom}/>
-        {approvals.map((approval) => <PhoenixApprovalCard key={askId(sessionId, approval)} approval={approval} onAnswer={(optionId) => void answerApproval(approval, optionId)}/>)}
+        {approvals.map((approval) => <PhoenixApprovalCard key={askId(sessionId, approval)} approval={approval} onAnswer={(option) => void answerApproval(approval, option)}/>)}
         {inputs.map((request) => <PhoenixAgentQuestion key={askId(sessionId, request)} request={request} problem={unanswered?.id === askId(sessionId, request) ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}

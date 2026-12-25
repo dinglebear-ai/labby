@@ -46,6 +46,9 @@ export type AgentHostSession = {
 /** Another chat of the session, such as a subagent's, that asks and gets the answer. */
 export type PhoenixAsker = { chat: string; name?: string; subagent?: boolean }
 
+/** An answer the operator can give to an approval. One without an id is a plain yes or no, not an option of the host's. */
+export type PhoenixApprovalOption = { id?: string; label: string; kind: 'approve' | 'deny' }
+
 /** A tool call that waits for the operator's approval. */
 export type PhoenixPendingApproval = {
   /** Missing when the open chat itself asks. */
@@ -58,7 +61,7 @@ export type PhoenixPendingApproval = {
   input?: string
   /** The file changes the host announced for the call, as JSON. */
   edits?: string
-  options: Array<{ id: string; label: string; kind: 'approve' | 'deny' }>
+  options: PhoenixApprovalOption[]
 }
 
 /** A question the agent asked that waits for an answer, or a link it wants opened. */
@@ -182,6 +185,22 @@ function withText(_key: string, value: unknown) {
   }
 }
 
+/**
+ * The answers to an approval: the host's options, and a plain one where they
+ * leave no way to say yes or no. A denial never has to name an option. An
+ * approval does when the host offers options or says that it has to.
+ */
+function answersOf(call: ToolCall): PhoenixApprovalOption[] {
+  const options = call.options ?? []
+  const answers = options
+    .filter((option) => option.kind === 'approve' || option.kind === 'deny')
+    .map((option): PhoenixApprovalOption => ({ id: option.id, label: option.label, kind: option.kind as 'approve' | 'deny' }))
+  const needsOption = (call._meta as { labby?: { needsOption?: unknown } } | undefined)?.labby?.needsOption === true
+  if (!options.length && !needsOption) answers.push({ label: 'Approve', kind: 'approve' })
+  if (!answers.some((answer) => answer.kind === 'deny')) answers.push({ label: 'Deny', kind: 'deny' })
+  return answers
+}
+
 function pendingApproval(turnId: string, call: ToolCall): PhoenixPendingApproval {
   return {
     turnId,
@@ -191,9 +210,7 @@ function pendingApproval(turnId: string, call: ToolCall): PhoenixPendingApproval
     // Input that is no text names where the host keeps it.
     input: typeof call.toolInput === 'string' || !call.toolInput ? call.toolInput as string | undefined : JSON.stringify({ toolInput: call.toolInput }),
     edits: call.edits?.items ? JSON.stringify({ edits: call.edits.items }, withText) : undefined,
-    options: (call.options ?? [])
-      .filter((option) => option.kind === 'approve' || option.kind === 'deny')
-      .map((option) => ({ id: option.id, label: option.label, kind: option.kind as 'approve' | 'deny' })),
+    options: answersOf(call),
   }
 }
 

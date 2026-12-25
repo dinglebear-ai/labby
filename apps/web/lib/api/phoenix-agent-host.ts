@@ -10,7 +10,7 @@ import { performServiceAction } from './service-action-client.ts'
 import { PhoenixApiError, type PhoenixAttachment, type PhoenixModel, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
 import { agentSettings, changeableSettings, reasonText, type PhoenixSetting, type PhoenixSettingValue, type PhoenixSettings } from './phoenix-agent-settings.ts'
 import { phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
-import { projectAgentHostChat, projectAgentHostWaits, type AgentHostChat, type AgentHostSession, type PhoenixAnswers, type PhoenixAsker, type PhoenixChatView, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
+import { projectAgentHostChat, projectAgentHostWaits, type AgentHostChat, type AgentHostSession, type PhoenixAnswers, type PhoenixAsker, type PhoenixChatView, type PhoenixApprovalOption, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
 // SessionStatus is a bit set; this is its in-progress bit.
@@ -640,12 +640,10 @@ export class PhoenixAgentHost {
     })
   }
 
-  /** Answers a tool call's approval with the option the operator picked. Rejects with the reason when the agent host refuses the answer. */
-  async confirm(sessionId: string, approval: PhoenixPendingApproval, optionId: string): Promise<void> {
-    const option = approval.options.find((entry) => entry.id === optionId)
-    if (!option) return
+  /** Answers a tool call's approval with what the operator picked of its options. Rejects with the reason when the agent host refuses the answer. */
+  async confirm(sessionId: string, approval: PhoenixPendingApproval, option: PhoenixApprovalOption): Promise<void> {
     const { asker, toolCallId } = approval
-    const base = { type: 'chat/toolCallConfirmed', turnId: approval.turnId, toolCallId, selectedOptionId: option.id }
+    const base = { type: 'chat/toolCallConfirmed', turnId: approval.turnId, toolCallId, ...(option.id === undefined ? {} : { selectedOptionId: option.id }) }
     const action = option.kind === 'deny'
       ? { ...base, approved: false, reason: 'denied' }
       : { ...base, approved: true, confirmed: 'user-action' }

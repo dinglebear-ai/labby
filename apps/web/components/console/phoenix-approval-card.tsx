@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Button } from '@/components/ui/button'
-import type { PhoenixAsker, PhoenixPendingApproval } from '@/lib/api/phoenix-agent-host-projection'
+import type { PhoenixApprovalOption, PhoenixAsker, PhoenixPendingApproval } from '@/lib/api/phoenix-agent-host-projection'
 
 type Field = { label: string; value: string }
 
@@ -66,7 +66,7 @@ export function PhoenixAskedBy({ asker }: { asker?: PhoenixAsker }) {
 }
 
 /** A tool call that waits for the operator, with everything it was given. All of it is the agent's text, so none of it is read as markup. */
-export function PhoenixApprovalCard({ approval, onAnswer }: { approval: PhoenixPendingApproval; onAnswer: (optionId: string) => void }) {
+export function PhoenixApprovalCard({ approval, onAnswer }: { approval: PhoenixPendingApproval; onAnswer: (option: PhoenixApprovalOption) => void }) {
   const { asker, title, detail, input, edits, options } = approval
   const { shown, hidden, characters, rows } = useMemo(() => read([input, edits]), [input, edits])
   const marked = hidden || [title, detail ?? '', asker?.name ?? '', ...options.map((option) => option.label)].some((text) => visible(text) !== text)
@@ -85,6 +85,6 @@ export function PhoenixApprovalCard({ approval, onAnswer }: { approval: PhoenixP
       : <span className="text-xs text-aurora-warn">No input came with this call, so Phoenix cannot show what it does.</span>}
     {rows > ROWS && <span className="phoenix-meta">Scroll to read all {characters.toLocaleString()} characters.</span>}
     {marked && <span className="text-xs text-aurora-warn">Hidden characters are shown by their code, such as [U+202E].</span>}
-    <div className="flex flex-wrap gap-1.5">{options.map((option) => <Button key={option.id} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => onAnswer(option.id)}>{visible(option.label)}</Button>)}</div>
+    <div className="flex flex-wrap gap-1.5">{options.map((option) => <Button key={option.id ?? `plain ${option.kind}`} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => onAnswer(option)}>{visible(option.label)}</Button>)}</div>
   </section>
 }

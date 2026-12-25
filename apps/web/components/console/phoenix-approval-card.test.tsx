@@ -30,8 +30,8 @@ async function show(ready: object) {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
-  const picked: string[] = []
-  const render = (next: object) => act(async () => root.render(<PhoenixApprovalCard approval={asked(next)[0]} onAnswer={(id) => picked.push(id)}/>))
+  const picked: Array<string | undefined> = []
+  const render = (next: object) => act(async () => root.render(<PhoenixApprovalCard approval={asked(next)[0]} onAnswer={({ id }) => picked.push(id)}/>))
   await render(ready)
   const fields = () => Object.fromEntries([...container.querySelectorAll('pre')].map((pre) => [pre.previousElementSibling?.textContent, pre.textContent]))
   const box = () => container.querySelector<HTMLElement>('[role=group]')
@@ -82,7 +82,7 @@ test('an approval in the panel shows the whole input of the call it asks about',
     assert.match(card.textContent ?? '', /Edit database\.yml/)
     for (const value of Object.values(edit)) assert.ok(card.textContent?.includes(value), 'the whole value is on the card')
     await phoenix.press('Reject')
-    assert.deepEqual(answers, [['s1', approvals[0], 'no']])
+    assert.deepEqual(answers, [['s1', approvals[0], options[1]]])
   } finally {
     await phoenix.close()
   }
