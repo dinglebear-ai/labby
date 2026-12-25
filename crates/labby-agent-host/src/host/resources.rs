@@ -5,6 +5,7 @@
 //! requests run one after another on a task of their own, so a slow disk or a
 //! large copy does not hold up its other messages.
 
+pub(super) mod changesets;
 mod place;
 mod watch;
 
@@ -93,6 +94,7 @@ pub(super) fn serves(method: &str) -> bool {
             | "resourceMkdir"
             | "resourceRequest"
             | "createResourceWatch"
+            | "invokeChangesetOperation"
     )
 }
 
@@ -160,7 +162,16 @@ impl Files {
         };
         let fence = Fence::new(grants, self.private.as_deref())?;
         match method {
-            "resourceRead" => read(&fence, &params(raw)?),
+            "resourceRead" => {
+                let p: ResourceReadParams = params(raw)?;
+                if changesets::is_blob(&p.uri) {
+                    let data = changesets::read_blob(self, conn, &p.uri)?;
+                    let size = data.len() as u64;
+                    return read_out(io::Cursor::new(data), size, &p);
+                }
+                read(&fence, &p)
+            }
+            "invokeChangesetOperation" => changesets::invoke(self, conn, &params(raw)?),
             "resourceWrite" => self.write(&fence, &params(raw)?),
             "resourceList" => list(&fence, &params(raw)?),
             "resourceCopy" => self.copy(&fence, &params(raw)?),
@@ -424,22 +435,31 @@ fn etag(meta: &Metadata) -> String {
 }
 
 fn read(fence: &Fence, p: &ResourceReadParams) -> Result<Value, RpcError> {
-    let fail = |error: io::Error| failed(&error, &p.uri);
-    let position = bytes(p.position, "position")?;
-    let length = bytes(p.length, "length")?;
-    let ranged = position.is_some() || length.is_some();
     let place = fence.existing(&p.uri, Last::Follow)?;
     let name = place.name.as_deref().unwrap_or(".".as_ref());
     let mut options = OpenOptions::new();
     options.read(true);
-    let (mut file, meta) = open_file(
+    let (file, meta) = open_file(
         &place.dir,
         name.as_ref(),
         place.meta.as_ref(),
         options,
         &p.uri,
     )?;
-    let start = position.unwrap_or(0).min(meta.len());
+    read_out(file, meta.len(), p)
+}
+
+/// The part of `file` that a request asks for. The file has `size` bytes.
+fn read_out(
+    mut file: impl io::Read + io::Seek,
+    size: u64,
+    p: &ResourceReadParams,
+) -> Result<Value, RpcError> {
+    let fail = |error: io::Error| failed(&error, &p.uri);
+    let position = bytes(p.position, "position")?;
+    let length = bytes(p.length, "length")?;
+    let ranged = position.is_some() || length.is_some();
+    let start = position.unwrap_or(0).min(size);
     // One byte more than a whole file may have shows that it is too large.
     let most = if ranged {
         length.unwrap_or(MAX_READ).min(MAX_READ)
@@ -451,11 +471,10 @@ fn read(fence: &Fence, p: &ResourceReadParams) -> Result<Value, RpcError> {
     file.take(most).read_to_end(&mut data).map_err(fail)?;
     if !ranged && data.len() as u64 > MAX_READ {
         return Err(invalid(format!(
-            "the file has {} bytes; read it in parts of at most {MAX_READ} with position and length",
-            meta.len()
+            "the file has {size} bytes; read it in parts of at most {MAX_READ} with position and length"
         )));
     }
-    let at_end = start + data.len() as u64 >= meta.len();
+    let at_end = start + data.len() as u64 >= size;
     let text = if p.encoding == Some(ContentEncoding::Base64) {
         None
     } else {
@@ -469,7 +488,7 @@ fn read(fence: &Fence, p: &ResourceReadParams) -> Result<Value, RpcError> {
         data,
         encoding,
         content_type: None,
-        size: ranged.then(|| i64::try_from(meta.len()).unwrap_or(i64::MAX)),
+        size: ranged.then(|| i64::try_from(size).unwrap_or(i64::MAX)),
     })
 }
 
