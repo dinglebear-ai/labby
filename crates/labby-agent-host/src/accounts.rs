@@ -325,11 +325,7 @@ impl Accounts {
             record.account.provider == ProviderKind::Codex && !record.account.machine_login;
         if has_home {
             let home = codex::home(&self.codex_root, account)?;
-            match tokio::fs::remove_dir_all(&home).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+            crate::remove_tree(&home).await?;
         }
         let (owner, id) = (owner.clone(), account.clone());
         let removed = self
@@ -339,7 +335,7 @@ impl Accounts {
         if has_home {
             // A sign-in that was just being stored can have made it again.
             let home = codex::home(&self.codex_root, account)?;
-            tokio::fs::remove_dir_all(&home).await.ok();
+            crate::remove_tree(&home).await.ok();
         }
         Ok(removed)
     }

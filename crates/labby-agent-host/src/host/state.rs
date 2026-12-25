@@ -36,6 +36,10 @@ use super::replay::{DedupeWindow, ReplayRing};
 use super::{Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
+mod watches;
+#[cfg(unix)]
+pub(super) use watches::Grant;
+
 /// Bits of `status` that carry activity rather than flags.
 const ACTIVITY_MASK: u32 = (1 << 5) - 1;
 const STATUS_ERROR: u32 = 2;
@@ -96,6 +100,14 @@ pub(super) struct SessionEntry {
     began: Instant,
     /// The reaper queued a detach that has not run yet.
     detaching: bool,
+    /// Restored from the index, with its history still only at the agent.
+    pub(super) unread: bool,
+    /// That history is being read, or about to be. Reading is no change to the
+    /// session, so it keeps the time of its last one.
+    pub(super) reading: bool,
+    /// The settings to go back to once that history is read: those from before,
+    /// with what clients changed since.
+    pub(super) kept_settings: Option<Map<String, Value>>,
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
@@ -205,6 +217,7 @@ pub(super) struct Core {
     root_subs: HashSet<ConnId>,
     pub(super) sessions: HashMap<String, SessionEntry>,
     chats: HashMap<String, ChatEntry>,
+    watches: HashMap<String, watches::Watch>,
     terminals: HashMap<String, TerminalEntry>,
     /// The serverSeq of the last change to each owner's list of terminals.
     terminals_changed: HashMap<OwnerId, u64>,
@@ -265,6 +278,7 @@ impl Core {
             root_subs: HashSet::new(),
             sessions: HashMap::new(),
             chats: HashMap::new(),
+            watches: HashMap::new(),
             terminals: HashMap::new(),
             terminals_changed: HashMap::new(),
             shells: Some(mpsc::channel(1)),
@@ -369,6 +383,7 @@ impl Core {
                 set.remove(&conn);
             }
         }
+        self.release_watches(Some(conn));
     }
 
     fn subscribers_mut(&mut self, uri: &str) -> Option<&mut HashSet<ConnId>> {
@@ -376,6 +391,7 @@ impl Core {
             Kind::Root => Some(&mut self.root_subs),
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
+            Kind::Watch => self.watches.get_mut(uri).map(|w| &mut w.subs),
             Kind::Terminal => self.terminals.get_mut(uri).map(TerminalEntry::subs_mut),
         }
     }
@@ -392,6 +408,11 @@ impl Core {
                 .chats
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
+                .unwrap_or_default(),
+            Some(Kind::Watch) => self
+                .watches
+                .get(uri)
+                .map(|w| w.subs.iter().copied().collect())
                 .unwrap_or_default(),
             Some(Kind::Terminal) => self
                 .terminals
@@ -411,6 +432,7 @@ impl Core {
                 let chat = self.chats.get(uri)?;
                 self.sessions.get(&chat.session).map(|s| &s.owner)
             }
+            Kind::Watch => self.watches.get(uri).map(|w| &w.owner),
             Kind::Terminal => self.terminals.get(uri).map(|t| &t.owner),
         }
     }
@@ -430,6 +452,8 @@ impl Core {
                 let chat = self.chats.get(uri)?;
                 (self.channel_owner(uri) == Some(owner)).then_some(chat.inc)
             }
+            // Each watch has a URI of its own, so there is only one.
+            Kind::Watch => (self.channel_owner(uri) == Some(owner)).then_some(1),
             Kind::Terminal => self
                 .terminals
                 .get(uri)
@@ -583,6 +607,7 @@ impl Core {
         let result = if replay {
             for uri in floors.keys() {
                 self.add_subscriber(conn, uri);
+                self.read_unread(uri);
                 if let (Some(record), Some(info)) = (self.clients.get_mut(&key), old.get(uri)) {
                     record.subs.insert(uri.clone(), *info);
                 }
@@ -640,6 +665,15 @@ impl Core {
             Kind::Root => to_value(&self.root_for(&self.owner_of(conn)?)),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
             Kind::Chat => to_value(&self.chats.get(uri)?.state),
+            Kind::Watch => {
+                // Its actions are not kept for replay, so the client's record
+                // leaves it out and a reconnect takes a snapshot.
+                let watch = self.watches.get_mut(uri)?;
+                watch.subscribed = true;
+                return Some(json!({
+                    "resource": uri, "state": watch.state, "fromSeq": self.seq,
+                }));
+            }
             Kind::Terminal => to_value(&self.terminals.get(uri)?.state),
         };
         let floor = self.seq;
@@ -648,7 +682,24 @@ impl Core {
         {
             record.subs.insert(uri.to_owned(), SubInfo { inc, floor });
         }
+        self.read_unread(uri);
         Some(json!({"resource": uri, "state": state, "fromSeq": floor}))
+    }
+
+    /// A client opened `uri`. Have the history read if that is a chat whose
+    /// history is still only at its agent. Listing or following sessions
+    /// starts nothing, since only a chat's channel shows messages.
+    fn read_unread(&mut self, uri: &str) {
+        let Some(session) = self.chats.get(uri).map(|chat| chat.session.clone()) else {
+            return;
+        };
+        if let Some(entry) = self.sessions.get_mut(&session)
+            && entry.unread
+            && !entry.reading
+        {
+            entry.reading = true;
+            self.enqueue(&session, Job::ReadHistory(None));
+        }
     }
 
     fn client_key(&self, conn: ConnId) -> Option<ClientKey> {
@@ -672,6 +723,7 @@ impl Core {
         {
             record.subs.remove(uri);
         }
+        self.release_watches(None);
         if let Some(client_id) = client_id
             && self.sessions.contains_key(uri)
         {
@@ -773,6 +825,9 @@ impl Core {
                 exits: 0,
                 began: Instant::now(),
                 detaching: false,
+                unread: false,
+                reading: false,
+                kept_settings: None,
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
@@ -910,6 +965,10 @@ impl Core {
                 Some(record),
             );
             if let Some(entry) = self.sessions.get_mut(&uri) {
+                entry.unread = entry
+                    .record
+                    .as_ref()
+                    .is_some_and(|record| record.provider_session_id.is_some());
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
                 entry.state.config = extras.config.clone().map(|mut config| {
@@ -1213,6 +1272,7 @@ impl Core {
                 }
             }
         }
+        self.release_watches(None);
     }
 
     fn drop_chat(&mut self, uri: &str) {
@@ -1440,7 +1500,7 @@ impl Core {
         }
         let reason = {
             let (session, chat) = match kind {
-                Kind::Root | Kind::Terminal => (None, None),
+                Kind::Root | Kind::Watch | Kind::Terminal => (None, None),
                 Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1620,6 +1680,8 @@ impl Core {
                 &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
                 &action,
             ),
+            // `watch_changed` sends these.
+            Kind::Watch => ReduceOutcome::OutOfScope,
             Kind::Terminal => apply_action_to_terminal(
                 &mut self
                     .terminals
@@ -1685,7 +1747,7 @@ impl Core {
             );
         }
         match kind {
-            Kind::Root | Kind::Terminal => {}
+            Kind::Root | Kind::Watch | Kind::Terminal => {}
             Kind::Session => {
                 if matches!(action, StateAction::SessionReady(_)) {
                     let chats: Vec<String> = self.sessions[channel]
@@ -1705,6 +1767,13 @@ impl Core {
                         | StateAction::SessionWorkingDirectoryRemoved(_)
                         | StateAction::SessionWorkingDirectoryReplaced(_)
                 );
+                if source == Source::Client
+                    && let StateAction::SessionConfigChanged(change) = action
+                    && let Some(entry) = self.sessions.get_mut(channel)
+                    && let Some(kept) = &mut entry.kept_settings
+                {
+                    kept.extend(change.config.clone());
+                }
                 if let StateAction::SessionTitleChanged(change) = action
                     && let Some(entry) = self.sessions.get_mut(channel)
                 {
@@ -1724,6 +1793,12 @@ impl Core {
                     }
                 }
                 if indexed && self.sessions[channel].record.is_some() {
+                    if let Some(entry) = self.sessions.get_mut(channel)
+                        && (!entry.reading || source == Source::Client)
+                        && let Some(record) = entry.record.as_mut()
+                    {
+                        record.updated_at = jiff::Timestamp::now();
+                    }
                     self.enqueue(channel, Job::Persist);
                 }
                 if let StateAction::SessionIsArchivedChanged(change) = action
@@ -1774,7 +1849,7 @@ impl Core {
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
         match kind_of(channel)? {
-            Kind::Root | Kind::Terminal => None,
+            Kind::Root | Kind::Watch | Kind::Terminal => None,
             Kind::Session => self
                 .sessions
                 .contains_key(channel)
@@ -2152,7 +2227,6 @@ impl Core {
             .flatten()
             .filter_map(|dir| dispatchable::uri_path(dir))
             .collect();
-        record.updated_at = jiff::Timestamp::now();
         Some(record.clone())
     }
 
@@ -2165,6 +2239,7 @@ impl Core {
     ) {
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.attached = true;
+            entry.unread = false;
             entry.reopens = reopens;
             entry.began = began;
             entry.last_activity = Instant::now();
@@ -2211,15 +2286,20 @@ impl Core {
         worker: WorkerChat,
         add: bool,
     ) {
-        if !self.sessions.contains_key(session) {
+        let Some(owner) = self.sessions.get(session) else {
             return;
-        }
+        };
+        let since = if owner.reading {
+            owner.modified_at().to_owned()
+        } else {
+            now()
+        };
         let added = add && !self.chats.contains_key(uri);
         if added {
             let entry = ChatEntry {
                 inc: self.next_inc(),
                 session: session.to_owned(),
-                state: empty_chat(uri, &now()),
+                state: empty_chat(uri, &since),
                 subs: HashSet::new(),
                 cancellable: false,
                 held: false,
@@ -2518,6 +2598,45 @@ impl Core {
         self.settle_archive(uri);
     }
 
+    /// The agent was stopped: end what it was doing by itself, which it can say
+    /// no more of. A client's turn waits for the next start.
+    pub(super) fn end_own_work(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let chats: Vec<String> = entry
+            .state
+            .chats
+            .iter()
+            .map(|c| c.resource.clone())
+            .collect();
+        for chat_uri in chats {
+            let Some(chat) = self.chats.get(&chat_uri).map(|chat| &chat.state) else {
+                continue;
+            };
+            let worker = chat.interactivity == Some(ChatInteractivity::ReadOnly);
+            let own = chat.active_turn.as_ref().filter(|turn| {
+                worker || turn.message.origin.kind == ahp_types::state::MessageKind::Agent
+            });
+            let ended = own.map(|turn| {
+                json!({
+                    "type": "chat/turnComplete",
+                    "turnId": turn.id,
+                    "duration": elapsed_ms(&turn.started_at),
+                })
+            });
+            let work = chat.background_work.iter().flatten();
+            let removed = work.filter_map(|work| {
+                let id = to_value(work)["id"].as_str()?.to_owned();
+                Some(json!({"type": "chat/backgroundWorkRemoved", "id": id}))
+            });
+            let actions: Vec<Value> = removed.chain(ended).collect();
+            for ending in actions {
+                self.commit_internal(&chat_uri, action(ending));
+            }
+        }
+    }
+
     /// The agent no longer runs for the session: end what its chats show it
     /// doing, but not the turn of the chat `except`, which waits for the next
     /// start.
@@ -2708,6 +2827,7 @@ impl Core {
                 ));
                 self.chats.get_mut(channel).ok_or("no default chat")?.state = from_fixture(state)?;
             }
+            Kind::Watch => return Err("watches have no fixtures".to_owned()),
             Kind::Terminal => self.seed_terminal_for_test(channel, from_fixture(state)?),
         }
         Ok(())
