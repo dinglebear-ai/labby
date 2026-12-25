@@ -1,7 +1,7 @@
 ---
 title: "Labby Design System Contract"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Labby Design System Contract
@@ -222,7 +222,7 @@ All new page and component styling should use semantic Aurora tokens rather than
 
 - `--aurora-border-default: #1d3d4e`
 - `--aurora-border-strong: #24536c`
-- `--aurora-control-outline: #5b8ba6` (light `#5f7f8c`): the outline of a checkbox or radio, at least 3:1 on every panel and control surface
+- `--aurora-control-outline: #73a5c1` (light `#3f5c68`): the outline of an unticked checkbox or radio. It keeps at least 3:1 on every page, panel, control and hover surface, on an accent-tinted row, and in a row faded to 70% such as a tool that is not exposed. Use it for any control known only by its box; `--aurora-border-default` and `--aurora-border-strong` stay below 3:1 and only separate surfaces.
 - `--aurora-text-primary: #e6f4fb`
 - `--aurora-text-muted: #a9c6d8` — Labby's current consumer value, lifted from the original `#90a9b9` to clear WCAG AA (≥4.5:1) on `--aurora-panel-medium`. If the canonical Aurora registry carries a different shared value, reconcile that drift upstream-first rather than treating this local snapshot as a second authority.
 
