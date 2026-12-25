@@ -150,6 +150,14 @@ missing components, still fail. The job runs the adapter regression suite
 before validation, and the `Repository Contract` aggregate still requires the
 contract job to succeed.
 
+The same job runs `scripts/ci/check_installer_pin.py` on the installer commit
+that the README install command pins. The pinned commit must be in main's
+history, its installer must choose the newest stable release over a newer
+prerelease, and it may be at most one revision behind: a change to
+`scripts/install.sh` moves the pin to the main commit that last changed it.
+A commit cannot pin itself, so after such a change merges, main reports a
+warning until a follow-up moves the pin to the new revision.
+
 That window: `ci.yml` always comes from the merge ref, so a pull request that
 adds a routing key gates on a key the trusted classifier cannot emit, and every
 already-open pull request against an older base hits it too.
