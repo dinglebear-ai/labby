@@ -9,7 +9,7 @@ import { authorityIdentity } from '@/lib/auth/authority'
 import { GatewayApiError, gatewayAction, gatewayApi } from '@/lib/api/gateway-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import type { GatewayNotification } from '@/lib/notification-acknowledgements'
-import type { BackendGatewayMcpRuntimeView } from '@/lib/server/gateway-adapter'
+import { humanizeCapabilityError, type BackendGatewayMcpRuntimeView } from '@/lib/server/gateway-adapter'
 import { describeGatewayOperationalState, type GatewayOperationalInput } from '@/lib/gateway-operational-state'
 
 export function deriveConsoleAttention(
@@ -39,10 +39,11 @@ export function deriveConsoleCapabilityAlerts(runtime: readonly BackendGatewayMc
     return (['tools', 'resources', 'prompts', 'skills'] as const).flatMap(kind => {
       const family = row.capability_observation?.[kind]
       if (family?.state !== 'failed' && !family?.error?.trim()) return []
-      const message = family?.error?.trim() || `${kind} capability discovery failed; refresh to retry.`
+      const error = family?.error?.trim()
+      const message = error ? humanizeCapabilityError(error, { name: row.name, url: row.target }) : `${kind} capability discovery failed; refresh to retry.`
       return [{
         key: `gateway:${row.name}:capability:${kind}`,
-        fingerprint: row.notification_incidents?.[kind] ?? message,
+        fingerprint: row.notification_incidents?.[kind] ?? error ?? message,
         gatewayName: row.name,
         message,
       }]

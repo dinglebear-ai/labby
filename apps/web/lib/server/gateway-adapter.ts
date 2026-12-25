@@ -349,6 +349,24 @@ export function humanizeProbeError(lastError: string | undefined, config: Backen
   return lastError.replace(TRANSPORT_TYPE_NAME, '')
 }
 
+/** One capability family's error: a transport failure as product copy, any other text as the backend classified it. */
+export function humanizeCapabilityError(error: string, config: BackendGatewayConfigView): string {
+  return error.search(TRANSPORT_TYPE_NAME) < 0 ? error : humanizeProbeError(error, config) ?? error.replace(TRANSPORT_TYPE_NAME, '')
+}
+
+export function humanizeCapabilityObservation(
+  observation: CapabilityObservation | undefined,
+  config: BackendGatewayConfigView,
+): CapabilityObservation | undefined {
+  if (!observation) return undefined
+  const described = { ...observation }
+  for (const kind of ['tools', 'resources', 'prompts', 'skills'] as const) {
+    const error = observation[kind]?.error
+    if (error) described[kind] = { ...observation[kind], error: humanizeCapabilityError(error, config) }
+  }
+  return described
+}
+
 function buildWarnings(probe: GatewayProbeStatus): GatewayWarning[] {
   if (!probe.last_error || isNonEssentialCapabilityError(probe.last_error)) {
     return []
@@ -442,7 +460,7 @@ export function normalizeServerView(
       connected: view.connected ?? false,
       catalog_warming: catalogWarming,
       ...(lastError ? { last_error: lastError } : {}),
-      capability_observation: runtime?.capability_observation ?? view.capability_observation,
+      capability_observation: humanizeCapabilityObservation(runtime?.capability_observation ?? view.capability_observation, config),
       discovered_tool_count: view.discovered_tool_count ?? 0,
       exposed_tool_count: view.exposed_tool_count ?? 0,
       discovered_resource_count: view.discovered_resource_count ?? 0,
@@ -538,7 +556,7 @@ export function normalizeGateway(
       healthy: (config.enabled ?? true) && probe.healthy,
       connected: (config.enabled ?? true) && probe.connected,
       ...(humanizedError ? { last_error: humanizedError } : {}),
-      capability_observation: view.runtime.capability_observation,
+      capability_observation: humanizeCapabilityObservation(view.runtime.capability_observation, config),
       discovered_tool_count: view.runtime.tool_count,
       exposed_tool_count: view.runtime.exposed_tool_count ?? tools.filter((tool) => tool.exposed).length,
       discovered_resource_count: view.runtime.resource_count,

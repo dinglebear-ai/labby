@@ -218,9 +218,11 @@ When `auto_reconnect` is enabled, normal reprobe scheduling/backoff performs the
 recovery; there is no socket-specific recovery loop.
 
 The web UI turns that error into product copy wherever it shows a server's
-state, such as the Home cards and notifications. A request that never got
-through reads "Could not connect to" with the configured address, and any other
-transport failure keeps its cause without the internal type name. Source:
+state, such as the Home cards, notifications, and capability tooltips. A
+request that never got through reads "Could not connect to" with the configured
+address, and any other transport failure keeps its cause without the internal
+type name. A Home card shows at most eight lines of the reason; the map
+inspector and the server page show all of it. Source:
 [gateway adapter](../../apps/web/lib/server/gateway-adapter.ts).
 
 Configuration mutations wait at most two minutes for the shared mutation lease

@@ -1302,6 +1302,16 @@ test('runtime hydration replaces scoped observation independently of legacy zero
  })
 })
 
+test('runtime hydration describes a capability that failed in transport without the internal type name', async () => {
+ const unknown = {state:'unknown' as const, discovered:null, exposed:null}
+ const error = 'subject connection failed: Send message error Transport [rmcp::transport::worker::WorkerTransport<reqwest::async_impl::client::Client>] error: Client error: error sending request, when send discover request'
+ const row = {name:'linear',connected:false,transport:'http',target:'https://mcp.linear.app/mcp',capability_observation:{scope:'credential' as const,tools:{...unknown,state:'failed' as const,error},resources:unknown,prompts:unknown,skills:unknown}}
+ await withGatewayFetch({'gateway.mcp.list':()=>[row]},async()=>{
+  const [gateway] = await gatewayApi.hydrateRuntime([{id:'linear',name:'linear',transport:'http',config:{},status:{healthy:false,connected:false,discovered_tool_count:0,exposed_tool_count:0,discovered_resource_count:0,exposed_resource_count:0,discovered_prompt_count:0,exposed_prompt_count:0},discovery:{tools:[],resources:[],prompts:[]},warnings:[]}])
+  assert.match(gateway.status.capability_observation?.tools.error ?? '',/^Could not connect to https:\/\/mcp\.linear\.app\/mcp\./)
+ })
+})
+
 
 test('tool inventory hydration caps fleet request concurrency and returns every server', async () => {
   let active = 0

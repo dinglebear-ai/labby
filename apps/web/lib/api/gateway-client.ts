@@ -32,6 +32,7 @@ import {
   buildGatewayCreatePayload,
   buildGatewayUpdatePayload,
   exposurePolicyFromConfig,
+  humanizeCapabilityObservation,
   humanizeProbeError,
   normalizeGateway,
   normalizeServerView,
@@ -245,7 +246,7 @@ function applyRuntimeRow(gateway: Gateway, runtime: BackendGatewayMcpRuntimeView
         && !gateway.status.last_error
         && gateway.warnings.length === 0
       ),
-      capability_observation: runtime.capability_observation ?? gateway.status.capability_observation,
+      capability_observation: humanizeCapabilityObservation(runtime.capability_observation, { name: gateway.name, url: gateway.config.url ?? runtime.target }) ?? gateway.status.capability_observation,
       discovered_tool_count: discoveredToolCount,
       exposed_tool_count: exposedToolCount,
       discovered_resource_count: discoveredResourceCount,
