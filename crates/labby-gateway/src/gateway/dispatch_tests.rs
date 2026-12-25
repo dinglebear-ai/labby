@@ -1664,6 +1664,75 @@ async fn gateway_code_mode_set_accepts_all_public_config_fields() {
 }
 
 #[tokio::test]
+async fn overlapping_code_mode_updates_each_keep_the_fields_the_other_set() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let mut initial = labby_runtime::gateway_config::GatewayConfig::default();
+    initial.code_mode.enabled = true;
+    crate::gateway::config::write_gateway_config(&path, &initial).expect("seed disk");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("initial load");
+
+    // Hold the mutation lease until all three requests have been dispatched.
+    let lease = manager.acquire_config_mutation().await.expect("lease");
+    let updates: Vec<_> = [
+        json!({"enabled": false}),
+        json!({"timeout_ms": 32_000}),
+        json!({"max_log_entries": 77}),
+    ]
+    .into_iter()
+    .map(|params| {
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            dispatch_with_manager(&manager, "gateway.code_mode.set", params).await
+        })
+    })
+    .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    drop(lease);
+    for update in updates {
+        update.await.expect("task").expect("update accepted");
+    }
+
+    let durable = crate::gateway::config::load_gateway_config(&path).expect("reload disk");
+    for config in [durable.code_mode, manager.code_mode_config().await] {
+        assert!(!config.enabled, "switching Code Mode off must stick");
+        assert_eq!(config.timeout_ms, 32_000);
+        assert_eq!(config.max_log_entries, 77);
+    }
+}
+
+#[tokio::test]
+async fn code_mode_update_keeps_settings_another_writer_saved_to_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let mut config = labby_runtime::gateway_config::GatewayConfig::default();
+    crate::gateway::config::write_gateway_config(&path, &config).expect("seed disk");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("initial load");
+    config.code_mode.max_log_entries = 77;
+    crate::gateway::config::write_gateway_config(&path, &config).expect("save settings");
+
+    dispatch_with_manager(
+        &manager,
+        "gateway.code_mode.set",
+        json!({"timeout_ms": 32_000}),
+    )
+    .await
+    .expect("update accepted");
+
+    let durable = crate::gateway::config::load_gateway_config(&path).expect("reload disk");
+    assert_eq!(durable.code_mode.timeout_ms, 32_000);
+    assert_eq!(durable.code_mode.max_log_entries, 77);
+}
+
+#[tokio::test]
 async fn gateway_code_mode_set_rejects_out_of_range_programmatic_ceiling() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manager = GatewayManager::new(
@@ -3838,7 +3907,11 @@ async fn gateway_mcp_cleanup_dispatch_returns_cleanup_payload() {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    let manager = test_manager();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
     let upstream_name = "cleanup-dispatch";
     let runtime_arg = "cleanup-dispatch-mcp";
     let script_dir = tempfile::tempdir().expect("sleep script directory");
@@ -3889,8 +3962,7 @@ async fn gateway_mcp_cleanup_dispatch_returns_cleanup_payload() {
     command.process_group(0);
     let mut child = command.spawn().expect("spawn github chat stand-in");
 
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    wait_for_cleanup_match(&manager, upstream_name).await;
+    journal_runtime(dir.path(), upstream_name, child.id());
 
     let value = dispatch_with_manager(
         &manager,
@@ -3931,7 +4003,11 @@ async fn gateway_mcp_disable_with_cleanup_returns_gateway_and_cleanup_payload() 
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    let manager = test_manager();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
     let upstream_name = "disable-dispatch";
     let runtime_arg = "disable-dispatch-mcp";
     let script_dir = tempfile::tempdir().expect("sleep script directory");
@@ -3981,8 +4057,7 @@ async fn gateway_mcp_disable_with_cleanup_returns_gateway_and_cleanup_payload() 
     command.process_group(0);
     let mut child = command.spawn().expect("spawn github chat stand-in");
 
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    wait_for_cleanup_match(&manager, upstream_name).await;
+    journal_runtime(dir.path(), upstream_name, child.id());
 
     let value = dispatch_with_manager(
         &manager,
@@ -4698,9 +4773,7 @@ async fn gateway_mcp_restart_cleans_the_old_runtime_and_returns_enabled() {
         )))
         .await;
 
-    // A stray runtime from an earlier gateway generation: not owned by this
-    // pool, but it has the exact configured argv and therefore matches the
-    // hardened cleanup signature. Keep stdin open so the MCP stand-in blocks
+    // A stray runtime the journal still records but no pool owns. Keep stdin open so the MCP stand-in blocks
     // waiting for input instead of exiting before cleanup can observe it.
     let mut command = Command::new("python3");
     command
@@ -4712,9 +4785,8 @@ async fn gateway_mcp_restart_cleans_the_old_runtime_and_returns_enabled() {
     // Cleanup kills process groups; keep the stand-in out of the test's group.
     command.process_group(0);
     let mut stray = command.spawn().expect("spawn stray stand-in");
-    tokio::time::sleep(Duration::from_millis(150)).await;
     #[cfg(target_os = "linux")]
-    wait_for_cleanup_match(&manager, upstream_name).await;
+    journal_runtime(dir.path(), upstream_name, stray.id());
 
     let value = dispatch_with_manager(
         &manager,
@@ -4756,33 +4828,28 @@ async fn gateway_mcp_restart_cleans_the_old_runtime_and_returns_enabled() {
     }
 }
 
+/// Journal PID as a runtime of UPSTREAM_NAME that this process started, as a
+/// reconcile does; the test owns the stand-in, so it is the recorded gateway.
 #[cfg(target_os = "linux")]
-async fn wait_for_cleanup_match(manager: &GatewayManager, upstream_name: &str) {
-    use std::time::Duration;
-
-    for _ in 0..40 {
-        let value = dispatch_with_manager(
-            manager,
-            "gateway.mcp.cleanup",
-            json!({
-                "name": upstream_name,
-                "aggressive": false,
-                "dry_run": true
-            }),
-        )
-        .await
-        .expect("cleanup dry-run dispatch");
-        if value["gateway_matched"]
-            .as_u64()
-            .expect("gateway_matched as u64")
-            >= 1
-        {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    panic!("stand-in process was not visible to cleanup matcher");
+fn journal_runtime(dir: &std::path::Path, upstream_name: &str, pid: u32) {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("stand-in stat");
+    let ticks: u64 = stat
+        .rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+        .and_then(|ticks| ticks.parse().ok())
+        .expect("start ticks");
+    std::fs::write(
+        dir.join("config.runtime.json"),
+        json!({"entries": [{
+            "upstream": upstream_name,
+            "pid": pid,
+            "pgid": pid,
+            "process_start_ticks": ticks,
+            "gateway_pid": std::process::id(),
+        }]})
+        .to_string(),
+    )
+    .expect("write runtime journal");
 }
 
 #[test]

@@ -877,7 +877,7 @@ pub struct GatewayMcpCleanupArgs {
 pub struct GatewayMcpRestartArgs {
     /// Name of the enabled upstream MCP server to reconnect.
     pub name: String,
-    /// Use broader host-wide process matching when cleaning up the old runtime.
+    /// Also stop processes that a leftover runtime started outside its own process group.
     #[arg(long, default_value_t = false)]
     pub aggressive: bool,
 }
