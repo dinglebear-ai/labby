@@ -126,9 +126,7 @@ impl Accounts {
                 set_members(&tx, &id, &accounts)?;
                 // Kept as it reads now, so one that left does not take over
                 // again when it comes back.
-                active = active
-                    .or(before.active.filter(|active| accounts.contains(active)))
-                    .or_else(|| accounts.first().cloned());
+                active = active.or(before.active.filter(|active| accounts.contains(active)));
             }
             if let Some(active) = active {
                 if !owned(&tx, &owner, &id)?.accounts.contains(&active) {
