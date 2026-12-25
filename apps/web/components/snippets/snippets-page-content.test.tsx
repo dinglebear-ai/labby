@@ -1064,3 +1064,83 @@ test('snippet run stats summarize the latest receipt per snippet', async () => {
   assert.deepEqual(stats.get('beta'), { runs: 1, calls: 1, lastRunMs: 20, status: 'ok' })
   assert.equal(stats.get('gamma'), undefined)
 })
+
+/** A history endpoint with the server's contract: `limit` 1-50, newest first, an opaque cursor. */
+function historyServer(receipts: Array<Record<string, unknown>>, overrides: Record<string, unknown> = {}) {
+  const requests: Array<Record<string, unknown>> = []
+  const fetcher = (async (_input, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: ['hello-snip', 'broken-snip', 'old-snip'].map((name) => ({ name, description: name, source: 'user', path: `/${name}.md`, shadowed: false, tags: [], inputs: {} })) })
+    if (action === 'snippets.history' && !params.name) {
+      requests.push(params)
+      const limit = params.limit ?? 20
+      if (limit < 1 || limit > 50) return new Response(JSON.stringify({ kind: 'invalid_param', message: 'limit must be between 1 and 50' }), { status: 422, headers: { 'content-type': 'application/json' } })
+      const from = Number(params.cursor ?? 0)
+      const next = from + limit
+      return jsonResponse({ receipts: receipts.slice(from, next), next_cursor: next < receipts.length ? String(next) : null, receipt_status: 'persisted', ...overrides })
+    }
+    return jsonResponse({ name: 'hello-snip', body: 'async () => ({ok:true})', receipts: [] })
+  }) as typeof fetch
+  return { fetcher, requests }
+}
+
+const receiptOf = (snippet_name: string, at: number, failed = false) => ({
+  execution_id: `run-${snippet_name}-${at}`, snippet_name, status: failed ? 'failed' : 'succeeded', error_kind: failed ? 'runtime_error' : null,
+  tool_calls: 2, created_at_ms: at, elapsed_ms: 62, artifacts: [], surface: 'api',
+})
+
+const snippetRow = (name: string) => [...document.body.querySelectorAll<HTMLElement>('.orbit-tr')].find((row) => row.textContent?.includes(name))!
+const filterChip = (label: string) => [...document.body.querySelectorAll<HTMLElement>('[aria-label="Filter"] button')].find((button) => button.textContent?.startsWith(label))!
+
+test('the run columns come from recent receipts read in pages the server allows', async () => {
+  const now = Date.now()
+  const receipts = [receiptOf('broken-snip', now, true), ...Array.from({ length: 119 }, (_, index) => receiptOf('hello-snip', now - 1_000 - index))]
+  const server = historyServer(receipts)
+  const view = await remediationPage(server.fetcher)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /119.*OK/))
+    assert.match(snippetRow('broken-snip').textContent ?? '', /Failed/)
+    assert.match(snippetRow('old-snip').textContent ?? '', /Not run/)
+    assert.equal(filterChip('OK').textContent, 'OK1')
+    assert.equal(filterChip('Failed').textContent, 'Failed1')
+    assert.ok(server.requests.every((request) => Number(request.limit) <= 50))
+    assert.equal(server.requests.length, 3)
+  } finally { await view.unmount() }
+})
+
+test('the run columns read a bounded number of receipts', async () => {
+  const server = historyServer(Array.from({ length: 900 }, (_, index) => receiptOf('hello-snip', 10_000 - index)))
+  const view = await remediationPage(server.fetcher)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /200.*OK/))
+    assert.equal(server.requests.length, 4)
+  } finally { await view.unmount() }
+})
+
+test('unreadable run history is reported instead of shown as never run', async () => {
+  const server = historyServer([])
+  const fetcher = server.fetcher
+  let failing = true
+  const view = await remediationPage((async (input, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (failing && action === 'snippets.history' && !params.name) return new Response(JSON.stringify({ kind: 'internal_error', message: 'journal is locked' }), { status: 500, headers: { 'content-type': 'application/json' } })
+    return fetcher(input, init)
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Run history could not be read.*journal is locked/))
+    assert.doesNotMatch(snippetRow('hello-snip').textContent ?? '', /Not run/)
+    assert.equal(filterChip('OK').textContent, 'OK')
+    failing = false
+    await act(async () => buttonNamed('Retry').click())
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /Not run/))
+    assert.doesNotMatch(document.body.textContent ?? '', /could not be read/)
+  } finally { await view.unmount() }
+})
+
+test('disabled receipts leave the run status unknown', async () => {
+  const view = await remediationPage(historyServer([], { receipt_status: 'disabled' }).fetcher)
+  try {
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Run receipts are disabled on this gateway/))
+    assert.doesNotMatch(snippetRow('hello-snip').textContent ?? '', /Not run/)
+  } finally { await view.unmount() }
+})

@@ -20,7 +20,7 @@ import {
 } from 'lucide-react'
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { AppHeader } from '@/components/app-header'
-import { OrbitBadge, OrbitButton, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
+import { OrbitBanner, OrbitBadge, OrbitButton, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -77,7 +77,28 @@ import {
 // ---------------------------------------------------------------------------
 
 const SNIPPET_COLUMNS = '1.6fr .6fr .5fr .8fr .8fr 40px'
+/** Receipts behind the run columns, read in pages of the most `snippets.history` returns at once. */
 const SNIPPET_HISTORY_WINDOW = 200
+const SNIPPET_HISTORY_PAGE = 50
+
+type SnippetRunHistory =
+  | { kind: 'loading' }
+  | { kind: 'disabled' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready'; receipts: SnippetExecutionReceipt[] }
+
+/** The most recent receipts across every snippet, newest first, up to the window. */
+async function recentRunHistory(signal: AbortSignal): Promise<SnippetRunHistory> {
+  const receipts: SnippetExecutionReceipt[] = []
+  let cursor: string | null = null
+  do {
+    const page = await snippetsApi.history({ limit: SNIPPET_HISTORY_PAGE, ...(cursor ? { cursor } : {}) }, signal)
+    if (page?.receipt_status === 'disabled') return { kind: 'disabled' }
+    receipts.push(...(page?.receipts ?? []))
+    cursor = page?.receipts?.length ? page.next_cursor ?? null : null
+  } while (cursor && receipts.length < SNIPPET_HISTORY_WINDOW)
+  return { kind: 'ready', receipts }
+}
 
 type SnippetStatusChip = 'all' | 'ok' | 'failed'
 type SnippetRunStats = { runs: number; calls: number; lastRunMs: number; status: 'ok' | 'failed' }
@@ -321,16 +342,16 @@ export function SnippetsPageContent() {
   }, [selectedKey, snippets])
 
   const tags = React.useMemo(() => collectSnippetTags(snippets), [snippets])
-  const [receipts, setReceipts] = React.useState<SnippetExecutionReceipt[] | null>(null)
+  const [runHistory, setRunHistory] = React.useState<SnippetRunHistory>({ kind: 'loading' })
   const [statusChip, setStatusChip] = React.useState<SnippetStatusChip>('all')
   React.useEffect(() => {
     const controller = new AbortController()
-    snippetsApi.history({ limit: SNIPPET_HISTORY_WINDOW }, controller.signal)
-      .then((response) => { if (!controller.signal.aborted) setReceipts(Array.isArray(response?.receipts) ? response.receipts : []) })
-      .catch(() => { if (!controller.signal.aborted) setReceipts(null) })
+    recentRunHistory(controller.signal)
+      .then((history) => { if (!controller.signal.aborted) setRunHistory(history) })
+      .catch((err) => { if (!controller.signal.aborted) setRunHistory({ kind: 'error', message: errorMessage(err) }) })
     return () => controller.abort()
   }, [authorityEpoch, historyRevision])
-  const runStats = React.useMemo(() => snippetRunStats(receipts ?? []), [receipts])
+  const runStats = React.useMemo(() => snippetRunStats(runHistory.kind === 'ready' ? runHistory.receipts : []), [runHistory])
   const visible = React.useMemo(
     () => sortSnippetsByName(filterSnippets(snippets, query, activeTag), sortDirection)
       .filter((snippet) => statusChip === 'all' || runStats.get(snippet.name)?.status === statusChip),
@@ -597,8 +618,12 @@ export function SnippetsPageContent() {
     }
   }
 
-  const statusCount = (chip: Exclude<SnippetStatusChip, 'all'>) => snippets.filter((snippet) => runStats.get(snippet.name)?.status === chip).length
-  const noTelemetry = receipts === null ? 'Run history is unavailable for this session' : `No run among the last ${SNIPPET_HISTORY_WINDOW} receipts`
+  const historyRead = runHistory.kind === 'ready'
+  const statusCount = (chip: Exclude<SnippetStatusChip, 'all'>) => !historyRead ? undefined : snippets.filter((snippet) => runStats.get(snippet.name)?.status === chip).length
+  const noTelemetry = runHistory.kind === 'ready' ? `No run among the last ${SNIPPET_HISTORY_WINDOW} receipts`
+    : runHistory.kind === 'loading' ? 'Reading run history'
+    : runHistory.kind === 'disabled' ? 'Run receipts are disabled on this gateway'
+    : 'Run history could not be read'
 
   return (
     <>
@@ -616,6 +641,12 @@ export function SnippetsPageContent() {
           {diagnostics?.map((diagnostic, index) => <p key={index}>{diagnostic.path}: {diagnostic.message}</p>)}
           {diagnosticsOmitted > 0 ? <p>{diagnosticsOmitted} additional diagnostics omitted. Fix the reported files and refresh to inspect more.</p> : null}
         </div> : null}
+
+        {runHistory.kind === 'error' ? (
+          <OrbitBanner title="Run history could not be read." action={<OrbitButton onClick={() => setHistoryRevision((value) => value + 1)}>Retry</OrbitButton>}>{runHistory.message}</OrbitBanner>
+        ) : runHistory.kind === 'disabled' ? (
+          <OrbitBanner title="Run receipts are disabled on this gateway.">Runs, last run and status cannot be shown.</OrbitBanner>
+        ) : null}
 
         <OrbitToolbar
           search={query}
@@ -661,7 +692,9 @@ export function SnippetsPageContent() {
               <div className="orbit-empty">
                 {snippets.length === 0
                   ? 'No executable snippets found.'
-                  : 'No snippets match this filter.'}
+                  : statusChip !== 'all' && !historyRead
+                    ? `${noTelemetry}, so snippets cannot be filtered by status.`
+                    : 'No snippets match this filter.'}
               </div>
             ) : (
               visible.map((snippet) => {
@@ -697,7 +730,7 @@ export function SnippetsPageContent() {
                       <span className="orbit-td">{stats ? stats.calls : <MissingCell align="start" title={`Calls — ${noTelemetry}`} />}</span>
                       <span className="orbit-td">{stats ? stats.runs : <MissingCell align="start" title={`Runs — ${noTelemetry}`} />}</span>
                       <span className="orbit-td orbit-muted">{stats ? formatRunAge(stats.lastRunMs) : <MissingCell align="start" title={`Last run — ${noTelemetry}`} />}</span>
-                      <span className="orbit-td">{stats ? <OrbitBadge tone={stats.status === 'ok' ? 'success' : 'error'}>{stats.status === 'ok' ? 'OK' : 'Failed'}</OrbitBadge> : <OrbitBadge tone="neutral">Not run</OrbitBadge>}</span>
+                      <span className="orbit-td">{stats ? <OrbitBadge tone={stats.status === 'ok' ? 'success' : 'error'}>{stats.status === 'ok' ? 'OK' : 'Failed'}</OrbitBadge> : historyRead ? <OrbitBadge tone="neutral">Not run</OrbitBadge> : <MissingCell align="start" title={`Status — ${noTelemetry}`} />}</span>
                       <span className="orbit-td orbit-td-trail">
                         <button
                           type="button"
