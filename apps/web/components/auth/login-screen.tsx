@@ -1,6 +1,6 @@
 'use client'
 
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, useEffect, useRef, useState } from 'react'
 
 import { Button } from '../ui/button.tsx'
 import { LabbyIcon } from '../labby-icon.tsx'
@@ -28,19 +28,33 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
   // link, a conflict or an unreachable server says nothing about the token.
   const [tokenRefused, setTokenRefused] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  // A setup link can arrive while another sign-in runs; only the newest one reports.
+  const latestAttempt = useRef(0)
   useEffect(() => {
-    const fragment = new URLSearchParams(window.location.hash.slice(1))
-    const handoff = fragment.get('setup_handoff')
-    if (!handoff) return
-    // Remove the capability before any request, telemetry, render, or navigation.
-    window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
-    setSubmitting(true)
-    void redeemSetupBrowserHandoff(handoff).then(next => {
-      if (next.status !== 'authenticated') throw new Error('Labby could not establish the setup browser session. Run setup again.')
-    }).catch(error => setBearerError(error instanceof Error ? error.message : 'Local setup handoff could not be verified.'))
-      .finally(() => setSubmitting(false))
+    function redeemSetupLink() {
+      const fragment = new URLSearchParams(window.location.hash.slice(1))
+      const handoff = fragment.get('setup_handoff')
+      if (!handoff) return
+      // Remove the capability before any request, telemetry, render, or navigation.
+      window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
+      const attempt = ++latestAttempt.current
+      setBearerError(undefined)
+      setTokenRefused(false)
+      setSubmitting(true)
+      void redeemSetupBrowserHandoff(handoff).then(next => {
+        if (next.status !== 'authenticated') throw new Error('Labby could not establish the setup browser session. Run setup again.')
+      }).catch(error => {
+        if (attempt === latestAttempt.current) setBearerError(error instanceof Error ? error.message : 'Local setup handoff could not be verified.')
+      }).finally(() => {
+        if (attempt === latestAttempt.current) setSubmitting(false)
+      })
+    }
+    redeemSetupLink()
+    // Opening a link to the page this tab already shows changes only the fragment.
+    window.addEventListener('hashchange', redeemSetupLink)
+    return () => window.removeEventListener('hashchange', redeemSetupLink)
   }, [])
-  // The address was read before the effect above removed the setup capability.
+  // The address was read before the handler above removed the setup capability.
   const [returnPath, returnFragment] = returnTo.split('#')
   const loginReturnTo = new URLSearchParams(returnFragment).has('setup_handoff') ? returnPath : returnTo
   const loginAvailable = session.status === 'unauthenticated' && session.loginAvailable === true
@@ -62,6 +76,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
   async function submitBearer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (submitting) return
+    const attempt = ++latestAttempt.current
     setBearerError(undefined)
     setTokenRefused(false)
     setSubmitting(true)
@@ -71,13 +86,14 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
         throw new Error('Labby accepted the exchange but did not create a browser session.')
       }
     } catch (error) {
+      if (attempt !== latestAttempt.current) return
       setBearerError(error instanceof Error ? error.message : 'Labby rejected that bearer token.')
       setTokenRefused(error instanceof BearerTokenRefusedError)
     } finally {
       // The setup token is a long-lived operator credential; whether the
       // exchange succeeded or was refused, it must not linger in the form.
       setToken('')
-      setSubmitting(false)
+      if (attempt === latestAttempt.current) setSubmitting(false)
     }
   }
 
