@@ -7,7 +7,7 @@ use crate::gateway::types::{
 use crate::gateway::view_models::{
     ServerConfigSummaryView, ServerView, SurfaceStateView, SurfaceStatesView,
 };
-use crate::upstream::pool::{UpstreamCachedSummary, UpstreamPool};
+use crate::upstream::pool::{UpstreamCachedSummary, UpstreamPool, classify_upstream_error};
 use crate::upstream::types::{UpstreamCapability, UpstreamHealth};
 use labby_runtime::gateway_config::{CodeModeConfig, UpstreamConfig, normalize_code_mode_hint};
 use labby_runtime::redact::{
@@ -393,31 +393,7 @@ pub(super) fn upstream_warning_code(message: &str) -> &'static str {
     if dependency_hint_from_error(message).is_some() {
         return "dependency_missing";
     }
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("auth required")
-        || lower.contains("unauthorized")
-        || lower.contains("forbidden")
-        || lower.contains("invalid_token")
-        || lower.contains("oauth")
-    {
-        "auth_failed"
-    } else if lower.contains("bearer")
-        || lower.contains("token")
-        || lower.contains("api key")
-        || lower.contains("api_key")
-    {
-        "auth_required"
-    } else if lower.contains("timed out") || lower.contains("timeout") {
-        "timeout"
-    } else if lower.contains("response_too_large") {
-        "response_too_large"
-    } else if lower.contains("dns") || lower.contains("name or service not known") {
-        "dns_error"
-    } else if lower.contains("connection refused") {
-        "connection_refused"
-    } else {
-        "connection_error"
-    }
+    classify_upstream_error(message)
 }
 
 pub(super) fn dependency_hint_from_error(message: &str) -> Option<DependencyHintView> {
@@ -967,6 +943,25 @@ mod tests {
             upstream_warning_code("response_too_large: received more than 10485760 bytes"),
             "response_too_large"
         );
+    }
+
+    #[tokio::test]
+    async fn server_view_warns_of_a_missing_command_as_a_connection_error() {
+        for command in ["oauth-proxy", "token-server"] {
+            let pool = UpstreamPool::new();
+            let upstream = stdio_upstream(command, &[]);
+            pool.seed_lazy_upstreams(std::slice::from_ref(&upstream))
+                .await;
+            pool.record_failure(
+                &upstream.name,
+                format!("sandboxed stdio executable {command} was not found on PATH"),
+            )
+            .await;
+            let view = server_view_from_upstream(Some(&pool), &upstream).await;
+            assert!(!view.connected);
+            assert_eq!(view.warnings[0].code, "connection_error", "{command}");
+        }
+        assert_eq!(upstream_warning_code("401 Unauthorized"), "auth_failed");
     }
 
     #[tokio::test]
