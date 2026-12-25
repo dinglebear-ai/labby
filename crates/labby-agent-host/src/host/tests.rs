@@ -3439,6 +3439,7 @@ async fn an_agent_that_starts_again_reports_with_its_new_start() {
         "its reports still count as the first agent's"
     );
 }
+mod waiting;
 mod windows;
 
 #[tokio::test]
