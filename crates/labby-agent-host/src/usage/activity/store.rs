@@ -376,6 +376,7 @@ pub(super) fn tools(connection: &Connection, filter: &Filter) -> Result<Vec<(Str
 /// Something that happened to an agent, as it is read.
 pub(super) struct Event {
     pub(super) at_ms: i64,
+    pub(super) owner: String,
     pub(super) session: Option<String>,
     pub(super) provider: Option<String>,
     pub(super) account: Option<String>,
@@ -387,8 +388,8 @@ pub(super) struct Event {
 
 /// Give each event that `filter` lets through to `each`, the newest first and
 /// at most `limit`. An event has no turn, so a filter that only turns can pass
-/// lets through those of the sessions with such turns. Lost records are always
-/// told: nobody knows whose they were.
+/// lets through those of the sessions with such turns. Lost records are left to
+/// [`lost`].
 pub(super) fn events(
     connection: &Connection,
     filter: &Filter,
@@ -397,16 +398,17 @@ pub(super) fn events(
 ) -> Result<()> {
     let mut values = Vec::new();
     let mut wanted = filter.sql("at_ms", &OF_TURNS, &mut values);
+    wanted.push_str(&format!(" AND kind <> '{}'", EventKind::Lost.as_str()));
     if filter.is_of_turns() {
         let turns = filter.sql("started_ms", &[], &mut values);
         wanted.push_str(&format!(
-            " AND (kind = '{}' OR session IN (SELECT session FROM activity_turns WHERE {turns}))",
-            EventKind::Lost.as_str()
+            " AND session IN (SELECT session FROM activity_turns WHERE {turns})"
         ));
     }
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut query = connection.prepare(&format!(
-        "SELECT at_ms, session, provider, account, kind, reason, to_account, amount
+        "SELECT at_ms, session, provider, account, kind, reason, to_account, amount,
+             owner
          FROM activity_events WHERE {wanted} ORDER BY at_ms DESC LIMIT {limit}"
     ))?;
     let mut rows = query.query(rusqlite::params_from_iter(values))?;
@@ -424,9 +426,36 @@ pub(super) fn events(
             reason: reason_from(row, 5)?,
             to_account: row.get(6)?,
             amount: row.get(7)?,
+            owner: row.get(8)?,
         });
     }
     Ok(())
+}
+
+/// How many records were lost in the time and of the people that `filter` lets
+/// through. Nothing else is known of them, so nothing else leaves one out.
+pub(super) fn lost(connection: &Connection, filter: &Filter) -> Result<u64> {
+    let theirs = Filter {
+        since_ms: filter.since_ms,
+        until_ms: filter.until_ms,
+        only: (filter.only.iter())
+            .filter(|(column, _)| *column == "owner")
+            .cloned()
+            .collect(),
+        tool: None,
+    };
+    let mut values = Vec::new();
+    let wanted = theirs.sql("at_ms", &[], &mut values);
+    let lost = connection.query_row(
+        &format!(
+            "SELECT coalesce(sum(coalesce(amount, 1)), 0) FROM activity_events
+             WHERE kind = '{}' AND {wanted}",
+            EventKind::Lost.as_str()
+        ),
+        rusqlite::params_from_iter(values),
+        |row| count(row, 0),
+    )?;
+    Ok(lost)
 }
 
 /// The sessions that only run a further chat of another one.

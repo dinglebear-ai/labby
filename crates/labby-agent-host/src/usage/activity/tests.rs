@@ -738,3 +738,119 @@ async fn the_tools_and_events_are_of_the_turns_that_are_counted() {
     only.only = vec![(ActivityDimension::Outcome, Some("failed".into()))];
     assert_eq!(usage.activity(only).await.unwrap().agents.exited, 1);
 }
+
+#[tokio::test]
+async fn lost_records_are_told_whatever_is_chosen() {
+    let folder = tempfile::tempdir().unwrap();
+    let usage = some(folder.path()).await;
+    usage.flush().await;
+    let db = Connection::open(folder.path().join("usage.sqlite3")).unwrap();
+    let now = Timestamp::now().as_millisecond();
+    db.execute(
+        "INSERT INTO activity_events VALUES (77, ?1, 'ann', NULL, NULL, NULL, 'lost', NULL, NULL, 5)",
+        [now],
+    )
+    .unwrap();
+    let mut said = Vec::new();
+    for by in [
+        ActivityDimension::Outcome,
+        ActivityDimension::Agent,
+        ActivityDimension::Account,
+        ActivityDimension::Session,
+    ] {
+        let value = match by {
+            ActivityDimension::Outcome => "complete",
+            ActivityDimension::Agent => "claude",
+            ActivityDimension::Account => "work",
+            _ => "s1",
+        };
+        let mut only = query(Some("ann"), ActivityDimension::Agent);
+        only.only = vec![(by, Some(value.into()))];
+        let report = usage.activity(only).await.unwrap();
+        assert!(report.totals.turns > 0, "{by:?}");
+        said.push((by, report.lost));
+    }
+    let bobs = usage
+        .activity(query(Some("bob"), ActivityDimension::Agent))
+        .await
+        .unwrap();
+    assert_eq!(bobs.lost, 0);
+    assert!(said.iter().all(|(_, lost)| *lost == 5), "{said:?}");
+}
+
+/// Whatever is chosen, Ann's answers are the same with Bob's records there as
+/// without them.
+#[tokio::test]
+async fn nothing_of_another_person_changes_an_answer() {
+    use ActivityDimension as By;
+    let (both, alone) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let with = some(both.path()).await;
+    let without = some(alone.path()).await;
+    with.flush().await;
+    without.flush().await;
+    let now = Timestamp::now().as_millisecond() - 10_000;
+    for (folder, others) in [(&both, true), (&alone, false)] {
+        let db = Connection::open(folder.path().join("usage.sqlite3")).unwrap();
+        // The same times in both.
+        db.execute_batch(&format!(
+            "UPDATE activity_turns SET started_ms = {now} + 10 * unicode(turn) + unicode(substr(turn, 2)), ran_ms = 5, tool_ms = 1;
+             UPDATE activity_turns SET ended_ms = started_ms + 5;
+             UPDATE activity_tools SET ms = 1; UPDATE activity_events SET at_ms = {now};",
+        ))
+        .unwrap();
+        if others {
+            // Bob's records name Ann's session, turn and account.
+            db.execute_batch(
+                "UPDATE activity_turns SET session = 's1', agent_session = 's1', turn = 't2' WHERE owner = 'bob';
+                 UPDATE activity_events SET session = 's1' WHERE owner = 'bob';",
+            )
+            .unwrap();
+        } else {
+            db.execute_batch(
+                "DELETE FROM activity_tools WHERE turn IN (SELECT id FROM activity_turns WHERE owner = 'bob');
+                 DELETE FROM activity_turns WHERE owner = 'bob';
+                 DELETE FROM activity_events WHERE owner = 'bob';",
+            )
+            .unwrap();
+        }
+    }
+    let mut choices: Vec<(Option<(By, Option<String>)>, Option<String>)> = vec![(None, None)];
+    for value in [
+        "claude", "work", "big", "s1", "s2", "bob", "ann", "failed", "complete", "limit",
+    ] {
+        for by in By::ALL {
+            choices.push((Some((by, Some(value.into()))), None));
+            choices.push((Some((by, Some(value.into()))), Some("Bash".into())));
+            choices.push((Some((by, None)), None));
+        }
+    }
+    choices.push((None, Some("Bash".into())));
+    let span = query(None, By::Agent);
+    for (only, tool) in choices {
+        for by in By::SPLITS {
+            let mut asked = query(Some("ann"), by);
+            asked.only = only.clone().into_iter().collect();
+            asked.tool = tool.clone();
+            (asked.since, asked.until) = (span.since, span.until);
+            let ask = async |usage: &Usage| {
+                let report = usage.activity(asked.clone()).await.unwrap();
+                let sessions = usage.session_activity(asked.clone()).await.unwrap();
+                let mut names: Vec<_> = sessions
+                    .iter()
+                    .map(|(id, one)| format!("{id} {one:?}"))
+                    .collect();
+                names.sort();
+                let report = serde_json::to_value(report).unwrap();
+                (report, names)
+            };
+            assert_eq!(ask(&with).await, ask(&without).await, "{only:?} {tool:?}");
+        }
+    }
+    let ann = OwnerId::new("ann");
+    for id in ["s1", "s2", "s3"] {
+        let id = SessionId::new(id);
+        let mine = with.activity_of(Some(ann.clone()), &id).await.unwrap();
+        let alone = without.activity_of(Some(ann.clone()), &id).await.unwrap();
+        assert_eq!(format!("{mine:?}"), format!("{alone:?}"));
+    }
+}

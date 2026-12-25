@@ -380,7 +380,9 @@ people's sessions went, but not their titles or how they named an account.
   a turn is kept.
 - **When saving fails,** chats go on and the rows wait, as for token use. Reports
   leave them out until they are saved, and say that saving fails and why. After 10,000 waiting rows the oldest are
-  given up, and the report says how many.
+  given up, and the report says how many, whatever it is narrowed to.
+- **When the index of sessions cannot be read,** sessions with records are still
+  shown, without their titles, and the page says so.
 
 ## Files and limits
 

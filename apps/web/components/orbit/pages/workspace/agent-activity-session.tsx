@@ -54,7 +54,8 @@ export function AgentActivitySession({ open, everyone, onBack }: { open: OpenSes
     labby ? `on ${labby}` : null,
     report.created ? `begun ${timeText(report.created)}` : null,
     report.changed ? `last changed ${timeText(report.changed)}` : null,
-    report.kept ? null : 'deleted since',
+    report.kept === false ? 'deleted since' : null,
+    report.kept === null ? 'its title and dates could not be read' : null,
   ].filter(Boolean).join(', ')
   return (
     <>

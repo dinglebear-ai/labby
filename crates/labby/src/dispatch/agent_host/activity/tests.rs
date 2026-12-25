@@ -409,7 +409,8 @@ async fn a_linked_labby_that_fails_is_named_and_the_rest_stands() {
 #[tokio::test]
 async fn one_session_of_a_linked_labby_is_read_there() {
     let event = json!({"at": "2026-12-25T09:00:00Z", "kind": "exited"});
-    let there = json!({"session": "x", "events": [event], "turns": [], "more_turns": false});
+    let there =
+        json!({"session": "x", "events": [event], "turns": [], "more_turns": false, "yours": true});
     let (f, _den) = with_den(200, &there).await;
     let params = json!({"labby": "den", "session": "x", "everyone": false});
     let one = linked::ask(&f.context, "den", SESSION, &params)
@@ -571,5 +572,93 @@ async fn huge_counts_of_a_linked_labby_do_not_overflow() {
         let all = all.unwrap();
         assert_eq!(all["labbys"][1]["ok"], true, "{action}");
         assert_eq!(all[count], u64::MAX, "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_session_of_another_person_says_whose_it_was() {
+    let f = Fixture::new(true).await;
+    let index = f.sources.index.as_ref().unwrap();
+    for id in ["s3", "s1"] {
+        index.delete_session(&SessionId::new(id)).await.unwrap();
+    }
+    let list = f.ask(SESSIONS, json!({"everyone": true})).await.unwrap();
+    for id in ["s3", "s1"] {
+        let listed = list["items"].as_array().unwrap().iter();
+        let listed = listed.clone().find(|one| one["session"] == id).unwrap();
+        let one = f
+            .ask(SESSION, json!({"everyone": true, "session": id}))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&one["yours"], &one["person"]),
+            (&listed["yours"], &listed["person"]),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_session_is_not_called_deleted_when_the_index_cannot_be_read() {
+    let mut f = Fixture::new(false).await;
+    f.sources.index = Err(ToolError::internal_message("broken"));
+    let one = f.ask(SESSION, json!({"session": "s1"})).await.unwrap();
+    assert_eq!(one["kept"], Value::Null, "{one}");
+    assert_eq!(one["yours"], true);
+    // Nor is one without records called missing.
+    let error = f.ask(SESSION, json!({"session": "old"})).await.unwrap_err();
+    assert_ne!(error.kind(), "not_found");
+}
+
+#[tokio::test]
+async fn every_field_of_one_linked_session_is_checked() {
+    let twin = Fixture::new(true).await;
+    let right = twin.ask(SESSION, json!({"session": "s1"})).await.unwrap();
+    let mut passed = Vec::new();
+    for field in [
+        "title",
+        "person",
+        "agent",
+        "account_label",
+        "created",
+        "changed",
+        "phase",
+        "session",
+    ] {
+        let mut answer = right.clone();
+        answer[field] = json!({"a": 1});
+        let (f, _den) = with_den(200, &answer).await;
+        if linked::ask(&f.context, "den", SESSION, &json!({"session": "s1"}))
+            .await
+            .is_ok()
+        {
+            passed.push(field);
+        }
+    }
+    assert!(passed.is_empty(), "{passed:?}");
+}
+
+#[tokio::test]
+async fn extreme_times_of_a_linked_labby_are_shown() {
+    for time in ["9999-12-30T22:00:00Z", "-009999-01-02T02:00:00Z"] {
+        for (action, list, field) in [
+            (SESSIONS, "items", "last_active"),
+            (REPORT, "problems", "at"),
+        ] {
+            let twin = Fixture::new(true).await;
+            let mut answer = twin.ask(action, json!({"everyone": true})).await.unwrap();
+            answer[list][0][field] = time.into();
+            if action == REPORT {
+                answer["recorded_from"] = time.into();
+                answer["series"][0]["start"] = time.into();
+            }
+            let (f, _den) = with_den(200, &answer).await;
+            let params = json!({"linked": true, "everyone": true});
+            let all = linked::add_up(&f.context, &f.sources, action, &params)
+                .await
+                .unwrap();
+            assert_eq!(all["labbys"][1]["ok"], true, "{action}");
+            assert!(for_people(action, &all).is_object());
+        }
     }
 }

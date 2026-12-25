@@ -629,15 +629,9 @@ pub(in crate::usage) fn build(
     let more_tools = cut(&mut tools, MAX_LISTED);
     let mut agents = AgentEvents::default();
     let mut problems = Vec::new();
-    let mut lost = 0;
     store::events(connection, &filter, MAX_EVENTS, |event| {
         if let Some(count) = agents.of(event.kind) {
             *count += 1;
-        } else {
-            lost += event
-                .amount
-                .and_then(|lost| u64::try_from(lost).ok())
-                .unwrap_or(1);
         }
         if event.kind.is_problem() && problems.len() < MAX_PROBLEMS {
             problems.push(AgentEvent::new(event));
@@ -665,7 +659,7 @@ pub(in crate::usage) fn build(
         agents,
         problems,
         recorded_from: store::first(connection, query.owner.as_ref())?.map(time),
-        lost,
+        lost: store::lost(connection, &filter)?,
     })
 }
 
@@ -846,6 +840,9 @@ pub struct TurnActivity {
 /// The newest turns of one session, and what happened to its agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionReport {
+    /// Whose it is, by its records. `None` when there is none.
+    #[serde(skip)]
+    pub owner: Option<String>,
     /// Newest first.
     pub turns: Vec<TurnActivity>,
     /// There are older ones.
@@ -875,6 +872,7 @@ pub(in crate::usage) fn session(
     };
     let mut found = store::of_session(connection, machine, &filter, MAX_SESSION_TURNS + 1)?;
     let more_turns = cut(&mut found, MAX_SESSION_TURNS) > 0;
+    let mut whose = found.first().map(|one| one.turn.owner.clone());
     let mut turns = Vec::with_capacity(found.len());
     for one in found {
         let tools = store::tools_of(connection, one.id)?.into_iter();
@@ -905,11 +903,13 @@ pub(in crate::usage) fn session(
     }
     let mut events = Vec::new();
     store::events(connection, &filter, MAX_SESSION_TURNS, |event| {
+        whose.get_or_insert_with(|| event.owner.clone());
         events.push(AgentEvent::new(event));
     })?;
     let (tokens, cost_micros) = store::used_by(connection, machine, owner, session)?;
     #[allow(clippy::cast_precision_loss)]
     Ok(SessionReport {
+        owner: whose,
         turns,
         more_turns,
         events,

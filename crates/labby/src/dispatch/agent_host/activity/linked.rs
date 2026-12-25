@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use futures::StreamExt as _;
-use labby_agent_host::usage::{ActivityReport, SessionReport};
+use labby_agent_host::usage::ActivityReport;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{
-    AgentHostDispatchContext, MAX_LINKED, NOW, Now, REPORT, SESSION, SESSIONS, SessionList, Sort,
-    Sources, here, invalid, page,
+    AgentHostDispatchContext, MAX_LINKED, NOW, Now, REPORT, SESSION, SESSIONS, SessionList,
+    SessionPage, Sort, Sources, here, invalid, page,
 };
 use crate::dispatch::agent_host::usage::span;
 use crate::dispatch::error::ToolError;
@@ -297,7 +297,7 @@ fn check(action: &str, answer: &Value) -> Result<(), ToolError> {
         REPORT => read::<ActivityReport>(answer.clone()).map(drop),
         SESSIONS => read::<SessionList>(answer.clone()).map(drop),
         NOW => read::<Now>(answer.clone()).map(drop),
-        SESSION => read::<SessionReport>(answer.clone()).map(drop),
+        SESSION => read::<SessionPage>(answer.clone()).map(drop),
         _ => Ok(()),
     }
 }

@@ -224,8 +224,8 @@ export interface SessionReport {
   created: string | null
   changed: string | null
   phase: SessionPhase | null
-  /** False once the session was deleted. */
-  kept: boolean
+  /** False once the session was deleted. Null when that, its title and dates could not be read. */
+  kept: boolean | null
   /** The newest first. */
   turns: TurnActivity[]
   more_turns: boolean
@@ -283,5 +283,12 @@ export const listSessions = (query: SessionQuery, signal?: AbortSignal): Promise
 export const readLive = (scope: ActivityScope, signal?: AbortSignal): Promise<LiveReport> => ask('now', scope, signal)
 
 /** The turns of one session. */
-export const readSession = (session: string, labby: string | null, everyone: boolean, signal?: AbortSignal): Promise<SessionReport> =>
-  ask('session', { session, everyone, ...(labby ? { labby } : {}) }, signal)
+export async function readSession(session: string, labby: string | null, everyone: boolean, signal?: AbortSignal): Promise<SessionReport> {
+  const report = await ask<SessionReport>('session', { session, everyone, ...(labby ? { labby } : {}) }, signal)
+  // It can be from another Labby, and text that is something else would break the page.
+  const texts = [report.session, report.title, report.person, report.agent, report.account_label, report.created, report.changed, report.phase]
+  if (!Array.isArray(report.turns) || !Array.isArray(report.events) || texts.some((text) => text !== null && text !== undefined && typeof text !== 'string')) {
+    throw new AgentAccountsApiError('Labby cannot read this session: the answer is not as expected. Update the Labby that it is on.', 502, 'agent_host_peer_refused')
+  }
+  return report
+}

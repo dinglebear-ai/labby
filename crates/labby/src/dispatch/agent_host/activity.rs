@@ -16,7 +16,7 @@ use labby_agent_host::host::{Dispatcher, Live, LiveSession, SessionPhase};
 use labby_agent_host::store::SqliteSessionStore;
 use labby_agent_host::usage::{
     Activity, ActivityDimension, ActivityQuery, AgentEvent, Dimension, Recording, SessionActivity,
-    Usage,
+    SessionReport, Usage,
 };
 use labby_agent_host::{SessionId, SessionRecord, SessionStore as _};
 use serde::{Deserialize, Serialize};
@@ -102,7 +102,7 @@ async fn here(
     match action {
         REPORT => report(context, sources, params, everyone).await,
         SESSIONS => to_json(sessions(context, sources, params, everyone).await?),
-        SESSION => session(context, sources, params, everyone).await,
+        SESSION => to_json(session(context, sources, params, everyone).await?),
         NOW => to_json(now(context, sources, everyone).await),
         unknown => Err(super::unknown_action(unknown)),
     }
@@ -578,30 +578,57 @@ fn line(
 
 // ── One session ────────────────────────────────────────────────────────
 
+/// The turns of one session, with the names of things.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SessionPage {
+    #[serde(flatten)]
+    report: SessionReport,
+    session: String,
+    /// `None` when it has none, or is another person's.
+    title: Option<String>,
+    yours: bool,
+    /// Whose it is, for another person's.
+    person: Option<String>,
+    agent: Option<String>,
+    account_label: Option<String>,
+    created: Option<Timestamp>,
+    changed: Option<Timestamp>,
+    phase: Option<SessionPhase>,
+    /// Whether it was not deleted since. `None` when the index of sessions
+    /// could not be read, and so not its title and dates either.
+    kept: Option<bool>,
+}
+
 async fn session(
     context: &AgentHostDispatchContext,
     sources: &Sources,
     params: &Value,
     everyone: bool,
-) -> Result<Value, ToolError> {
+) -> Result<SessionPage, ToolError> {
     let id = SessionId::new(require_str(params, "session")?);
-    let owner = (!everyone).then(|| context.owner.clone());
+    let asked = (!everyone).then(|| context.owner.clone());
     let usage = &sources.usage;
-    let record = match &sources.index {
-        Ok(store) => store.get_session(&id).await.inspect_err(unread).ok(),
-        Err(_) => None,
+    let found = match &sources.index {
+        Ok(store) => (store.get_session(&id).await)
+            .inspect_err(unread)
+            .map_err(tool_error),
+        Err(error) => Err(error.clone()),
     };
     // One of somebody else reads as one that is not there.
-    let theirs = |record: &SessionRecord| owner.as_ref().is_none_or(|own| *own == record.owner);
-    let record = record.flatten().filter(theirs);
-    let read = usage.activity_of(owner.clone(), &id).await;
+    let theirs = |record: &SessionRecord| asked.as_ref().is_none_or(|own| *own == record.owner);
+    let found = found.map(|record| record.filter(theirs));
+    let read = usage.activity_of(asked.clone(), &id).await;
     let mut report = read.map_err(tool_error)?;
-    if record.is_none() && report.turns.is_empty() && report.events.is_empty() {
+    if report.turns.is_empty() && report.events.is_empty() && !matches!(found, Ok(Some(_))) {
+        // Without the index nobody can say that it is not there.
+        found?;
         return Err(ToolError::Sdk {
             sdk_kind: "not_found".into(),
             message: "no session with this id is yours on this Labby".into(),
         });
     }
+    let kept = found.as_ref().ok().map(Option::is_some);
+    let record = found.ok().flatten();
     let labels = Labels::load(context, usage).await;
     for turn in &mut report.turns {
         turn.account_label = labels.account(Some(&turn.provider), turn.account.as_deref());
@@ -610,35 +637,33 @@ async fn session(
         labels.name(event);
     }
     let live = sources.host.as_ref().and_then(|host| {
-        let sessions = host.live(owner.as_ref()).sessions;
+        let sessions = host.live(asked.as_ref()).sessions;
         sessions.into_iter().find(|one| one.session == id.as_str())
     });
-    let yours = record
-        .as_ref()
-        .map_or(!everyone, |one| one.owner == context.owner);
-    let provider = (record.as_ref().map(|one| one.provider.as_str().to_owned()))
-        .or_else(|| report.turns.first().map(|turn| turn.provider.clone()));
-    let account = record.as_ref().and_then(|one| one.account.as_ref());
-    let mut answer = to_json(report)?;
-    answer["session"] = id.as_str().into();
-    answer["title"] = json!(
-        record
-            .as_ref()
-            .filter(|_| yours)
-            .and_then(|one| one.title.clone())
-    );
-    answer["yours"] = yours.into();
-    answer["person"] =
-        json!((record.as_ref().filter(|_| !yours)).map(|one| labels.person(one.owner.as_str())));
-    answer["agent"] = json!(provider.as_deref().map(|provider| labels.agent(provider)));
-    answer["account_label"] =
-        json!(labels.account(provider.as_deref(), account.map(|one| one.as_str())));
-    answer["created"] = json!(record.as_ref().map(|one| one.created_at));
-    answer["changed"] = json!(record.as_ref().map(|one| one.updated_at));
-    // Its title is above, for the one who may read it.
-    answer["phase"] = json!(live.as_ref().map(|live| live.phase));
-    answer["kept"] = record.is_some().into();
-    Ok(answer)
+    let owner = (record.as_ref().map(|one| one.owner.as_str())).or(report.owner.as_deref());
+    let yours = owner == Some(context.owner.as_str());
+    let person = owner.filter(|_| !yours).map(|owner| labels.person(owner));
+    let newest = report.turns.first();
+    let provider = (record.as_ref().map(|one| one.provider.as_str()))
+        .or_else(|| newest.map(|turn| turn.provider.as_str()));
+    let account = match &record {
+        Some(record) => record.account.as_ref().map(|one| one.as_str()),
+        None => newest.and_then(|turn| turn.account.as_deref()),
+    };
+    Ok(SessionPage {
+        session: id.as_str().to_owned(),
+        yours,
+        person,
+        agent: provider.map(|provider| labels.agent(provider)),
+        account_label: labels.account(provider, account),
+        created: record.as_ref().map(|one| one.created_at),
+        changed: record.as_ref().map(|one| one.updated_at),
+        // Its title is below, for the one who may read it.
+        phase: live.map(|live| live.phase),
+        kept,
+        title: record.filter(|_| yours).and_then(|one| one.title),
+        report,
+    })
 }
 
 // ── Now ────────────────────────────────────────────────────────────────

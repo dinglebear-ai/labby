@@ -255,3 +255,27 @@ test('records that cannot be saved are told', async () => {
     await page.unmount()
   }
 })
+
+test('one session with an odd title from a linked Labby does not break the page', async () => {
+  const page = await open({
+    session: ADMIN, address: '/agent-usage?view=sessions&session=s1&labby=den',
+    reply: (call) => (call.action.endsWith('.session') ? Response.json({ ...ONE, title: { a: 1 }, labby: 'den' }) : undefined),
+  })
+  try {
+    assert.match(page.text(), /cannot read this session/)
+  } finally {
+    await page.unmount()
+  }
+})
+
+test('a session is only called deleted when it was', async () => {
+  for (const [kept, says, not] of [[true, /Chat s1/, /deleted since|could not be read/], [false, /deleted since/, /could not be read/], [null, /title and dates could not be read/, /deleted since/]] as const) {
+    const page = await open({ address: '/agent-usage?view=sessions&session=s1', reply: (call) => (call.action.endsWith('.session') ? Response.json({ ...ONE, kept }) : undefined) })
+    try {
+      assert.match(page.text(), says)
+      assert.doesNotMatch(page.text(), not)
+    } finally {
+      await page.unmount()
+    }
+  }
+})
