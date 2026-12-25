@@ -411,7 +411,7 @@ test('a message the host does not have after a drop goes back to the composer, b
   chat.drop()
   await chat.when(() => !chat.working())
   assert.equal(chat.composer().value, 'Mine\nand more')
-  assert.match(chat.alert() ?? '', /before the agent host had this message/)
+  assert.match(chat.alert() ?? '', /does not find this message in the chat/)
   assert.deepEqual(chat.messages(), ['First', 'First is done'])
   assert.equal(chat.working(), false)
 })
@@ -552,6 +552,43 @@ test('a chat whose panel closes while its connection comes back is let go', asyn
   await chat.settle()
   const left = (uri: string) => chat.log.filter((line) => line === `subscribe ${uri}`).length - chat.log.filter((line) => line === `unsubscribe ${uri}`).length
   assert.deepEqual([left(SESSION), left(CHAT)], [0, 0])
+})
+
+test('a chat whose panel closes while an answer waits for the connection is let go once it is sent', async (t) => {
+  const chat = await openChat(t, { retries: [100, 10, 10] })
+  const ask = needsApproval('rm -rf old')
+  chat.tellSession(added(), ask)
+  await chat.settle()
+  chat.known.inputNeeded = [ask.request]
+  chat.drop()
+  await chat.settle(10)
+  chat.hold()
+  await chat.press('Allow')
+  await chat.toggle()
+  chat.log.length = 0
+  chat.answer()
+  await chat.when(() => chat.dispatched.some(({ action }) => action.type === 'chat/toolCallConfirmed'))
+  chat.tellSession(settled('tool:w1'))
+  await chat.when(() => chat.log.includes(`unsubscribe ${CHAT}`))
+  const count = (line: string) => chat.log.filter((entry) => entry === line).length
+  assert.equal(count(`subscribe ${CHAT}`), count(`unsubscribe ${CHAT}`))
+  const opened = chat.opened()
+  chat.drop()
+  await chat.settle(300)
+  assert.equal(chat.opened(), opened, 'nothing is opened again for a closed panel')
+})
+
+test('a host that restarted and names the turn anew does not make Phoenix say that the message never came', async (t) => {
+  const chat = await openChat(t, { retries: [10, 10] })
+  await sendMine(chat)
+  chat.turns.length = 0
+  chat.drop()
+  await chat.when(() => chat.alert() !== undefined)
+  chat.tell({ type: 'chat/turnsLoaded', turns: [finished('u1', 'First'), finished('u2', 'Mine')] })
+  await chat.when(() => chat.messages().length > 0)
+  assert.deepEqual(chat.messages(), ['First', 'First is done', 'Mine', 'Mine is done'])
+  assert.match(chat.alert() ?? '', /Check the chat for it before you send it again/)
+  assert.deepEqual([chat.composer().value, chat.working()], ['Mine', false])
 })
 
 test('a chat Phoenix left, by another chat or a closed panel, is not drawn any more', async (t) => {

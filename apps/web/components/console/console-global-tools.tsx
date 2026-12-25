@@ -216,6 +216,8 @@ export function PhoenixAvailability() {
   useEffect(() => { modelRef.current = model }, [model])
   // A read or start that a newer navigation superseded still subscribed on the host; let it go.
   const abandon = (id: string) => { if (id !== sessionIdRef.current) void agentHost.release(id) }
+  // So does a call that outlasts its chat, unless a closed panel still follows a turn of its own there.
+  const letGo = (id: string) => { if (openRef.current ? id !== sessionIdRef.current : !pendingSend(id)) void agentHost.release(id) }
 
   // Stop watching a host session once Phoenix leaves it, so its adapter can idle out.
   useEffect(() => {
@@ -416,6 +418,7 @@ export function PhoenixAvailability() {
       setMessages((current) => current.filter((message, index) => index !== current.length - 1 || message.role !== 'user' || message.text !== displayText))
       setError(reason instanceof Error ? reason.message : 'Phoenix could not steer the active turn')
     } finally {
+      letGo(sessionId)
       if (isCurrent()) setSteering(false)
     }
   }
@@ -488,6 +491,7 @@ export function PhoenixAvailability() {
       if (!isCurrent()) return
       setError(reason instanceof Error ? reason.message : 'Phoenix could not stop the turn')
     } finally {
+      letGo(sessionId)
       if (isCurrent()) setInterrupting(false)
     }
   }
@@ -505,6 +509,7 @@ export function PhoenixAvailability() {
     } catch (reason) {
       if (requestGeneration === requestGenerationRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that approval')
     } finally {
+      letGo(sessionId)
       setAnswering((current) => current.filter((entry) => entry !== id))
     }
   }
@@ -523,6 +528,8 @@ export function PhoenixAvailability() {
       if (requestGeneration === requestGenerationRef.current) setSending(true)
     } catch (reason) {
       if (requestGeneration === requestGenerationRef.current) setUnanswered({ id: askId(sessionId, request), reason: reason instanceof Error ? reason.message : 'Phoenix could not answer that question' })
+    } finally {
+      letGo(sessionId)
     }
   }
 
