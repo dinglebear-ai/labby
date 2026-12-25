@@ -241,6 +241,9 @@ pub(super) struct ForkSource {
     pub(super) point: ForkPoint,
 }
 
+/// The key in a session's `_meta` with the id of the account it runs under.
+const ACCOUNT_KEY: &str = "acpAccount";
+
 impl SessionEntry {
     /// When the session last changed: its newest chat change, else its creation.
     fn modified_at(&self) -> &str {
@@ -1492,6 +1495,10 @@ impl Core {
             );
             state.title = record.title.clone().unwrap_or_default();
             state.origin = session_origin(&extras);
+            state.meta = record
+                .account
+                .as_ref()
+                .map(|account| Map::from_iter([(ACCOUNT_KEY.to_owned(), json!(account.as_str()))]));
             if extras.first_closed {
                 state.chats.clear();
                 state.default_chat = None;
@@ -1582,6 +1589,7 @@ impl Core {
                     entry.record = Some(record);
                     entry.last_activity = Instant::now();
                 }
+                self.show_account(uri);
                 // A client may have changed them meanwhile.
                 self.sync_changesets(uri, true);
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
@@ -3609,6 +3617,27 @@ impl Core {
                 self.enqueue(uri, Job::Rename);
             }
         }
+        self.show_account(uri);
+    }
+
+    /// Show the account a session runs under now.
+    pub(super) fn show_account(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let record = entry.record.as_ref();
+        let account = record.and_then(|record| Some(json!(record.account.as_ref()?.as_str())));
+        let shown = entry.state.meta.as_ref();
+        if shown.and_then(|meta| meta.get(ACCOUNT_KEY)) == account.as_ref() {
+            return;
+        }
+        // Fails only for a session that is gone.
+        drop(self.update_meta(uri, |meta| {
+            match account {
+                Some(account) => meta.insert(ACCOUNT_KEY.to_owned(), account),
+                None => meta.remove(ACCOUNT_KEY),
+            };
+        }));
     }
 
     /// Change a session's `_meta` and send it, with no other change between

@@ -3126,6 +3126,7 @@ where
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
     }
+    core.show_account(uri);
     if record.provider == ProviderKind::Codex {
         // Codex keeps it apart from the session's file.
         core.title_again(uri);
