@@ -150,7 +150,7 @@ test('disconnected primary lens excludes disabled gateways', () => {
   assert.deepEqual(result.map((gateway) => gateway.id), ['gw_http'])
 })
 
-test('enabled primary lens (the default view) hides disabled gateways when no status facet is set', () => {
+test('enabled primary lens hides disabled gateways when no status facet is set', () => {
   const result = filterGateways([configuredHealthyGateway, disconnectedGateway, disabledGateway], {
     primaryLens: 'enabled',
     search: '',

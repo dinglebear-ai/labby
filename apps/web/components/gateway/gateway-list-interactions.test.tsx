@@ -228,3 +228,31 @@ for (const result of [
     } finally { await view.cleanup() }
   })
 }
+
+test('the server list opens on every server, so a disabled one stays in view under All', async () => {
+  const servers = [summary, { ...summary, id: 'paused', name: 'paused', enabled: false, connected: false }]
+  const reloads: unknown[] = []
+  const view = await mountList((action, params) => {
+    if (/reload|restart/.test(action)) reloads.push(params.name ?? params.id)
+    return action === 'gateway.list' ? servers : defaultResponse(action)
+  })
+  try {
+    await view.wait(() => assert.match(view.container.textContent ?? '', /restricted/))
+    const chip = (label: string) => [...view.container.querySelectorAll<HTMLElement>('button[aria-pressed]')].find(button => button.textContent?.startsWith(label))
+    const rows = () => view.container.querySelectorAll('[aria-label="More actions"]').length
+    assert.equal(chip('All')?.getAttribute('aria-pressed'), 'true')
+    assert.match(chip('All')?.textContent ?? '', /2/)
+    assert.equal(rows(), 2, 'the rows match the count on the selected chip')
+    assert.match(view.container.textContent ?? '', /paused/)
+
+    await view.click(chip('Connected')!.textContent!.trim())
+    await view.wait(() => assert.equal(rows(), 1))
+    await view.click(chip('All')!.textContent!.trim())
+    await view.wait(() => assert.equal(rows(), 2))
+    // Pressing the selected chip again changes nothing.
+    await view.click(chip('All')!.textContent!.trim())
+    await view.wait(() => assert.equal(rows(), 2))
+    await view.click('Reload visible servers')
+    await view.wait(() => assert.deepEqual(reloads, ['restricted'], 'a disabled server is not reloaded'))
+  } finally { await view.cleanup() }
+})

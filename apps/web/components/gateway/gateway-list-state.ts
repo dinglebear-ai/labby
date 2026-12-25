@@ -83,7 +83,7 @@ export function filterGateways(gateways: Gateway[], state: GatewayFilterState): 
   const normalizedSearch = state.search.trim().toLowerCase()
   return gateways.filter((gateway) => {
     const enabled = gateway.enabled ?? true
-    // The "Enabled" primary lens (the default view) hides disabled servers —
+    // The "Enabled" primary lens hides disabled servers —
     // but an operator can also check the "Disabled" STATUS facet chip
     // independently of which lens tab is active. Applying the lens gate
     // unconditionally made that combination self-contradictory: the lens
