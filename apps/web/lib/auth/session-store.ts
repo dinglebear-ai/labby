@@ -1,5 +1,6 @@
 import { invalidateAuthorityRequests } from './authority-context.ts'
 import { MalformedAuthorityResponseError, WorkspaceSelectionError, authorityIdentity, parseAuthoritySnapshot, resetAuthorityOpaqueValues, selectAuthorityWorkspace, type AuthorityOwner, type AuthoritySnapshot } from './authority.ts'
+import { __reloadWorkspaceChoiceForTests, forgetWorkspaceChoice, recallWorkspaceChoice, rememberWorkspaceChoice } from './workspace-choice.ts'
 
 export type SessionAuthority = AuthoritySnapshot
 export type SessionAuthorityState = 'ready' | 'transport' | 'unprovisioned'
@@ -41,6 +42,8 @@ export type BrowserSessionState =
        */
       isConfiguredAdmin?: boolean
       projectId?: string
+      /** Name of the workspace this tab had chosen, when the server no longer offers it. */
+      unavailableWorkspace?: string
     }
   | {
       status: 'unauthenticated'
@@ -253,10 +256,46 @@ export function sessionHasCapability(capability: string) {
   return getSessionAuthority()?.capabilities.includes(capability) ?? false
 }
 
+/**
+ * Whose workspace choice this is. A project the server bound the session to is
+ * part of it: a choice made before the session was bound does not carry over.
+ */
+let workspaceChoiceOwner: string | undefined
+
+function choiceOwner(sub: string, authority: AuthoritySnapshot) {
+  return JSON.stringify([sub, authority.principalId, authority.organizationId, authority.activeProjectId ?? null])
+}
+
+/**
+ * Put a session the server just described back in the workspace this tab chose.
+ * The server always answers with its own default, so without this a reload or a
+ * session refresh would move the tab to another workspace.
+ */
+function restoreWorkspaceChoice(state: BrowserSessionState): BrowserSessionState {
+  if (state.status !== 'authenticated' || !state.authority) return state
+  workspaceChoiceOwner = choiceOwner(state.user.sub, state.authority)
+  const choice = recallWorkspaceChoice(workspaceChoiceOwner)
+  if (!choice) return state
+  try {
+    const authority = selectAuthorityWorkspace(state.authority, choice)
+    return { ...state, authority, projectId: authority.activeProjectId }
+  } catch (error) {
+    if (!(error instanceof WorkspaceSelectionError)) throw error
+    forgetWorkspaceChoice()
+    return { ...state, unavailableWorkspace: choice.name }
+  }
+}
+
 export function selectSessionWorkspace(selection: { teamId?: string | null; projectId?: string | null }) {
   if (currentState.status !== 'authenticated' || !currentState.authority) throw new WorkspaceSelectionError('Authority is unavailable')
   const authority = selectAuthorityWorkspace(currentState.authority, selection)
-  setState({ ...currentState, authority, projectId: authority.activeProjectId })
+  const { activeProjectId: projectId, activeTeamId: teamId } = authority
+  rememberWorkspaceChoice(workspaceChoiceOwner ?? choiceOwner(currentState.user.sub, currentState.authority), {
+    teamId,
+    projectId,
+    name: authority.projects.find((project) => project.id === projectId)?.name ?? projectId ?? teamId ?? 'Personal',
+  })
+  setState({ ...currentState, authority, projectId, unavailableWorkspace: undefined })
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AUTHORITY_WORKSPACE_CHANGED_EVENT))
   return authority
 }
@@ -306,6 +345,7 @@ export async function loadBrowserSession() {
     return currentState
   }
 
+  next = restoreWorkspaceChoice(next)
   setState(next)
   return next
 }
@@ -386,6 +426,7 @@ export async function logoutBrowserSession() {
   } finally {
     sessionGeneration += 1
     resetAuthorityOpaqueValues()
+    forgetWorkspaceChoice()
     setState({ status: 'unauthenticated', ...loginMethods })
   }
   if (failure) throw failure
@@ -394,5 +435,7 @@ export async function logoutBrowserSession() {
 export function __setBrowserSessionStateForTests(state: BrowserSessionState) {
   sessionGeneration += 1
   currentState = state
+  workspaceChoiceOwner = undefined
+  __reloadWorkspaceChoiceForTests()
 }
 const SESSION_ERROR_MESSAGE = 'Unable to reach the authentication service. Try again.'

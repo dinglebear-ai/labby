@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { SWRConfig } from 'swr'
+import { toast } from 'sonner'
 import { getBrowserSessionContextIdentity, ownerBootstrapOffered } from '../../lib/auth/session-store.ts'
 
 import { LoginScreen } from './login-screen.tsx'
@@ -22,6 +23,20 @@ export function AuthBootstrap({ children }: AuthBootstrapProps) {
       void loadBrowserSession()
     }
   }, [bypassBrowserSessionAuth, session.status])
+
+  // An effect here runs after the page's own Toaster has mounted, so the
+  // notice also shows on the first paint after a reload.
+  const unavailableWorkspace = session.status === 'authenticated' ? session.unavailableWorkspace : undefined
+  const activeWorkspace = session.status === 'authenticated' && session.authority?.activeOwner.kind !== 'personal'
+    ? session.authority?.activeOwner.id
+    : 'Personal'
+  React.useEffect(() => {
+    if (!unavailableWorkspace) return
+    const name = unavailableWorkspace.length > 80 ? `${unavailableWorkspace.slice(0, 79)}…` : unavailableWorkspace
+    toast.warning(`${name} is no longer available to you. This tab now shows ${activeWorkspace}.`, {
+      id: 'workspace-unavailable', duration: Infinity, closeButton: true,
+    })
+  }, [unavailableWorkspace, activeWorkspace])
 
   if (bypassBrowserSessionAuth) {
     return <>{children}</>
