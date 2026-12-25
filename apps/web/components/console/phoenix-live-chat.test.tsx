@@ -466,6 +466,7 @@ test('a host that stays away is tried a few times, then the panel says so, and t
   chat.leave(true)
   chat.drop()
   await chat.when(() => chat.alert() !== undefined)
+  await chat.settle(1_000)
   assert.equal(chat.opened(), 4, 'three more after the first')
   assert.match(chat.alert() ?? '', /lost its connection to the agent host/)
   assert.deepEqual([chat.composer().value, chat.messages().at(-1)], ['', 'Mine'], 'nobody knows yet whether the host has it')
@@ -554,29 +555,37 @@ test('a chat whose panel closes while its connection comes back is let go', asyn
   assert.deepEqual([left(SESSION), left(CHAT)], [0, 0])
 })
 
-test('a chat whose panel closes while an answer waits for the connection is let go once it is sent', async (t) => {
-  const chat = await openChat(t, { retries: [100, 10, 10] })
-  const ask = needsApproval('rm -rf old')
-  chat.tellSession(added(), ask)
-  await chat.settle()
-  chat.known.inputNeeded = [ask.request]
-  chat.drop()
-  await chat.settle(10)
-  chat.hold()
-  await chat.press('Allow')
-  await chat.toggle()
-  chat.log.length = 0
-  chat.answer()
-  await chat.when(() => chat.dispatched.some(({ action }) => action.type === 'chat/toolCallConfirmed'))
-  chat.tellSession(settled('tool:w1'))
-  await chat.when(() => chat.log.includes(`unsubscribe ${CHAT}`))
-  const count = (line: string) => chat.log.filter((entry) => entry === line).length
-  assert.equal(count(`subscribe ${CHAT}`), count(`unsubscribe ${CHAT}`))
-  const opened = chat.opened()
-  chat.drop()
-  await chat.settle(300)
-  assert.equal(chat.opened(), opened, 'nothing is opened again for a closed panel')
-})
+for (const [what, sent, act] of [
+  ['an answer', 'chat/toolCallConfirmed', (chat) => chat.press('Allow')],
+  ['a declined question', 'chat/inputCompleted', (chat) => chat.press('Decline')],
+  ['a stop', 'chat/turnCancelled', (chat) => chat.press('Stop Phoenix')],
+  ['guidance', 'chat/pendingMessageSet', async (chat) => { await chat.write('Be brief'); await chat.submit() }],
+] satisfies Array<[string, string, (chat: Awaited<ReturnType<typeof openChat>>) => Promise<unknown>]>) {
+  test(`a chat whose panel closes while ${what} waits for the connection is let go once it is sent`, async (t) => {
+    const chat = await openChat(t, { retries: [100, 10, 10] })
+    const asks = [needsApproval('rm -rf old'), needsAnswer()]
+    chat.knownChat.activeTurn = { id: 't1', startedAt, message: user('Theirs'), responseParts: [] }
+    chat.known.inputNeeded = asks.map(({ request }) => request)
+    chat.tell(chat.begin('t1', 'Theirs'))
+    chat.tellSession(added(), ...asks)
+    await chat.settle()
+    chat.drop()
+    await chat.settle(10)
+    chat.hold()
+    await act(chat)
+    await chat.toggle()
+    chat.log.length = 0
+    chat.answer()
+    await chat.when(() => chat.dispatched.some(({ action }) => action.type === sent))
+    chat.tellSession(settled('tool:w1'), settled('input:q1'))
+    const count = (line: string) => chat.log.filter((entry) => entry === line).length
+    await chat.when(() => count(`subscribe ${CHAT}`) > 0 && count(`subscribe ${CHAT}`) === count(`unsubscribe ${CHAT}`))
+    const opened = chat.opened()
+    chat.drop()
+    await chat.settle(300)
+    assert.equal(chat.opened(), opened, 'nothing is opened again for a closed panel')
+  })
+}
 
 test('a host that restarted and names the turn anew does not make Phoenix say that the message never came', async (t) => {
   const chat = await openChat(t, { retries: [10, 10] })
