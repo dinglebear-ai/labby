@@ -984,11 +984,13 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
     width: auto !important;
     min-width: 0 !important;
   }
+  /* Ends above the sheet, which starts at 64px. The middle column never drops
+     below the 44px search button, so a long workspace name gives way instead. */
   .orbit-chrome {
-    top: calc(10px + env(safe-area-inset-top));
-    left: calc(10px + env(safe-area-inset-left));
-    right: calc(10px + env(safe-area-inset-right));
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    top: calc(10px + env(safe-area-inset-top)) !important;
+    left: calc(10px + env(safe-area-inset-left)) !important;
+    right: calc(10px + env(safe-area-inset-right)) !important;
+    grid-template-columns: auto minmax(44px, 1fr) auto !important;
   }
   .orbit-chrome [data-hide-mobile] {
     display: none !important;
@@ -2592,12 +2594,14 @@ html:not(.light) .orbit-sheet {
 
 .orbit-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .orbit-brand-mark { display: grid; place-items: center; }
-.orbit-brand-text { display: grid; gap: 3px; min-width: 0; }
+.orbit-brand-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
 /* Brand wordmark (docs/assets/brand): Manrope 800 at -0.042em, ink #e8f4fb with a cyan `by`. */
 .orbit-brand-name { font: 800 20px/1 var(--font-display); letter-spacing: -0.042em; color: #e8f4fb; text-decoration: none; }
 .orbit-brand-name span { color: #29b6f6; }
 .light .orbit-brand-name { color: var(--aurora-text-primary); }
-.orbit-brand-switch { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--aurora-text-muted); font: 500 13px/1.2 var(--font-sans); cursor: pointer; white-space: nowrap; }
+.orbit-brand-switch { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 0; border: 0; background: none; color: var(--aurora-text-muted); font: 500 13px/1.2 var(--font-sans); cursor: pointer; white-space: nowrap; }
+.orbit-brand-switch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.orbit-brand-switch > svg { flex: none; }
 .orbit-brand-switch:hover { color: var(--aurora-text-primary); }
 
 .orbit-pip {

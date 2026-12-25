@@ -234,3 +234,39 @@ test('every dock button stays on a phone screen, tall enough to touch', async ()
   setWidth(1280)
   assert.equal(style('.orbit-dock-btn', dock).minWidth, '44px', 'the floating dock keeps 44px buttons')
 })
+
+test('the phone top bar ends above the sheet and keeps the search button clear of a long workspace name', async () => {
+  const [{ ConsoleTopbar }, { ConsoleShellProvider }, { renderClient }, { ShellRoute }] = await Promise.all([
+    import('@/components/console/console-topbar.tsx'),
+    import('@/components/console/console-shell-context.tsx'),
+    import('@/lib/testing/dom-test-utils.tsx'),
+    import('@/components/console/orbit-shell.test-helpers.tsx'),
+  ])
+  document.body.replaceChildren()
+  view = await renderClient(
+    <ShellRoute pathname="/gateways">
+      <ConsoleShellProvider>
+        <div className="console-root orbit-root">
+          <ConsoleTopbar status={{ kind: 'loading' }} />
+          <section className="orbit-glass orbit-sheet" />
+        </div>
+      </ConsoleShellProvider>
+    </ShellRoute>,
+  )
+  // `calc(10px + env(...))` is 10px on a screen without insets.
+  const inset = (value: string) => px(value.replace(/^calc\((\d+px) \+ env\([^)]*\)\)$/, '$1'))
+  for (const width of WIDTHS) {
+    setWidth(width)
+    const chrome = style('.orbit-chrome')
+    const search = style('[data-searchbar]')
+    assert.ok(inset(chrome.top) + px(search.height) <= px(style('.orbit-sheet').top), `${width}px: the bar ends at ${inset(chrome.top) + px(search.height)}, the sheet starts at ${style('.orbit-sheet').top}`)
+    // Bell 32, gap 10, avatar 38 with its 2px margin; the middle column is the only one with a floor.
+    const middle = Number(chrome.gridTemplateColumns.match(/^auto minmax\((\d+)(?:px)?, ?1fr\) auto$/)?.[1] ?? 0)
+    assert.ok(middle >= 44, `${width}px: the search button's column is at least 44px, columns are ${chrome.gridTemplateColumns}`)
+    assert.ok(width - inset(chrome.left) - inset(chrome.right) - 2 * px(chrome.gap) - middle - 82 >= 46 + 60, `${width}px: the mark and the start of the workspace name fit`)
+  }
+  const name = style('[data-brand] .orbit-brand-switch > span')
+  assert.equal(style('.orbit-brand-switch').maxWidth, '100%')
+  assert.equal(name.textOverflow, 'ellipsis')
+  assert.equal(name.overflow, 'hidden')
+})
