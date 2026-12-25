@@ -794,17 +794,10 @@ export function SnippetsPageContent() {
                 return (
                   <React.Fragment key={key}>
                     <div
-                      role="button"
-                      tabIndex={0}
-                      aria-pressed={isSelected}
                       className="orbit-tr"
-                      onClick={() => setSelectedKey(isSelected ? null : key)}
-                      onKeyDown={(event) => {
-                        if (event.target !== event.currentTarget) return
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault()
-                          setSelectedKey(isSelected ? null : key)
-                        }
+                      // The name is the row's button; a click anywhere beside the buttons does the same.
+                      onClick={(event) => {
+                        if (!(event.target as HTMLElement).closest('button')) setSelectedKey(isSelected ? null : key)
                       }}
                       style={{ gridTemplateColumns: SNIPPET_COLUMNS }}
                     >
@@ -812,8 +805,10 @@ export function SnippetsPageContent() {
                         <span className="orbit-cell-name">
                           <span className="orbit-icon-box" aria-hidden="true" title={`${snippet.source} snippet · ${snippet.path}`}><FileCode2 /></span>
                           <span>
-                            <span className="orbit-mono">{snippet.name}</span>
-                            <span className="orbit-muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: 12 }}>{snippet.description ?? 'No description provided.'}</span>
+                            <button type="button" className="catalog-row-toggle" aria-pressed={isSelected} onClick={() => setSelectedKey(isSelected ? null : key)}>
+                              <span className="orbit-mono">{snippet.name}</span>
+                              <span className="orbit-muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: 12 }}>{snippet.description ?? 'No description provided.'}</span>
+                            </button>
                           </span>
                         </span>
                       </span>
@@ -827,12 +822,11 @@ export function SnippetsPageContent() {
                           className="orbit-icon-btn"
                           title="Execute now"
                           aria-label={`Execute ${snippet.name}`}
-                          onClick={(event) => {
-                            event.stopPropagation()
+                          onClick={() =>
                             withParams(snippet, 'Execute', (params) =>
                               snippetsApi.exec(snippet.name, params),
                             )
-                          }}
+                          }
                         >
                           <Play size={12} fill="currentColor" strokeWidth={0} />
                         </button>
@@ -1220,7 +1214,7 @@ export function SnippetsPageContent() {
             {createError ? <p role="alert" className="text-sm text-aurora-error">{createError}</p> : null}
           </div>
           <DialogFooter className="shrink-0">
-            {createStep > 0 ? <Button variant="outline" onClick={() => setCreateStep((step) => step - 1)} disabled={creating}><ChevronLeft className="size-4" /> Back</Button> : <Button variant="outline" onClick={() => requestCloseDraft('create')}>Cancel</Button>}
+            {createStep > 0 ? <Button variant="outline" onClick={() => { setCreateError(null); setCreateStep((step) => step - 1) }} disabled={creating}><ChevronLeft className="size-4" /> Back</Button> : <Button variant="outline" onClick={() => requestCloseDraft('create')}>Cancel</Button>}
             <div className="flex-1" />
             {createStep === 0 ? <Button onClick={() => setCreateStep(1)}>Use this pattern <ChevronRight className="size-4" /></Button> : createStep === 1 ? <Button onClick={applyBuilderDraft} disabled={!createName.trim()}>{createIntent === 'custom' ? 'Review code' : 'Build draft'} <ChevronRight className="size-4" /></Button> : <><Button variant="outline" onClick={() => void createSnippet(false)} disabled={creating}>{creating ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />} Validate and save</Button><Button onClick={() => void createSnippet(true)} disabled={creating}>{creating ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />} Save and run</Button></>}
           </DialogFooter>
