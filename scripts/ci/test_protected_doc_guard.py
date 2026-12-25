@@ -51,12 +51,16 @@ class PullRequestApi(http.server.ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, bodies: list[bytes], *, links: bool, short_body: bool) -> None:
+    def __init__(
+        self, bodies: list[bytes], *, links: bool, short_body: bool, status: int
+    ) -> None:
         super().__init__(("127.0.0.1", 0), PullRequestApiHandler)
         self.bodies = bodies
         self.links = links
         self.short_body = short_body
+        self.status = status
         self.requested_pages: list[int] = []
+        self.authorizations: list[str | None] = []
 
 
 class PullRequestApiHandler(http.server.BaseHTTPRequestHandler):
@@ -64,12 +68,16 @@ class PullRequestApiHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         url = urllib.parse.urlsplit(self.path)
-        page = int(urllib.parse.parse_qs(url.query)["page"][0])
+        query = urllib.parse.parse_qs(url.query)
+        page = int(query["page"][0])
         self.server.requested_pages.append(page)
+        self.server.authorizations.append(self.headers["Authorization"])
         bodies = self.server.bodies
-        found = url.path == "/repos/owner/repo/pulls/7/files"
+        found = (
+            url.path == "/repos/owner/repo/pulls/7/files" and query.get("per_page") == ["100"]
+        )
         body = bodies[page - 1] if page <= len(bodies) else b"[]"
-        self.send_response(200 if found else 404)
+        self.send_response(self.server.status if found else 404)
         if self.server.links and page < len(bodies):
             self.send_header("Link", f'<http://api.invalid/?page={page + 1}>; rel="next"')
         self.send_header("Content-Length", str(len(body) + self.server.short_body))
@@ -88,10 +96,17 @@ class ProtectedDocGuardCommandTests(unittest.TestCase):
     CLEAN = "protected-docs: no protected historical/work-product paths changed"
 
     def run_guard(
-        self, *pages: object, links: bool = False, short_body: bool = False
+        self,
+        *pages: object,
+        links: bool = False,
+        short_body: bool = False,
+        status: int = 200,
+        approved: str = "false",
+        token: str = "test-token",
     ) -> subprocess.CompletedProcess[str]:
         bodies = [page if isinstance(page, bytes) else json.dumps(page).encode() for page in pages]
-        with PullRequestApi(bodies, links=links, short_body=short_body) as server:
+        api = PullRequestApi(bodies, links=links, short_body=short_body, status=status)
+        with api as server:
             thread = threading.Thread(target=server.serve_forever, args=(0.01,))
             thread.start()
             try:
@@ -101,12 +116,12 @@ class ProtectedDocGuardCommandTests(unittest.TestCase):
                         str(MODULE_PATH),
                         "--repo=owner/repo",
                         "--pr-number=7",
-                        "--approved=false",
+                        f"--approved={approved}",
                     ],
                     env={
                         **os.environ,
                         "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
-                        "GITHUB_TOKEN": "test-token",
+                        "GITHUB_TOKEN": token,
                         "NO_PROXY": "127.0.0.1",
                         "no_proxy": "127.0.0.1",
                     },
@@ -118,6 +133,7 @@ class ProtectedDocGuardCommandTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
             self.requested_pages = server.requested_pages
+            self.authorizations = server.authorizations
         return result
 
     def assert_blocked(self, result: subprocess.CompletedProcess[str], *paths: str) -> None:
@@ -159,12 +175,37 @@ class ProtectedDocGuardCommandTests(unittest.TestCase):
         moved = changed("attic/old.md", "renamed", previous_filename=old)
         self.assert_blocked(self.run_guard([moved, changed(old, "added")]), old)
 
+    def test_copying_a_file_into_the_protected_trees_is_blocked(self) -> None:
+        copied = changed("docs/sessions/new.md", "copied", previous_filename="notes/new.md")
+        self.assert_blocked(self.run_guard([copied]), "docs/sessions/new.md")
+
+    def test_previous_path_counts_whatever_else_happened_to_the_file(self) -> None:
+        old = "docs/sessions/old.md"
+        self.assert_blocked(self.run_guard([changed("a.md", previous_filename=old)]), old)
+
+    def test_approval_label_allows_a_protected_change(self) -> None:
+        result = self.run_guard([changed("docs/sessions/old.md")], approved="true")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("explicit approval present", result.stdout)
+        self.assertEqual(self.requested_pages, [])
+
+    def test_token_is_required_and_sent_without_surrounding_whitespace(self) -> None:
+        for token in ("", " \n"):
+            with self.subTest(token=token):
+                result = self.run_guard([], token=token)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(result.stderr, "protected-docs: GITHUB_TOKEN is required\n")
+                self.assertEqual(self.requested_pages, [])
+        self.assertEqual(self.run_guard([], token="test-token\n").returncode, 0)
+        self.assertEqual(self.authorizations, ["Bearer test-token"])
+
     def test_changes_outside_the_protected_trees_pass(self) -> None:
         result = self.run_guard(
             [
                 changed("README.md"),
                 changed("docs/b.md", "renamed", previous_filename="docs/a.md"),
                 changed("docs/c.md", previous_filename=None),
+                changed("docs/d.md", "copied", previous_filename="docs/sessions/old.md"),
             ]
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -217,6 +258,9 @@ class ProtectedDocGuardCommandTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assert_not_inspected(self.run_guard(body), reason)
         self.assert_not_inspected(self.run_guard([], short_body=True), "IncompleteRead")
+        for status in (403, 404, 502):
+            with self.subTest(status=status):
+                self.assert_not_inspected(self.run_guard([], status=status), f"HTTP Error {status}")
 
 
 if __name__ == "__main__":

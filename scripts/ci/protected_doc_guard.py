@@ -25,9 +25,11 @@ def entry_paths(entry: object) -> list[str]:
     """Return the path of a listed file and, for a moved file, the path it left."""
     if not isinstance(entry, dict):
         raise RuntimeError("GitHub pull-request file entry was not an object")
+    status, previous = entry.get("status"), entry.get("previous_filename")
     paths = [entry.get("filename")]
-    if entry.get("status") == "renamed" or entry.get("previous_filename") is not None:
-        paths.append(entry.get("previous_filename"))
+    # A copy leaves its source unchanged, so only its own path counts.
+    if status == "renamed" or (previous is not None and status != "copied"):
+        paths.append(previous)
     if not all(isinstance(path, str) and path for path in paths):
         raise RuntimeError("GitHub pull-request file entry had a missing or invalid path")
     return paths
@@ -75,7 +77,7 @@ def main() -> int:
         print(f"protected-docs: explicit approval present via {args.approval_label}")
         return 0
 
-    token = os.environ.get("GITHUB_TOKEN", "")
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
         print("protected-docs: GITHUB_TOKEN is required", file=sys.stderr)
         return 2
