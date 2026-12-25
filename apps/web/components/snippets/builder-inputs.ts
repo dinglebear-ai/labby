@@ -14,19 +14,25 @@ export function inputSpecFromSchema(schema: ParameterSchema): SnippetInputSpec {
     typeof schema.type === 'string' && supported.includes(schema.type)
       ? (schema.type as SnippetInputType)
       : 'json'
+  // Frontmatter holds a description on one line and strips quotes at its ends.
+  const description =
+    typeof schema.description === 'string'
+      ? schema.description.replace(/\s+/g, ' ').replace(/^[\s"]+|[\s"]+$/g, '')
+      : ''
   return {
     ty,
     required: true,
-    ...(typeof schema.description === 'string'
-      ? { description: schema.description }
-      : {}),
+    ...(description ? { description } : {}),
   }
 }
 function exampleType(value: unknown): SnippetInputType {
   if (typeof value === 'boolean' || typeof value === 'string')
     return typeof value as SnippetInputType
   if (typeof value === 'number')
-    return Number.isInteger(value) ? 'integer' : 'number'
+    // The server reads integers as 64-bit.
+    return Number.isInteger(value) && Math.abs(value) < 2 ** 63
+      ? 'integer'
+      : 'number'
   return 'json'
 }
 
@@ -68,8 +74,8 @@ export function builderInputSpecs(
         : []
     }
     const value = examples[name]
-    if (sensitive(name, spec.default) || sensitive(name, value))
-      return [[name, withoutDefault(spec)]]
+    if (sensitive(name, value))
+      return [[name, spec.default === undefined ? spec : withoutDefault(spec)]]
     // A required input keeps its example for the first run only.
     if (spec.required && spec.default === undefined) return [[name, spec]]
     return [[name, {

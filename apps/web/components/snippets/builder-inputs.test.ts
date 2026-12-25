@@ -94,3 +94,31 @@ test('a removed example drops its default and keeps the input only while a step 
   assert.deepEqual(Object.keys(builderInputSpecs(existing, {}, inheritedInputSchema(plan, {}))), ['host', 'never'])
   assert.deepEqual(Object.keys(builderInputSpecs(existing, {}, inheritedInputSchema({ version: 1, steps: [] }, {}))), ['never'])
 })
+
+test('an example is judged on its own when the default it replaces held a credential', () => {
+  assert.deepEqual(
+    builderInputSpecs({ settings: { ty: 'object', required: false, default: { password: 'synthetic-private' } } }, { settings: { host: 'node' } }),
+    { settings: { ty: 'object', required: false, default: { host: 'node' } } },
+  )
+})
+
+test('a first-run credential leaves an optional input without a default as declared', () => {
+  const existing = {
+    token: { ty: 'string' as const, required: false },
+    settings: { ty: 'object' as const, required: false },
+  }
+  assert.deepEqual(builderInputSpecs(existing, { token: 'synthetic-private', settings: { password: 'synthetic-private' } }), existing)
+  assert.deepEqual(builderInputSpecs(existing, {}), existing)
+})
+
+test('a whole number beyond 64 bits is declared as a number', () => {
+  const specs = builderInputSpecs({ limit: { ty: 'integer', required: false, default: 5 } }, { limit: 1e30, size: 2 ** 63, small: 2 ** 53 })
+  assert.deepEqual([specs.limit.ty, specs.size.ty, specs.small.ty], ['number', 'number', 'integer'])
+})
+
+test('an input declared from a tool schema keeps its description on one line', () => {
+  const spec = inputSpecFromSchema({ type: 'string', description: '"Node" to read.\n\n  Use a "short name"\n' })
+  assert.equal(spec.description, 'Node" to read. Use a "short name')
+  assert.match(inputSpecsFrontmatter({ host: spec }).join('\n'), /\n {4}description: Node" to read\. Use a "short name$/)
+  assert.deepEqual(inputSpecFromSchema({ type: 'string', description: ' \n' }), { ty: 'string', required: true })
+})
