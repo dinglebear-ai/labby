@@ -494,7 +494,8 @@ keyed on the pair. Lock entries are retained for the lifetime of the process.
 The client refreshes expiring tokens and reacts to upstream authorization challenges:
 
 - **Proactive:** rmcp refreshes an access token inside its 30-second expiry
-  buffer. Operator status refresh starts inside the five-minute window.
+  buffer. Operator status refresh starts inside the five-minute window. Neither
+  closes a connection: running calls finish and later requests carry the new token.
 - **Reactive (401):** the pinned rmcp HTTP auth client attempts one silent
   refresh after an authenticated request receives an authorization challenge.
   It retries the request only if a different access token was returned; a

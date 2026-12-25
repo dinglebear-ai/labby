@@ -202,10 +202,12 @@ spans; baggage is never an authorization or routing input. See
   spuriously trip the guard. Do not inline that recovery state back into the
   outer relay future.
 - OAuth credential mutation is an execution barrier, not merely a token-cache
-  update. Callback replacement, refresh, clear, and shared-provider revocation
+  update. Callback replacement, clear, a refresh the provider rejects, and shared-provider revocation
   must route through `pool/oauth_invalidation.rs` so initialized subject peers,
   OAuth relay peers, and task-retained peers are closed before success is
-  reported. Never log raw OAuth subjects from this boundary; emit only
+  reported. A successful refresh of the same grant changes no authority: live
+  clients load the token from the credential store for every request, so their
+  peers and running calls stay. Never log raw OAuth subjects from this boundary; emit only
   `upstream`, a bounded `reason`, and per-cache invalidation counts.
 - **Exposure is enforced on discovery *and* on access.** `expose_tools`,
   `expose_resources`, and `expose_prompts` must each gate the listing path and

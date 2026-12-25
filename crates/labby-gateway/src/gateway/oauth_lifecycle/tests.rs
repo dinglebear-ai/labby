@@ -228,67 +228,158 @@ fn prefer_client_metadata_document_false_opts_in_to_dynamic_registration() {
     );
 }
 
-#[tokio::test]
-async fn status_refresh_rejection_invalidates_cached_runtime_authority() {
-    use labby_auth::upstream::{
-        cache::OauthClientCache, encryption::load_key, manager::UpstreamOauthManager,
-        store::SqliteCredentialStore,
-    };
-    use rmcp::transport::auth::{CredentialStore, StoredCredentials};
-    use std::sync::Arc;
-    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "issuer": format!("{}/mcp", server.uri()),
-            "authorization_endpoint":format!("{}/authorize",server.uri()),
-            "token_endpoint":format!("{}/token",server.uri()),
-            "code_challenge_methods_supported":["S256"]
-        })))
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .respond_with(
-            ResponseTemplate::new(400).set_body_json(serde_json::json!({"error":"invalid_grant"})),
+/// A gateway whose `alice` signed in at one OAuth upstream with `stored`, and
+/// whose authorization server answers every token request with `answer`.
+struct StatusFixture {
+    _directory: tempfile::TempDir,
+    _server: wiremock::MockServer,
+    config: UpstreamConfig,
+    store: labby_auth::upstream::store::SqliteCredentialStore,
+    cache: labby_auth::upstream::cache::OauthClientCache,
+    gateway: crate::gateway::manager::GatewayManager,
+}
+
+impl StatusFixture {
+    async fn new(
+        answer: wiremock::ResponseTemplate,
+        token: serde_json::Value,
+        received_at: i64,
+    ) -> Self {
+        use labby_auth::upstream::{
+            cache::OauthClientCache, encryption::load_key, manager::UpstreamOauthManager,
+            store::SqliteCredentialStore,
+        };
+        use rmcp::transport::auth::{CredentialStore, StoredCredentials};
+        use std::sync::Arc;
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": format!("{}/mcp", server.uri()),
+                "authorization_endpoint":format!("{}/authorize",server.uri()),
+                "token_endpoint":format!("{}/token",server.uri()),
+                "code_challenge_methods_supported":["S256"]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let directory = tempfile::tempdir().unwrap();
+        let sqlite = labby_auth::sqlite::SqliteStore::open(directory.path().join("auth.db"))
+            .await
+            .unwrap();
+        let key = load_key("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+        let mut config = lifecycle_test_upstream("status", true);
+        config.url = Some(format!("{}/mcp", server.uri()));
+        config.oauth.as_mut().unwrap().registration = UpstreamOauthRegistration::Preregistered {
+            client_id: "status-client".into(),
+            client_secret_env: None,
+        };
+        let credentials: StoredCredentials = serde_json::from_value(serde_json::json!({
+            "client_id": "status-client",
+            "token_response": token,
+            "granted_scopes": [],
+            "token_received_at": received_at,
+            "issuer": format!("{}/mcp", server.uri())
+        }))
+        .unwrap();
+        let store = SqliteCredentialStore::new(sqlite.clone(), key.clone(), &config.name, "alice");
+        store.save(credentials).await.unwrap();
+        let managers = Arc::new(dashmap::DashMap::new());
+        managers.insert(
+            config.name.clone(),
+            UpstreamOauthManager::new(
+                sqlite,
+                key,
+                config.clone(),
+                "http://127.0.0.1/callback".into(),
+            ),
+        );
+        let cache = OauthClientCache::new(Arc::clone(&managers));
+        drop(rustls::crypto::ring::default_provider().install_default());
+        let runtime = crate::gateway::runtime::GatewayRuntimeHandle::default();
+        runtime
+            .swap(Some(Arc::new(
+                crate::upstream::pool::UpstreamPool::new().with_oauth_client_cache(cache.clone()),
+            )))
+            .await;
+        let gateway = crate::gateway::manager::GatewayManager::new(
+            directory.path().join("config.toml"),
+            runtime,
         )
-        .mount(&server)
-        .await;
-    let directory = tempfile::tempdir().unwrap();
-    let sqlite = labby_auth::sqlite::SqliteStore::open(directory.path().join("auth.db"))
+        .with_oauth_client_cache(cache.clone())
+        .with_upstream_oauth_managers(managers);
+        Self {
+            _directory: directory,
+            _server: server,
+            config,
+            store,
+            cache,
+            gateway,
+        }
+    }
+}
+
+/// Reading the status renews a token that is about to run out. The person, the
+/// account and the grant stay the same, so whatever runs on them does too.
+#[tokio::test]
+async fn status_renewal_keeps_the_connections_of_the_same_sign_in() {
+    let now = labby_auth::util::now_unix();
+    let fixture = StatusFixture::new(
+        wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "renewed-access", "refresh_token": "renewed-refresh",
+            "token_type": "Bearer", "expires_in": 3600
+        })),
+        serde_json::json!({"access_token": "first-access", "refresh_token": "first-refresh",
+            "token_type": "Bearer", "expires_in": 200}),
+        now,
+    )
+    .await;
+    let (config, cache) = (&fixture.config, &fixture.cache);
+    // What a live connection holds.
+    let live = cache.get_or_build(config, "alice").await.unwrap();
+    assert_eq!(live.get_access_token().await.unwrap(), "first-access");
+    let authority = cache.lifecycle_epoch_for(&config.name, "alice");
+    let pool = fixture.gateway.current_pool_sync().unwrap();
+
+    let status = fixture
+        .gateway
+        .upstream_oauth_status(&config.name, "alice")
         .await
         .unwrap();
-    let key = load_key("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
-    let mut config = lifecycle_test_upstream("status-rejection", true);
-    config.url = Some(format!("{}/mcp", server.uri()));
-    config.oauth.as_mut().unwrap().registration = UpstreamOauthRegistration::Preregistered {
-        client_id: "status-client".into(),
-        client_secret_env: None,
-    };
-    let client_id = match &config.oauth.as_ref().unwrap().registration {
-        UpstreamOauthRegistration::Preregistered { client_id, .. } => client_id.clone(),
-        _ => unreachable!(),
-    };
-    let credentials: StoredCredentials = serde_json::from_value(serde_json::json!({
-        "client_id":client_id,"token_response":{"access_token":"expired-access",
-        "refresh_token":"rejected-refresh","token_type":"Bearer","expires_in":1},
-        "granted_scopes":[],"token_received_at":1,
-        "issuer": format!("{}/mcp", server.uri())
-    }))
-    .unwrap();
-    let store = SqliteCredentialStore::new(sqlite.clone(), key.clone(), &config.name, "alice");
-    store.save(credentials).await.unwrap();
-    let managers = Arc::new(dashmap::DashMap::new());
-    managers.insert(
-        config.name.clone(),
-        UpstreamOauthManager::new(
-            sqlite.clone(),
-            key,
-            config.clone(),
-            "http://127.0.0.1/callback".into(),
-        ),
+
+    assert!(status.refresh_attempted && status.refreshed);
+    assert!(status.seconds_until_expiry.unwrap() > 3000);
+    assert!(
+        authority.is_current(),
+        "a renewal is no change of authority"
     );
-    let cache = OauthClientCache::new(Arc::clone(&managers));
-    drop(rustls::crypto::ring::default_provider().install_default());
+    assert_eq!(cache.ready_client_count(), 1);
+    assert_eq!(
+        live.get_access_token().await.unwrap(),
+        "renewed-access",
+        "a live connection continues with the renewed token"
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &pool,
+        &fixture.gateway.current_pool_sync().unwrap()
+    ));
+}
+
+#[tokio::test]
+async fn status_refresh_rejection_invalidates_cached_runtime_authority() {
+    use rmcp::transport::auth::CredentialStore as _;
+    let fixture = StatusFixture::new(
+        wiremock::ResponseTemplate::new(400)
+            .set_body_json(serde_json::json!({"error":"invalid_grant"})),
+        serde_json::json!({"access_token":"expired-access",
+            "refresh_token":"rejected-refresh","token_type":"Bearer","expires_in":1}),
+        1,
+    )
+    .await;
+    let (config, cache, store) = (&fixture.config, &fixture.cache, &fixture.store);
     let client = rmcp::transport::AuthClient::new(
         reqwest::Client::new(),
         rmcp::transport::AuthorizationManager::new(config.url.as_deref().unwrap())
@@ -296,21 +387,12 @@ async fn status_refresh_rejection_invalidates_cached_runtime_authority() {
             .unwrap(),
     );
     cache
-        .publish_prebuilt(&config, "alice", Arc::new(client))
+        .publish_prebuilt(config, "alice", std::sync::Arc::new(client))
         .unwrap();
     let rejected = cache.lifecycle_epoch_for(&config.name, "alice");
     let unrelated = cache.lifecycle_epoch_for(&config.name, "bob");
-    let runtime = crate::gateway::runtime::GatewayRuntimeHandle::default();
-    runtime
-        .swap(Some(Arc::new(
-            crate::upstream::pool::UpstreamPool::new().with_oauth_client_cache(cache.clone()),
-        )))
-        .await;
-    let gateway =
-        crate::gateway::manager::GatewayManager::new(directory.path().join("config.toml"), runtime)
-            .with_oauth_client_cache(cache.clone())
-            .with_upstream_oauth_managers(managers);
-    let status = gateway
+    let status = fixture
+        .gateway
         .upstream_oauth_status(&config.name, "alice")
         .await
         .unwrap();

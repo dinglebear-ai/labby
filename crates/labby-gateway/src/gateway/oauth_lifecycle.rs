@@ -909,36 +909,12 @@ impl GatewayManager {
                 Ok(did_refresh) => {
                     refreshed = did_refresh;
                     if did_refresh {
+                        // Same person, account and grant. Live connections read
+                        // the token from the store for every request, so they
+                        // go on with the renewed one: closing them, or
+                        // rebuilding the pool, would only cut off running calls.
                         self.invalidate_oauth_status_discovery(upstream, Some(subject))
                             .await;
-                        self.invalidate_subject_oauth_runtime(
-                            upstream,
-                            subject,
-                            "oauth.credentials.refresh",
-                            false,
-                        )
-                        .await;
-                        // Fire-and-forget: rediscovery is a full reload that can
-                        // outlive this request future's deadline; the detached
-                        // task applies (and logs) on its own.
-                        if let Err(error) = self
-                            .reload_with_origin_detached(
-                                Some("upstream-oauth.status.refresh"),
-                                None,
-                                std::time::Duration::ZERO,
-                            )
-                            .await
-                        {
-                            tracing::warn!(
-                                service = "upstream_oauth",
-                                action = "status",
-                                upstream,
-                                subject,
-                                kind = error.kind(),
-                                elapsed_ms = started.elapsed().as_millis(),
-                                "upstream oauth status: refreshed token but gateway rediscovery failed"
-                            );
-                        }
                     }
                     row = manager.credential_row(subject).await.map_err(|e| {
                         tracing::warn!(
