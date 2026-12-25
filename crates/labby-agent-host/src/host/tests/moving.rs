@@ -891,18 +891,16 @@ async fn chats_in_the_folder_labby_made_keep_it() {
     let history = den.root.path().join("agent/projects").join(folder);
     std::fs::create_dir_all(&history).unwrap();
     let name = format!("{}.jsonl", id_of(&two).as_str());
-    let id = {
-        // Nothing to move yet.
-        let why = step(&mut here, "offer", json!({})).await.unwrap_err();
-        assert!(why.contains("no id") || why.contains("no message"), "{why}");
-        name
-    };
-    std::fs::write(history.join(id), "two\n").unwrap();
-    let dispatcher = den.host.dispatcher();
-    let mut core = dispatcher.lock();
-    let first = core.sessions.get_mut(URI).unwrap().record.as_mut().unwrap();
-    first.provider_session_id = Some(AGENT.to_owned());
-    drop(core);
+    // Nothing to move yet.
+    let why = step(&mut here, "offer", json!({})).await.unwrap_err();
+    assert!(why.contains("no id"), "{why}");
+    std::fs::write(history.join(name), "two\n").unwrap();
+    {
+        let dispatcher = den.host.dispatcher();
+        let mut core = dispatcher.lock();
+        let first = core.sessions.get_mut(URI).unwrap().record.as_mut().unwrap();
+        first.provider_session_id = Some(AGENT.to_owned());
+    }
     let id = copy_own(&mut here, &mut there).await;
     step(&mut here, "commit", id.clone()).await.unwrap();
     step(&mut there, "finish", id).await.unwrap();

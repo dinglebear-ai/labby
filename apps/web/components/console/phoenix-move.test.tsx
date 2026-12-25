@@ -96,7 +96,7 @@ test('a chat moves to the machine that is picked, with its progress shown', asyn
     panel.server.moves = [moving({ to: 'steamy', state: 'done' })]
     await act(async () => done(Response.json({ session: CHAT })))
     await panel.settle()
-    assert.match(panel.panel(), /Fix the build now runs on steamy/)
+    assert.match(panel.panel(), /“Fix the build” now runs on steamy/)
     assert.doesNotMatch(panel.panel(), /hello there/, 'the chat that left is still open')
     assert.equal(panel.menu(), '')
   } finally { await panel.close() }

@@ -761,7 +761,10 @@ mod tests {
     fn a_move_is_forgotten_when_its_owner_says_so() {
         let (alice, eve) = (OwnerId::new("forget-alice"), OwnerId::new("forget-eve"));
         let forget = json!({"forget": "ahp-session:/s"});
-        let count = |owner, params| list(owner, params).unwrap().as_array().unwrap().len();
+        let count = |owner: &OwnerId, params: &Value| {
+            let listed = list(owner, params).unwrap();
+            listed.as_array().unwrap().len()
+        };
         let going = Progress::start(&alice, "ahp-session:/s", "mac", true).unwrap();
         assert_eq!(count(&alice, &forget), 1, "it goes on");
         going.end(&Err(unfinished(&ToolError::Sdk {

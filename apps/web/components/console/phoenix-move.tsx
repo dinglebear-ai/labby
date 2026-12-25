@@ -145,7 +145,7 @@ export function PhoenixMoveMenu({ session, title, working, moves }: { session?: 
                 {machines.map((name) => <ToggleGroup.Item key={name} value={name}>{name}</ToggleGroup.Item>)}
               </ToggleGroup.Root>
               <label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Folder there</span><Input aria-label="Folder there" placeholder="Same folder as here" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} value={folder} onChange={(event) => setFolder(event.target.value)} /></label>
-              <p className="phoenix-meta">{title} stops here and goes on there, with its whole history and the session’s other chats. Project files are not copied, so the folder must be there already.</p>
+              <p className="phoenix-meta">“{title}” stops here and goes on there, with its whole history and the session’s other chats. Project files are not copied, so the folder must be there already.</p>
               {problem ? <p role="alert" className="phoenix-agent-error">{problem}</p> : null}
               {working ? <p role="status" className="phoenix-meta">You can move it once the agent is done.</p> : null}
               <Button data-visible-label type="submit" size="sm" disabled={!machine || busy || working}>{busy ? 'Moving…' : machine ? `Move to ${machine}` : 'Choose a machine'}</Button>

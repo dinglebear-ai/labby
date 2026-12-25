@@ -481,7 +481,7 @@ export function PhoenixAvailability() {
   }
 
   const allMoves = usePhoenixMoves(agentHost, open && session.status === 'authenticated' && status?.available === true, String(identity ?? ''), ({ session: moved, to: machine }) => {
-    const name = threadHistory.find((thread) => thread.session_id === moved)?.title || 'The chat'
+    const name = threadHistory.find((thread) => thread.session_id === moved)?.title
     // A chat that is set up to move meanwhile keeps its menu.
     if (!sessionIdRef.current || moved === sessionIdRef.current) setMoveOpen(false)
     if (machine) {
@@ -491,7 +491,7 @@ export function PhoenixAvailability() {
     } else {
       void agentHost.list().then((result) => { if (identity === getBrowserSessionContextIdentity()) setThreadHistory(result.sessions ?? []) }, () => undefined)
     }
-    setWorkflowNotice(machine ? `${name} now runs on ${machine}. Open it from there.` : `${name} now runs here.`)
+    setWorkflowNotice(`${name ? `“${name}”` : 'The chat'} now runs ${machine ? `on ${machine}. Open it from there.` : 'here.'}`)
   })
   // One that is here again needs no finishing.
   const moves = { ...allMoves, open: allMoves.open.filter((move) => move.state === 'moving' || !threadHistory.some((thread) => thread.session_id === move.session)) }
