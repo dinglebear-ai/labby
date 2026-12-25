@@ -2,7 +2,8 @@
 //!
 //! An agent writes an artifact to a file in its session's folders and shows it
 //! with [`TOOL`], which the host offers on the MCP server that also lends it the
-//! tools of clients. The file is the only copy. Clients read it with
+//! tools of clients. What it saves as an artifact in Labby's Code Mode shows by
+//! itself, if it is a page. The file is the only copy. Clients read it with
 //! `resourceRead` at an address that means nothing to anyone else, is new for
 //! each version, is never logged and ends with the host: canvases are not kept.
 //! Labby never serves an artifact over HTTP, so none can run on its origin or
@@ -15,10 +16,10 @@ use ahp_types::state::CanvasState;
 use serde_json::{Value, json};
 
 use super::{ConnId, Core, action};
-use crate::OwnerId;
 use crate::host::Dispatcher;
-use crate::host::dispatchable::{file_uri, uri_path};
+use crate::host::dispatchable::{file_uri, session_uri, uri_path};
 use crate::host::server::workspace_of;
+use crate::{OwnerId, SessionId};
 
 /// The tool an agent shows an artifact with.
 pub(in crate::host) const TOOL: &str = "show_artifact";
@@ -26,21 +27,51 @@ const PREFIX: &str = "ahp-canvas:/";
 const ADDRESS_PREFIX: &str = "labby-artifact:/";
 /// Most artifacts one chat shows. The oldest goes for a new one.
 const MAX_SHOWN: usize = 16;
+/// Most of those that the agent only saved.
+const MAX_SAVED: usize = 8;
 const MAX_TEXT: usize = 200;
 
 pub(super) struct CanvasEntry {
     pub(super) inc: u64,
     pub(super) owner: OwnerId,
     chat: String,
-    /// The file, as a URI.
-    file: String,
+    file: ShownFile,
     pub(super) state: CanvasState,
     pub(super) subs: HashSet<ConnId>,
 }
 
-/// What an agent asks to show.
+/// Where an artifact is.
+#[derive(Clone)]
+pub(in crate::host) struct ShownFile {
+    /// As a URI.
+    pub(in crate::host) uri: String,
+    pub(in crate::host) saved: Option<Saved>,
+}
+
+/// An artifact of Code Mode, which each run saves in a folder of its own.
+#[derive(Clone)]
+pub(in crate::host) struct Saved {
+    /// The folder of the run.
+    pub(in crate::host) folder: PathBuf,
+    /// Its path there, which its next version has too.
+    path: String,
+    pub(in crate::host) content_type: &'static str,
+}
+
+impl ShownFile {
+    /// Whether `other` is a version of this artifact.
+    fn is_same(&self, other: &Self) -> bool {
+        match (&self.saved, &other.saved) {
+            (Some(one), Some(other)) => one.path == other.path,
+            (None, None) => self.uri == other.uri,
+            _ => false,
+        }
+    }
+}
+
+/// What an agent shows.
 struct Shown {
-    file: String,
+    file: ShownFile,
     title: String,
     status: Option<String>,
 }
@@ -137,8 +168,43 @@ fn find(folders: &[PathBuf], asked: &Value) -> Result<Shown, String> {
     Ok(Shown {
         title: text("title").or(name).unwrap_or_default(),
         status: text("status"),
-        file: file_uri(&own),
+        file: ShownFile {
+            uri: file_uri(&own),
+            saved: None,
+        },
     })
+}
+
+impl Dispatcher {
+    /// Show an artifact in the chat of the agent that saved it with Code Mode,
+    /// at `path` in the `folder` of its run, if it is one that a page can show.
+    pub fn show_saved(&self, session: &SessionId, folder: &Path, path: &str, declared: &str) {
+        let Some(content_type) = page_type(path, declared) else {
+            return;
+        };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let shown = Shown {
+            title: name.chars().take(MAX_TEXT).collect(),
+            status: None,
+            file: ShownFile {
+                uri: file_uri(&folder.join(path)),
+                saved: Some(Saved {
+                    folder: folder.to_owned(),
+                    path: path.to_owned(),
+                    content_type,
+                }),
+            },
+        };
+        let shown = self
+            .lock()
+            .show_canvas(&session_uri(session.as_str()), shown);
+        tracing::info!(
+            surface = "agent_host",
+            %session,
+            error = shown.err(),
+            "an agent saved an artifact that its chat can show"
+        );
+    }
 }
 
 fn new_address() -> String {
@@ -156,7 +222,8 @@ impl Core {
             .ok_or("the chat is closed")?;
         let owner = entry.owner.clone();
         let known = self.canvases.iter();
-        let known = known.filter(|(_, canvas)| canvas.chat == chat && canvas.file == shown.file);
+        let known =
+            known.filter(|(_, canvas)| canvas.chat == chat && canvas.file.is_same(&shown.file));
         let known = known
             .map(|(uri, canvas)| (uri.clone(), canvas.state.clone()))
             .next();
@@ -164,9 +231,31 @@ impl Core {
             state.title = Some(shown.title);
             state.status = shown.status;
             state.uri = Some(new_address());
+            if let Some(canvas) = self.canvases.get_mut(&uri) {
+                canvas.file = shown.file;
+            }
             self.change_canvas(&uri, &state);
             return Ok(());
         }
+        // What it only saved makes room first, and never for more of its kind
+        // than its share.
+        let mut listed = self.canvases_of(&chat);
+        let is_saved = |uri: &String| {
+            let canvas = self.canvases.get(uri);
+            canvas.is_some_and(|canvas| canvas.file.saved.is_some())
+        };
+        let saved = listed.iter().filter(|uri| is_saved(uri)).count();
+        let old = if (shown.file.saved.is_some() && saved >= MAX_SAVED)
+            || (listed.len() >= MAX_SHOWN && saved > 0)
+        {
+            listed.iter().position(is_saved)
+        } else if listed.len() < MAX_SHOWN {
+            None
+        } else if shown.file.saved.is_some() {
+            return Err("the chat shows as many as it can".to_owned());
+        } else {
+            Some(0)
+        };
         let id = uuid::Uuid::new_v4().to_string();
         let uri = format!("{PREFIX}{id}");
         let state = json!({"instanceId": id, "extensionId": "labby", "extensionName": "Labby",
@@ -181,11 +270,9 @@ impl Core {
             subs: HashSet::new(),
         };
         self.canvases.insert(uri.clone(), canvas);
-        let mut listed = self.canvases_of(&chat);
         listed.push(uri);
-        let over = listed.len().saturating_sub(MAX_SHOWN);
-        for old in listed.drain(..over) {
-            self.drop_canvas(&old);
+        if let Some(old) = old {
+            self.drop_canvas(&listed.remove(old));
         }
         let listed: Vec<Value> = listed.iter().map(|uri| json!({"resource": uri})).collect();
         let news = json!({"type": "chat/canvasesChanged", "canvases": listed});
@@ -228,7 +315,7 @@ impl Core {
     }
 
     /// The file at an artifact's address, for a client that may see the canvas.
-    pub(in crate::host) fn artifact_at(&self, conn: ConnId, address: &str) -> Option<String> {
+    pub(in crate::host) fn artifact_at(&self, conn: ConnId, address: &str) -> Option<ShownFile> {
         let owner = self.owner_of(conn)?;
         let mut canvases = self.canvases.values();
         let at = |canvas: &&CanvasEntry| canvas.state.uri.as_deref() == Some(address);
@@ -257,12 +344,34 @@ impl Core {
             inc: self.next_inc(),
             owner,
             chat: String::new(),
-            file: String::new(),
+            file: ShownFile {
+                uri: String::new(),
+                saved: None,
+            },
             state,
             subs: HashSet::new(),
         };
         self.canvases.insert(uri.to_owned(), canvas);
     }
+}
+
+/// The media type of an artifact that a page can show: by its file's name, or
+/// else as its agent declares it.
+fn page_type(path: &str, declared: &str) -> Option<&'static str> {
+    const PAGES: [&str; 7] = [
+        "text/html",
+        "text/markdown",
+        "image/svg+xml",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+    ];
+    let declared = declared.split(';').next().unwrap_or_default().trim();
+    let kind = content_type(path).unwrap_or(declared);
+    PAGES
+        .into_iter()
+        .find(|page| page.eq_ignore_ascii_case(kind))
 }
 
 /// The media type of an artifact, by its file's name.

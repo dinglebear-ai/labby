@@ -368,6 +368,114 @@ async fn a_browser_that_signs_out_loses_its_connection() {
     assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
 }
 
+/// What a hosted agent saves with Labby's Code Mode shows beside its own chat,
+/// whoever else runs the same code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_an_agent_saves_shows_beside_its_chat() {
+    const PUBLIC: &str = "http://127.0.0.1:7777";
+    const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    let files = tempfile::tempdir().expect("a folder for the test");
+    let root = files.path().canonicalize().expect("a real folder");
+    let config = agents::config(&root, &root).expect("Labby's config");
+    let labby = LiveLabbyBuilder::new()
+        .config(config)
+        .env("LABBY_AUTH_MODE", "oauth")
+        .env("LABBY_PUBLIC_URL", PUBLIC)
+        .env("LABBY_AUTH_ADMIN_EMAIL", "owner@corp.example")
+        .env("LABBY_GOOGLE_CLIENT_ID", "client")
+        .env("LABBY_GOOGLE_CLIENT_SECRET", "made-up")
+        .env("LABBY_TOKEN_ENCRYPTION_KEY", KEY)
+        .env("LABBY_AUTH_SQLITE_PATH", root.join("auth.db"))
+        .env("LABBY_AUTH_KEY_PATH", root.join("auth-key.pem"))
+        .start()
+        .await
+        .expect("start Labby");
+    let base = labby.connection().base_url.clone();
+    // As if the owner had signed in: a token signed with Labby's own key.
+    let keys = labby_auth::jwt::SigningKeys::load_or_create(&root.join("auth-key.pem"))
+        .expect("Labby's key");
+    let now = usize::try_from(jiff::Timestamp::now().as_second()).expect("a time");
+    let claims = labby_auth::jwt::AccessClaims {
+        iss: PUBLIC.into(),
+        sub: "owner-subject".into(),
+        aud: format!("{PUBLIC}/mcp"),
+        exp: now + 600,
+        iat: now,
+        jti: "made-up".into(),
+        scope: "lab:admin".into(),
+        azp: "app".into(),
+        identity_issuer: Some("https://accounts.google.com".into()),
+        ..Default::default()
+    };
+    let token = keys.issue_access_token(&claims).expect("a token");
+    let host = Host {
+        url: format!("{}/v1/agent-host", base.replacen("http", "ws", 1)),
+        token,
+        work: root.clone(),
+        transcripts: root,
+    };
+    let shows = async {
+        let peer = peer::Peer::start(&host, "app").await?;
+        let one = peer.session(&host, "talker", serde_json::json!({})).await?;
+        let two = peer.session(&host, "talker", serde_json::json!({})).await?;
+        // The token each agent got, as its own MCP client would send it.
+        let mut agents = Vec::new();
+        for start in host.sent("talker", "session/new") {
+            let servers = start["mcpServers"].as_array().into_iter().flatten();
+            let labby = servers.clone().find(|server| server["name"] == "labby");
+            let bearer = labby.and_then(|server| server["headers"][0]["value"].as_str());
+            agents.push(bearer.ok_or("the agent got no Labby tools")?.to_owned());
+        }
+        let run = async |bearer: &str, code: &str| {
+            let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "codemode", "arguments": {"code": code}}});
+            let answer = reqwest::Client::new()
+                .post(format!("{base}/mcp"))
+                .header("authorization", bearer)
+                .header("accept", "application/json, text/event-stream")
+                .json(&call)
+                .send()
+                .await
+                .map_err(peer::text)?;
+            answer.text().await.map_err(peer::text)
+        };
+        let titles = async |chat: &str| {
+            let state = peer.state(chat).await?;
+            let mut titles = Vec::new();
+            for canvas in state["canvases"].as_array().into_iter().flatten() {
+                let canvas = canvas["resource"].as_str().unwrap_or_default();
+                let canvas = peer.state(canvas).await?;
+                let read = serde_json::json!({"channel": peer::ROOT, "uri": canvas["uri"]});
+                let read: serde_json::Value = peer.call("resourceRead", read).await?;
+                titles.push((canvas["title"].clone(), read["data"].clone()));
+            }
+            Check::Ok(titles)
+        };
+        // A run that fails later still saved its page, and a person's own run is
+        // no agent's.
+        let first = "async () => { await writeArtifact('a.html', '<p>one</p>'); throw new Error('later'); }";
+        let owner = format!("Bearer {}", host.token);
+        let said = run(&owner, "async () => await writeArtifact('mine.html', 'x')").await?;
+        peer::ensure(said.contains("mine.html"), said)?;
+        run(&agents[0], first).await?;
+        let page = "async () => { await writeArtifact('b.md', '# two'); await writeArtifact('b.json', '{}'); for (const end = Date.now() + 1000; Date.now() < end;); return 1; }";
+        let both = tokio::join!(run(&agents[0], page), run(&agents[1], page));
+        (both.0?, both.1?);
+        let is = |title: &str, data: &str| (title.into(), data.into());
+        let shown = titles(&one.chat).await?;
+        let want = vec![is("a.html", "<p>one</p>"), is("b.md", "# two")];
+        peer::ensure(shown == want, format!("the first chat shows {shown:?}"))?;
+        let shown = titles(&two.chat).await?;
+        let want = vec![is("b.md", "# two")];
+        peer::ensure(shown == want, format!("the second chat shows {shown:?}"))
+    };
+    let shows: Check = shows.await;
+    let log = labby.diagnostic_log_tail();
+    let cleanup = labby.finish().await;
+    assert_eq!(shows, Ok(()), "{log}");
+    assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
+}
+
 /// The names above are those of this version. A new one adds some.
 #[test]
 fn the_roster_is_of_the_version_in_use() {

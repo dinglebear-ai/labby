@@ -23,7 +23,7 @@ use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
 use labby_agent_host::usage::Usage;
-use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue};
+use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue, SessionId};
 use labby_auth::upstream::encryption::{EncryptionKey, open_with_aad, seal_with_aad};
 use labby_primitives::action::{ActionSpec, ParamSpec};
 use serde_json::{Value, json};
@@ -899,6 +899,23 @@ pub async fn installation_host(
     })
     .await
     .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
+}
+
+/// What shows the artifacts that a Code Mode run saves beside the chat of the
+/// agent that runs it, by the id of the access token it called with. `None`
+/// when no hosted agent holds that token.
+pub fn artifact_saved(token: &str) -> Option<(SessionId, labby_codemode::ArtifactSaved)> {
+    let (_, tokens, _, _, dispatcher) = HOST.get()?;
+    let tokens = Arc::clone(tokens.as_ref()?);
+    let session = tokens.session_of(token)?;
+    let (dispatcher, token) = (dispatcher.clone(), token.to_owned());
+    let saved = move |folder: &Path, path: &str, kind: &str| {
+        // The agent can have stopped, and its session's id can be another's now.
+        if let Some(session) = tokens.session_of(&token) {
+            dispatcher.show_saved(&session, folder, path, kind);
+        }
+    };
+    Some((session, Arc::new(saved)))
 }
 
 /// Let clients turn ACP v2 on and off, for the agents that start from then on,

@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 use self::place::{Closed, Fence, Last, Place, failed, id_of, step};
 use super::dispatchable::file_uri;
 use super::server::{Dispatcher, params, reply};
-use super::state::{ConnId, RpcError, canvases, rpc_error};
+use super::state::{ConnId, Grant, RpcError, canvases, rpc_error};
 
 /// Most bytes of a file in one answer. A linked Labby's relay takes frames of
 /// 16 MiB, and text can double in size as JSON.
@@ -234,10 +234,20 @@ impl Files {
             )
         };
         let file = self.dispatcher.lock().artifact_at(conn, &p.uri);
-        let address = std::mem::replace(&mut p.uri, file.ok_or_else(gone)?);
-        match read(fence, &p) {
+        let file = file.ok_or_else(gone)?;
+        let address = std::mem::replace(&mut p.uri, file.uri);
+        // One that Code Mode saved is in Labby's own folder: only the folder of
+        // its run opens, and only for this file.
+        let run = file
+            .saved
+            .as_ref()
+            .map(|saved| Fence::new(vec![Grant::of_run(saved.folder.clone())], None));
+        let run = run.transpose()?;
+        let named = canvases::content_type(&p.uri);
+        let kind = file.saved.map_or(named, |saved| Some(saved.content_type));
+        match read(run.as_ref().unwrap_or(fence), &p) {
             Ok(mut answer) => {
-                if let Some(kind) = canvases::content_type(&p.uri) {
+                if let Some(kind) = kind {
                     answer["contentType"] = json!(kind);
                 }
                 Ok(answer)

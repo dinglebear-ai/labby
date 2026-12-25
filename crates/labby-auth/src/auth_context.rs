@@ -12,6 +12,10 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedClientId(pub Arc<str>);
 
+/// The `jti` of the verified access token that a request came with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessTokenId(pub Arc<str>);
+
 /// Stored in request extensions by the HTTP auth middleware (see
 /// [`crate::middleware::AuthLayer`]).
 #[derive(Debug, Clone)]

@@ -1099,8 +1099,17 @@ Canvases are not kept over a restart of Labby; the files are.
 
 Labby serves no artifact over HTTP, so none runs on its origin or with its
 sign-in. A client that shows one has to do the same: put it in a sandboxed frame
-with an origin of its own. An artifact that an agent saves elsewhere, with Code
-Mode's `writeArtifact` or in the file stash, does not show by itself.
+with an origin of its own.
+
+What an agent saves with `writeArtifact` in Labby's Code Mode shows by itself, also
+when the run fails later, if it is something a page can show: HTML, Markdown, SVG,
+PNG, JPEG, GIF or WebP, by the file's name or else by its declared type. Saving to
+the same path again, in any run, shows the new version. A chat lists the newest 8 of these,
+and they make room for what the agent shows on purpose. Labby knows the
+session by the token its agent called with, so nobody else's run shows there. The
+file stays in Labby's artifact store and goes when that prunes it. Files in the
+file stash, files that a tool returned, and those of a snippet that runs outside
+Code Mode do not show by themselves.
 
 ### Sign-in through a client
 

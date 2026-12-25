@@ -115,6 +115,14 @@ impl AgentMcpTokens {
         state.live.retain(|_, (held, _)| held != subject);
     }
 
+    /// The session whose agent holds the token `jti` now.
+    pub fn session_of(&self, jti: &str) -> Option<SessionId> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut live = state.live.iter();
+        live.find(|(_, (_, held))| held == jti)
+            .map(|(session, _)| session.clone())
+    }
+
     fn mint(&self, sign_in: &SignIn) -> Result<(String, String, String), String> {
         let config = &self.auth.config;
         let issuer = config
