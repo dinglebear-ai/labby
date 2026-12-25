@@ -25,6 +25,8 @@ pub(crate) mod test_support;
 const SUBJECT: &str = "gateway";
 /// What the lock file says while somebody signs in.
 const SIGNING_IN: &str = "signing-in";
+/// No command holds a saved sign-in longer: a sign-in ends after five minutes.
+const MAX_HOLD: Duration = Duration::from_mins(6);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SessionProfile {
@@ -79,7 +81,7 @@ pub(crate) fn server_url(raw: &str) -> Result<Url> {
             "invalid_param",
             labby_runtime::agent_error::AgentRecoveryAction::ReviseAndRetry,
             format!("{why}."),
-            "Use the server's own address, such as `--server https://labby.example`. For a Labby at another kind of address, set LABBY_MCP_HTTP_TOKEN instead of signing in.".into(),
+            "Use the server's own address, such as `--server https://labby.example`. For a Labby at another kind of address, set LABBY_SERVER_URL and LABBY_MCP_HTTP_TOKEN instead of signing in.".into(),
         )
     };
     let url = Url::parse(raw)
@@ -180,7 +182,8 @@ fn upstream(server: &Url, registration: &UpstreamOauthRegistration) -> Result<Up
 /// does in the lock file, so a command that waits in vain can name it.
 async fn lock_profile(path: &Path, doing: Doing) -> Result<std::fs::File> {
     let mut lock = labby_auth::util::open_restricted_lock_file(&path.join("session.lock"))?;
-    for _ in 0..100 {
+    // Under the ten seconds that a command gives a connection to answer.
+    for _ in 0..80 {
         match lock.try_lock() {
             Ok(()) => {
                 let word = match doing {
@@ -200,9 +203,13 @@ async fn lock_profile(path: &Path, doing: Doing) -> Result<std::fs::File> {
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
     }
+    // Unreadable on Windows while it is locked. A holder that wrote nothing, such
+    // as an older Labby, leaves the words of one long gone.
     let mut holder = String::new();
-    // Not readable while it is locked on Windows.
-    drop((&lock).take(64).read_to_string(&mut holder));
+    let written = lock.metadata().and_then(|file| file.modified());
+    if written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < MAX_HOLD)) {
+        drop((&lock).take(64).read_to_string(&mut holder));
+    }
     let mut words = holder.split_whitespace();
     let pid = words.next().and_then(|pid| pid.parse().ok());
     let doing = match words.next() {
@@ -335,20 +342,23 @@ pub(crate) async fn login_with_output(
 ) -> Result<()> {
     let started = std::time::Instant::now();
     let origin = failure::shown(server);
-    tracing::info!(surface = "cli", service = "auth", action = "login", %origin, "sign-in started");
+    // This target is logged by default and stays off the console.
+    tracing::info!(target: "labby::cli::audit", surface = "cli", service = "auth",
+        action = "login", %origin, "sign-in started");
     match login_to_profile(server, selection, format).await {
         Ok(()) => {
-            tracing::info!(surface = "cli", service = "auth", action = "login", %origin,
+            tracing::info!(target: "labby::cli::audit", surface = "cli", service = "auth",
+                action = "login", %origin,
                 elapsed_ms = started.elapsed().as_millis(), "signed in");
             Ok(())
         }
         Err(error) => {
+            let logged = failure::for_log(&error);
             let error = failure::of_login(server, &error);
-            // The command prints the error itself; this target stays off its console.
             tracing::warn!(target: "labby::cli::audit", surface = "cli", service = "auth",
                 action = "login", %origin,
                 elapsed_ms = started.elapsed().as_millis(), kind = error.kind(),
-                error = error.user_message(), "sign-in failed");
+                cause = logged, "sign-in failed");
             Err(error.into())
         }
     }
@@ -540,24 +550,28 @@ async fn clear_profile_credentials(
 pub(crate) async fn logout(server: &Url) -> Result<bool> {
     let server = server_url(server.as_str())?;
     let path = profile_path(&server)?;
+    logout_of_profile(&path)
+        .await
+        .map_err(|error| saved_unusable(&server, &error))
+}
+
+async fn logout_of_profile(path: &Path) -> Result<bool> {
     if !path.try_exists()? || !path.join("client.json").try_exists()? {
         return Ok(false);
     }
-    crate::installation::InstallationPaths::from_root(&path)?;
-    let _lock = lock_profile(&path, Doing::Using)
-        .await
-        .map_err(|error| failure::of_saved(&server, &error))?;
-    if read_profile(&path)?.is_none() {
+    crate::installation::InstallationPaths::from_root(path)?;
+    let _lock = lock_profile(path, Doing::Using).await?;
+    if read_profile(path)?.is_none() {
         return Ok(false);
     }
-    let key = private_key(&path, false)?;
+    let key = private_key(path, false)?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(key)?;
     let key = labby_auth::at_rest::TokenEncryptionKey::from_encoded(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
     )?;
     let store =
         labby_auth::sqlite::SqliteStore::open_with_key(path.join("oauth.db"), Some(key)).await?;
-    clear_profile_credentials(&path, &store).await
+    clear_profile_credentials(path, &store).await
 }
 
 /// Returns no session only when this authority has never been configured.
@@ -583,10 +597,10 @@ pub(crate) async fn token_for_root(root: &Path, server: &Url) -> Result<Option<S
 
 /// Say, also in the log, why the sign-in saved for `server` cannot be used.
 fn saved_unusable(server: &Url, error: &anyhow::Error) -> anyhow::Error {
+    let logged = failure::for_log(error);
     let error = failure::of_saved(server, error);
-    // Whoever asked reports the error itself; this target stays off the console.
     tracing::warn!(target: "labby::cli::audit", service = "auth", action = "saved_session", origin = %failure::shown(server),
-        kind = error.kind(), error = error.user_message(), "a saved sign-in could not be used");
+        kind = error.kind(), cause = logged, "a saved sign-in could not be used");
     error.into()
 }
 
@@ -975,10 +989,13 @@ mod tests {
             ));
             drop(holder);
         }
-        // Left by a Labby that wrote nothing into it.
+        // An older Labby holds it and wrote nothing: the words are of one before.
+        drop(lock_profile(dir.path(), Doing::SigningIn).await.unwrap());
         let holder =
             labby_auth::util::open_restricted_lock_file(&dir.path().join("session.lock")).unwrap();
-        holder.set_len(0).unwrap();
+        holder
+            .set_modified(std::time::SystemTime::now() - MAX_HOLD)
+            .unwrap();
         holder.try_lock().unwrap();
         let error = lock_profile(dir.path(), Doing::Using).await.unwrap_err();
         assert!(matches!(

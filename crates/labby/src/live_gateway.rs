@@ -299,7 +299,7 @@ pub async fn detect(
         // Keep the OAuth refresh future out of every CLI command's stack frame.
         token = Box::pin(crate::oauth::cli_session::token(base_url))
             .await
-            .map_err(|error| saved_cli_error(base_url, &error))?;
+            .map_err(|error| saved_cli_error(&error))?;
         token.is_some()
     } else {
         false
@@ -345,11 +345,11 @@ pub(crate) async fn detect_bound_bearer_target(
 }
 
 /// The saved sign-in says itself why it cannot be used.
-fn saved_cli_error(server: &Url, error: &anyhow::Error) -> ToolError {
+fn saved_cli_error(error: &anyhow::Error) -> ToolError {
     error
         .downcast_ref::<ToolError>()
         .cloned()
-        .unwrap_or_else(|| crate::oauth::cli_session::failure::not_signed_in(server))
+        .unwrap_or_else(|| ToolError::internal_message(format!("{error:#}")))
 }
 
 /// Select only the encrypted OAuth profile under this protected installation.
@@ -361,7 +361,7 @@ pub(crate) async fn detect_bound_saved_cli_target(
     let base_url = normalize_explicit_target(server)?;
     let token = crate::oauth::cli_session::token_for_root(root, &base_url)
         .await
-        .map_err(|error| saved_cli_error(&base_url, &error))?
+        .map_err(|error| saved_cli_error(&error))?
         .ok_or_else(|| crate::oauth::cli_session::failure::not_signed_in(&base_url))?;
     let mut gateway = detect_bound_bearer_target(server, token).await?;
     gateway.saved_cli_session = Some(root.to_path_buf());
@@ -432,7 +432,7 @@ async fn detect_targets(
                     actions,
                 ))),
                 Err(failure) => {
-                    let error = probe_error(&base_url, &failure, true);
+                    let error = probe_error(&base_url, &failure, true, source.name());
                     tracing::warn!(
                         surface,
                         service = "gateway",
@@ -783,9 +783,37 @@ fn probe_status_error(
     }
 }
 
-fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool) -> ToolError {
-    use crate::oauth::cli_session::failure::{how_to_get_in, with_next};
+/// Which sign-in or token to set right: each way to choose a server has its own.
+fn how_to_get_in(server: &Url, source: &str, refused: bool) -> String {
+    let origin = sanitized_origin(server);
+    // Browser sign-in takes only an https origin.
+    let browser = crate::oauth::cli_session::server_url(server.as_str()).is_ok();
+    let named =
+        source == ExplicitSource::Argument.name() || source == ExplicitSource::Context.name();
+    if source == ExplicitSource::Plugin.name() {
+        "Set the API token in the settings of the Labby plugin (CLAUDE_PLUGIN_OPTION_API_TOKEN) to the token of that Labby, then start it again.".to_owned()
+    } else if named && browser {
+        format!("Run `labby auth login --server {origin}`, then run this again.")
+    } else if named {
+        format!(
+            "Set LABBY_SERVER_URL to {server} and LABBY_MCP_HTTP_TOKEN to its token, then run this again without --server or --context, which use neither."
+        )
+    } else if source == ExplicitSource::Operator.name() && browser {
+        if refused {
+            format!(
+                "If LABBY_MCP_HTTP_TOKEN is set, correct or unset it, since it goes before a sign-in. Otherwise run `labby auth login --server {origin}`. Then run this again."
+            )
+        } else {
+            format!(
+                "Run `labby auth login --server {origin}`, or set LABBY_MCP_HTTP_TOKEN to its token. Then run this again."
+            )
+        }
+    } else {
+        "Set LABBY_MCP_HTTP_TOKEN to the token of that Labby, then run this again.".to_owned()
+    }
+}
 
+fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool, source: &str) -> ToolError {
     let suppression = if explicit {
         "; local fallback suppressed"
     } else {
@@ -800,11 +828,11 @@ fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool) -> ToolEr
         _ => None,
     };
     if let Some(message) = unauthorized {
-        return with_next(
+        return crate::oauth::cli_session::failure::with_next(
             failure.kind,
             labby_runtime::agent_error::AgentRecoveryAction::Reauthenticate,
             message,
-            how_to_get_in(base_url),
+            how_to_get_in(base_url, source, failure.kind == "auth_failed"),
         );
     }
     ToolError::Sdk {
@@ -1024,7 +1052,9 @@ impl LiveGateway {
             Some(actions) => Ok(actions.clone()),
             None => fetch_actions(&self.client, &self.base_url, self.token.as_deref())
                 .await
-                .map_err(|failure| probe_error(&self.base_url, &failure, self.explicit)),
+                .map_err(|failure| {
+                    probe_error(&self.base_url, &failure, self.explicit, self.source)
+                }),
         }
     }
 
@@ -1557,9 +1587,12 @@ impl LiveGateway {
                 sdk_kind: "bridge_transport_error".to_string(),
                 message: "remote Labby MCP initialization timed out".to_string(),
             })?
-            .map_err(|error| ToolError::Sdk {
-                sdk_kind: "bridge_transport_error".to_string(),
-                message: format!("remote Labby MCP initialization failed: {error}"),
+            .map_err(|error| match error.downcast::<ToolError>() {
+                Ok(known) => known,
+                Err(error) => ToolError::Sdk {
+                    sdk_kind: "bridge_transport_error".to_string(),
+                    message: format!("remote Labby MCP initialization failed: {error}"),
+                },
             })
     }
 }
@@ -1915,9 +1948,13 @@ pub(crate) mod tests {
             ),
         ] {
             let failure = probe_status_error(ProbeStage::Actions, status, credentials_supplied);
-            let envelope =
-                probe_error(&Url::parse("https://example.com/").unwrap(), &failure, true)
-                    .to_agent_value();
+            let envelope = probe_error(
+                &Url::parse("https://example.com/").unwrap(),
+                &failure,
+                true,
+                "--server",
+            )
+            .to_agent_value();
             assert_eq!(envelope["kind"], expected_kind);
             assert_eq!(envelope["recovery"]["action"], expected_recovery);
             assert_eq!(envelope["recovery"]["same_arguments"], "never");
@@ -2291,6 +2328,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_refused_command_is_told_to_fix_what_it_really_used() {
+        let web = Url::parse("https://labby.example").unwrap();
+        let local = Url::parse("http://127.0.0.1:8765").unwrap();
+        for (server, source, login, variable) in [
+            (&web, "--server", true, None),
+            (&web, "CLI connection context", true, None),
+            (&local, "--server", false, Some("LABBY_SERVER_URL")),
+            (&web, "LABBY_SERVER_URL", true, Some("LABBY_MCP_HTTP_TOKEN")),
+            (
+                &local,
+                "LABBY_SERVER_URL",
+                false,
+                Some("LABBY_MCP_HTTP_TOKEN"),
+            ),
+            (
+                &web,
+                "CLAUDE_PLUGIN_OPTION_SERVER_URL",
+                false,
+                Some("CLAUDE_PLUGIN_OPTION_API_TOKEN"),
+            ),
+            (&web, "opportunistic", false, Some("LABBY_MCP_HTTP_TOKEN")),
+        ] {
+            for refused in [true, false] {
+                let told = how_to_get_in(server, source, refused);
+                assert_eq!(told.contains("labby auth login"), login, "{source}: {told}");
+                match variable {
+                    Some(variable) => assert!(told.contains(variable), "{source}: {told}"),
+                    None => assert!(!told.contains("LABBY_"), "{source}: {told}"),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn explicit_probe_error_is_sanitized_and_suppresses_fallback() {
         let base_url = Url::parse("https://example.com/").unwrap();
         let error = probe_error(
@@ -2302,6 +2373,7 @@ pub(crate) mod tests {
                 message: "daemon probe returned HTTP 401 Unauthorized".to_string(),
             },
             true,
+            "LABBY_SERVER_URL",
         );
         assert_eq!(error.kind(), "auth_required");
         assert!(error.to_string().contains("local fallback suppressed"));

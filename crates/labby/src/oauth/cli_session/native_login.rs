@@ -118,6 +118,7 @@ where
             theme,
         )?;
         tracing::info!(
+            target: "labby::cli::audit",
             surface = "cli",
             service = "auth",
             action = "login",

@@ -32,9 +32,7 @@ pub async fn run(
     let raw = args
         .server
         .or_else(|| std::env::var("LABBY_SERVER_URL").ok())
-        .context(
-            "no server to sign in to: pass --server https://labby.example, or set LABBY_SERVER_URL",
-        )?;
+        .context("set LABBY_SERVER_URL or pass --server")?;
     let server = crate::oauth::cli_session::server_url(&raw)?;
     let registration = if let Some(url) = args.client_metadata_url {
         Some(UpstreamOauthRegistration::ClientMetadataDocument { url })

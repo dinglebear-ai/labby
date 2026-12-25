@@ -853,6 +853,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_keeps_its_own_next_step() {
+        let server = url::Url::parse("https://labby.example").unwrap();
+        let error = crate::oauth::cli_session::failure::not_signed_in(&server).into();
+        let value = cli_error_value("server list", &error, "internal_error");
+        assert_eq!(
+            value["error"]["recovery"]["guidance"],
+            "Run `labby auth login --server https://labby.example`, then run this again."
+        );
+        assert_eq!(value["error"]["side_effects"], "none_expected");
+    }
+
+    #[test]
     fn json_cli_failure_wraps_unstructured_anyhow_errors() {
         let value = cli_error_value("setup", &anyhow!("dependency exploded"), "internal_error");
 

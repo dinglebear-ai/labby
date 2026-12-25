@@ -378,6 +378,10 @@ mod tests {
             let native = NativeAuthorization::discover(&origin, &m).unwrap().unwrap();
             let session = native.start(&format!("{origin}/authorize")).await.unwrap();
             let error = session.poll().await.unwrap_err();
+            assert_eq!(
+                error.to_string().contains("answered 400"),
+                path == "expired"
+            );
             assert!(!error.to_string().contains("private-poll-secret"));
         }
         let mut m = metadata(&origin);

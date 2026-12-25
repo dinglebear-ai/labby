@@ -558,7 +558,7 @@ stdio OAuth uses the same explicit CLI policy. Routine OAuth console events and 
 (`-vv` enables trace diagnostics).
 
 One command at a time uses the sign-in saved for a server. A command that waits
-more than ten seconds says whether another `labby auth login` or another command
+about ten seconds says whether another `labby auth login` or another command
 holds it, and its process id. Each sign-in, and each saved sign-in that cannot be
 used, is logged with `service = "auth"`, the server's address and the error kind,
 never with a token, code or sign-in link.

@@ -24,7 +24,7 @@ pub(super) enum Doing {
 /// Failures that need words of their own.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Failure {
-    #[error("another labby command is using this saved sign-in")]
+    #[error("another labby sign-in or command is using this saved sign-in")]
     Busy { doing: Doing, pid: Option<u32> },
     #[error("nobody finished the sign-in within five minutes")]
     TimedOut,
@@ -91,21 +91,57 @@ fn cause(error: &anyhow::Error) -> String {
     said.trim_end_matches('.').to_owned()
 }
 
+/// The server answered, and said no to this sign-in. Its own trouble, such as
+/// `server_error`, is not in here.
+fn refusal(error: &anyhow::Error) -> Option<&'static str> {
+    let said = format!("{error:#}").to_ascii_lowercase();
+    [
+        "oauth_needs_reauth",
+        "invalid_client",
+        "invalid_grant",
+        "invalid_scope",
+        "invalid_target",
+        "invalid_request",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "access_denied",
+    ]
+    .into_iter()
+    .find(|code| said.contains(code))
+}
+
 /// The server, or the way to it, did not answer as it should. A later try can
 /// work with the same sign-in.
 fn network_kind(error: &anyhow::Error) -> Option<&'static str> {
-    if let Some(OauthError::Egress { kind, .. }) = error.downcast_ref() {
-        return (!matches!(
-            kind,
-            OAuthEgressKind::ValidationFailed | OAuthEgressKind::SsrfBlocked
-        ))
-        .then(|| kind.as_str());
+    match error.downcast_ref() {
+        Some(OauthError::Egress { kind, .. })
+            if !matches!(
+                kind,
+                OAuthEgressKind::ValidationFailed | OAuthEgressKind::SsrfBlocked
+            ) && refusal(error).is_none() =>
+        {
+            Some(kind.as_str())
+        }
+        Some(_) => None,
+        None => (matches!(error.downcast_ref(), Some(AuthError::TokenRefreshFailed(_)))
+            && refusal(error).is_none())
+        .then_some("network_error"),
     }
-    matches!(
-        error.downcast_ref(),
-        Some(AuthError::TokenRefreshFailed(_) | AuthError::HttpError(_))
-    )
-    .then_some("network_error")
+}
+
+/// What the log may say about `error`: its text where Labby wrote all of it, and
+/// else the code, since a server can send anything back, such as what it was sent.
+pub(super) fn for_log(error: &anyhow::Error) -> String {
+    match error.downcast_ref() {
+        Some(OauthError::Egress { kind, .. }) if *kind != OAuthEgressKind::UpstreamError => {
+            cause(error)
+        }
+        Some(known) => refusal(error).unwrap_or(known.kind()).to_owned(),
+        None if error.is::<Failure>() || error.is::<ToolError>() => in_words(error),
+        None => refusal(error)
+            .unwrap_or("see what the command printed")
+            .to_owned(),
+    }
 }
 
 fn busy(server: &str, doing: Doing, pid: Option<u32>) -> ToolError {
@@ -172,12 +208,17 @@ pub(super) fn of_login(server: &Url, error: &anyhow::Error) -> ToolError {
                 "Check the address, and that Labby runs there and can be reached from this computer. Then run `labby auth login --server {server}` again."
             ),
         ),
+        // The server refused, or something on this computer is in the way.
         None => with_next(
-            "auth_failed",
-            AgentRecoveryAction::Reauthenticate,
+            if error.is::<OauthError>() {
+                "auth_failed"
+            } else {
+                "internal_error"
+            },
+            AgentRecoveryAction::ReviseAndRetry,
             format!("The sign-in to {server} did not finish: {cause}."),
             format!(
-                "Run `labby auth login --server {server}` again. If it fails the same way, look in the log of that Labby."
+                "Fix that, then run `labby auth login --server {server}` again. If the server refused it, the log of that Labby says more."
             ),
         ),
     }
@@ -193,14 +234,8 @@ pub(super) fn of_saved(server: &Url, error: &anyhow::Error) -> ToolError {
         return busy(&server, *doing, *pid);
     }
     let ended = matches!(error.downcast_ref(), Some(OauthError::NeedsReauth(_)))
-        || matches!(
-            error.downcast_ref(),
-            Some(
-                AuthError::AuthorizationRequired
-                    | AuthError::TokenRefreshRejected(_)
-                    | AuthError::TokenExpired
-            )
-        );
+        || matches!(error.downcast_ref(), Some(AuthError::AuthorizationRequired))
+        || refusal(error) == Some("oauth_needs_reauth");
     if ended {
         return with_next(
             "auth_failed",
@@ -209,46 +244,45 @@ pub(super) fn of_saved(server: &Url, error: &anyhow::Error) -> ToolError {
             format!("Run `labby auth login --server {server}`, then run this again."),
         );
     }
+    let refused = refusal(error).is_some();
     let cause = cause(error);
+    if refused {
+        return with_next(
+            "auth_failed",
+            AgentRecoveryAction::Reauthenticate,
+            format!("{server} no longer takes your saved sign-in: {cause}."),
+            format!("Run `labby auth login --server {server}`, then run this again."),
+        );
+    }
     match network_kind(error) {
         Some(kind) => with_next(
             kind,
             AgentRecoveryAction::RetryLater,
             format!("Could not renew your saved sign-in to {server}: {cause}."),
-            "Check that Labby runs there and can be reached from this computer, then run this again. You are still signed in.".into(),
+            format!(
+                "Check that Labby runs there and can be reached from this computer, then run this again. If it keeps failing, run `labby auth login --server {server}`."
+            ),
         ),
         None => with_next(
             "auth_failed",
-            AgentRecoveryAction::Reauthenticate,
+            AgentRecoveryAction::ReviseAndRetry,
             format!("Your saved sign-in to {server} cannot be used: {cause}."),
-            format!("Run `labby auth login --server {server}` to replace it, then run this again."),
+            format!(
+                "Fix that, then run this again. If you cannot, run `labby auth login --server {server}` to replace the sign-in."
+            ),
         ),
     }
 }
 
 /// No usable sign-in is saved for a server that was asked for by name.
 pub(crate) fn not_signed_in(server: &Url) -> ToolError {
+    let server = shown(server);
     with_next(
         "auth_required",
         AgentRecoveryAction::Reauthenticate,
-        format!(
-            "You are not signed in to {} on this computer.",
-            shown(server)
-        ),
-        how_to_get_in(server),
+        format!("You are not signed in to {server} on this computer."),
+        format!("Run `labby auth login --server {server}`, then run this again."),
     )
-}
-
-/// `labby auth login` takes only an HTTPS origin; the rest take a token.
-pub(crate) fn how_to_get_in(server: &Url) -> String {
-    if super::server_url(server.as_str()).is_ok() {
-        format!(
-            "Run `labby auth login --server {}`, then run this again. If you use a token instead, check the one in LABBY_MCP_HTTP_TOKEN.",
-            shown(server)
-        )
-    } else {
-        "Set LABBY_MCP_HTTP_TOKEN to the token of that Labby, then run this again. Browser sign-in needs an https address without a path.".to_owned()
-    }
 }
 
 #[cfg(test)]
@@ -307,36 +341,74 @@ mod tests {
     }
 
     #[test]
-    fn only_an_ended_sign_in_asks_for_a_new_one() {
+    fn a_saved_sign_in_is_called_dead_only_when_it_is() {
         let server = Url::parse("https://labby.example").unwrap();
-        for ended in [
-            AuthError::AuthorizationRequired,
-            AuthError::TokenRefreshRejected("invalid_grant".into()),
+        let login = "Run `labby auth login --server https://labby.example`, then";
+        // As the manager reports a refresh that the server answered with an error.
+        let answered = |said: &str| OauthError::Egress {
+            kind: OAuthEgressKind::UpstreamError,
+            message: format!("Token refresh failed: Server returned error response: {said}"),
+        };
+        for (error, says) in [
+            (
+                OauthError::NeedsReauth("rejected".into()),
+                "expired or was revoked",
+            ),
+            (
+                answered("oauth_needs_reauth: google refresh token is revoked"),
+                "expired or was revoked",
+            ),
+            (
+                answered("invalid_client: unknown client"),
+                "no longer takes",
+            ),
         ] {
-            let told = of_saved(&server, &ended.into());
+            let told = of_saved(&server, &error.into());
             assert_eq!(told.kind(), "auth_failed");
-            assert!(told.user_message().contains("expired or was revoked"));
-            assert!(next(&told).contains("labby auth login --server https://labby.example"));
+            assert!(told.user_message().contains(says), "{told}");
+            assert!(next(&told).starts_with(login), "{told}");
         }
-        let away = AuthError::TokenRefreshFailed("connection refused".into());
-        let told = of_saved(&server, &away.into());
-        assert_eq!(told.kind(), "network_error");
-        assert!(told.user_message().contains("connection refused"));
-        assert!(!next(&told).contains("auth login"));
-        assert!(in_words(&told.into()).contains("still signed in"));
+        for error in [
+            answered("server_error: try later"),
+            OauthError::Egress {
+                kind: OAuthEgressKind::Timeout,
+                message: "no answer".into(),
+            },
+        ] {
+            let told = of_saved(&server, &error.into());
+            assert_ne!(told.kind(), "auth_failed");
+            assert!(next(&told).starts_with("Check that Labby runs"), "{told}");
+        }
     }
 
     #[test]
-    fn a_server_without_browser_sign_in_is_not_sent_to_it() {
-        for (server, login) in [
-            ("https://labby.example", true),
-            ("http://127.0.0.1:8765", false),
-            ("https://labby.example/base", false),
+    fn a_fault_on_this_computer_is_not_blamed_on_the_server() {
+        let server = Url::parse("https://labby.example").unwrap();
+        let told = of_login(&server, &std::io::Error::other("disk full").into());
+        assert_eq!(told.kind(), "internal_error");
+        assert!(told.user_message().contains("disk full"));
+        assert!(next(&told).starts_with("Fix that"));
+    }
+
+    #[test]
+    fn the_log_never_repeats_what_a_server_sent() {
+        let sent = "invalid_grant: no such code=opaque-code-1";
+        for error in [
+            anyhow::Error::from(OauthError::Internal(sent.into())),
+            OauthError::Egress {
+                kind: OAuthEgressKind::UpstreamError,
+                message: sent.into(),
+            }
+            .into(),
+            anyhow::anyhow!("{sent}"),
         ] {
-            let told = next(&not_signed_in(&Url::parse(server).unwrap()));
-            assert_eq!(told.contains("labby auth login"), login, "{server}: {told}");
-            assert!(told.contains("LABBY_MCP_HTTP_TOKEN"));
+            assert_eq!(for_log(&error), "invalid_grant");
         }
+        let away = OauthError::Egress {
+            kind: OAuthEgressKind::DnsError,
+            message: "no such host".into(),
+        };
+        assert_eq!(for_log(&away.into()), "no such host");
     }
 
     #[test]
