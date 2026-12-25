@@ -115,6 +115,7 @@ pub struct VerifiedOAuthGrant {
     scope: String,
     provider: crate::types::ProviderBinding,
     family: Arc<tokio::sync::OnceCell<Option<String>>>,
+    named: bool,
 }
 
 impl VerifiedOAuthGrant {
@@ -138,6 +139,7 @@ impl VerifiedOAuthGrant {
             family: Arc::new(tokio::sync::OnceCell::new_with(
                 claims.grant_family.clone().map(Some),
             )),
+            named: claims.grant_family.is_some(),
         })
     }
 
@@ -169,19 +171,39 @@ impl VerifiedOAuthGrant {
             .is_some())
     }
 
-    /// Whether today's policy would still renew the grant: the person is
-    /// admitted, not suspended, and may have its scopes.
-    pub async fn is_allowed(&self) -> Result<bool, crate::error::AuthError> {
-        let email = self
-            .state
+    /// Whether the token says which grant is its own. An older token does not,
+    /// and neither does one that came without a grant to renew.
+    #[must_use]
+    pub fn is_named(&self) -> bool {
+        self.named
+    }
+
+    /// The person's address if Labby would still renew the grant on what it
+    /// knows now, without asking the provider. The product's own sign-in gate
+    /// is not asked.
+    pub async fn renewable_email(&self) -> Result<Option<String>, crate::error::AuthError> {
+        let state = &self.state;
+        let kind = state.inbound_provider.kind();
+        if !kind.keeps_verified_identity() {
+            let credential = state.store.find_google_provider_credential(&self.subject);
+            let Some(email) = credential.await?.and_then(|row| row.email) else {
+                return Ok(None);
+            };
+            let allowed = state.is_email_explicitly_allowed(&email).await?;
+            return Ok(allowed.then_some(email));
+        }
+        let identity = state
             .store
-            .current_verified_inbound_email(&self.provider.identity_issuer, &self.subject)
+            .current_verified_inbound_identity(&self.provider.identity_issuer, &self.subject)
             .await?;
-        let Some(email) = email else {
-            // Google renews from its own credential, without this record.
-            let kind = self.state.inbound_provider.kind();
-            return Ok(!kind.keeps_verified_identity());
+        let Some((email, verified_at)) = identity else {
+            return Ok(None);
         };
-        crate::authorize::may_renew(&self.state, &self.subject, &email, &self.scope).await
+        let lasts = state.config.inbound_identity_ttl(kind).as_secs();
+        let until = verified_at.saturating_add(i64::try_from(lasts).unwrap_or(i64::MAX));
+        let allowed = until > crate::util::now_unix()
+            && state.config.scope_allowed(kind, &email, &self.scope)
+            && state.is_email_authorized(&email).await?;
+        Ok(allowed.then_some(email))
     }
 }

@@ -856,7 +856,7 @@ impl SqliteStore {
 
     /// The grant a refresh token belongs to.
     #[cfg(feature = "http-axum")]
-    pub(crate) async fn refresh_grant_family(
+    pub async fn refresh_grant_family(
         &self,
         refresh_token: &str,
     ) -> Result<Option<String>, AuthError> {

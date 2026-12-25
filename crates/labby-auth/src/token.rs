@@ -2527,9 +2527,10 @@ mod tests {
             let claims = insecure_decode::<crate::jwt::AccessClaims>(&token.access_token)
                 .unwrap()
                 .claims;
-            assert!(claims.grant_family.is_some());
             let grant = crate::auth_context::VerifiedOAuthGrant::from_claims(&state, &claims);
-            (grant.unwrap(), token.refresh_token.unwrap())
+            let grant = grant.unwrap();
+            assert!(grant.is_named());
+            (grant, token.refresh_token.unwrap())
         };
         let (laptop, laptop_refresh) = renew("laptop").await;
         let (desktop, _) = renew("desktop").await;
@@ -2545,15 +2546,23 @@ mod tests {
         assert!(!laptop.is_current().await.unwrap());
         assert!(desktop.is_current().await.unwrap());
 
-        // Still stored, but it would not be renewed any more.
-        assert!(desktop.is_allowed().await.unwrap());
-        state
-            .store
-            .upsert_verified_inbound_identity(issuer, "person", "gone@example.net", now)
-            .await
-            .unwrap();
-        assert!(desktop.is_current().await.unwrap());
-        assert!(!desktop.is_allowed().await.unwrap());
+        // Still stored, but it would not be renewed any more: the address is
+        // not allowed, or the sign-in is too long ago.
+        let lasts = i64::try_from(state.config.refresh_token_ttl.as_secs()).unwrap();
+        for (address, at, renewable) in [
+            (email, now, true),
+            ("gone@example.net", now, false),
+            (email, now - lasts - 1, false),
+        ] {
+            state
+                .store
+                .upsert_verified_inbound_identity(issuer, "person", address, at)
+                .await
+                .unwrap();
+            assert!(desktop.is_current().await.unwrap());
+            let found = desktop.renewable_email().await.unwrap();
+            assert_eq!(found.is_some(), renewable, "{address} {at}");
+        }
     }
 
     #[tokio::test]

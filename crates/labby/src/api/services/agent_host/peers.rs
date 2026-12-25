@@ -21,13 +21,13 @@ pub(super) use labby_gateway::upstream::agent_host_peer::open_peer;
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Copy text frames both ways until either side closes, or what the peer was
-/// opened with has ENDED; a close on one side closes the other. The peer's own
+/// opened with has ENDED, which gives the code and reason; a close on one side closes the other. The peer's own
 /// close is passed on; any other tells the client whether to open it again.
 /// Returns which of them ended it.
 pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     client: WebSocket,
     peer: WebSocketStream<S>,
-    ended: impl Future<Output = ()>,
+    ended: impl Future<Output = (u16, &'static str)>,
 ) -> &'static str {
     let (mut client_sink, mut client_source) = client.split();
     let (mut peer_sink, mut peer_source) = peer.split();
@@ -78,10 +78,7 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     let (ended_by, said) = tokio::select! {
         end = up => end,
         end = down => end,
-        () = ended => ("revoked", close(
-            close_code::POLICY,
-            "the device was removed or a sign-in ended",
-        )),
+        (code, reason) = ended => ("revoked", close(code, reason)),
     };
     let closing = async {
         if said.is_some() {
@@ -137,6 +134,7 @@ mod tests {
                             if revoked.await.is_err() {
                                 std::future::pending::<()>().await;
                             }
+                            (close_code::POLICY, "revoked")
                         };
                         say.send(relay(socket, near, revoked).await).await.unwrap();
                     })

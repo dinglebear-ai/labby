@@ -37,9 +37,10 @@ use labby_agent_host::host::Connection;
 use labby_auth::auth_context::VerifiedOAuthGrant;
 use labby_auth::middleware::{ProjectSessionRevalidationError, ProjectSessionRevalidator as _};
 use labby_auth::types::ProjectSessionBinding;
-use labby_auth::{AuthLayer, VerifiedIdentity};
+use labby_auth::{AuthLayer, Authenticator, VerifiedIdentity};
 use labby_primitives::product_credential::BoundAccessGrant;
 
+use crate::access::identity_move::MoveRefusal;
 use crate::access::{AccessRuntime, PeriodicRevalidator};
 use crate::api::ActionRequest;
 use crate::api::error::ApiError;
@@ -52,6 +53,7 @@ use crate::dispatch::agent_events::{EventAuthorityDecision, EventAuthorizer, rec
 use crate::dispatch::agent_host::peers::Links;
 use crate::dispatch::agent_host::usage::{self, UsageCaller};
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
+use crate::dispatch::codemode_notices::NoticeError;
 use crate::dispatch::error::ToolError;
 
 const MAX_MESSAGE_BYTES: usize = 4 << 20;
@@ -251,13 +253,20 @@ const SIGNED_IN_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 /// The most a client is waited for to take its close.
 const CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-const SIGNED_OUT: (u16, &str) = (
+/// A close code and its reason.
+type Close = (u16, &'static str);
+const SIGNED_OUT: Close = (
     close_code::POLICY,
     "you signed out, or are no administrator here any more",
+);
+const UNCHECKED: Close = (
+    close_code::AGAIN,
+    "Labby could not check your sign-in: open the connection again",
 );
 
 /// The sign-in a socket was opened with, asked again while it is open.
 struct SignedIn {
+    state: AppState,
     subject: String,
     proof: Proof,
 }
@@ -268,43 +277,44 @@ enum Proof {
     Grant(VerifiedOAuthGrant),
     Product(PeriodicRevalidator, Box<ProjectSessionBinding>),
     /// The cookie or token of the request, as if it was sent again.
-    Request {
-        state: AppState,
-        layer: AuthLayer,
-        headers: HeaderMap,
-    },
+    Request(AuthLayer, HeaderMap),
+    /// The kernel names a caller on the Unix socket: no sign-in can end.
+    Kernel,
 }
 
 impl SignedIn {
-    /// `None` on the Unix socket, where the kernel names the caller and there
-    /// is no sign-in that could end.
     fn new(
         state: &AppState,
         headers: &HeaderMap,
         auth: &AuthContext,
         extensions: &Extensions,
-    ) -> Option<Self> {
-        let proof = if let Some(grant) = extensions.get::<VerifiedOAuthGrant>() {
+    ) -> Result<Self, ApiError> {
+        let grant = extensions.get::<VerifiedOAuthGrant>();
+        let identity = extensions.get::<VerifiedIdentity>();
+        let proof = if let Some(grant) = grant.filter(|grant| grant.is_named()) {
             Proof::Grant(grant.clone())
         } else if !auth.via_session
             && let Some(bound) = extensions.get::<BoundAccessGrant>()
             && let Some(adapter) = state.access_credential_adapter.clone()
         {
             Proof::Product(PeriodicRevalidator(adapter), Box::new(bound.into()))
-        } else {
+        } else if let Some(layer) = extensions.get::<AuthLayer>() {
             let mut kept = HeaderMap::new();
             for name in [AUTHORIZATION, COOKIE] {
                 for value in headers.get_all(&name) {
                     kept.append(name.clone(), value.clone());
                 }
             }
-            Proof::Request {
-                state: state.clone(),
-                layer: extensions.get::<AuthLayer>()?.clone(),
-                headers: kept,
-            }
+            Proof::Request(layer.clone(), kept)
+        } else if identity.is_some_and(|who| who.authenticator() == Authenticator::UnixPeer) {
+            Proof::Kernel
+        } else {
+            return Err(ApiError::new(ToolError::internal_message(
+                "the agent host cannot tell when this sign-in ends",
+            )));
         };
-        Some(Self {
+        Ok(Self {
+            state: state.clone(),
             subject: auth.sub.clone(),
             proof,
         })
@@ -313,28 +323,22 @@ impl SignedIn {
     async fn ask(&self) -> EventAuthorityDecision {
         use EventAuthorityDecision::{Current, RefreshRequired, Revoked};
         match &self.proof {
-            Proof::Grant(grant) => {
-                let stands = match grant.is_current().await {
-                    Ok(true) => grant.is_allowed().await,
-                    answer => answer,
-                };
-                match stands {
-                    Ok(true) => Current,
-                    Ok(false) => Revoked,
+            Proof::Grant(grant) => match grant.is_current().await {
+                Ok(true) => match grant.renewable_email().await {
+                    Ok(Some(email)) => self.not_suspended(email).await,
+                    Ok(None) => Revoked,
                     Err(_) => RefreshRequired,
-                }
-            }
+                },
+                Ok(false) => Revoked,
+                Err(_) => RefreshRequired,
+            },
             // The scopes are part of what is compared.
             Proof::Product(adapter, binding) => match adapter.revalidate(binding).await {
                 Ok(_) => Current,
                 Err(ProjectSessionRevalidationError::Denied) => Revoked,
                 Err(ProjectSessionRevalidationError::Unavailable) => RefreshRequired,
             },
-            Proof::Request {
-                state,
-                layer,
-                headers,
-            } => {
+            Proof::Request(layer, headers) => {
                 let mut request = axum::extract::Request::default();
                 *request.headers_mut() = headers.clone();
                 // A lookup that fails is refused like a sign-out, so one
@@ -342,11 +346,53 @@ impl SignedIn {
                 let Ok(mut request) = layer.authenticate(request).await else {
                     return RefreshRequired;
                 };
-                elevate_request(state, &mut request).await;
+                elevate_request(&self.state, &mut request).await;
                 match request.extensions().get::<AuthContext>() {
                     Some(auth) if is_admin(auth) && auth.sub == self.subject => Current,
                     _ => RefreshRequired,
                 }
+            }
+            Proof::Kernel => Current,
+        }
+    }
+
+    /// Where a renewal would turn a suspended person away, so does this. It
+    /// only looks: the sign-in gate itself can also move an account.
+    async fn not_suspended(&self, email: String) -> EventAuthorityDecision {
+        use EventAuthorityDecision::{Current, RefreshRequired, Revoked};
+        let Some(auth) = &self.state.oauth_state else {
+            return RefreshRequired;
+        };
+        if !auth.inbound_provider.kind().open_to_anyone() {
+            return Current;
+        }
+        let issuer = auth.inbound_provider_binding().identity_issuer;
+        let identity =
+            labby_auth::verified_browser_session_identity(&issuer, &self.subject, &auth.config);
+        let Ok(identity) = identity else {
+            return Revoked;
+        };
+        let access = &self.state.access_runtime;
+        match access.sign_in_refusal(identity, email).await {
+            Ok(None) => Current,
+            Ok(Some(MoveRefusal::Busy | MoveRefusal::Undecided)) | Err(_) => RefreshRequired,
+            Ok(Some(_)) => Revoked,
+        }
+    }
+
+    /// Wait until the caller signed out or is no administrator any more, and
+    /// give what to tell them.
+    async fn ended(self) -> Close {
+        let mut misses = 0;
+        loop {
+            tokio::time::sleep(SIGNED_IN_CHECK).await;
+            match recheck_authority(&self, &mut misses).await {
+                None => {}
+                // Asking again as the request cannot tell these two apart.
+                Some(NoticeError::Unavailable) if !matches!(self.proof, Proof::Request(..)) => {
+                    return UNCHECKED;
+                }
+                Some(_) => return SIGNED_OUT,
             }
         }
     }
@@ -355,20 +401,6 @@ impl SignedIn {
 impl EventAuthorizer for SignedIn {
     fn check(&self) -> futures::future::BoxFuture<'_, EventAuthorityDecision> {
         Box::pin(self.ask())
-    }
-}
-
-/// Wait until the caller signed out or is no administrator any more.
-async fn signed_out(signed_in: Option<SignedIn>) {
-    let Some(signed_in) = signed_in else {
-        return std::future::pending().await;
-    };
-    let mut misses = 0;
-    loop {
-        tokio::time::sleep(SIGNED_IN_CHECK).await;
-        if recheck_authority(&signed_in, &mut misses).await.is_some() {
-            return;
-        }
     }
 }
 
@@ -382,7 +414,7 @@ async fn upgrade(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let auth = require_admin(auth)?;
-    let signed_in = SignedIn::new(&state, &headers, &auth, &extensions);
+    let signed_in = SignedIn::new(&state, &headers, &auth, &extensions)?;
     if !same_origin(&headers) {
         return Err(ApiError::new(ToolError::Forbidden {
             message: "the agent host accepts browser connections only from this host's origin"
@@ -411,7 +443,7 @@ async fn upgrade(
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
-            pump(socket, connection, signed_out(signed_in)).await;
+            pump(socket, connection, signed_in.ended()).await;
         }))
 }
 
@@ -434,7 +466,7 @@ async fn peer_upgrade(
             required_scopes: Vec::new(),
         }));
     }
-    let signed_in = SignedIn::new(&state, &headers, &auth, &extensions);
+    let signed_in = SignedIn::new(&state, &headers, &auth, &extensions)?;
     let upgrade = upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES);
@@ -469,8 +501,10 @@ async fn peer_upgrade(
             let opened = std::time::Instant::now();
             let ended = async {
                 tokio::select! {
-                    () = device.gone.cancelled() => {}
-                    () = signed_out(signed_in) => {}
+                    () = device.gone.cancelled() => {
+                        (close_code::POLICY, "the device was removed")
+                    }
+                    close = signed_in.ended() => close,
                 }
             };
             let ended_by = peers::relay(socket, device.socket, ended).await;
@@ -500,8 +534,10 @@ async fn peer_upgrade(
                 }
             };
             tokio::select! {
-                () = there => {}
-                () = signed_out(signed_in) => {}
+                () = there => {
+                    (close_code::POLICY, "the sign-in to the linked Labby ended")
+                }
+                close = signed_in.ended() => close,
             }
         };
         let opened = std::time::Instant::now();
@@ -550,7 +586,7 @@ async fn device_action(
 }
 
 /// Copy text frames both ways until either side closes.
-async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future<Output = ()>) {
+async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future<Output = Close>) {
     let Connection {
         inbound,
         mut outbound,
@@ -580,13 +616,13 @@ async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future
     let why = tokio::select! {
         () = writer => dropped.get().map(|why| (close_code::AGAIN, why.as_str())),
         () = reader => None,
-        () = signed_out => {
+        close = signed_out => {
             tracing::info!(
                 surface = "api",
                 service = accounts::SERVICE,
                 "closed an agent host connection whose sign-in ended"
             );
-            Some(SIGNED_OUT)
+            Some(close)
         }
     };
     drop(tokio::time::timeout(CLOSE_LIMIT, end(sink, why)).await);
@@ -644,6 +680,7 @@ mod tests {
         let (state, auth) = unreadable();
         let router = axum::Router::new()
             .route("/", get(upgrade))
+            .layer(Extension(AuthLayer::new()))
             .layer(Extension(auth))
             .layer(Extension(crate::access::test_support::browser(
                 "owner-subject",
@@ -680,13 +717,15 @@ mod tests {
         let signed_in = |scope: &str, headers: &HeaderMap| {
             let mut extensions = Extensions::new();
             extensions.insert(layer(scope));
-            SignedIn::new(&state, headers, &auth, &extensions).unwrap()
+            SignedIn::new(&state, headers, &auth, &extensions)
+                .ok()
+                .unwrap()
         };
         let browser = headers(&[("cookie", &cookie), ("upgrade", "websocket")]);
         let program = headers(&[("authorization", "Bearer made-up")]);
 
         let here = signed_in("lab:admin", &browser);
-        let Proof::Request { headers, .. } = &here.proof else {
+        let Proof::Request(_, headers) = &here.proof else {
             panic!("a browser has only its cookie");
         };
         assert_eq!(headers.len(), 1);
@@ -704,20 +743,130 @@ mod tests {
         // One refusal can be a lookup that failed.
         tokio::time::pause();
         let started = tokio::time::Instant::now();
-        signed_out(Some(here)).await;
+        assert_eq!(here.ended().await, SIGNED_OUT);
         assert!(started.elapsed() >= SIGNED_IN_CHECK * 3);
-        // Nobody signs in on the Unix socket, so nobody is signed out.
-        let forever = signed_out(SignedIn::new(
-            &state,
-            &HeaderMap::new(),
-            &auth,
-            &Extensions::new(),
-        ));
-        assert!(
-            tokio::time::timeout(SIGNED_IN_CHECK * 100, forever)
+    }
+
+    /// Only the Unix socket has callers who never signed in.
+    #[tokio::test]
+    async fn a_socket_needs_a_way_to_see_a_sign_in_end() {
+        let (state, auth) = unreadable();
+        let mut extensions = Extensions::new();
+        let open =
+            |extensions: &Extensions| SignedIn::new(&state, &HeaderMap::new(), &auth, extensions);
+        assert!(open(&extensions).is_err());
+        let peer = VerifiedIdentity::local_credential(Authenticator::UnixPeer, "unix-peer:uid=1");
+        extensions.insert(peer.unwrap());
+        let peer = open(&extensions).ok().unwrap();
+        tokio::time::pause();
+        let ended = tokio::time::timeout(SIGNED_IN_CHECK * 100, peer.ended()).await;
+        assert!(ended.is_err());
+    }
+
+    /// An OAuth client is asked about its grant, not its short-lived token.
+    #[tokio::test]
+    async fn an_open_socket_ends_with_its_grant() {
+        use labby_auth::config::{AuthConfig, AuthMode, GoogleConfig};
+        use labby_auth::types::{RefreshTokenRow, RegisteredClient};
+
+        let directory = crate::access::test_support::secure_tempdir();
+        let root = directory.path().canonicalize().unwrap();
+        let key = labby_auth::at_rest::TokenEncryptionKey::from_encoded(&"11".repeat(32));
+        let config = AuthConfig {
+            mode: AuthMode::OAuth,
+            public_url: Some("https://lab.example.com".parse().unwrap()),
+            sqlite_path: root.join("auth.db"),
+            key_path: root.join("auth-key.pem"),
+            admin_emails: vec!["owner@corp.example".into()],
+            google: GoogleConfig {
+                client_id: "client".into(),
+                client_secret: "secret".into(),
+                callback_url: None,
+                callback_path: "/auth/google/callback".into(),
+                scopes: vec!["openid".into()],
+            },
+            token_encryption_key: Some(key.unwrap()),
+            ..Default::default()
+        };
+        let auth_state = labby_auth::state::AuthState::new(config).await.unwrap();
+        let store = auth_state.store.clone();
+        let now = jiff::Timestamp::now().as_second();
+        let client = RegisteredClient {
+            client_id: "vml".into(),
+            redirect_uris: vec!["http://127.0.0.1:7777/callback".into()],
+            created_at: now,
+            token_endpoint_auth_method: "none".into(),
+            token_endpoint_auth_methods: Vec::new(),
+            jwks: None,
+            jwks_uri: None,
+        };
+        store.register_client(client).await.unwrap();
+        let resource = "https://lab.example.com/mcp";
+        let saved = RefreshTokenRow {
+            refresh_token: "made-up".into(),
+            client_id: "vml".into(),
+            subject: "owner-subject".into(),
+            resource: resource.into(),
+            scope: "lab:admin".into(),
+            provider_refresh_token: None,
+            created_at: now,
+            expires_at: now + 3600,
+        };
+        store.upsert_refresh_token(saved).await.unwrap();
+        let address = async |email: &str| {
+            store
+                .upsert_google_provider_credential("owner-subject", Some(email), "made-up")
                 .await
-                .is_err()
-        );
+                .unwrap();
+        };
+        address("owner@corp.example").await;
+        let family = store.refresh_grant_family("made-up").await.unwrap();
+        let open = async |grant_family: Option<String>| {
+            let issued = usize::try_from(now).unwrap();
+            let token = auth_state
+                .signing_keys
+                .issue_access_token(&labby_auth::jwt::AccessClaims {
+                    iss: "https://lab.example.com".into(),
+                    sub: "owner-subject".into(),
+                    aud: resource.into(),
+                    exp: issued + 600,
+                    iat: issued,
+                    jti: "made-up".into(),
+                    scope: "lab:admin".into(),
+                    azp: "vml".into(),
+                    identity_issuer: Some("https://accounts.google.com".into()),
+                    grant_family,
+                    ..Default::default()
+                })
+                .unwrap();
+            let layer = AuthLayer::from_state(Arc::new(auth_state.clone()));
+            let sent = headers(&[("authorization", &format!("Bearer {token}"))]);
+            let mut request = axum::extract::Request::default();
+            *request.headers_mut() = sent.clone();
+            let request = layer.authenticate(request).await.unwrap();
+            let mut extensions = request.extensions().clone();
+            extensions.insert(layer);
+            let auth = extensions.get::<AuthContext>().unwrap().clone();
+            let state = unreadable().0.with_oauth_state(auth_state.clone());
+            SignedIn::new(&state, &sent, &auth, &extensions)
+                .ok()
+                .unwrap()
+        };
+        let named = open(family).await;
+        assert!(matches!(named.proof, Proof::Grant(_)));
+        // One that does not name its grant lasts as long as the token.
+        let unnamed = open(None).await;
+        assert!(matches!(unnamed.proof, Proof::Request(..)));
+
+        assert_eq!(named.check().await, EventAuthorityDecision::Current);
+        address("gone@corp.example").await;
+        assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
+        address("owner@corp.example").await;
+        assert_eq!(named.check().await, EventAuthorityDecision::Current);
+        store.revoke_refresh_token("made-up").await.unwrap();
+        assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
+        assert_eq!(unnamed.check().await, EventAuthorityDecision::Current);
+        assert_eq!(named.ended().await, SIGNED_OUT);
     }
 
     #[tokio::test]

@@ -11,8 +11,9 @@
 //! - a known gap passes, so its line has to go;
 //! - a case of the roster did not run, or one ran that the roster lacks.
 //!
-//! Labby starts once, and at most ten agent sessions a minute, so cases share
-//! sessions. Nothing waits for a fixed time.
+//! Labby starts once for them, and at most ten agent sessions a minute, so
+//! cases share sessions. None waits for a fixed time. Signing out has a test and
+//! a Labby of its own, which does wait: nothing may happen before the sign-out.
 
 #![cfg(all(feature = "gateway", unix))]
 
@@ -358,7 +359,7 @@ async fn a_browser_that_signs_out_loses_its_connection() {
         .await
         .expect("sign out");
     assert!(signed_out.status().is_success(), "{}", signed_out.status());
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(40), socket.next()).await;
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), socket.next()).await;
     let Ok(Some(Ok(Message::Close(Some(said))))) = ended else {
         panic!("still connected, or closed without a reason: {ended:?}");
     };

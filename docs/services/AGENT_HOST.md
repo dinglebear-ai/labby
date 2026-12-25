@@ -567,11 +567,15 @@ accept an SSH key of the OS user this Labby runs as. The
   here or losing `lab:admin`, within about 30 seconds, as for this host's own
   socket and linked Labbys. The client gets code 1008, unless it has stopped
   reading. Chats that run go on. An OAuth client keeps its connection when it
-  renews its token. It loses it when its grant is revoked, or when this Labby
-  would not renew the grant any more: the person is suspended or not admitted,
-  or, with Linear or OpenID Connect sign-in, no configured administrator. A
-  token without a grant to renew, such as a machine client's, holds a
-  connection only until it expires.
+  renews its token. It loses it when its grant is revoked or runs out, or when
+  this Labby would not renew it any more: the address is not allowed, or the
+  sign-in is too old. With Linear and OpenID Connect sign-in that includes
+  anyone who is no configured administrator, and with OpenID Connect also a
+  suspended person. With the other logins a suspended person keeps the grants
+  they have, so remove their address too. A token without a grant to renew, such
+  as a machine client's or one from before this version, holds a connection only
+  until it expires. Code 1013 means that Labby could not check: open the
+  connection again.
 - **Removing it** closes its connections and removes the programs and the
   service. Chats, accounts, settings and the token in `~/.labby-device` stay,
   and so do systemd's linger setting and the confirmed host key here. If
