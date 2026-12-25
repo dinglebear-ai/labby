@@ -44,8 +44,8 @@ use super::helpers::{
 };
 use super::legacy_client::VersionedClientHandler;
 use super::lifecycle_compat::{
-    LifecycleAttempt, LifecycleTransport, compatibility_retry, legacy_protocol_version,
-    log_fallback,
+    LifecycleAttempt, LifecycleTransport, compatibility_retry, explain_failed_fallback,
+    legacy_protocol_version, log_fallback,
 };
 use super::tools::MAX_UPSTREAM_TOOLS;
 use super::transport_config::HttpTransportBudgets;
@@ -491,6 +491,7 @@ pub(super) async fn connect_websocket_upstream<H: ClientHandler + Clone>(
             log_fallback(&config.name, "websocket", attempt, &error);
             connect_websocket_upstream_once(url, config, handler, attempt, notification_interceptor)
                 .await
+                .map_err(explain_failed_fallback)
         }
     }
 }
@@ -647,6 +648,7 @@ async fn connect_http_upstream_with_notifications<H: ClientHandler + Clone>(
                 budgets,
             )
             .await
+            .map_err(explain_failed_fallback)
         }
     }
 }

@@ -92,6 +92,14 @@ impl StdioConnectError {
         &self.error
     }
 
+    /// Replace the MCP-level failure, keeping the captured diagnostics.
+    pub(super) fn map_error(self, map: impl FnOnce(anyhow::Error) -> anyhow::Error) -> Self {
+        Self {
+            error: map(self.error),
+            ..self
+        }
+    }
+
     pub(super) fn diagnostics_with_error(&self) -> String {
         let message = format!("{:#}", self.error);
         if self.diagnostics.trim().is_empty() {
