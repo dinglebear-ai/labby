@@ -3604,6 +3604,120 @@ async fn a_shown_call_that_never_names_its_subagent_is_linked_to_it() {
     assert_eq!(call["content"][1]["resource"], json!(chat.resource));
 }
 
+/// Every part of the session's own chat, and the origin of its one worker.
+fn parts_and_origin(f: &Fixture) -> (String, Value) {
+    let state = f.chat_state();
+    let done = state.turns.iter().map(|turn| json!(turn.response_parts));
+    let open = state.active_turn.iter().map(|t| json!(t.response_parts));
+    let parts: Vec<Value> = done.chain(open).collect();
+    let origin = serde_json::to_value(worker(f)).unwrap()["origin"].clone();
+    (json!(parts).to_string(), origin)
+}
+
+#[tokio::test]
+async fn a_later_message_after_a_restart_did_not_start_the_subagent() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    announce(&f, "sub-1", json!({"title": "Dig"})).await;
+    f.update(told("toolu_1", "Find.")).await;
+    let (_, origin) = parts_and_origin(&f);
+    assert_eq!(origin["toolCallId"], "toolu_1");
+    Mapper::<Adapter>::session_detached(&f.mapper, &f.host.dispatcher(), &f.session);
+    announce(&f, "sub-1", json!({"title": "Dig"})).await;
+    f.update(told("toolu_2", "And again.")).await;
+    let (parts, after) = parts_and_origin(&f);
+    assert_eq!(after, origin);
+    assert!(!parts.contains("toolu_2"), "{parts}");
+}
+
+#[tokio::test]
+async fn a_replay_shows_the_call_that_started_a_subagent_and_no_other() {
+    let f = Fixture::new().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "hi")).await;
+    announce(&f, "sub-1", json!({"title": "Dig"})).await;
+    f.update(told("toolu_1", "Find.")).await;
+    f.update(told("toolu_2", "More.")).await;
+    announce(&f, "sub-1", json!({"state": {"state": "idle"}})).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let (parts, origin) = parts_and_origin(&f);
+    assert_eq!(origin["toolCallId"], "toolu_1");
+    assert!(parts.contains("toolu_1"), "{parts}");
+    assert!(!parts.contains("toolu_2"), "{parts}");
+}
+
+/// AHP wants the origin and the call's result to agree.
+#[tokio::test]
+async fn a_subagent_has_no_origin_when_its_call_cannot_show_the_link() {
+    // The client stopped the turn, and the agent has not answered yet.
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.chat_state().active_turn.is_none()).await;
+    announce(&f, "sub-1", json!({"title": "Dig"})).await;
+    f.update(told("toolu_1", "Find.")).await;
+    let (parts, origin) = parts_and_origin(&f);
+    assert!(origin.is_null(), "{origin}");
+    assert!(!parts.contains("toolu_1"), "{parts}");
+
+    // The call is over, in the open turn and then in one before.
+    for ended in [false, true] {
+        let mut f = Fixture::new().await;
+        f.adapter.hold_prompts();
+        f.start_turn("t1").await;
+        let status = if ended { "in_progress" } else { "completed" };
+        f.update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "toolu_1", "title": "Dig", "status": status,
+        }))
+        .await;
+        if ended {
+            f.adapter.release_prompt();
+            f.feed_answer(PROMPT_RESULT_METHOD).await;
+        }
+        announce(&f, "sub-1", json!({"title": "Dig"})).await;
+        f.update(told("toolu_1", "Find.")).await;
+        let (parts, origin) = parts_and_origin(&f);
+        assert!(origin.is_null(), "{origin}");
+        assert_eq!(parts.matches("toolu_1").count(), 1, "{parts}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_to_a_subagent_hides_nothing_its_call_shows() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    for (call, child) in [("toolu_1", "sub-1"), ("toolu_2", "sub-2")] {
+        let mut shown = json!({
+            "sessionUpdate": "tool_call", "toolCallId": call, "title": "Dig", "status": "in_progress",
+        });
+        if call == "toolu_1" {
+            shown["content"] =
+                json!([{"type": "content", "content": {"type": "text", "text": "The task"}}]);
+        }
+        f.update(shown).await;
+        announce(&f, child, json!({"title": "Dig"})).await;
+        let mut message = told(call, "Find.");
+        message["recipientSessionId"] = json!(child);
+        f.update(message).await;
+    }
+    let text = |f: &Fixture| json!(f.chat_state().active_turn.unwrap().response_parts).to_string();
+    assert!(text(&f).contains("The task"), "{}", text(&f));
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "toolu_2", "status": "failed",
+        "rawOutput": "It broke because X",
+    }))
+    .await;
+    let parts = json!(f.chat_state().active_turn.unwrap().response_parts);
+    assert_eq!(
+        parts[1]["toolCall"]["error"]["message"], "It broke because X",
+        "{parts}"
+    );
+}
+
 #[tokio::test]
 async fn the_context_reported_after_a_replay_stays_until_a_turn_reports_its_own() {
     let mut f = Fixture::new().await;

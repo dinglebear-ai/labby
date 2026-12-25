@@ -1411,11 +1411,15 @@ impl ChatMapper {
         }
         if update.get("content").is_some_and(Value::is_array) {
             // But a chat's origin names its call for good, so the link stays.
-            let mut content = std::mem::take(&mut call.content);
-            content.retain(|block| text(block, "type") == Some("subagent"));
-            content.retain(|link| blocks.iter().all(|b| b["resource"] != link["resource"]));
+            let adds = field(update, MARK)["adds"] == true;
+            let mut kept = std::mem::take(&mut call.content);
+            kept.retain(|block| adds || text(block, "type") == Some("subagent"));
+            kept.retain(|link| {
+                let chat = link.get("resource");
+                chat.is_none() || blocks.iter().all(|block| block.get("resource") != chat)
+            });
             call.content = blocks.clone();
-            call.content.append(&mut content);
+            call.content.append(&mut kept);
         }
         let meta = field(update, "_meta");
         let terminal_block = field(update, "content").as_array().and_then(|blocks| {
@@ -1603,6 +1607,15 @@ impl ChatMapper {
                 Some("tool_call_update") => !self.is_left(update),
                 _ => false,
             }
+    }
+
+    /// Whether a call with this id can still show a link: it is not over, and
+    /// nothing hides what the agent sends.
+    pub(super) fn takes_link(&self, id: &str) -> bool {
+        match &self.turn {
+            Some(turn) if turn.calls.contains_key(id) => !turn.calls[id].finished,
+            turn => (turn.is_some() || !self.silenced) && !self.left_calls.iter().any(|l| l == id),
+        }
     }
 
     /// Whether the open turn shows this tool call.
@@ -1929,10 +1942,12 @@ fn tool_content(turn_id: &str, call: &Call) -> Value {
 fn tool_complete(turn_id: &str, call: &mut Call, raw_output: Option<&Value>) -> Value {
     let success = call.status.as_deref() == Some("completed");
     let mut content = call_content(call);
-    if content.is_empty()
+    if content
+        .iter()
+        .all(|block| text(block, "type") == Some("subagent"))
         && let Some(output) = raw_output.and_then(output_text)
     {
-        content = vec![json!({"type": "text", "text": output})];
+        content.insert(0, json!({"type": "text", "text": output}));
     }
     let message = content_text(&content);
     call.finished = true;
