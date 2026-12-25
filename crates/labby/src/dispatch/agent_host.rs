@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use labby_agent_host::accounts::{Accounts, PoolChange, SecretSealer, SignInFor};
+use labby_agent_host::accounts::{Accounts, MadeBy, PoolChange, SecretSealer, SignInFor};
 use labby_agent_host::host::{Connector, Dispatcher, Host};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
@@ -30,9 +30,12 @@ use tokio::sync::OnceCell;
 
 use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
-use crate::dispatch::helpers::{action_schema, help_payload, optional_bool, optional_str, require_str, to_json};
+use crate::dispatch::helpers::{
+    action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
+};
 
 pub mod mcp_tokens;
+pub mod relay;
 
 /// Service name.
 pub const SERVICE: &str = "agent_host";
@@ -299,7 +302,117 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "Pool",
         output_schema: None,
     },
+    ActionSpec {
+        name: "agent_host.relay.status",
+        description: "Show the machines that joined this Labby with what they have on loan, and the Labby this machine joined with the state of its connection",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.invite",
+        description: "Make a one-time code, good for 10 minutes, with which another of your machines joins this Labby to borrow the accounts you share. It can also open your agent hosts, and you its, unless accounts_only is set",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            MACHINE,
+            ParamSpec {
+                name: "accounts_only",
+                ty: "boolean",
+                required: false,
+                description: "Let the machine borrow accounts and not open this Labby's agent host or other machines'",
+            },
+        ],
+        returns: "RelayInvite",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.remove",
+        description: "Remove a machine that joined this Labby. Its key stops working at once; an agent that already runs there keeps its login until it stops",
+        destructive: true,
+        requires_admin: true,
+        params: &[MACHINE],
+        returns: "RelayMachine",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.share",
+        description: "Let your machines that joined this Labby use an account or pool, or stop that. Nothing is shared until you do",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "id",
+                ty: "string",
+                required: true,
+                description: "Account id from agent_host.accounts.list, or pool id from agent_host.pools.list. A pool's accounts are shared with it",
+            },
+            ParamSpec {
+                name: "shared",
+                ty: "boolean",
+                required: false,
+                description: "false stops sharing it (default true)",
+            },
+        ],
+        returns: "Shared",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.join",
+        description: "Join this machine to your main Labby with a code from agent_host.relay.invite there. What you share there can then be used here",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "code",
+                ty: "string",
+                required: true,
+                description: "The join code",
+            },
+            ParamSpec {
+                name: "url",
+                ty: "string",
+                required: false,
+                description: "The main Labby's address, when the code does not hold it",
+            },
+            ParamSpec {
+                name: "accounts_only",
+                ty: "boolean",
+                required: false,
+                description: "Borrow accounts and let nobody open this machine's agent host through the main Labby",
+            },
+        ],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.leave",
+        description: "Leave the main Labby. Accounts borrowed from it start no more chats here",
+        destructive: true,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayLeft",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.retry",
+        description: "Try the connection to the main Labby and every paused account again at once",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
 ];
+
+const MACHINE: ParamSpec = ParamSpec {
+    name: "machine",
+    ty: "string",
+    required: true,
+    description: "The machine's name: letters, digits, dots, dashes and underscores",
+};
 
 /// What a bound surface supplies: the verified owner and the account store.
 #[derive(Clone, Debug)]
@@ -308,6 +421,10 @@ pub struct AgentHostDispatchContext {
     pub owner: OwnerId,
     /// The installation's accounts.
     pub accounts: Arc<Accounts>,
+    /// The sign-in behind `owner`, unless it is the installation's own token.
+    pub made_by: Option<MadeBy>,
+    /// The installation's relay, once it started.
+    pub relay: Option<Arc<relay::Relay>>,
 }
 
 /// Dispatch an account action for a bound owner.
@@ -439,6 +556,9 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        shared if shared.starts_with("agent_host.relay.") => {
+            relay::dispatch(context, shared, &params).await
+        }
         unknown => Err(unknown_action(unknown)),
     }
 }
@@ -783,6 +903,8 @@ mod tests {
         AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
+            made_by: None,
+            relay: None,
         }
     }
 
@@ -1002,6 +1124,8 @@ mod tests {
         let other = AgentHostDispatchContext {
             owner: OwnerId::new("user-other"),
             accounts: Arc::clone(&context.accounts),
+            made_by: None,
+            relay: None,
         };
         let error = dispatch(
             &other,
