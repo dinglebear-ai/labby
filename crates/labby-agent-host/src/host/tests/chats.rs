@@ -587,6 +587,7 @@ async fn an_agent_in_use_is_named_by_the_session_that_shows_it() {
     created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
     let agent = last_agent(&rig.provider);
     let params = json!({"channel": "ahp-session:/s2", "provider": "claude",
+        "workingDirectories": ["file:///tmp/work"],
         "_meta": {"acp": {"sessionId": format!("acp-{agent}")}}});
     let refused = rig.alice.call("createSession", params).await;
     let why = refused["error"]["message"].as_str().unwrap();
@@ -600,11 +601,18 @@ async fn the_agents_options_hold_for_all_chats_of_that_agent() {
     let mut rig = rig(Limits::default()).await;
     let alice = &mut rig.alice;
     let params = json!({"channel": "ahp-session:/s2", "provider": "claude",
+        "workingDirectories": ["file:///tmp/work"],
         "_meta": {"acp": {"agentOptions": {"disallowedTools": ["Bash"]}}}});
     alice.call("createSession", params).await;
-    while state(alice, "ahp-session:/s2").await["lifecycle"] != "ready" {
+    let mut session = Value::Null;
+    for _ in 0..200 {
+        session = state(alice, "ahp-session:/s2").await;
+        if session["lifecycle"] == "ready" {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    assert_eq!(session["lifecycle"], "ready", "{session}");
     created(alice, "ahp-session:/s2", "ahp-chat:/two", json!({})).await;
     let agent = last_agent(&rig.provider);
     provider_saw(
