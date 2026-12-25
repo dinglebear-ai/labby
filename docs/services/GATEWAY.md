@@ -888,9 +888,16 @@ labby server set remote-lab --proxy-resources true
 labby server set remote-lab --command local-mcp-server --arg=--stdio
 labby server set local-tools --url https://lab2.example.com/mcp
 labby server set remote-lab --clear-bearer-token-env
-labby server remove remote-lab
+labby server remove remote-lab --dry-run
+labby server remove remote-lab --yes
 labby gateway reload
 ```
+
+`labby server remove` asks for confirmation on a terminal. Without one, or with
+`--json` or `--no-input`, it changes nothing and fails with
+`confirmation_required` unless `-y`/`--yes` is passed. `--dry-run` prints the
+request without sending it. `labby route remove` and `labby loadout remove`
+do not ask.
 
 ### MCP
 

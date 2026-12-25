@@ -439,6 +439,84 @@ async fn discovery_and_import_flags_reach_the_shared_gateway_actions() {
     assert_eq!(preview["imported"], json!([]));
 }
 
+/// Only the shared action metadata decides which removals ask first: a server
+/// removal does, and the route and Loadout removals beside it do not.
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn server_removal_waits_for_confirmation_and_previews_without_dispatch() {
+    let home = tempfile::tempdir().unwrap();
+    let gateway = daemon().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/gateway"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"removed":true})))
+        .mount(&gateway)
+        .await;
+    let uri = gateway.uri();
+    let invoke = async |args: &[&str]| {
+        let args = [&["--json", "--server", uri.as_str()], args].concat();
+        run(home.path(), &args).await
+    };
+    let dispatched = async || {
+        gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path() == "/v1/gateway")
+            .map(|request| request.body_json::<Value>().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let unconfirmed = invoke(&["server", "remove", "docs"]).await;
+    assert_eq!(dispatched().await, Vec::<Value>::new());
+    assert!(!unconfirmed.status.success());
+    assert_eq!(unconfirmed.stdout, Vec::<u8>::new());
+    let error: Value = serde_json::from_slice(&unconfirmed.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "confirmation_required");
+    assert!(error.to_string().contains("--yes"), "{error}");
+
+    for args in [
+        &["server", "remove", "docs", "--dry-run"][..],
+        &["server", "remove", "docs", "--dry-run", "--yes"],
+    ] {
+        let preview = success(&invoke(args).await);
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(preview["executed"], false);
+        assert_eq!(preview["action"], "gateway.remove");
+        assert_eq!(preview["params"]["name"], "docs");
+    }
+    assert_eq!(dispatched().await, Vec::<Value>::new());
+
+    for (args, action) in [
+        (&["server", "remove", "docs", "--yes"][..], "gateway.remove"),
+        (&["server", "remove", "docs", "-y"], "gateway.remove"),
+        (
+            &["server", "remove", "docs", "--no-confirm"],
+            "gateway.remove",
+        ),
+        (
+            &["route", "remove", "docs"],
+            "gateway.protected_route.remove",
+        ),
+        (
+            &["route", "remove", "docs", "--stage-for-restart"],
+            "gateway.protected_route.stage_remove",
+        ),
+        (&["loadout", "remove", "docs"], "gateway.loadout.remove"),
+        (
+            &["loadout", "remove", "docs", "--stage-for-restart"],
+            "gateway.loadout.stage_remove",
+        ),
+    ] {
+        let before = dispatched().await.len();
+        assert_eq!(success(&invoke(args).await)["removed"], true);
+        let requests = dispatched().await;
+        assert_eq!(requests.len(), before + 1, "{args:?}");
+        assert_eq!(requests[before]["action"], action);
+        assert_eq!(requests[before]["params"]["name"], "docs");
+    }
+}
+
 #[cfg(feature = "gateway")]
 #[test]
 fn duration_flags_use_explicit_units_and_preserve_backend_units() {

@@ -125,7 +125,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `gateway` | `gateway.protected_route.stage_update` | false | false | false |  | `resource_capability` | `scope.manage` | `gateway` | `name*: string`<br>`route*: json` | `ProtectedMcpRouteStageResult` | cli, mcp, api, web |
 | `gateway` | `gateway.protected_route.test` | false | false | false |  | `resource_capability` | `scope.manage` | `gateway` | `route*: json` | `ProtectedMcpRouteTestResult` | cli, mcp, api, web |
 | `gateway` | `gateway.protected_route.update` | false | false | false |  | `resource_capability` | `scope.manage` | `gateway` | `name*: string`<br>`route*: json` | `ProtectedMcpRouteConfig` | cli, mcp, api, web |
-| `gateway` | `gateway.public_urls.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `{app: string?, mcp_gateway: string?, effective_mcp_gateway: string?}` | cli, mcp, api |
+| `gateway` | `gateway.public_urls.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `{app: string?, mcp_gateway: string?, effective_mcp_gateway: string?}` | cli, mcp, api, web |
 | `gateway` | `gateway.reload` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `GatewayCatalogDiff` | cli, mcp, api |
 | `gateway` | `gateway.remove` | false | true | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string` | `GatewayView` | cli, mcp, api, web |
 | `gateway` | `gateway.schema` | false | false | false |  | `transport` | `-` | `-` | `name*: string` | `GatewayServerSchema` | mcp, api |
