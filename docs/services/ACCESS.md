@@ -364,6 +364,14 @@ Do not delete `access.db` to "reset" access. The runtime then reports setup
 required and projects only transport authority, and every Team, membership,
 invitation, platform-admin grant, and product credential is lost.
 
+Labby notices when `access.db` is gone from an installation that had accounts:
+it logs one warning at startup, and `/ready` answers `degraded` with
+`access_setup_pending` until the store is back. Stop Labby and restore the file
+as above, or set up the owner again. The `first-use/` directory beside
+`access.db`, even when empty, records that there were accounts, so an
+installation that is to go on without them needs that directory removed too. An
+installation that never set up access stays `ready`.
+
 For a suspected privilege exposure, see the
 [privilege-exposure runbook](../runtime/PRIVILEGE_EXPOSURE_RUNBOOK.md).
 

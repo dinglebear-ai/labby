@@ -18,6 +18,10 @@ use sha2::{Digest, Sha256};
 
 use crate::dispatch::{error::ToolError, helpers::to_json};
 
+/// Holds one evidence file per account. Nothing creates it before the
+/// installation has accounts.
+const EVIDENCE_DIR: &str = "first-use";
+
 const MAX_AGE_SECONDS: u64 = 24 * 60 * 60;
 
 #[derive(
@@ -212,12 +216,24 @@ fn bounded_configuration_read(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Keep the evidence directory from the moment accounts exist, so that it also
+/// answers [`had_accounts`] where nobody opened the setup page.
+pub(crate) fn note_accounts(root: &Path) -> std::io::Result<()> {
+    super::secure_file::create_private_dir(&root.join(EVIDENCE_DIR))
+}
+
+/// Whether accounts were ever set up in the installation at `root`. This does
+/// not need the access store.
+pub(crate) fn had_accounts(root: &Path) -> bool {
+    std::fs::symlink_metadata(root.join(EVIDENCE_DIR)).is_ok_and(|found| found.is_dir())
+}
+
 fn journal_lock(
     root: &Path,
     subject: &str,
 ) -> Result<crate::config::host_write::HostConfigLock, ToolError> {
     let key = subject_key(subject)?;
-    let directory = root.join("first-use");
+    let directory = root.join(EVIDENCE_DIR);
     super::secure_file::create_private_dir(&directory).map_err(failure)?;
     crate::config::host_write::HostConfigLock::acquire(&directory.join(format!("{key}.json")))
         .map_err(failure)
@@ -225,7 +241,7 @@ fn journal_lock(
 
 fn read(root: &Path, subject: &str) -> Result<Journal, ToolError> {
     let path = root
-        .join("first-use")
+        .join(EVIDENCE_DIR)
         .join(format!("{}.json", subject_key(subject)?));
     match super::secure_file::read_private(&path) {
         Ok(bytes) => {
@@ -279,7 +295,7 @@ fn begin_verification_at(
 
 fn save(root: &Path, subject: &str, journal: &Journal) -> Result<(), ToolError> {
     let path = root
-        .join("first-use")
+        .join(EVIDENCE_DIR)
         .join(format!("{}.json", subject_key(subject)?));
     super::secure_file::replace_journal(&path, &serde_json::to_vec(journal).map_err(failure)?)
         .map_err(failure)
@@ -389,7 +405,7 @@ async fn current_state(
                 },
             );
             let path = root
-                .join("first-use")
+                .join(EVIDENCE_DIR)
                 .join(format!("{}.json", subject_key(principal.as_str())?));
             super::secure_file::replace_journal(
                 &path,
@@ -419,7 +435,7 @@ fn invalidate_at(root: &Path, subject: &str, check: Check) -> Result<(), ToolErr
         .attempts
         .insert(check, uuid::Uuid::new_v4().to_string());
     let path = root
-        .join("first-use")
+        .join(EVIDENCE_DIR)
         .join(format!("{}.json", subject_key(subject)?));
     super::secure_file::replace_journal(&path, &serde_json::to_vec(&journal).map_err(failure)?)
         .map_err(failure)
@@ -473,7 +489,7 @@ fn record_evidence_at(
         },
     );
     let path = root
-        .join("first-use")
+        .join(EVIDENCE_DIR)
         .join(format!("{}.json", subject_key(subject)?));
     super::secure_file::replace_journal(&path, &serde_json::to_vec(&journal).map_err(failure)?)
         .map_err(failure)
