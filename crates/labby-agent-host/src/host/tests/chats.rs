@@ -933,20 +933,60 @@ async fn a_chat_keeps_the_folders_it_was_opened_with() {
     }
 }
 
-/// A new folder of the session is one of every chat that has them all.
+/// A new folder of the session is one of every chat that chose none itself.
 #[tokio::test]
 async fn a_folder_the_session_gets_reaches_its_chats_agents() {
     let mut rig = rig(Limits::default()).await;
     let alice = &mut rig.alice;
     created(alice, S1, "ahp-chat:/two", json!({})).await;
     let agent = last_agent(&rig.provider);
+    let own = json!({"workingDirectories": ["file:///tmp/work"]});
+    created(alice, S1, "ahp-chat:/own", own).await;
+    let own = last_agent(&rig.provider);
     let more = json!({"type": "session/workingDirectorySet", "directory": "file:///tmp/more"});
     alice.dispatch(S1, 1, more).await;
     alice.call("ping", json!({"channel": "ahp-root://"})).await;
     let dispatcher = rig.host.dispatcher();
     let core = dispatcher.lock();
-    let run = &core.sessions[&format!("ahp-session:/{agent}")];
-    assert_eq!(run.state.working_directories.as_ref().unwrap().len(), 2);
+    for (agent, folders) in [(agent, 2), (own, 1)] {
+        let run = &core.sessions[&format!("ahp-session:/{agent}")];
+        let has = run.state.working_directories.as_ref().unwrap().len();
+        assert_eq!(has, folders, "{agent}");
+    }
+    drop(core);
+
+    // It may go again: no chat was opened for it.
+    let gone = json!({"type": "session/workingDirectoryRemoved", "directory": "file:///tmp/more"});
+    alice.dispatch(S1, 2, gone).await;
+    let gone = alice
+        .wait(|m| action_of(m, "session/workingDirectoryRemoved"))
+        .await;
+    assert!(gone["params"].get("rejectionReason").is_none(), "{gone}");
+}
+
+/// The first chat of a session names its folders only when it chose them.
+#[tokio::test]
+async fn a_chat_that_moved_out_with_its_folders_names_a_new_one() {
+    let mut rig = rig(Limits::default()).await;
+    let alice = &mut rig.alice;
+    let own = json!({"workingDirectories": ["file:///tmp/work"]});
+    created(alice, S1, "ahp-chat:/own", own).await;
+    let to = json!({"channel": "ahp-chat:/own", "destination": {"kind": "newSession"}});
+    let moved = alice.call("moveChat", to).await;
+    let session = moved["result"]["session"].as_str().unwrap().to_owned();
+    for channel in [&session, "ahp-chat:/own"] {
+        alice.call("subscribe", json!({"channel": channel})).await;
+    }
+    let more = json!({"type": "session/workingDirectorySet", "directory": "file:///tmp/more"});
+    alice.dispatch(&session, 1, more).await;
+    alice
+        .wait(|m| action_of(m, "chat/workingDirectorySet"))
+        .await;
+    let chat = alice
+        .call("subscribe", json!({"channel": "ahp-chat:/own"}))
+        .await;
+    let folders = &chat["result"]["snapshot"]["state"]["workingDirectories"];
+    assert_eq!(folders.as_array().unwrap().len(), 2, "{chat}");
 }
 
 #[tokio::test]
