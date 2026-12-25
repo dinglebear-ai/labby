@@ -62,6 +62,12 @@ specific daemon and prevent that standalone fallback, set `LABBY_SERVER_URL`:
 LABBY_SERVER_URL=http://127.0.0.1:8765 labby mcp
 ```
 
+A standalone `labby mcp` holds the installation's lifecycle lock until its
+client closes it. Until then neither `labby serve` nor another standalone
+`labby mcp` can start with the same `LABBY_HOME`; each exits with an error that
+names the process holding the lock. Close that client, or set
+`LABBY_SERVER_URL` for clients that belong to a daemon.
+
 Explicit targets fail closed when they are invalid, unreachable, unauthorized,
 or not a compatible Labby daemon. For a daemon on another host, use an HTTPS
 `LABBY_SERVER_URL` and the daemon's matching `LABBY_MCP_HTTP_TOKEN`; use the
