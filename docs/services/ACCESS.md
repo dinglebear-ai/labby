@@ -78,6 +78,14 @@ Team roles are `owner`, `admin`, and `member`. A Team role does not by itself
 grant Project authority; `access.team_project.assign` gives the Team an explicit
 Project role.
 
+Repeating a change that is already in place succeeds for an authorized caller
+and records nothing: no epoch, revision, or audit change. This covers
+`access.team.suspend`, `access.team.activate`, and
+`access.team.member.role.set`, `.suspend`, and `.remove`, so a retry after a lost
+response is safe. Suspending a Team also ends the Team-based authority of its
+own owners and admins, so only a platform administrator can repeat that
+suspension or activate the Team again.
+
 ### Error kinds
 
 Access actions use the canonical agent error envelope

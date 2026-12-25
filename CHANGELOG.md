@@ -165,7 +165,9 @@ identifiers were removed. Commit links remain the authoritative historical recor
   promptly after every upstream call has completed.
 - **stdio:** log child PID, connection generation, exit code or signal, redacted
   stderr tail, and the exact in-flight requests invalidated by child termination.
-
+- **access:** repeating a Team suspend or activate, or a member role, suspend, or
+  remove that is already in place, now succeeds for an authorized caller instead
+  of answering `forbidden`. The repeat records no epoch, revision, or audit change.
 
 ### Licensing
 
