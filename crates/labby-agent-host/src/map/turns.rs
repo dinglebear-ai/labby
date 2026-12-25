@@ -1234,7 +1234,8 @@ impl ChatMapper {
         let described = asked.description.filter(|more| !more.trim().is_empty());
         let mut invocation = call.display_name.clone();
         let shown = [call.display_name.as_str(), described.unwrap_or_default()];
-        let texts = proposed::texts(&call.told, &shown, parsed_input(call).as_ref());
+        let mut texts = proposed::texts(&call.told, &shown, parsed_input(call).as_ref());
+        texts.extend(proposed::left_out(&call.told));
         for more in described
             .into_iter()
             .chain(texts.iter().map(String::as_str))
@@ -2421,7 +2422,9 @@ pub(super) fn content_blocks(update: &Value) -> Vec<Value> {
                 blocks.extend(resource_block(inner));
             }
             Some("diff") => {
-                if let Some(path) = text(entry, "path") {
+                if let Some(unreadable) = proposed::unreadable(entry) {
+                    blocks.push(json!({"type": "text", "text": unreadable}));
+                } else if let Some(path) = text(entry, "path") {
                     let before = text(entry, "oldText");
                     let after = text(entry, "newText").unwrap_or_default();
                     blocks.push(plain_edit(path, before, after));
