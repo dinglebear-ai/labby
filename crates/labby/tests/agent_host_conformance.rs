@@ -122,7 +122,7 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("action/annotations/removed", &["ok"]),
     ("action/annotations/entrySet", &["ok"]),
     ("action/annotations/entryRemoved", &["ok"]),
-    ("action/automation/createRequested", &["ok"]),
+    ("action/automation/createRequested", &["ok", "refused"]),
     ("action/automation/updateRequested", &["ok"]),
     ("action/automation/removed", &["ok"]),
     ("action/automationRun/cancelRequested", &["ok"]),
