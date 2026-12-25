@@ -21,6 +21,10 @@ const SESSION: &str = "ahp-session:/s1";
 
 impl Desk {
     async fn new() -> Self {
+        Self::with(Limits::default()).await
+    }
+
+    async fn with(limits: Limits) -> Self {
         let keep = tempfile::tempdir().unwrap();
         let top = keep.path().canonicalize().unwrap();
         for folder in ["work/src", "outside", "labby/agent-host/workspaces"] {
@@ -30,7 +34,7 @@ impl Desk {
         std::fs::write(top.join("work/src/b.txt"), "bee").unwrap();
         std::fs::write(top.join("outside/secret"), "secret").unwrap();
         std::fs::write(top.join("labby/auth.db"), "logins").unwrap();
-        let (host, _, _, _) = host(Limits::default());
+        let (host, _, _, _) = host(limits);
         host.set_session_workspaces(top.join("labby/agent-host/workspaces"));
         host.set_private_folder(top.join("labby"));
         let mut alice = Client::new(&host, "alice");
@@ -1817,5 +1821,35 @@ async fn text_in_its_own_address_reads_as_that_text() {
     for bad in ["data:text/plain;charset=utf-8;base64,%", "data:,x"] {
         let refused = desk.ask("resourceRead", json!({"uri": bad})).await;
         assert!(refused.get("error").is_some(), "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn file_requests_wait_while_a_client_leaves_large_answers() {
+    let limits = Limits {
+        outbound_bytes: 25_000,
+        ..Limits::default()
+    };
+    let mut desk = Desk::with(limits).await;
+    desk.write("work/a.txt", &"x".repeat(10_000));
+    let params = json!({"channel": "ahp-root://", "uri": desk.uri("work/a.txt")});
+    for id in 101..=108 {
+        desk.alice
+            .send(json!({"jsonrpc": "2.0", "id": id, "method": "resourceRead", "params": params}))
+            .await;
+    }
+    let several = async {
+        while desk.alice.conn.outbound.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), several)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let waiting = desk.alice.conn.outbound.len();
+    assert!(waiting <= 4, "{waiting} answers wait");
+    for id in 101..=108 {
+        desk.alice.wait(|m| m["id"] == id).await;
     }
 }

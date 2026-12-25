@@ -2,6 +2,7 @@
 //! on one, and how one goes on after a reconnect.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use ahp_types::commands::{ChannelDeliveryResumeOptions, SubscribeParams};
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
@@ -227,12 +228,13 @@ impl Core {
         &mut self,
         conn: ConnId,
         channel: &str,
-        message: String,
+        message: impl Into<Arc<String>>,
         envelope: Option<&Value>,
     ) {
         let Some(entry) = self.conns.get(&conn) else {
             return;
         };
+        let message = message.into();
         let most = self.limits.replay_bytes;
         // Telemetry that nobody takes is dropped sooner than it ends a
         // connection with chats on it.
@@ -243,7 +245,7 @@ impl Core {
             return;
         }
         match entry.windows.push(channel, &message, envelope, most) {
-            Pushed::Ordinary => self.send(conn, message),
+            Pushed::Ordinary => self.tell(conn, message),
             Pushed::Waits => {}
             Pushed::Overflow => self.fell_behind(conn),
         }

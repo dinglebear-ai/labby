@@ -12,6 +12,8 @@ use ahp_types::state::ChannelReceiveLimits;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 
+use super::backlog::Queued;
+
 /// The most a client can have the host send it before it answers with credit.
 const MOST_CLIENT_RECEIVE: Window = Window {
     bytes: 4 << 20,
@@ -221,7 +223,7 @@ pub(super) struct Opened {
 /// What the host puts in a connection's queue.
 #[derive(Debug)]
 pub(super) enum Out {
-    Text(String),
+    Text(Queued),
     Opened(Opened),
 }
 
@@ -579,7 +581,7 @@ impl Outbound {
                 }
             };
             match out {
-                Some(Out::Text(text)) => return Some(text),
+                Some(Out::Text(text)) => return Some(text.take()),
                 Some(Out::Opened(opened)) => windows.opened(opened),
                 None => {}
             }

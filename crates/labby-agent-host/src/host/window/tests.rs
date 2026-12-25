@@ -1,4 +1,5 @@
 use super::*;
+use crate::host::backlog::Backlog;
 
 const CHANNEL: &str = "ahp-terminal:/t1";
 const OUTPUT: &str = r#"{"jsonrpc":"2.0","method":"action","params":{"channel":"ahp-terminal:/t1","action":{"type":"terminal/data","data":"Hello\r\n"},"serverSeq":6}}"#;
@@ -307,13 +308,15 @@ async fn the_socket_gets_the_result_first_and_no_window_overtakes_it() {
     windows.push(CHANNEL, "w2", None, 1 << 20);
     windows.push(CHANNEL, "w3", None, 1 << 20);
     for text in ["before", "result"] {
-        tx.try_send(Out::Text(text.into())).unwrap();
+        tx.try_send(Out::Text(Backlog::default().answer(Arc::new(text.into()))))
+            .unwrap();
     }
     for out in windows.take_opened() {
         tx.try_send(out).unwrap();
     }
     for text in ["o1", "o2"] {
-        tx.try_send(Out::Text(text.into())).unwrap();
+        tx.try_send(Out::Text(Backlog::default().answer(Arc::new(text.into()))))
+            .unwrap();
     }
     let mut got = Vec::new();
     while got.len() < 7 {
