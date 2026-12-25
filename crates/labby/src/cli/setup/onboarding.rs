@@ -501,7 +501,14 @@ fn collect_server_plan(
     };
 
     let (public_url, oauth) = match provider {
-        SetupOauthArg::None => (args.public_url.clone(), None),
+        SetupOauthArg::None => {
+            let public_url = args
+                .public_url
+                .as_deref()
+                .map(|raw| normalize_public_url(raw, false))
+                .transpose()?;
+            (public_url, None)
+        }
         SetupOauthArg::Google => {
             let public_url = required_public_url(
                 args.public_url.as_deref(),
@@ -746,8 +753,13 @@ fn required_public_url(
             .interact_text()?,
         None => bail!("OAuth setup requires --public-url in non-interactive mode"),
     };
-    validate_public_url(&value)?;
-    Ok(value.trim_end_matches('/').to_string())
+    normalize_public_url(&value, true)
+}
+
+fn normalize_public_url(raw: &str, oauth: bool) -> Result<String> {
+    let url = raw.trim();
+    validate_public_url(url, oauth)?;
+    Ok(url.trim_end_matches('/').to_string())
 }
 
 fn google_callback_url(public_url: &str) -> String {
@@ -761,20 +773,38 @@ fn print_google_oauth_setup_guidance(public_url: &str) {
     );
 }
 
-fn validate_public_url(raw: &str) -> Result<()> {
-    let url = url::Url::parse(raw).context("public URL is not a valid URL")?;
+/// Check the server's public URL. `oauth` adds the browser sign-in rule that
+/// only a loopback origin may use plain HTTP.
+fn validate_public_url(raw: &str, oauth: bool) -> Result<(), ToolError> {
+    let invalid = |message: String| ToolError::InvalidParam {
+        message,
+        param: "public_url".into(),
+    };
+    let url = url::Url::parse(raw).map_err(|error| {
+        invalid(format!(
+            "public URL is not a valid URL ({error}); use a full URL such as https://labby.example.com"
+        ))
+    })?;
     let loopback = matches!(url.host(), Some(url::Host::Ipv4(v)) if v.is_loopback())
         || matches!(url.host(), Some(url::Host::Ipv6(v)) if v.is_loopback())
         || matches!(url.host(), Some(url::Host::Domain(v)) if v.eq_ignore_ascii_case("localhost"));
-    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-        bail!("public OAuth URL must use HTTPS except for loopback development origins");
+    if url.host().is_none() || !matches!(url.scheme(), "https" | "http") {
+        return Err(invalid("public URL must use https:// or http://".into()));
+    }
+    if oauth && url.scheme() != "https" && !loopback {
+        return Err(invalid(
+            "public OAuth URL must use HTTPS except for loopback development origins".into(),
+        ));
     }
     if !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
+        || raw.contains(|c: char| c.is_whitespace() || c.is_control())
     {
-        bail!("public OAuth URL must not contain credentials, query, or fragment");
+        return Err(invalid(
+            "public URL must not contain credentials, whitespace, a query, or a fragment".into(),
+        ));
     }
     Ok(())
 }
@@ -1245,13 +1275,10 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
         }
     }
     let auth = config.auth.unwrap_or_default();
-    if plan.preserve.public_url {
-        if let Some(url) =
-            value("LABBY_PUBLIC_URL", auth.public_url.clone()).filter(|url| !url.is_empty())
-        {
-            validate_public_url(&url)?;
-            plan.public_url = Some(url);
-        }
+    let saved_public_url = value("LABBY_PUBLIC_URL", auth.public_url.clone())
+        .filter(|url| plan.preserve.public_url && !url.trim().is_empty());
+    if saved_public_url.is_some() {
+        plan.public_url.clone_from(&saved_public_url);
     }
     if plan.preserve.auth {
         match value("LABBY_AUTH_MODE", auth.mode.clone()).as_deref() {
@@ -1313,6 +1340,27 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
                 }
             }
             Some(_) => bail!("existing authentication mode is unsupported; repair it before setup"),
+        }
+    }
+    // The rule depends on the authentication mode resolved above.
+    if let Some(url) = plan.public_url.as_deref() {
+        let checked = validate_public_url(url, plan.oauth.is_some());
+        if saved_public_url.is_some() {
+            checked.with_context(|| {
+                if env.contains_key("LABBY_PUBLIC_URL") {
+                    format!(
+                        "LABBY_PUBLIC_URL in {} is invalid; correct it there or pass --public-url",
+                        root.join(".env").display()
+                    )
+                } else {
+                    format!(
+                        "auth.public_url in {} is invalid; correct it there or pass --public-url",
+                        root.join("config.toml").display()
+                    )
+                }
+            })?;
+        } else {
+            checked?;
         }
     }
     Ok(())
@@ -1914,6 +1962,20 @@ mod tests {
     }
 
     #[test]
+    fn a_preserved_oauth_mode_keeps_the_https_rule_for_a_new_public_url() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join(".env"), "LABBY_AUTH_MODE=oauth\nLABBY_AUTH_PROVIDER=google\nLABBY_GOOGLE_CLIENT_ID=id\nLABBY_GOOGLE_CLIENT_SECRET=secret\nLABBY_AUTH_ADMIN_EMAIL=admin@example.com\n").unwrap();
+        let mut plan = server_plan(root.to_path_buf());
+        plan.preserve.auth = true;
+        plan.public_url = Some("http://labby.internal:8765".into());
+        assert!(resolve_existing_native_defaults(&mut plan, root).is_err());
+        plan.oauth = None;
+        plan.public_url = Some("https://labby.example.com".into());
+        assert!(resolve_existing_native_defaults(&mut plan, root).is_ok());
+    }
+
+    #[test]
     fn oauth_only_server_env_clears_static_bearer() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
@@ -2241,8 +2303,9 @@ mod tests {
 
     #[test]
     fn public_oauth_url_allows_loopback_http_but_not_remote_http() {
-        assert!(validate_public_url("http://127.0.0.1:8765").is_ok());
-        assert!(validate_public_url("https://labby.example.com").is_ok());
-        assert!(validate_public_url("http://192.168.1.50:8765").is_err());
+        assert!(validate_public_url("http://127.0.0.1:8765", true).is_ok());
+        assert!(validate_public_url("https://labby.example.com", true).is_ok());
+        assert!(validate_public_url("http://192.168.1.50:8765", true).is_err());
+        assert!(validate_public_url("http://192.168.1.50:8765", false).is_ok());
     }
 }

@@ -278,6 +278,10 @@ that connects to another server, and `labby serve` does not save a generated
 token there. Use a separate `LABBY_HOME` for each. A managed native installation
 instead moves the local connection to the installed server.
 
+`--public-url` must be a full `https://` or `http://` URL. OAuth additionally
+requires HTTPS except for a loopback address. Setup checks it before it writes
+anything, and names the key and file when a saved URL is invalid.
+
 For a fresh bearer-only server, explicit setup creates the durable first owner
 for its static credential. It preserves an existing owner and refuses a blocked
 access store. OAuth deployments retain their authenticated owner-bootstrap flow.
