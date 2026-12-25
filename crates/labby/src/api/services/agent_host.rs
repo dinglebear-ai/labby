@@ -9,7 +9,8 @@
 //!
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
-//! Codex accounts, and pick defaults), bound to the caller as owner.
+//! Codex accounts, pick defaults, and group them in pools), bound to the caller
+//! as owner.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use std::net::SocketAddr;

@@ -1827,8 +1827,14 @@ where
         }
     };
     if let Some(record) = record {
-        let account = record.as_ref().and_then(|r| r.account.clone());
-        let resume = record.and_then(|r| r.provider_session_id);
+        // It never started, so nothing says which account it was meant for,
+        // and the owner's default would be a guess.
+        let Some(record) = record else {
+            let message = "the session never started; make a new one".to_owned();
+            steer_failed(inner, uri, action, &message);
+            return Err(message);
+        };
+        let (account, resume) = (record.account, record.provider_session_id);
         let asked = match attach(inner, uri, account, resume, None).await {
             Ok((_, asked)) => asked,
             Err(NotStarted {

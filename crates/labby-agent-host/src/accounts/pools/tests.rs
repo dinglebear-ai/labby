@@ -226,6 +226,37 @@ async fn the_account_pick_offers_pools_that_can_run() {
     assert_eq!(pick().await.0, ids(&[&home]));
 }
 
+/// Only its owner changes which account runs, however the others move.
+#[tokio::test]
+async fn an_account_that_comes_back_does_not_take_over() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let mut ids = Vec::new();
+    for label in ["a", "b", "c"] {
+        ids.push(claude(&accounts, &jake, label).await);
+    }
+    let [a, b, c] = &ids[..] else { unreachable!() };
+    let pool = accounts
+        .create_pool(&jake, "main", vec![a.clone(), b.clone()])
+        .await
+        .unwrap();
+    for (listed, runs) in [
+        (vec![b], b),
+        (vec![a, b], b),
+        (vec![c, a, b], b),
+        (vec![c, a], c),
+        (vec![b, a, c], c),
+    ] {
+        let changed = accounts.update_pool(&jake, &pool.id, members(&listed));
+        assert_eq!(changed.await.unwrap().active.as_ref(), Some(runs));
+    }
+    // The same after the active one was removed and another took its place.
+    accounts.remove(&jake, c).await.unwrap();
+    assert_eq!(runs_under(&accounts, &jake, &pool.id).await, *b);
+    let changed = accounts.update_pool(&jake, &pool.id, members(&[a, b]));
+    assert_eq!(changed.await.unwrap().active.as_ref(), Some(b));
+}
+
 /// A Labby from before pools must still open the file after a rollback.
 #[tokio::test]
 async fn pools_leave_the_schema_version_alone() {

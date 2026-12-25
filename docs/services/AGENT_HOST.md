@@ -148,7 +148,8 @@ labby auth account pool set main --active work --server https://labby.example
 ```
 
 A session keeps the account it started under, so picking another one, or
-removing the pool, changes new sessions only. An account is in one pool at most.
+removing the pool, changes new sessions only. A fork names no account: it keeps
+the one of its session. An account is in one pool at most.
 When the active account is removed, the pool's first remaining account takes its
 place; a pool with none left starts no session.
 

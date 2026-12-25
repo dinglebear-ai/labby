@@ -25,13 +25,17 @@ const codex = { id: 'id-2', provider: 'codex', label: 'work', is_default: false,
 let pools: unknown[] = []
 test.beforeEach(() => { pools = [] })
 
-async function open(reply: Reply, usageReply: (call: Call) => Response | Promise<Response> = (call) => Response.json({ account_id: call.params.account_id, windows: [], message: 'not known yet' })) {
+async function open(reply: Reply, usageReply: (call: Call) => Response | Promise<Response> = (call) => Response.json({ account_id: call.params.account_id, windows: [], message: 'not known yet' }), poolsFailOnce = false) {
   const calls: Call[] = []
   globalThis.fetch = async (url, init) => {
     const call = { url: String(url), ...JSON.parse(String(init?.body)) } as Call
     calls.push(call)
     if (call.action === 'agent_host.accounts.usage') return usageReply(call)
-    if (call.action === 'agent_host.pools.list') return Response.json(pools)
+    if (call.action === 'agent_host.pools.list') {
+      if (!poolsFailOnce) return Response.json(pools)
+      poolsFailOnce = false
+      return Response.json({ kind: 'internal_error', message: 'no pools now' }, { status: 500 })
+    }
     return reply(call)
   }
   const { renderClient } = await import('@/lib/testing/dom-test-utils')
@@ -376,5 +380,49 @@ test('a pool that could not be made says why and keeps what was filled in', asyn
     await page.click('Create pool')
     assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /already exists/)
     assert.equal((document.getElementById('agent-pool-label') as HTMLInputElement).value, 'main')
+  } finally { await page.unmount() }
+})
+
+test('an open pool form keeps up with what happens around it', async () => {
+  const second = { ...claude, id: 'id-3', label: 'second', is_default: false }
+  const main = { id: 'p-1', provider: 'claude', label: 'main', accounts: ['id-1', 'id-3'], active: 'id-1' }
+  const other = { id: 'p-2', provider: 'codex', label: 'other', accounts: ['id-2'], active: 'id-2' }
+  let listed = [claude, second, codex]
+  let failing = true
+  pools = [main, other]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json(listed)
+    if (call.action === 'agent_host.accounts.remove') { listed = [second, codex]; return Response.json(claude) }
+    if (call.action === 'agent_host.pools.remove') { pools = [main]; return Response.json(other) }
+    if (failing) { failing = false; return Response.json({ kind: 'internal_error', message: 'try later' }, { status: 500 }) }
+    return Response.json(main)
+  })
+  const sent = () => page.calls.filter((call) => call.action === 'agent_host.pools.update').map((call) => call.params)
+  try {
+    await page.click('Edit Claude pool main')
+    await page.type('agent-pool-label', 'new name')
+    // Work on another pool leaves the form alone.
+    await page.click('Remove Codex pool other')
+    assert.equal((document.getElementById('agent-pool-label') as HTMLInputElement).value, 'new name')
+    // A rename sends no accounts, and one that failed can be sent again.
+    await page.click('Save pool')
+    assert.deepEqual(sent(), [{ pool_id: 'p-1', label: 'new name' }])
+    assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /try later/)
+    // An account that is removed meanwhile is no longer asked for.
+    await page.click('Remove Claude personal')
+    await page.click('Remove account')
+    await page.click('Save pool')
+    assert.deepEqual(sent()[1], { pool_id: 'p-1', label: 'new name', account_ids: ['id-3'] })
+    assert.equal(document.getElementById('agent-pool-label'), null)
+  } finally { await page.unmount() }
+})
+
+test('a pool list that loads after a failure takes the message away', async () => {
+  const page = await open((call) => call.action === 'agent_host.accounts.list' ? Response.json([claude, codex]) : Response.json(codex), undefined, true)
+  try {
+    assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /no pools now/)
+    await page.click('Make Codex work the default')
+    assert.equal(document.querySelector('[role=alert]'), null)
+    assert.ok(page.button('New pool'))
   } finally { await page.unmount() }
 })

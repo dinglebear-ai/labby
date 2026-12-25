@@ -114,6 +114,7 @@ impl Accounts {
                 )
                 .map_err(|error| taken(error, &label))?;
             }
+            let mut active = change.active;
             if let Some(accounts) = change.accounts {
                 if provider_of(&tx, &owner, &accounts)? != before.provider {
                     return Err(AgentHostError::InvalidRequest(format!(
@@ -123,8 +124,13 @@ impl Accounts {
                     )));
                 }
                 set_members(&tx, &id, &accounts)?;
+                // Kept as it reads now, so one that left does not take over
+                // again when it comes back.
+                active = active
+                    .or(before.active.filter(|active| accounts.contains(active)))
+                    .or_else(|| accounts.first().cloned());
             }
-            if let Some(active) = change.active {
+            if let Some(active) = active {
                 if !owned(&tx, &owner, &id)?.accounts.contains(&active) {
                     return Err(AgentHostError::InvalidRequest(format!(
                         "account {active} is not in this pool"
