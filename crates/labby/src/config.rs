@@ -2521,13 +2521,13 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
 /// Top-level names older releases wrote and this one ignores. They are arrays,
 /// so without this list the extension rule below would stop an upgraded
 /// installation from starting. Config writes leave them in the file.
-const RETIRED_TOP_LEVEL_KEYS: &[&str] = &["virtual_servers", "quarantined_virtual_servers"];
+const LEGACY_VIRTUAL_SERVER_KEYS: &[&str] = &["virtual_servers", "quarantined_virtual_servers"];
 
 fn validate_top_level_extension_boundary(raw: &str) -> Result<()> {
     let table = raw.parse::<toml::Table>()?;
     for (key, value) in table {
         if !OWNED_TOP_LEVEL_KEYS.contains(&key.as_str())
-            && !RETIRED_TOP_LEVEL_KEYS.contains(&key.as_str())
+            && !LEGACY_VIRTUAL_SERVER_KEYS.contains(&key.as_str())
             && !value.is_table()
         {
             anyhow::bail!("unknown top-level scalar `{key}`; extensions must use a named table")

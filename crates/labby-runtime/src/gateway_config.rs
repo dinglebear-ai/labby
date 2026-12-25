@@ -670,11 +670,21 @@ const TOP_LEVEL_ONLY_KEYS: &[&str] = &[
     "gateway_import_mode",
 ];
 
+/// Former Labby sections that can still be present in an upgraded config.
+const RETIRED_TOP_LEVEL_KEYS: &[&str] = &[
+    "dev_containers",
+    "phoenix",
+    "quarantined_virtual_servers",
+    "tailcat",
+    "virtual_servers",
+    "workspace",
+];
+
 /// Dotted paths of keys in a `config.toml` document that `T` does not read.
 ///
-/// Only keys under a top-level name in `owned` are reported, so foreign
-/// extension tables stay quiet. Unparseable input yields nothing; the loader
-/// owns that error.
+/// Reports retired top-level sections and keys under a top-level name in
+/// `owned`. Foreign extension tables stay quiet. Unparseable input yields
+/// nothing; the loader owns that error.
 #[must_use]
 pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     raw: &str,
@@ -691,14 +701,20 @@ pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     if parsed.is_err() {
         return Vec::new();
     }
-    ignored.retain(|path| owned.contains(&path.split('.').next().unwrap_or_default()));
+    ignored.retain(|path| {
+        RETIRED_TOP_LEVEL_KEYS.contains(&path.as_str())
+            || owned.contains(&path.split('.').next().unwrap_or_default())
+    });
     ignored
 }
 
-/// Operator-facing explanation for one path [`ignored_config_keys`] returned,
-/// naming the fix when a top-level setting was written inside a table.
+/// Operator-facing explanation for one path [`ignored_config_keys`] returned.
+/// Identifies retired sections and names the fix for misplaced settings.
 #[must_use]
 pub fn ignored_config_key_message(key: &str) -> String {
+    if RETIRED_TOP_LEVEL_KEYS.contains(&key) {
+        return format!("config.toml section `{key}` was removed and is ignored");
+    }
     let leaf = key.rsplit('.').next().unwrap_or(key);
     if key.contains('.') && TOP_LEVEL_ONLY_KEYS.contains(&leaf) {
         format!(
@@ -2834,6 +2850,51 @@ anything = "goes"
         assert_eq!(
             ignored_config_keys::<GatewayConfig>("not = [toml", owned),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn retired_config_sections_are_reported_once_by_name() {
+        let raw = r#"
+[phoenix.provider]
+enabled = true
+
+[workspace]
+enabled = true
+
+[tailcat]
+enabled = true
+
+[dev_containers]
+
+[[virtual_servers]]
+id = "retired"
+
+[[virtual_servers]]
+id = "also-retired"
+
+[[quarantined_virtual_servers]]
+id = "quarantined"
+
+[vendor.phoenix]
+enabled = true
+
+["phoenix.extension"]
+enabled = true
+"#;
+        let mut ignored = ignored_config_keys::<GatewayConfig>(raw, &[]);
+        ignored.sort_unstable();
+        assert_eq!(
+            ignored,
+            [
+                "dev_containers",
+                "phoenix",
+                "quarantined_virtual_servers",
+                "tailcat",
+                "virtual_servers",
+                "workspace",
+            ],
+            "each retired section should be warned about once and extension tables should stay quiet"
         );
     }
 
