@@ -34,6 +34,8 @@ struct LegacyLifecycleResponder {
     list_tools_requests: Arc<AtomicUsize>,
     reject_protocol_version: bool,
     legacy_version_error_code: Option<i32>,
+    /// HTTP status, JSON-RPC code and message answering `server/discover`.
+    discover_error: Option<(u16, i32, &'static str)>,
 }
 
 impl Respond for LegacyLifecycleResponder {
@@ -48,6 +50,12 @@ impl Respond for LegacyLifecycleResponder {
         match method {
             "server/discover" => {
                 self.discover_requests.fetch_add(1, Ordering::SeqCst);
+                if let Some((status, code, message)) = self.discover_error {
+                    return ResponseTemplate::new(status).set_body_json(json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": {"code": code, "message": message}
+                    }));
+                }
                 if let Some(code) = self.legacy_version_error_code {
                     return ResponseTemplate::new(200).set_body_json(json!({
                         "jsonrpc": "2.0", "id": id,
@@ -216,6 +224,84 @@ async fn http_upstream_falls_back_after_legacy_jsonrpc_version_rejection() {
         assert_eq!(responder.discover_requests.load(Ordering::SeqCst), 1);
         assert_eq!(responder.initialize_requests.load(Ordering::SeqCst), 1);
         assert_eq!(tools[0].name, "legacy_echo");
+    }
+}
+
+#[tokio::test]
+async fn http_upstream_falls_back_on_the_method_not_found_code_whatever_its_text() {
+    for discover_error in [
+        (200, -32601, "Method not found"),
+        (200, -32601, "Not found"),
+        (200, -32601, "no"),
+        (200, -32601, ""),
+        (400, -32601, "Not found"),
+        (404, -32601, "Not found"),
+    ] {
+        let server = MockServer::start().await;
+        let responder = LegacyLifecycleResponder {
+            discover_error: Some(discover_error),
+            ..Default::default()
+        };
+        Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/mcp"))
+            .respond_with(responder.clone())
+            .mount(&server)
+            .await;
+        let mut config = test_upstream_config();
+        config.url = Some(format!("{}/mcp", server.uri()));
+        let (_connection, tools) = connect_http_upstream(
+            config.url.as_deref().expect("url"),
+            &config,
+            None,
+            None,
+            None,
+            (),
+        )
+        .await
+        .map_err(|error| format!("{discover_error:?}: {error:#}"))
+        .expect("a -32601 answer to server/discover should initialize");
+        assert_eq!(responder.discover_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(responder.initialize_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(tools[0].name, "legacy_echo");
+    }
+}
+
+#[tokio::test]
+async fn http_upstream_does_not_fall_back_on_other_discover_error_codes() {
+    for discover_error in [
+        (200, -32603, "Not found"),
+        (200, -32000, "Not found"),
+        (404, -32002, "Not found"),
+        (401, -32601, "Not found"),
+        (500, -32601, "Not found"),
+    ] {
+        let server = MockServer::start().await;
+        let responder = LegacyLifecycleResponder {
+            discover_error: Some(discover_error),
+            ..Default::default()
+        };
+        Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/mcp"))
+            .respond_with(responder.clone())
+            .mount(&server)
+            .await;
+        let mut config = test_upstream_config();
+        config.url = Some(format!("{}/mcp", server.uri()));
+        let result = connect_http_upstream(
+            config.url.as_deref().expect("url"),
+            &config,
+            None,
+            None,
+            None,
+            (),
+        )
+        .await;
+        assert!(result.is_err(), "{discover_error:?} must fail to connect");
+        assert_eq!(
+            responder.initialize_requests.load(Ordering::SeqCst),
+            0,
+            "{discover_error:?} is not legacy evidence"
+        );
     }
 }
 
@@ -633,6 +719,8 @@ async fn http_upstream_initializes_when_discovery_requires_a_session() {
 struct ModernLifecycleResponder {
     discover_requests: Arc<AtomicUsize>,
     initialize_requests: Arc<AtomicUsize>,
+    /// JSON-RPC code and message answering `tools/list`.
+    list_tools_error: Option<(i32, &'static str)>,
 }
 
 impl Respond for ModernLifecycleResponder {
@@ -665,11 +753,21 @@ impl Respond for ModernLifecycleResponder {
                 ResponseTemplate::new(500)
                     .set_body_string("modern upstream must not receive initialize")
             }
-            "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {"tools": []}
-            })),
+            "tools/list" => ResponseTemplate::new(200).set_body_json(
+                if let Some((code, message)) = self.list_tools_error {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": code, "message": message}
+                    })
+                } else {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"tools": []}
+                    })
+                },
+            ),
             other => ResponseTemplate::new(500)
                 .set_body_string(format!("unexpected MCP method: {other}")),
         }
@@ -704,6 +802,46 @@ async fn http_upstream_keeps_modern_lifecycle_without_legacy_probe() {
     assert_eq!(tools, Vec::<rmcp::model::Tool>::new());
     assert_eq!(responder.discover_requests.load(Ordering::SeqCst), 1);
     assert_eq!(responder.initialize_requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn http_upstream_keeps_modern_lifecycle_when_a_later_call_is_rejected() {
+    for (list_tools_error, connects) in [
+        // A server without tools: the connection stays, with an empty catalog.
+        ((-32601, "Not found"), true),
+        ((-32603, "Not found"), false),
+    ] {
+        let server = MockServer::start().await;
+        let responder = ModernLifecycleResponder {
+            list_tools_error: Some(list_tools_error),
+            ..Default::default()
+        };
+        Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/mcp"))
+            .respond_with(responder.clone())
+            .mount(&server)
+            .await;
+        let mut config = test_upstream_config();
+        config.url = Some(format!("{}/mcp", server.uri()));
+
+        let result = connect_http_upstream(
+            config.url.as_deref().expect("url"),
+            &config,
+            None,
+            None,
+            None,
+            (),
+        )
+        .await;
+
+        assert_eq!(result.is_ok(), connects, "{list_tools_error:?}");
+        assert_eq!(responder.discover_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            responder.initialize_requests.load(Ordering::SeqCst),
+            0,
+            "{list_tools_error:?} does not answer server/discover"
+        );
+    }
 }
 
 #[derive(Clone, Default)]

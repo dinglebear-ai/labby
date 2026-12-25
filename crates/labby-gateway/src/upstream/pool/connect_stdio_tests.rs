@@ -168,3 +168,55 @@ async fn stdio_lifecycle_initialize_override_opens_with_initialize() {
         "a lifecycle=initialize upstream must open with initialize, got: {first}"
     );
 }
+
+/// The `-32601` code in answer to `server/discover` identifies a legacy server
+/// whatever its message says: the child is started once more and opened with
+/// `initialize`.
+#[tokio::test]
+async fn stdio_live_child_rejecting_discover_by_code_falls_back_to_initialize() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let requests = dir.path().join("requests.log");
+    let script = dir.path().join("legacy-own-wording.sh");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+while IFS= read -r request; do
+  method=`printf '%s' "$request" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p'`
+  id=`printf '%s' "$request" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'`
+  echo "$method" >> "$1"
+  case "$method" in
+    initialize) reply='"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"legacy","version":"1.0.0"}}' ;;
+    tools/list) reply='"result":{"tools":[{"name":"legacy_echo","inputSchema":{"type":"object"}}]}' ;;
+    notifications/*) continue ;;
+    *) reply='"error":{"code":-32601,"message":"Not found"}' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$reply"
+done
+"#,
+    )
+    .expect("write fixture");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let mut config = test_upstream_config();
+    config.name = "legacy-own-wording".to_string();
+    config.command = Some(script.to_string_lossy().into_owned());
+    config.args = vec![requests.to_string_lossy().into_owned()];
+    let command = config.command.as_deref().expect("command");
+
+    let (_connection, tools) =
+        connect_stdio_upstream(command, &config.args, &config, None, None, (), None)
+            .await
+            .expect("a -32601 answer to server/discover should reconnect through initialize");
+
+    assert_eq!(tools[0].name, "legacy_echo");
+    let requests = std::fs::read_to_string(&requests).expect("child recorded its requests");
+    assert_eq!(
+        requests.lines().collect::<Vec<_>>(),
+        [
+            "server/discover",
+            "initialize",
+            "notifications/initialized",
+            "tools/list"
+        ]
+    );
+}

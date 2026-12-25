@@ -85,6 +85,23 @@ fn modern_discovery_error_must_not_downgrade(error: &anyhow::Error) -> bool {
     })
 }
 
+/// The peer answered `server/discover` with JSON-RPC `-32601`.
+///
+/// The code is the whole signal: JSON-RPC leaves the message text to the
+/// server. Only the typed handshake error counts. A modern attempt sends no
+/// request but `server/discover` before its handshake completes, while a
+/// failure of a later call such as `tools/list` reaches the classifier as
+/// plain text, whatever code that text quotes.
+fn discover_method_not_found(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ClientInitializeError>(),
+            Some(ClientInitializeError::JsonRpcError(error))
+                if error.code == ErrorCode::METHOD_NOT_FOUND
+        )
+    })
+}
+
 // Older middleware uses generic JSON-RPC error codes rather than the modern
 // typed protocol contract. Require the attempted version and an advertised
 // supported retry version, not merely a message mentioning a protocol error.
@@ -136,7 +153,10 @@ pub(super) fn compatibility_retry(
     if modern_discovery_error_must_not_downgrade(error) {
         return None;
     }
-    if discovery_response_was_misclassified(error) || no_compatible_protocol_version(error) {
+    if discovery_response_was_misclassified(error)
+        || no_compatible_protocol_version(error)
+        || discover_method_not_found(error)
+    {
         return Some(LifecycleAttempt::LegacyInitialize);
     }
 
@@ -173,10 +193,10 @@ pub(super) fn compatibility_retry(
         return Some(LifecycleAttempt::LegacyInitialize);
     }
 
+    // Servers that name the unknown method under a code other than `-32601`.
     if message.contains("method not found")
         || message.contains("method not supported")
         || message.contains("unknown method")
-        || (message.contains("-32601") && message.contains("server/discover"))
     {
         return Some(LifecycleAttempt::LegacyInitialize);
     }
@@ -269,18 +289,82 @@ mod tests {
     #[test]
     fn retries_only_for_explicit_lifecycle_incompatibility() {
         for message in [
-            "JSON-RPC error: -32601: server/discover",
             "server/discover failed: No valid session ID provided",
-            "JSON-RPC error: -32601: server/discover",
             "server/discover: Invalid request parameters",
             "JSON-RPC error: -32602: Invalid request parameters(\"\")",
-            "JSON-RPC error: -32601: Method not supported",
+            "JSON-RPC error: -32603: Method not found",
+            "JSON-RPC error: -32000: Method not supported",
+            "JSON-RPC error: -32600: Unknown method: server/discover",
             "HTTP 422 Unprocessable Entity: Unexpected message, expect initialize request",
         ] {
             for transport in [LifecycleTransport::Network, LifecycleTransport::Stdio] {
                 assert_eq!(
                     compatibility_retry(&anyhow::anyhow!(message), transport),
                     Some(LifecycleAttempt::LegacyInitialize),
+                    "{message} over {transport:?}"
+                );
+            }
+        }
+    }
+
+    fn discover_rejection(code: ErrorCode, message: &'static str) -> anyhow::Error {
+        anyhow::Error::new(ClientInitializeError::JsonRpcError(
+            rmcp::model::ErrorData::new(code, message, None),
+        ))
+    }
+
+    #[test]
+    fn discover_method_not_found_code_retries_whatever_its_text() {
+        for message in [
+            "Method not found",
+            "server/discover",
+            "Not found",
+            "no",
+            "",
+            "HTTP 500 handler missing",
+            "Unsupported protocol version",
+        ] {
+            for transport in [LifecycleTransport::Network, LifecycleTransport::Stdio] {
+                assert_eq!(
+                    compatibility_retry(
+                        &discover_rejection(ErrorCode::METHOD_NOT_FOUND, message),
+                        transport
+                    ),
+                    Some(LifecycleAttempt::LegacyInitialize),
+                    "{message:?} over {transport:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn other_discover_error_codes_need_more_than_a_not_found_text() {
+        for code in [-32700, -32600, -32602, -32603, -32000, -32002, 404] {
+            for message in ["Not found", "see -32601", "server/discover"] {
+                for transport in [LifecycleTransport::Network, LifecycleTransport::Stdio] {
+                    assert_eq!(
+                        compatibility_retry(
+                            &discover_rejection(ErrorCode(code), message),
+                            transport
+                        ),
+                        None,
+                        "{code} {message:?} over {transport:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn method_not_found_code_quoted_by_a_later_call_does_not_retry() {
+        for message in [
+            "Mcp error: -32601: Not found",
+            "Mcp error: -32603: backend answered -32601 to server/discover",
+        ] {
+            for transport in [LifecycleTransport::Network, LifecycleTransport::Stdio] {
+                assert_eq!(
+                    compatibility_retry(&anyhow::anyhow!(message), transport),
+                    None,
                     "{message} over {transport:?}"
                 );
             }
