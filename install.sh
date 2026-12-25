@@ -850,6 +850,23 @@ check_expected_installation() {
         fail "installed version or channel changed before update; retry from current installation"
 }
 
+note_labby_on_path() {
+    found_labby=$(command -v labby 2>/dev/null || true)
+    # The same bytes under another name or link are this version.
+    if [ -n "$found_labby" ] &&
+        [ "$(binary_sha256 "$found_labby" 2>/dev/null)" = "$(binary_sha256 "$INSTALL_DIR/labby")" ]; then
+        return 0
+    fi
+    say ""
+    if [ -z "$found_labby" ]; then
+        say "NOTE: $INSTALL_DIR is not on your PATH. Add it, e.g.:"
+    else
+        say "NOTE: running labby starts $found_labby, not $INSTALL_DIR/labby."
+        say "Remove that copy, or put $INSTALL_DIR first on your PATH, e.g.:"
+    fi
+    say "  export PATH=\"$INSTALL_DIR:\$PATH\""
+}
+
 main() {
     validate_release_channel
     print_banner
@@ -864,6 +881,7 @@ main() {
     fi
     if [ "$ROLLBACK" = "1" ]; then
         rollback_offline
+        note_labby_on_path
         say ""
         say "labby restored: $("$INSTALL_DIR/labby" --version 2>/dev/null || echo "$INSTALL_DIR/labby")"
         return 0
@@ -885,11 +903,7 @@ Install a Rust toolchain (https://rustup.rs) and re-run, or build from a clone:
   git clone https://github.com/${REPO} && cd labby && cargo install --path crates/labby --bin labby --all-features"
     fi
 
-    if ! command -v labby >/dev/null 2>&1; then
-        say ""
-        say "NOTE: $INSTALL_DIR is not on your PATH. Add it, e.g.:"
-        say "  export PATH=\"$INSTALL_DIR:\$PATH\""
-    fi
+    note_labby_on_path
 
     say ""
     say "labby installed: $("$INSTALL_DIR/labby" --version 2>/dev/null || echo "$INSTALL_DIR/labby")"

@@ -1642,6 +1642,23 @@ test_inherited_verifier_is_ignored() {
     assert_upgraded_home_unchanged "a rejected provenance check"
 }
 
+test_install_names_the_labby_that_wins_on_path() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home path-note
+    assert_contains "$case_root/out" "$home/bin is not on your PATH"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 \
+        PATH="$fake_bin:$home/bin:/usr/bin:/bin" >"$case_root/out" 2>&1
+    if grep -Fq NOTE: "$case_root/out"; then fail "installer warned although its binary wins on PATH"; fi
+    printf '#!/bin/sh\necho "labby 0.0.1"\n' >"$fake_bin/labby"; chmod 755 "$fake_bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 \
+        PATH="$fake_bin:$home/bin:/usr/bin:/bin" >"$case_root/out" 2>&1
+    assert_contains "$case_root/out" "running labby starts $fake_bin/labby, not $home/bin/labby"
+    ln -sf "$home/bin/labby" "$fake_bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 \
+        PATH="$fake_bin:$home/bin:/usr/bin:/bin" >"$case_root/out" 2>&1
+    if grep -Fq NOTE: "$case_root/out"; then fail "installer warned about a link to its own binary"; fi
+}
+
 # Run one test by name while working on it.
 if [ -n "${LABBY_TEST_FUNCTION:-}" ]; then
     case "$LABBY_TEST_FUNCTION" in test_*) "$LABBY_TEST_FUNCTION" ;; *) fail "unknown test: $LABBY_TEST_FUNCTION" ;; esac
@@ -1658,6 +1675,7 @@ test_reinstalling_the_active_version_keeps_the_rollback_version
 test_abandoned_transaction_lock_is_reclaimed
 test_interrupted_download_leaves_no_files
 test_inherited_verifier_is_ignored
+test_install_names_the_labby_that_wins_on_path
 
 test_installers_share_a_process_level_transaction_lock
 test_artifact_retention_keeps_only_current_and_rollback
