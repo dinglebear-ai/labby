@@ -93,6 +93,21 @@ An account belongs to the sign-in that added it. A command that uses the
 server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
 a person who signs in does not see it, and says so.
 
+Removing an account keeps its chats in the list, but they can no longer go on once
+their agent stops:
+
+- **Codex**: their history in the account's `CODEX_HOME` goes with it. A chat that
+  a [pool](#pools) moved here keeps its copy with the account it came from.
+- **Claude**: it keeps their history, but Labby can no longer delete it there, also
+  not after the login is added again: that is a new account, and nothing proves
+  that it is the same login. A client can delete them first, with
+  `_meta.acp.delete`; Labby's own page only takes a chat out of the list.
+- **This machine's own login**: added again, it is the same account and has its
+  chats back, as long as Labby finds it in the same folder for the same owner. It
+  is in no pool then, and not the default, until you say so again. An automation
+  that names it works again. While Labby finds the login in another folder than
+  when it was added, the account is refused, since other chats are there.
+
 ### This machine's own login
 
 A machine that already has `claude` or `codex` signed in, for the user Labby
@@ -182,7 +197,7 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.accounts.sign_in_finish` | `sign_in_id`, `code` (Claude only) | hands over the code, or waits up to 20 seconds for approval; answers `{"status": "waiting"}` or `{"status": "done", "account": ...}` |
 | `agent_host.accounts.sign_in_cancel` | `sign_in_id` | stops a sign-in that is still waiting |
 | `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only), `machine_login` | adds an account, or with `machine_login` `true` [this machine's own login](#this-machines-own-login); a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
-| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive); this machine's own login stays |
+| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive), so that its chats can no longer go on; this machine's own login stays, and gets them back when it is added again |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
 | `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
@@ -270,7 +285,8 @@ nothing hides it from the provider. Codex keeps a session's file in its
 account's `CODEX_HOME`, so Labby copies that file to the next account's,
 with the one it was forked from. The first account keeps its file until the
 chat is deleted: that deletes it from every account that has it. Two copies can
-stay, each until its account is removed: one that a fork there needs or may need, and
+stay, each until its account is removed, or for good with this machine's own
+login: one that a fork there needs or may need, and
 one with an account that cannot be used at that moment. The log names both. A
 chat whose fork is with the same account can only be deleted after that fork. The files of the chat's
 subagents stay behind. Codex can refuse to go on with a

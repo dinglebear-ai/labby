@@ -191,3 +191,56 @@ async fn a_fork_takes_over_what_its_session_was_given() {
     let copy = "fork s2 of acp-s1, instructed false";
     provider_saw(&provider, copy).await;
 }
+
+/// Nothing proves that a new Claude account is the old one, so the refusal
+/// promises nothing and says what is left to do.
+#[tokio::test]
+async fn deleting_a_chat_of_a_removed_account_says_what_is_left_to_do() {
+    #[derive(Clone, Default)]
+    struct Removed(Arc<std::sync::atomic::AtomicBool>);
+    impl AccountResolver for Removed {
+        async fn resolve(
+            &self,
+            owner: &OwnerId,
+            provider: ProviderKind,
+            requested: Option<&AccountId>,
+        ) -> Result<AccountLaunch> {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(crate::AgentHostError::NotFound("account".into()));
+            }
+            Accounts.resolve(owner, provider, requested).await
+        }
+    }
+    let (store, provider, removed) = (Store::default(), Provider::default(), Removed::default());
+    let host = Host::new(
+        Limits::default(),
+        store.clone(),
+        provider.clone(),
+        removed.clone(),
+        Recorder::default(),
+    );
+    let mut alice = Client {
+        conn: host.connect(OwnerId::new("alice")),
+        next_id: 0,
+        seen: Vec::new(),
+        patience: Duration::from_secs(5),
+    };
+    alice.initialize("c1").await;
+    let params = json!({"channel": "ahp-session:/s1", "provider": "claude",
+        "workingDirectories": ["file:///tmp/work"], "config": {"account": "work"}});
+    alice.call("createSession", params).await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    removed.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let delete = json!({"channel": "ahp-session:/s1", "_meta": {"acp": {"delete": true}}});
+    let refused = alice.call("disposeSession", delete).await;
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("its claude account was removed"), "{why}");
+    assert!(why.contains("without _meta.acp.delete"), "{why}");
+    assert!(!why.contains("--machine-login"), "{why}");
+    assert_eq!(store.0.lock().unwrap().len(), 1);
+    // As it says, it can still go from here.
+    let here = json!({"channel": "ahp-session:/s1"});
+    let gone = alice.call("disposeSession", here).await;
+    assert!(gone.get("error").is_none(), "{gone}");
+    provider_saw(&provider, "forget s1").await;
+}
