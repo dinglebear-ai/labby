@@ -938,13 +938,26 @@ const MCP_UI_CSP = [
   'img-src data: blob:',
   'media-src data: blob:',
   'font-src data:',
+  "frame-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",
+  "webrtc 'block'",
 ].join('; ')
+const MCP_UI_POLICY = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${MCP_UI_CSP}">`
 
-/** Puts the policy ahead of everything the upstream sent, so its markup cannot run before or outside it. */
+/**
+ * Wraps upstream HTML in two documents. A document's own policy does not cover
+ * where that document itself navigates; `frame-src` of the document that holds
+ * its frame does. So the widget sits in an inner frame, held by a document that
+ * Labby writes and that allows its frame no address. In both documents the
+ * policy comes before anything the upstream sent.
+ */
 function isolatedMcpUiDocument(html: string): string {
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${MCP_UI_CSP}">${html}`
+  const widget = `${MCP_UI_POLICY}${html}`.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+  return (
+    `${MCP_UI_POLICY}<style>html,body{height:100%;margin:0}iframe{display:block;width:100%;height:100%;border:0}</style>` +
+    `<iframe title="MCP App content" sandbox="${MCP_UI_SANDBOX}" referrerpolicy="no-referrer" srcdoc="${widget}"></iframe>`
+  )
 }
 
 function McpUiResourcePanel({

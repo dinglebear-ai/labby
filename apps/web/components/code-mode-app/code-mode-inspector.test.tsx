@@ -27,6 +27,57 @@ async function clickButtonByLabel(container: Element, label: string) {
   })
 }
 
+/** Checks a frame's own limits and that its document opens with the policy; returns that document. */
+function assertIsolatedFrame(iframe: Element): Document {
+  // Forms stay enabled so an app's submit handler runs; the policy stops the navigation.
+  assert.deepEqual((iframe.getAttribute('sandbox') ?? '').split(' ').sort(), ['allow-forms', 'allow-scripts'])
+  assert.equal(iframe.getAttribute('referrerpolicy'), 'no-referrer')
+  assert.equal(iframe.getAttribute('src'), null)
+  const srcdoc = iframe.getAttribute('srcdoc') ?? ''
+  const policy = /^<!doctype html><meta http-equiv="Content-Security-Policy" content="([^"]*)">/.exec(srcdoc)?.[1]
+  assert.ok(policy, 'the policy must be the first thing in the document')
+  const directives = new Map(
+    policy.split(';').map((directive) => {
+      const [name, ...values] = directive.trim().split(/\s+/)
+      return [name, values.join(' ')]
+    }),
+  )
+  assert.equal(directives.get('default-src'), "'none'")
+  assert.equal(directives.get('frame-src'), "'none'")
+  assert.equal(directives.get('form-action'), "'none'")
+  assert.equal(directives.get('base-uri'), "'none'")
+  // No directive names a network address or a wildcard.
+  assert.deepEqual(
+    [...new Set([...directives.values()].flatMap((value) => value.split(' ')))].sort(),
+    ["'block'", "'none'", "'unsafe-inline'", 'blob:', 'data:'],
+  )
+  return new window.DOMParser().parseFromString(srcdoc, 'text/html')
+}
+
+async function renderMcpUi(contents: Array<Record<string, unknown>>) {
+  installTestDom()
+  globalThis.window.ExtApps = {
+    App: class {
+      readServerResource = async () => ({ contents })
+      connect = async () => ({})
+    },
+  }
+  const view = await renderClient(
+    <CodeModeInspector
+      initialTrace={{
+        kind: 'code_mode_execute_trace',
+        call_count: 1,
+        calls: [{ id: 'demo::show', ok: true, elapsed_ms: 1, ui: { resourceUri: 'ui://demo/app.html' } }],
+      }}
+    />,
+  )
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  return view
+}
+
 test('renders execute call rows with expandable redacted params', async () => {
   installTestDom()
   const { container, unmount } = await renderClient(
@@ -227,17 +278,41 @@ test('renders upstream MCP UI resources below the minimized inspector', async ()
     assert.match(container.textContent ?? '', /quick-shell/)
     const iframe = container.querySelector('iframe[title="ui://quick-shell/app.html MCP UI"]')
     assert.ok(iframe)
-    const srcdoc = iframe.getAttribute('srcdoc') ?? ''
-    assert.match(srcdoc, /Quick shell/)
-    // The policy precedes everything the server sent, so no markup can opt out.
-    const [preamble] = srcdoc.split('<main>')
-    assert.match(preamble, /^<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none';/)
-    assert.match(preamble, /form-action 'none'/)
-    assert.doesNotMatch(preamble, /https?:|connect-src|\*/)
-    // Forms stay enabled so an app's submit handler runs; the policy stops the navigation.
-    assert.deepEqual((iframe.getAttribute('sandbox') ?? '').split(' ').sort(), ['allow-forms', 'allow-scripts'])
-    assert.equal(iframe.getAttribute('referrerpolicy'), 'no-referrer')
+    const shell = assertIsolatedFrame(iframe)
+    const frames = shell.querySelectorAll('iframe')
+    assert.equal(frames.length, 1)
+    assertIsolatedFrame(frames[0])
+    assert.ok((frames[0].getAttribute('srcdoc') ?? '').endsWith('<main><h1>Quick shell</h1></main>'))
     await unmount()
+  } finally {
+    globalThis.window.ExtApps = undefined
+  }
+})
+
+test('upstream MCP UI markup stays inside the inner frame and reaches it unchanged', async () => {
+  const documents = [
+    '"></iframe><script>outside()</script><iframe srcdoc="',
+    "'></iframe><img src=x>",
+    '&quot;&gt;&lt;/iframe&gt;<b>entity</b> &amp;quot; &#34;&#x22;',
+    '--></style></script></title></textarea></head></body></html><p>closed everything</p>',
+    '<!doctype html><html lang="en"><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body>own policy</body></html>',
+    '<main data-x="a&b" title=\'$& $1 $`\'>dollar and ampersand</main>',
+  ]
+  try {
+    for (const text of documents) {
+      const { container, unmount } = await renderMcpUi([{ uri: 'ui://demo/app.html', mimeType: 'text/html', text }])
+      const outer = container.querySelector('iframe')
+      assert.ok(outer)
+      const shell = assertIsolatedFrame(outer)
+      const inner = shell.querySelectorAll('iframe')
+      assert.equal(inner.length, 1, text)
+      const elements = [...shell.querySelectorAll('*')].map((element) => element.tagName)
+      assert.deepEqual(elements.filter((name) => !['HTML', 'HEAD', 'BODY'].includes(name)), ['META', 'STYLE', 'IFRAME'], text)
+      assertIsolatedFrame(inner[0])
+      const srcdoc = inner[0].getAttribute('srcdoc') ?? ''
+      assert.equal(srcdoc.slice(srcdoc.indexOf('>', srcdoc.indexOf('<meta')) + 1), text)
+      await unmount()
+    }
   } finally {
     globalThis.window.ExtApps = undefined
   }

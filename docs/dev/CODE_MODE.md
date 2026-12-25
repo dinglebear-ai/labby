@@ -1,7 +1,7 @@
 ---
 title: "Code Mode"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Code Mode
@@ -1022,9 +1022,9 @@ Semantics:
 
 ### Widget isolation in the Code Mode inspector
 
-An external MCP host applies its own sandbox to a widget. When Labby's own Code
-Mode inspector page renders an upstream `ui://` resource, it treats the HTML as
-untrusted content from that upstream:
+An external MCP host applies its own sandbox to a widget. When the inspector page
+in `apps/web/app/mcp/code-mode/` renders an upstream `ui://` resource, it treats
+the HTML as untrusted content from that upstream:
 
 - The iframe sandbox is `allow-scripts allow-forms`. There is no
   `allow-same-origin`, so the widget has an opaque origin and cannot read the
@@ -1035,8 +1035,14 @@ untrusted content from that upstream:
   allowed. The widget cannot fetch, load remote scripts, images, or frames, or
   submit a form to another address. A widget that needs remote assets must
   inline them to render here; `_meta.ui.csp` domains are not honored.
+- The widget runs in an inner frame, held by a document that Labby writes. That
+  document's `frame-src 'none'` applies to every navigation of the inner frame,
+  so a link, a refresh, or a script cannot replace the widget with a page from
+  another address.
 - These limits protect the console and the operator's browser. They do not make
-  a widget's content private from its own upstream.
+  a widget's content private from its own upstream, and a Content Security
+  Policy does not govern every browser feature. Do not type secrets into a
+  widget.
 
 ### Widget → host callbacks
 
