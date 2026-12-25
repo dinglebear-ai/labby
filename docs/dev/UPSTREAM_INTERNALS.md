@@ -138,7 +138,8 @@ lazy discovery; it requires operator repair, not caller reauthentication.
 For HTTP `server/discover`, auth, quota, and server-failure statuses must not
 be mistaken for evidence of an older MCP lifecycle. The adapter preserves
 eligible JSON-RPC errors, rebinding a mismatched ID only for discovery; ordinary
-RPCs still require exact IDs. See [Error Contract](ERRORS.md#upstream-http-errors-during-lifecycle-discovery).
+RPCs still require exact IDs. A stdio command remembered as `initialize`-only is
+probed with `server/discover` again once it answers `initialize` with `-32601`. See [Error Contract](ERRORS.md#upstream-http-errors-during-lifecycle-discovery).
 Stdio logs now separate spawn, protocol negotiation, and initial tool-catalog
 refresh, carrying PID and generation without logging argv values.
 

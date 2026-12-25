@@ -141,8 +141,8 @@ response-limit, health, and reprobe policies as other gateway transports. See
   so older clients retain that version's request-validation and wire semantics.
   The gateway-to-upstream boundary attempts `server/discover` first
   and performs one bounded fallback to legacy `initialize` for recognized
-  lifecycle-compatibility failures; HTTP/TCP, Unix-socket, and stdio upstreams
-  share that policy. A stdio child that exits before answering the probe is
+  lifecycle-compatibility failures; HTTP/TCP, WebSocket, Unix-socket, and stdio
+  upstreams share that policy. A stdio child that exits before answering the probe is
   reported as a startup failure, not respawned as a legacy server.
 - Protected MCP routes validate route-specific OAuth resources and scopes.
 - OAuth metadata and callback routes are public by protocol design.

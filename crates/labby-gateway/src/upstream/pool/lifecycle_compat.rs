@@ -85,9 +85,10 @@ fn modern_discovery_error_must_not_downgrade(error: &anyhow::Error) -> bool {
     })
 }
 
-/// The peer answered discovery with the standard "method not found" code. The
-/// code decides; the message is free text that each server words its own way.
-fn discovery_method_not_found(error: &anyhow::Error) -> bool {
+/// The peer answered the handshake request with the standard "method not found"
+/// code. The code decides; the message is free text that each server words its
+/// own way.
+pub(super) fn handshake_method_not_found(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<ClientInitializeError>(),
@@ -152,6 +153,13 @@ pub(super) fn compatibility_retry(
         return Some(LifecycleAttempt::LegacyInitialize);
     }
 
+    // Ahead of every text check: HTTP statuses that must not downgrade arrive as
+    // transport errors, never as a typed JSON-RPC error, so a status quoted in
+    // this message is only the server's wording.
+    if handshake_method_not_found(error) {
+        return Some(LifecycleAttempt::LegacyInitialize);
+    }
+
     let message = format!("{error:#}").to_ascii_lowercase();
 
     if let Some(status) = http_status_code(&message) {
@@ -168,7 +176,7 @@ pub(super) fn compatibility_retry(
         }
     }
 
-    if discovery_method_not_found(error) || legacy_jsonrpc_version_rejection(error) {
+    if legacy_jsonrpc_version_rejection(error) {
         return Some(LifecycleAttempt::LegacyInitialize);
     }
 
@@ -212,6 +220,19 @@ pub(super) fn compatibility_retry(
     }
 
     None
+}
+
+/// Name the cause when a peer that rejected `server/discover` rejects the
+/// `initialize` fallback as an unknown method too. Any other fallback failure is
+/// returned as it came, so auth and rate-limit handling still sees it.
+pub(super) fn explain_failed_fallback(error: anyhow::Error) -> anyhow::Error {
+    if !handshake_method_not_found(&error) {
+        return error;
+    }
+    anyhow::anyhow!(
+        "upstream knows neither MCP handshake method (server/discover, initialize); \
+         check that its address or command is an MCP server: {error}"
+    )
 }
 
 pub(super) fn log_fallback(
@@ -307,6 +328,7 @@ mod tests {
             "Not found",
             "Unauthorized method",
             "unsupported protocol version",
+            "HTTP 501 Not Implemented",
         ] {
             let error = anyhow::Error::new(ClientInitializeError::JsonRpcError(
                 rmcp::model::ErrorData::new(ErrorCode::METHOD_NOT_FOUND, message, None),
@@ -320,6 +342,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_a_method_not_found_fallback_failure_is_explained() {
+        let typed = |code| {
+            anyhow::Error::new(ClientInitializeError::JsonRpcError(
+                rmcp::model::ErrorData::new(code, "no", None),
+            ))
+        };
+        let explained = explain_failed_fallback(typed(ErrorCode::METHOD_NOT_FOUND)).to_string();
+        assert!(
+            explained.contains("check that its address or command is an MCP server")
+                && explained.ends_with("JSON-RPC error: -32601: no"),
+            "{explained}"
+        );
+
+        let other = explain_failed_fallback(typed(ErrorCode::INTERNAL_ERROR));
+        assert_eq!(other.to_string(), "JSON-RPC error: -32603: no");
+        assert!(other.downcast_ref::<ClientInitializeError>().is_some());
     }
 
     #[test]

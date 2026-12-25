@@ -26,8 +26,8 @@ use super::connect::{
 use super::helpers::STDIO_DISCOVERY_TIMEOUT;
 use super::legacy_client::VersionedClientHandler;
 use super::lifecycle_compat::{
-    LifecycleAttempt, LifecycleTransport, compatibility_retry, legacy_protocol_version,
-    log_fallback,
+    LifecycleAttempt, LifecycleTransport, compatibility_retry, explain_failed_fallback,
+    handshake_method_not_found, legacy_protocol_version, log_fallback,
 };
 use super::stdio_stderr::{
     StdioConnectError, StdioDiagnostics, forward_upstream_stderr, upstream_stderr_log_level,
@@ -108,6 +108,16 @@ fn remember_legacy_stdio_lifecycle(key: String) {
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(key);
+}
+
+/// Probe with `server/discover` again next time: the server does not know
+/// `initialize`, for example after an in-place upgrade.
+fn forget_legacy_stdio_lifecycle(key: &str) {
+    LEGACY_STDIO_LIFECYCLE
+        .get_or_init(|| RwLock::new(HashSet::new()))
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(key);
 }
 
 /// Connect to a stdio upstream MCP server (child process).
@@ -315,7 +325,7 @@ async fn connect_stdio_command<H: ClientHandler + Clone>(
                 && let Some(attempt) =
                     compatibility_retry(first_error.protocol_error(), LifecycleTransport::Stdio)
             {
-                remember_legacy_stdio_lifecycle(lifecycle_key);
+                remember_legacy_stdio_lifecycle(lifecycle_key.clone());
                 log_fallback(
                     &command.name,
                     "stdio",
@@ -329,7 +339,17 @@ async fn connect_stdio_command<H: ClientHandler + Clone>(
                     notification_interceptor.clone(),
                 )
                 .await
-                .map_err(StdioConnectError::into_anyhow);
+                .map_err(|error| {
+                    if handshake_method_not_found(error.protocol_error()) {
+                        forget_legacy_stdio_lifecycle(&lifecycle_key);
+                    }
+                    error.map_error(explain_failed_fallback).into_anyhow()
+                });
+            }
+            if initial_attempt == LifecycleAttempt::LegacyInitialize
+                && handshake_method_not_found(first_error.protocol_error())
+            {
+                forget_legacy_stdio_lifecycle(&lifecycle_key);
             }
             let diagnostics = first_error.diagnostics_with_error();
             if !allow_cache_repair {

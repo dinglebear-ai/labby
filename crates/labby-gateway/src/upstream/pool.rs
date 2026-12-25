@@ -70,6 +70,8 @@ mod incarnation;
 mod legacy_client;
 mod lifecycle;
 mod lifecycle_compat;
+#[cfg(all(test, unix))]
+mod lifecycle_fallback_tests;
 mod list_changed_refresh;
 #[cfg(test)]
 // `panic!` is how tests assert; `panic = "warn"` targets production paths.
