@@ -172,6 +172,8 @@ function normalizePayload(payload: SessionPayload): BrowserSessionState {
       ...(typeof payload.bearer_login_available === 'boolean' ? { bearerLoginAvailable: payload.bearer_login_available } : {}),
     }
   }
+  // Every session identity is keyed on the subject; an answer without one cannot be a session.
+  if (typeof payload.user?.sub !== 'string') throw new MalformedAuthorityResponseError('user is missing')
   const authority = normalizeAuthority(payload)
   // normalizeAuthority already rejected unknown states, so any string left is one of ours.
   const authorityState = payload.authority_state ?? undefined
