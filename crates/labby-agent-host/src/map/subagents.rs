@@ -363,17 +363,15 @@ impl AcpMapper {
     fn child_state(&self, dispatcher: &Dispatcher, session: &SessionId, id: &str, state: &Value) {
         // Read without the mapper's lock, which a starting session takes while
         // it holds the host's.
-        let usage = field(state, "usage");
         let ended = self.with(session, |live| {
             let child = live.children.get_mut(id)?;
             let mapper = child.lane.mapper();
             let turn = mapper.active_turn_id()?.to_owned();
             Some((child.chat.clone(), turn, mapper.is_counted()))
         });
-        let used = ended.filter(|_| usage.is_object()).map(|ended| {
-            let (chat, turn, counted) = ended;
-            let usage = prompt_usage(dispatcher, Some(&chat), &turn, usage, counted);
-            (turn, usage)
+        let used = ended.and_then(|(chat, turn, counted)| {
+            let usage = prompt_usage(dispatcher, Some(&chat), &turn, state, counted)?;
+            Some((turn, usage))
         });
         let actions = self.with(session, |live| {
             let Some(child) = live.children.get_mut(id) else {

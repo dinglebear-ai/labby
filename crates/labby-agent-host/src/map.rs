@@ -798,10 +798,7 @@ impl AcpMapper {
             })
             .unwrap_or_else(|| turn_id.to_owned());
         let counted = self.with(session, |live| live.mapper().is_counted());
-        let usage = result
-            .get("usage")
-            .filter(|usage| usage.is_object())
-            .map(|usage| prompt_usage(dispatcher, chat.as_deref(), &visible, usage, counted));
+        let usage = prompt_usage(dispatcher, chat.as_deref(), &visible, result, counted);
         let actions = self.with(session, |live| {
             if live.cancelled.as_deref() == Some(turn_id) {
                 live.cancelled = None;
@@ -897,11 +894,12 @@ impl AcpMapper {
                 };
                 // Read without the mapper's lock, which a starting session
                 // takes while it holds the host's.
-                let usage = field(params, "usage");
                 let mut actions = Vec::new();
                 let ended = turn.as_deref();
-                if let Some(turn) = ended.filter(|_| usage.is_object()) {
-                    let usage = prompt_usage(dispatcher, chat.as_deref(), turn, usage, counted);
+                if let Some(turn) = ended
+                    && let Some(usage) =
+                        prompt_usage(dispatcher, chat.as_deref(), turn, params, counted)
+                {
                     actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
                 }
                 self.with(session, |live| {
@@ -2567,15 +2565,25 @@ fn keep_newer_steer(dispatcher: &Dispatcher, chat: Option<&str>, started: &mut V
     }
 }
 
-/// `chat/usage` for a prompt's token counts, keeping the context-window
-/// report already on the turn.
+/// `chat/usage` for the token counts and the model in the `answer` that ended a
+/// turn, keeping the context-window report already on it.
 fn prompt_usage(
     dispatcher: &Dispatcher,
     chat: Option<&str>,
     turn_id: &str,
-    usage: &Value,
+    answer: &Value,
     counted: bool,
-) -> Value {
+) -> Option<Value> {
+    let usage = Some(field(answer, "usage")).filter(|usage| usage.is_object());
+    // Claude's and Codex's adapters list the models here. AHP has room for one,
+    // so with several, such as a subagent's own, none is named.
+    let model = match field(field(field(answer, "_meta"), "quota"), "model_usage").as_array() {
+        Some(models) if models.len() == 1 => text(&models[0], "model").filter(|m| !m.is_empty()),
+        _ => None,
+    };
+    if usage.is_none() && !(counted && model.is_some()) {
+        return None;
+    }
     let shown = chat
         .and_then(|chat| dispatcher.chat_state(chat))
         .and_then(|state| state.active_turn)
@@ -2585,25 +2593,32 @@ fn prompt_usage(
         .as_ref()
         .and_then(|usage| usage.meta.clone())
         .unwrap_or_default();
-    meta.insert("acp".to_owned(), usage.clone());
-    if counted {
-        // The model calls' own counts stand.
-        let mut info = serde_json::to_value(shown).unwrap_or_default();
-        info["_meta"] = json!(meta);
-        return info;
-    }
     // What a resumed turn used before is still part of it.
     let mut info = serde_json::to_value(shown)
         .ok()
         .and_then(|shown| shown.as_object().cloned())
         .unwrap_or_default();
     info.insert("_meta".to_owned(), json!(meta));
-    for (from, to) in turns::TOKEN_COUNTS {
-        if let Some(count) = usage.get(from).and_then(Value::as_u64) {
+    // The model calls' own counts stand.
+    for (from, to) in turns::TOKEN_COUNTS.iter().filter(|_| !counted) {
+        if let Some(count) = usage.and_then(|usage| usage.get(*from)?.as_u64()) {
             turns::add_count(&mut info, to, count);
+    if let Some(usage) = usage {
+        meta.insert("acp".to_owned(), usage.clone());
+    }
+    if let Some(model) = model {
+        info.entry("model").or_insert_with(|| json!(model));
+        // Codex counts each call without saying which model it was.
+        let counts = meta.get_mut("tokenUsage").and_then(Value::as_array_mut);
+        for count in counts.into_iter().flatten() {
+            if count["model"].is_null() {
+                count["model"] = json!(model);
+            }
         }
     }
-    Value::Object(info)
+        }
+    }
+    Some(Value::Object(info))
 }
 
 /// The answers a client drafted on an open input request.

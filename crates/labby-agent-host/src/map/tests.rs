@@ -566,7 +566,8 @@ async fn a_turn_streams_text_reasoning_tools_and_usage() {
     let mut f = Fixture::new().await;
     f.adapter.answer(
         "session/prompt",
-        json!({"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5, "totalTokens": 17}}),
+        json!({"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 5, "totalTokens": 17},
+            "_meta": {"quota": {"model_usage": [{"model": "gpt", "token_count": {"totalTokens": 17}}]}}}),
     );
     f.start_turn("t1").await;
     assert_eq!(
@@ -609,6 +610,7 @@ async fn a_turn_streams_text_reasoning_tools_and_usage() {
     );
     let usage = serde_json::to_value(turn.usage.as_ref().unwrap()).unwrap();
     assert_eq!(usage["inputTokens"], 12);
+    assert_eq!(usage["model"], "gpt");
     assert_eq!(usage["_meta"]["context"]["used"], 100);
 }
 
@@ -1702,6 +1704,27 @@ async fn a_steered_prompts_usage_keeps_the_new_turns_context() {
     let usage = serde_json::to_value(chat.turns[1].usage.as_ref().unwrap()).unwrap();
     assert_eq!(usage["inputTokens"], 12);
     assert_eq!(usage["_meta"]["context"]["used"], 100);
+}
+
+/// codex-acp counts tokens without the model, which only the answer names.
+#[tokio::test]
+async fn the_answer_names_the_model_of_tokens_counted_without_one() {
+    let mut f = Fixture::new().await;
+    f.adapter.answer(
+        "session/prompt",
+        json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": [{"model": "gpt"}]}}}),
+    );
+    f.start_turn("t1").await;
+    f.update(
+        json!({"sessionUpdate": "token_usage", "usage": {"inputTokens": 11, "outputTokens": 7}}),
+    )
+    .await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let usage = serde_json::to_value(f.chat_state().turns[0].usage.as_ref().unwrap()).unwrap();
+    assert_eq!(usage["model"], "gpt");
+    assert_eq!(usage["inputTokens"], 11, "counted once");
+    assert_eq!(usage["_meta"]["tokenUsage"][0]["model"], "gpt");
+    assert!(usage["_meta"].get("acp").is_none());
 }
 
 #[tokio::test]
