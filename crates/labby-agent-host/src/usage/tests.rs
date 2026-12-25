@@ -966,5 +966,5 @@ async fn a_pool_that_could_not_be_looked_up_is_looked_up_again() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("it was not looked up again");
+    unreachable!("it was not looked up again");
 }
