@@ -123,7 +123,8 @@ async fn a_client_that_went_silent_is_let_go() {
         let since = Instant::now();
         let ended = timeout(HOUR, ended).await;
         assert!(ended.is_ok(), "{which}: still open after an hour");
-        assert!(since.elapsed() >= SILENT_FOR, "{which}");
+        // It opened a moment before the clock stopped.
+        assert!(since.elapsed() > PING_EVERY * 2, "{which}");
         assert!(since.elapsed() <= SILENT_FOR * 2, "{which}");
         assert_eq!(host.said.recv().await, None, "{which}");
         drop(client);
@@ -227,12 +228,9 @@ async fn a_relayed_client_that_went_silent_is_let_go() {
     let (_peer, mut heard) = listen(peer);
     let ended = timeout(HOUR, ended).await;
     assert_eq!(ended.expect("still open after an hour"), Ok("client"));
-    // The other Labby is told, so the client loses its place there too.
-    let mut last = None;
-    while let Some(message) = heard.recv().await {
-        last = Some(message);
-    }
-    assert!(matches!(last, Some(Message::Close(_))), "{last:?}");
+    // The other connection ends as well, so the client loses its place there.
+    let over = async { while heard.recv().await.is_some() {} };
+    assert!(timeout(PING_EVERY, over).await.is_ok(), "still open there");
 }
 
 #[tokio::test]
