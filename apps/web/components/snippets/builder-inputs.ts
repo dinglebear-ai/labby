@@ -54,16 +54,19 @@ function withoutDefault(spec: SnippetInputSpec): SnippetInputSpec {
  * examples. `mappedInputs` is the plan's `inheritedInputSchema`: it lists every
  * input a step uses, so an input whose default was removed is still declared
  * (as required) while a step needs it, and is dropped otherwise.
+ * `loadedInputs` is the same schema with missing tool schemas ignored: an
+ * unchanged default stays unless what is known marks it as sensitive.
  */
 export function builderInputSpecs(
   existing: Record<string, SnippetInputSpec>,
   examples: Record<string, unknown>,
   mappedInputs?: ParameterSchema,
+  loadedInputs = mappedInputs,
 ): Record<string, SnippetInputSpec> {
   const has = (record: object, name: string) =>
     Object.prototype.hasOwnProperty.call(record, name)
-  const sensitive = (name: string, value: unknown) =>
-    containsSensitiveValue(value, mappedInputs?.properties?.[name], name)
+  const sensitive = (name: string, value: unknown, inputs = mappedInputs) =>
+    containsSensitiveValue(value, inputs?.properties?.[name], name)
 
   const kept = Object.entries(existing).flatMap(([name, spec]): [string, SnippetInputSpec][] => {
     if (!has(examples, name)) {
@@ -74,7 +77,8 @@ export function builderInputSpecs(
         : []
     }
     const value = examples[name]
-    if (sensitive(name, value))
+    const unchanged = JSON.stringify(value) === JSON.stringify(spec.default)
+    if (sensitive(name, value, unchanged ? loadedInputs : mappedInputs))
       return [[name, spec.default === undefined ? spec : withoutDefault(spec)]]
     // A required input keeps its example for the first run only.
     if (spec.required && spec.default === undefined) return [[name, spec]]

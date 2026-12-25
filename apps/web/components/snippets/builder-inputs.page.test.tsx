@@ -18,7 +18,7 @@ async function press(name: string) {
 }
 
 /** Opens a saved workflow in the builder, types its example inputs, saves, and returns the saved source. */
-async function saveWithExamples(inputs: Record<string, SnippetInputSpec>, edit: (shown: string) => string) {
+async function saveWithExamples(inputs: Record<string, SnippetInputSpec>, edit: (shown: string) => string, tool: 'loaded' | 'loading' | 'failed' = 'loaded') {
   const window = installTestDom()
   for (const name of ['NodeFilter', 'HTMLInputElement', 'HTMLTextAreaElement'] as const) Object.defineProperty(globalThis, name, { value: window[name], configurable: true })
   const code = generateWorkflowCode({ version: 1, steps: [{ id: 'read', tool: 'host::read', mapping: { host: '$input.host' }, dependsOn: [] }] })
@@ -31,6 +31,8 @@ async function saveWithExamples(inputs: Record<string, SnippetInputSpec>, edit: 
     return action === 'snippets.get' || action === 'snippets.create' ? snippet : { valid: true, receipts: [] }
   }
   globalThis.fetch = (async (url, init) => {
+    if (tool !== 'loaded' && String(url).includes('/tools/describe'))
+      return tool === 'loading' ? new Promise<Response>(() => {}) : new Response(JSON.stringify({ kind: 'unavailable', message: 'describe failed' }), { status: 503, headers: { 'content-type': 'application/json' } })
     const { action, params } = JSON.parse(String(init?.body ?? '{}'))
     return new Response(JSON.stringify(answer(String(url), action, params?.body)), { headers: { 'content-type': 'application/json' } })
   }) as typeof fetch
@@ -43,8 +45,9 @@ async function saveWithExamples(inputs: Record<string, SnippetInputSpec>, edit: 
     const props = Object.keys(field).find((key) => key.startsWith('__reactProps$'))!
     const value = edit(field.value)
     await act(async () => (field as unknown as Record<string, { onChange: (event: unknown) => void }>)[props].onChange({ target: { value } }))
-    // The step's schema decides which defaults may be saved.
-    await until(() => document.body.textContent?.includes('Output schema unknown') && !document.body.textContent.includes('Loading schema'), 'the tool schema')
+    // The step's schema decides which new defaults may be saved.
+    const shows = (text: string) => document.body.textContent!.includes(text)
+    await until(() => tool === 'loading' ? shows('Loading schema') : shows(tool === 'failed' ? 'describe failed' : 'Output schema unknown') && !shows('Loading schema'), 'the tool schema')
     await press('Build draft')
     await press('Validate and save')
     await until(() => saved, 'the save')
@@ -65,3 +68,10 @@ test('removing example inputs of a saved workflow removes their defaults', async
   const saved = await saveWithExamples(declared, () => '{}')
   assert.match(saved, /inputs:\n {2}host:\n {4}type: string\n {4}required: true\n {4}nullable: false\n {4}description: Node\ntools:/)
 })
+
+for (const tool of ['loading', 'failed'] as const) {
+  test(`rebuilding a saved workflow keeps its defaults when the tool schema is ${tool}`, async () => {
+    const saved = await saveWithExamples(declared, (shown) => shown, tool)
+    assert.match(saved, /inputs:\n {2}host:\n {4}type: string\n {4}required: false\n {4}nullable: false\n {4}default: "old-node"\n {4}description: Node\n {2}unused:\n/)
+  })
+}
