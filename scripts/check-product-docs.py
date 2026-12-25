@@ -443,11 +443,20 @@ def cli_argument_error(arguments: list[str], commands: dict[tuple[str, ...], str
 
 
 def documented_cli_invocations(
-    text: str, program: str = "labby"
+    text: str,
+    program: str = "labby",
+    *,
+    include_inline: bool = True,
+    shell_errors: list[tuple[int, str]] | None = None,
 ) -> list[tuple[int, list[str]]]:
-    """Collect a program's arguments from shell fences and inline code, by line."""
+    """Collect a program's arguments from shell fences and inline code, by line.
+
+    An unreadable command is read word by word, or only added to `shell_errors` when given.
+    """
     found: list[tuple[int, list[str]]] = []
     prefix = r"(?:\w+=\S*|sudo)"  # `NAME=value labby ...` and `sudo labby ...`
+    # A quoted value may hold spaces, and a condition or a group may open the command.
+    leading = re.compile(r"(?s:\w+=.*)|sudo|if|elif|then|else|while|until|do|!|\{")
 
     def collect(line: int, source: str) -> None:
         # Drop the descriptor of `2>&1` and keep `a#b` from starting a comment.
@@ -455,17 +464,31 @@ def documented_cli_invocations(
         source = re.sub(r"(?<=\w)#", r"\#", source)
         lexer = shlex.shlex(source, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        shell_error = None
         try:
             tokens = [*lexer, ";"]
-        except ValueError:
+        except ValueError as error:
+            shell_error = str(error)
             tokens = [*source.split(), ";"]
+        operator = re.compile(r"[();<>|&]+")
+        # A redirection and its target may stand anywhere among the arguments.
+        redirection = re.compile(r"[<>|&]*[<>][<>|&]*")
+        tokens = [
+            token
+            for before, token in zip(["", *tokens], tokens)
+            if not redirection.fullmatch(token)
+            and (operator.fullmatch(token) or not redirection.fullmatch(before))
+        ]
         start = 0
         for index, token in enumerate(tokens):
-            if token and set(token) <= set("();<>|&"):
-                while re.fullmatch(prefix, tokens[start]):
+            if operator.fullmatch(token):
+                while leading.fullmatch(tokens[start]):
                     start += 1
                 if tokens[start] == program:
-                    found.append((line, tokens[start + 1 : index]))
+                    if shell_error is not None and shell_errors is not None:
+                        shell_errors.append((line, shell_error))
+                    else:
+                        found.append((line, tokens[start + 1 : index]))
                 start = index + 1
 
     def blank(match: re.Match[str]) -> str:
@@ -473,15 +496,24 @@ def documented_cli_invocations(
 
     fence = re.compile(
         r"(?ms)^[ \t]*(?P<mark>`{3,}|~{3,})(?P<language>[^`\n]*)\n(?P<body>.*?)"
-        r"^[ \t]*(?P=mark)[`~]*[ \t]*$"
+        r"(?:^[ \t]*(?P=mark)[`~]*[ \t]*$|\Z)"  # An unclosed fence runs to the end of the file.
     )
     for match in fence.finditer(text):
-        if match["language"].strip() not in {"bash", "sh", "shell", "console"}:
+        language = match["language"].strip()
+        if language not in {"bash", "sh", "shell", "console"}:
             continue
         line = text.count("\n", 0, match.start("body")) + 1
-        for command in re.findall(r"(?:[^\n]*\\\n)*[^\n]*\n", match["body"]):
-            collect(line, command.replace("\\\n", " ").strip().removeprefix("$ "))
+        # Unprompted lines of a prompted console session are output.
+        session = language == "console" and re.search(r"(?m)^[ \t]*\$ ", match["body"])
+        for command in re.findall(r"(?:[^\n]*\\\n)*[^\n]*\n", match["body"] + "\n"):
+            if not session or command.lstrip().startswith("$ "):
+                source = command.replace("\\\n", " ").strip().removeprefix("$ ")
+                # `<name>` is a placeholder, not a redirection that ends the arguments.
+                collect(line, re.sub(r"(?<!<)<\w(?:[^<>]*[^<>\s])?>", "VALUE", source))
             line += command.count("\n")
+    if not include_inline:
+        return found
+
     prose = fence.sub(blank, text)
     for match in re.finditer(rf"`((?:{prefix}\s+)*{program}\s[^`]+)`", prose):
         source = re.sub(r"<[^<>]+>", "VALUE", match[1])
@@ -543,49 +575,19 @@ def validate_documented_just_recipes(failures: list[str]) -> None:
 
 
 def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
-    """Reject single-line Labby examples that use flags absent from Clap help."""
-    commands: dict[tuple[str, ...], set[str]] = {}
-    for command_path, body in generated_cli_help().items():
-        commands[command_path] = set(
-            re.findall(
-                r"(?m)^[ \t]+(?:-[A-Za-z0-9], )?(--[a-z0-9][a-z0-9-]*)(?:\.\.\.)?(?:\s|$)",
-                body,
-            )
-        ) | set(re.findall(r"(?m)^\s+(-[A-Za-z0-9])(?:,|\s|$)", body))
-
+    """Check shell examples in the using-labby skill against generated Clap help."""
+    commands = generated_cli_help()
     skill_root = ROOT / "plugins/labby/.apm/skills/using-labby"
     for path in sorted(skill_root.rglob("*.md")):
-        in_bash = False
-        for line_number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            stripped = raw_line.strip()
-            if stripped == "```bash":
-                in_bash = True
-                continue
-            if stripped == "```" and in_bash:
-                in_bash = False
-                continue
-            if not in_bash or not stripped.startswith("labby ") or stripped.endswith("\\"):
-                continue
-            try:
-                tokens = shlex.split(stripped)
-            except ValueError as error:
-                failures.append(f"{rel(path)}:{line_number}: invalid shell example: {error}")
-                continue
-            command = max(
-                (candidate for candidate in commands if tokens[: len(candidate)] == list(candidate)),
-                key=len,
-                default=None,
-            )
-            if command is None:
-                failures.append(f"{rel(path)}:{line_number}: unknown Labby CLI command")
-                continue
-            allowed = commands[command]
-            for token in tokens[len(command) :]:
-                option = token.split("=", 1)[0]
-                if option.startswith("-") and option not in allowed:
-                    failures.append(
-                        f"{rel(path)}:{line_number}: {option} is not accepted by {' '.join(command)}"
-                    )
+        shell_errors: list[tuple[int, str]] = []
+        examples = documented_cli_invocations(
+            path.read_text(encoding="utf-8"), include_inline=False, shell_errors=shell_errors
+        )
+        for line, error in shell_errors:
+            failures.append(f"{rel(path)}:{line}: invalid shell example: {error}")
+        for line, arguments in examples:
+            if error := cli_argument_error(arguments, commands):
+                failures.append(f"{rel(path)}:{line}: {error}")
 
 
 def main() -> int:
