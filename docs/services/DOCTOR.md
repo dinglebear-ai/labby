@@ -35,7 +35,60 @@ post-commit retention pass could not converge (more than 10 copies or more than
 the active configuration, and follow the recovery procedure in
 [Configuration](../runtime/CONFIG.md); doctor never deletes backups.
 
-`system.checks` also includes `config:startup-validation`. It runs the same offline `labby serve` config validations as the `setup check` `config` check. A fatal problem is a failure; a problem that would leave Artifact services unavailable, or disable one configured Artifact source on every path, is a warning. When doctor runs inside a serving process, each subsystem that started degraded appears as a failed `subsystem:<code>` finding (for example `subsystem:artifacts_unavailable`) with the full startup error chain. The public `/ready` probe reports only the codes.
+`system.checks` and `capabilities.status` also report `capability:<code>`
+findings. They run the same offline `labby serve` config validations as the
+`setup check` `config` check, and `capability:startup_config` is the OK finding
+when those pass. A fatal problem is a failure; a problem that lets `labby serve`
+start with a capability missing is a warning. When doctor runs inside a serving
+process, each subsystem that started degraded is a failed `capability:<code>`
+finding (for example `capability:artifacts_unavailable`) with the full startup
+error chain, and it replaces a configuration warning with the same code. A
+standalone `labby doctor system` is a separate process, so it reports only the
+configuration findings.
+
+## Readiness codes
+
+The public `/ready` probe reports only codes, without detail, in its `degraded`
+list. These are all the codes for a degraded process. Each one except `access_setup_pending` and
+`access_blocked` is recorded once at startup, stays until the process restarts,
+and has a `capability:<code>` finding in the serving process.
+
+| Code | Meaning |
+| --- | --- |
+| `access_blocked` | The access store is insecure, corrupt, newer-schema, locked, read-only, or unavailable. Checked on each probe; see `access.check`. |
+| `access_setup_pending` | The access store exists but is uninitialized, or a prepared owner bootstrap or migration has not completed. Checked on each probe; see `access.check`. |
+| `access_unavailable` | The access store was blocked, or its path could not be resolved, at startup. |
+| `actor_key_unavailable` | The actor-key secret could not be loaded, so activity records carry no actor key. |
+| `artifacts_unavailable` | Skill Library startup failed; Artifact services answer `service_unavailable`. |
+| `bootstrap_degraded` | First-run setup could not prepare the local environment. |
+| `bootstrap_env_reload_degraded` | First-run setup could not reload the environment file it generated. |
+| `codemode_journal_unavailable` | Code Mode journaling is enabled but its store did not open. |
+| `file_stash_unavailable` | File Stash is enabled but its runtime is blocked. `/ready` then answers 503 with `pending`, so only doctor shows this code. |
+| `gateway_feature_unavailable` | Upstreams are configured but this build has no gateway feature. |
+| `gateway_import_degraded` | Discovery or auto-import of external MCP configurations failed. |
+| `host_allowlist_wildcard_ignored` | The allowed MCP hosts contain `*`, which Labby ignores. |
+| `host_validation_disabled` | `LABBY_HOST_VALIDATION_DISABLED=1` turns off DNS-rebinding protection. |
+| `oauth_relay_unavailable` | The public OAuth callback relay registry did not load. |
+| `openapi_provider_degraded` | At least one configured OpenAPI spec was omitted or only partly loaded. |
+| `remote_host_not_allowed` | Labby binds a non-loopback address but no non-loopback host is allowed. |
+| `stdio_upstream_runtime_suppressed` | A nested stdio process does not start upstreams. Such a process has no `/ready`; doctor inside it reports the code. |
+| `task_routes_unavailable` | The task route store did not open, so MCP task creation is refused. |
+| `usage_telemetry_unavailable` | Usage telemetry is enabled but its store did not open. |
+
+## Configuration codes
+
+These codes appear only as doctor findings, never in `/ready`:
+
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `startup_config` | OK | The configuration validations passed. |
+| `config_invalid` | failure | `config.toml` could not be located, loaded, or validated; `labby serve` exits. |
+| `gateway_feature_required` | failure | Protected MCP routes are configured but this build has no gateway feature; `labby serve` exits. |
+| `artifact_source_disabled` | warning | One `[[artifacts.sources]]` entry was rejected and is disabled on every path. |
+| `config_key_ignored` | warning | `config.toml` holds a key that Labby does not read. |
+
+The offline validations can also warn with `artifacts_unavailable` and the
+host and gateway codes above.
 
 ## Access-store health
 

@@ -9,6 +9,10 @@
 //! Codes are stable, public-safe identifiers. Details are operator-facing
 //! error chains built from configuration and startup errors; callers must not
 //! record secret-bearing values.
+//!
+//! Declare every code as a constant here and describe it under "Readiness
+//! codes" in `docs/services/DOCTOR.md`; `scripts/check-product-docs.py`
+//! compares the two.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
