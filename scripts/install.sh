@@ -71,6 +71,9 @@ CREATED_TMP_DIR=""
 UNCOMMITTED_ARTIFACT_DIR=""
 TRANSACTION_LOCK_HELD=0
 TAKEOVER_GUARD=""
+# The verifier comes from PATH or the pinned bootstrap below, never from an
+# inherited variable of the same name.
+unset GH_VERIFIER
 
 cleanup() {
     [ -z "$TMP_ROOT" ] || rm -rf "$TMP_ROOT" || :
@@ -714,6 +717,7 @@ install_from_release() {
             return 1
         fi
     else
+        resolved_version=$VERSION
         base="https://github.com/${REPO}/releases/download/${VERSION}"
     fi
 
@@ -750,14 +754,14 @@ install_from_release() {
         fail "no .sha256 asset published for $asset; release installs require checksum verification"
     fi
 
-    verify_release_provenance "$tmp/$asset" "${resolved_version:-$VERSION}" "$provenance_bundle"
+    verify_release_provenance "$tmp/$asset" "$resolved_version" "$provenance_bundle"
 
     tar -xzf "$tmp/$asset" -C "$tmp" || fail "cannot unpack $asset"
     bin="$tmp/labby"
     [ -f "$bin" ] && [ ! -L "$bin" ] || fail "archive $asset did not contain a 'labby' binary"
 
     archive_digest=$(binary_sha256 "$tmp/$asset") || fail "cannot read $asset"
-    install_binary_atomic "$bin" release "${resolved_version:-$VERSION}" "$archive_digest" "${resolved_version:-$VERSION}"
+    install_binary_atomic "$bin" release "$resolved_version" "$archive_digest" "$resolved_version"
 }
 
 run_first_run_setup() {
