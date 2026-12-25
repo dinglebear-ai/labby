@@ -1079,19 +1079,16 @@ async fn read_stdout(
                 .await;
                 break;
             }
-            Ok(Some((line, false))) => match String::from_utf8(line) {
-                Ok(line) => line,
-                Err(error) => {
-                    tracing::warn!(provider, %error, "adapter stdout read failed");
-                    break;
-                }
-            },
+            Ok(Some((line, false))) => line,
             Ok(None) => break,
             Err(error) => {
                 tracing::warn!(provider, %error, "adapter stdout read failed");
                 break;
             }
         };
+        // Bytes that are not UTF-8 are replaced, as on stderr: they say nothing
+        // about the rest of the line, nor about the adapter's other sessions.
+        let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
             continue;
         }

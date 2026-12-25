@@ -478,6 +478,11 @@ while IFS= read -r line; do
     test/stderr)
       echo "fetch failed with token=sk-ant-notreal-654321 in /home/alice/work" >&2
       ok "$id" '{}' ;;
+    test/odd_bytes)
+      echo "warning: caf$(printf '\351') token=sk-ant-notreal-654321" >&2
+      printf 'plain caf\351 password=hunter22\r\n\377\376\n{"jsonrpc":"2.0",\377"method":"_vendor/broken"}\n'
+      printf '{"jsonrpc":"2.0","method":"_vendor/thing","params":{"text":"caf\351 \342\202"}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"text":"\377ok"}}\n' "$id" ;;
     test/late)
       printf '{"jsonrpc":"2.0","id":7777,"result":{"text":"the secret plan"}}\n'
       ok "$id" '{}' ;;
@@ -1180,6 +1185,85 @@ async fn stderr_output_and_unknown_messages_are_forwarded_redacted() {
     let error: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(error["code"], -32601);
     assert!(!error["message"].as_str().unwrap().contains("bob"));
+    h.runtime.shutdown().await;
+}
+
+/// Agents print what their tools and files hold, in whatever encoding that is.
+#[cfg(unix)]
+#[tokio::test]
+async fn output_that_is_not_utf8_reads_like_any_other_line() {
+    let mut h = harness();
+    for id in ["h1", "h2"] {
+        h.runtime
+            .start(start_request(id, ProviderKind::Codex, launch("x", &[])))
+            .await
+            .unwrap();
+    }
+    let pid = pid_of(&h.runtime, "h1");
+    assert_eq!(pid, pid_of(&h.runtime, "h2"), "one shared process");
+    let session = SessionId::new("h1");
+    let answer = h
+        .runtime
+        .request(&session, "test/odd_bytes", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(answer, json!({ "text": "\u{fffd}ok" }));
+
+    let (mut output, mut thing, mut stderr) = (Vec::new(), None, None);
+    while thing.is_none() || stderr.is_none() {
+        let event = wait_for(&mut h.events, |_| true).await;
+        let ProviderEvent::Notification {
+            session_id,
+            method,
+            params,
+        } = event
+        else {
+            unreachable!("only notices expected, got {event:?}")
+        };
+        if session_id != session {
+            continue;
+        }
+        let line = params["line"].as_str().unwrap_or_default().to_owned();
+        match method.as_str() {
+            OUTPUT_METHOD => output.push(line),
+            STDERR_METHOD if line.starts_with("warning") => stderr = Some(line),
+            "_vendor/thing" => thing = Some(params),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        output,
+        [
+            "plain caf\u{fffd} password=[redacted]",
+            "\u{fffd}\u{fffd}",
+            "{\"jsonrpc\":\"2.0\",\u{fffd}\"method\":\"_vendor/broken\"}",
+        ]
+    );
+    assert_eq!(thing, Some(json!({ "text": "caf\u{fffd} \u{fffd}" })));
+    let stderr = stderr.unwrap();
+    assert!(stderr.starts_with("warning: caf\u{fffd} "), "{stderr}");
+    assert!(!stderr.contains("sk-ant"), "{stderr}");
+
+    // The other session works a turn on the same process.
+    let turn = spawn_prompt(&h.runtime, "h2");
+    let question = wait_for(&mut h.events, |event| {
+        matches!(event, ProviderEvent::Request { .. })
+    })
+    .await;
+    let ProviderEvent::Request {
+        session_id,
+        request_id,
+        ..
+    } = question
+    else {
+        unreachable!()
+    };
+    h.runtime
+        .respond(&session_id, request_id, Ok(json!({ "action": "accept" })))
+        .await
+        .unwrap();
+    assert_eq!(turn.await.unwrap().unwrap()["stopReason"], "end_turn");
+    assert_eq!(pid, pid_of(&h.runtime, "h2"));
     h.runtime.shutdown().await;
 }
 

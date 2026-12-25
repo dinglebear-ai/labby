@@ -1754,7 +1754,8 @@ with `flowControl`.
   `_meta` field or extension method without a typed AHP mapping goes to clients verbatim as
   `session/metaChanged` under `_meta.acp`. Provider events travel on a bounded
   channel that applies backpressure rather than discarding. Adapter stderr and
-  other non-protocol lines are redacted and cut to 2,048 characters. Lines no
+  other non-protocol lines are redacted and cut to 2,048 characters. Bytes that
+  are not UTF-8 become U+FFFD, and the line then counts like any other. Lines no
   single owner's session may see (written before a session exists, or by a
   Claude or custom adapter that several owners share, or that is opening
   another owner's session) are logged, not forwarded: with their text until the
