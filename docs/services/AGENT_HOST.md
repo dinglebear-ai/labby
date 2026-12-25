@@ -528,6 +528,25 @@ A `createSession` with a `progressToken` gets one `root/progress` when its agent
 starts, with no `total` since nobody can tell how long that takes, and a last one
 when the session is ready, failed or was disposed.
 
+## Telemetry
+
+`initialize` names three
+[telemetry channels](https://microsoft.github.io/agent-host-protocol/specification/telemetry-channel)
+that carry OpenTelemetry data as OTLP/JSON while a client is subscribed. An
+owner gets only what is about their own sessions.
+
+- **Logs**, `ahp-otlp://logs{?level}`: a session that is ready or failed to
+  start and each turn's start and end at `info`, tool calls at `debug`, and
+  failures at `error`.
+- **Traces**, `ahp-otlp://traces`: a span for each turn that ended.
+- **Metrics**, `ahp-otlp://metrics`: `ahp.turn.duration` and `ahp.turn.tokens`,
+  as deltas for each turn that ended.
+
+They carry the session, turn and tool call identifiers, tool names, the model
+and error types. They never carry a title, message, command, path or result, since
+a client can pass them on to a collector others read. What a client missed is
+not sent again.
+
 ## Port forwarding
 
 A client can reach a program that listens on the machine Labby runs on, such as
@@ -600,9 +619,10 @@ with `flowControl`.
   `CODEX_HOME`, so Labby holds no Codex token. Tokens never appear in configuration, the action log or errors, and
   Labby redacts known secret shapes in adapter output before forwarding or
   logging it.
-- **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,
-  session and chat channels; terminal, changeset, canvas, annotation and
-  automation channels are not served. ACP is on protocol v1, and on the v2
+- **Protocol pins.** AHP is pinned to 1.1.0. The host serves its root, session,
+  chat, annotations, telemetry and TCP channels; terminal, changeset and
+  automation channels are not served. A canvas channel is refused, since no
+  agent the host can run offers canvases: ACP has no word for them. ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
@@ -661,8 +681,8 @@ on the SDK:
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures for the channel
-kinds the host does not serve (terminals, changesets, canvases, annotations,
-automations) are left out.
+kinds the host does not serve (terminals, changesets, canvases, automations)
+are left out.
 
 Pools of lent logins and sharing with linked Labbys are later phases and are not
 part of this contract yet.

@@ -72,6 +72,8 @@ pub(super) enum Kind {
     Chat,
     /// The comments on files in a session.
     Annotations,
+    /// OpenTelemetry data about the owner's sessions.
+    Telemetry,
 }
 
 impl Kind {
@@ -81,6 +83,7 @@ impl Kind {
             Self::Session => "session",
             Self::Chat => "chat",
             Self::Annotations => "annotations",
+            Self::Telemetry => "telemetry",
         }
     }
 }
@@ -95,6 +98,8 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Chat)
     } else if uri.strip_prefix(ANNOTATIONS_PREFIX).is_some_and(valid_id) {
         Some(Kind::Annotations)
+    } else if super::state::is_telemetry(uri) {
+        Some(Kind::Telemetry)
     } else {
         None
     }
@@ -254,6 +259,8 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
         Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
         // `Core` has them.
         Kind::Annotations => None,
+        // No action applies to it.
+        Kind::Telemetry => None,
     }
 }
 

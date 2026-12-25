@@ -8,6 +8,7 @@ use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rp
 use serde_json::{Value, json};
 
 use super::{ConnId, Core, RpcError, SubInfo, notification, rpc_error};
+use crate::host::dispatchable::{Kind, kind_of};
 use crate::host::window::{HOST_RECEIVE, Incoming, MOST_JOINED, Pushed, Received, Window, size};
 
 /// What each windowed subscription of a `reconnect` goes on with, `None` for
@@ -67,7 +68,10 @@ impl Core {
         }
         let channel = params.channel.as_str();
         if self.visible_inc(conn, channel).is_none() {
-            let why = format!("channel not found: {channel}");
+            let mut why = format!("channel not found: {channel}");
+            if channel.starts_with("ahp-canvas:") {
+                why.push_str("; no agent this host can run offers canvases");
+            }
             return Err(rpc_error(ahp_codes::NOT_FOUND, why));
         }
         let window = params
@@ -150,7 +154,11 @@ impl Core {
         let waiting = self.conns.get(&conn)?.windows.waiting();
         let room = (self.limits.replay_bytes / 2).saturating_sub(waiting);
         let missed = missed.filter(|missed| missed.iter().map(String::len).sum::<usize>() <= room);
-        let (recovery, first, actions) = if let (Some(missed), Some(old)) = (missed, old) {
+        let (recovery, first, actions) = if kind_of(uri) == Some(Kind::Telemetry) {
+            // It has no state, and what was missed is not sent again.
+            self.subscribe(conn, uri)?;
+            ("live", None, Vec::new())
+        } else if let (Some(missed), Some(old)) = (missed, old) {
             self.add_subscriber(conn, uri);
             if let Some(key) = self.client_key(conn)
                 && let Some(record) = self.clients.get_mut(&key)

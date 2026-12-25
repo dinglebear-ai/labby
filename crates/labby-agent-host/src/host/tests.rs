@@ -2446,6 +2446,7 @@ mod annotations;
 mod archive;
 mod manage;
 mod tcp;
+mod telemetry;
 mod windows;
 
 #[tokio::test]

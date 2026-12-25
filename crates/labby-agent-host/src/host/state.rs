@@ -36,11 +36,13 @@ use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionI
 
 mod annotations;
 mod tcp;
+mod telemetry;
 mod windows;
 
 #[cfg(test)]
 pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
+pub(super) use telemetry::is_telemetry;
 use windows::resume_offers;
 
 /// Bits of `status` that carry activity rather than flags.
@@ -230,6 +232,7 @@ pub(super) struct Core {
     touch: u64,
     root: RootState,
     root_subs: HashSet<ConnId>,
+    telemetry_subs: HashMap<String, HashSet<ConnId>>,
     pub(super) sessions: HashMap<String, SessionEntry>,
     chats: HashMap<String, ChatEntry>,
     ring: ReplayRing,
@@ -287,6 +290,7 @@ impl Core {
                 meta: None,
             },
             root_subs: HashSet::new(),
+            telemetry_subs: HashMap::new(),
             sessions: HashMap::new(),
             chats: HashMap::new(),
             ring,
@@ -421,6 +425,7 @@ impl Core {
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
             Kind::Annotations => self.annotated_mut(uri).map(|s| &mut s.annotation_subs),
+            Kind::Telemetry => Some(self.telemetry_subs_mut(uri)),
         }
     }
 
@@ -441,14 +446,14 @@ impl Core {
                 .annotated(uri)
                 .map(|s| s.annotation_subs.iter().copied().collect())
                 .unwrap_or_default(),
-            None => Vec::new(),
+            Some(Kind::Telemetry) | None => Vec::new(),
         }
     }
 
     /// The owner of the session a channel belongs to; `None` for root.
     fn channel_owner(&self, uri: &str) -> Option<&OwnerId> {
         match kind_of(uri)? {
-            Kind::Root => None,
+            Kind::Root | Kind::Telemetry => None,
             Kind::Session => self.sessions.get(uri).map(|s| &s.owner),
             Kind::Chat => {
                 let chat = self.chats.get(uri)?;
@@ -463,7 +468,7 @@ impl Core {
     fn visible_inc(&self, conn: ConnId, uri: &str) -> Option<u64> {
         let owner = &self.conns.get(&conn)?.owner;
         match kind_of(uri)? {
-            Kind::Root => Some(1),
+            Kind::Root | Kind::Telemetry => Some(1),
             Kind::Session => self
                 .sessions
                 .get(uri)
@@ -569,6 +574,7 @@ impl Core {
             "snapshots": snapshots,
             "completionTriggerCharacters": ["/"],
             "tcpConnections": {},
+            "telemetry": telemetry::capabilities(),
         }))
     }
 
@@ -708,6 +714,7 @@ impl Core {
         self.add_subscriber(conn, uri);
         let state = match kind_of(uri)? {
             Kind::Root => to_value(&self.root),
+            Kind::Telemetry => json!({}),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
             Kind::Chat => to_value(&self.chats.get(uri)?.state),
             Kind::Annotations => annotations::snapshot(self.annotated(uri)?),
@@ -1554,7 +1561,7 @@ impl Core {
         }
         let reason = {
             let (session, chat) = match kind {
-                Kind::Root | Kind::Annotations => (None, None),
+                Kind::Root | Kind::Annotations | Kind::Telemetry => (None, None),
                 Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1740,6 +1747,7 @@ impl Core {
                 &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
                 &action,
             ),
+            Kind::Telemetry => ReduceOutcome::OutOfScope,
             Kind::Annotations => annotations::apply(
                 self.annotated_mut(channel).ok_or("unknown channel")?,
                 &action,
@@ -1793,8 +1801,9 @@ impl Core {
                 },
             );
         }
+        self.observe(channel, kind, action);
         match kind {
-            Kind::Root => {}
+            Kind::Root | Kind::Telemetry => {}
             Kind::Annotations => {
                 if let Some(session) = self.session_of(channel) {
                     self.enqueue(&session, Job::PersistExtras);
@@ -1889,7 +1898,7 @@ impl Core {
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
         match kind_of(channel)? {
-            Kind::Root => None,
+            Kind::Root | Kind::Telemetry => None,
             Kind::Session => self
                 .sessions
                 .contains_key(channel)
@@ -2784,6 +2793,7 @@ impl Core {
         let at = now();
         match kind_of(channel).ok_or("unknown channel")? {
             Kind::Root => self.root = from_fixture(state)?,
+            Kind::Telemetry => return Err("it has no state".to_owned()),
             Kind::Session => drop(self.insert_session(
                 channel,
                 owner,
