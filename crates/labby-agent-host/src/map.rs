@@ -3463,8 +3463,13 @@ where
             .collect()
     }
 
-    async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
+    async fn provider_event(&self, context: MapContext<'_, P>, mut event: ProviderEvent) {
         let (dispatcher, session) = (context.dispatcher, context.session);
+        if let ProviderEvent::Notification { params, .. } | ProviderEvent::Request { params, .. } =
+            &mut event
+        {
+            turns::show_servers(params);
+        }
         let uri = dispatcher.session_uri(session);
         if let ProviderEvent::Notification { method, params, .. } = &event
             && method == CAUGHT_UP_METHOD

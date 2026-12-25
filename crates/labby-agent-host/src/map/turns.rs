@@ -954,17 +954,18 @@ impl ChatMapper {
         self.flush_steer(now_ms())
     }
 
-    /// The MCP server that Codex asks about in an approval of one of its tools.
-    pub(super) fn approval_server<'a>(&'a self, params: &'a Value) -> Option<&'a str> {
+    /// The MCP server that Codex asks about in an approval of one of its tools,
+    /// by the name Codex has for it. Only for a call that the turn shows and
+    /// that nobody has answered yet: anything else can be a server's own
+    /// question, made to look like Codex's.
+    pub(super) fn approval_server(&self, params: &Value) -> Option<&str> {
         if field(field(params, "_meta"), "is_mcp_tool_approval") != true {
             return None;
         }
-        let tool_call = field(params, "toolCall");
-        let id = text(tool_call, "toolCallId")?;
-        let call = self.turn.as_ref()?.calls.get(id);
-        call.and_then(|call| call.mcp_server.as_deref())
-            // A question that Codex could not tie to a call names it itself.
-            .or_else(|| text(field(tool_call, "rawInput"), "serverName"))
+        let id = text(field(params, "toolCall"), "toolCallId")?;
+        let call = self.turn.as_ref()?.calls.get(id)?;
+        let open = !call.finished && !call.asked && !call.by_setting;
+        call.mcp_server.as_deref().filter(|_| open)
     }
 
     /// The MCP tool a call of the turn runs, if Codex named one.
@@ -1416,7 +1417,8 @@ impl ChatMapper {
         if field(field(update, "_meta"), "is_mcp_tool_call") == true
             && let Some(server) = text(field(update, "rawInput"), "server")
         {
-            call.mcp_server = Some(server.to_owned());
+            let named = text(field(update, "_meta"), SERVER_NAME);
+            call.mcp_server = Some(named.unwrap_or(server).to_owned());
             call.mcp_tool = text(field(update, "rawInput"), "tool").map(str::to_owned);
         }
         // A content list, even an empty one, replaces the call's content.
@@ -1857,6 +1859,30 @@ fn extend(target: &mut Value, extra: Map<String, Value>) {
 
 fn turn_call<'a>(turn: &'a mut TurnContext, id: &str) -> &'a mut Call {
     turn.calls.entry(id.to_owned()).or_default()
+}
+
+/// Where [`show_servers`] puts the name in a call's `_meta`.
+const SERVER_NAME: &str = "labbyServerName";
+
+/// Show Labby's own MCP server as `labby` in what an agent sent. An MCP call
+/// keeps the name that the agent has for its server, by which an approval knows
+/// Labby's from others.
+pub(super) fn show_servers(params: &mut Value) {
+    let server = field(field(params, "update"), "rawInput").get("server");
+    let server = server.cloned();
+    crate::mcp_token::show_plain(params);
+    let meta = params
+        .get_mut("update")
+        .and_then(|update| update.get_mut("_meta"))
+        .and_then(Value::as_object_mut);
+    if let Some(meta) = meta {
+        // Never one that came with the call.
+        meta.remove(SERVER_NAME);
+        if let Some(server) = server.filter(|_| meta.get("is_mcp_tool_call") == Some(&json!(true)))
+        {
+            meta.insert(SERVER_NAME.to_owned(), server);
+        }
+    }
 }
 
 fn call_of<'a>(turn: &'a mut TurnContext, update: &Value) -> &'a mut Call {

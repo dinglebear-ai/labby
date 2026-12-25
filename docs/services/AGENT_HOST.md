@@ -1069,12 +1069,22 @@ The host still asks clients:
   those that the client itself brought included, and what a server asks during
   a call.
 
+Codex uses a server of its own configuration before one of the same name that a
+host gives it. So that another `labby`, in the person's or a project's
+`config.toml`, is never taken for Labby's own, Codex gets Labby's server in such
+a session under a name that only that session has, `labby_` and 16 hex digits.
+Clients see `labby` all the same, and instructions that name its tools as
+`mcp__labby__…` reach Codex with the right name. A `labby` of the configuration
+is there beside it, and clients are asked about its calls. A server behind Labby
+can't send a question marked as Codex's own whether a tool may run: Labby takes
+the mark off.
+
 Each call approved this way is in Labby's log with the session and the tool's
 name, never with what the call contained.
 
 Claude has `allowedTools` in `_meta.acp.agentOptions` for the same purpose.
 Codex's own `default_tools_approval_mode` for a server also stops the questions,
-but in `read-only` as well. The list is fixed for the session.
+but in `read-only` as well, and it does not reach Labby's server under that name. The list is fixed for the session.
 
 ### A Claude session open elsewhere
 
