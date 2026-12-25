@@ -418,6 +418,40 @@ async fn authenticated_socket_pairs_observes_calls_and_revokes_through_real_http
         assert_eq!(receive(&mut socket).await["type"], "acknowledged");
     }
 
+    // Turning execution off ends the call that is running in the page.
+    let request = action(&client, base, &token, "browser.call", params.clone());
+    let disabled_call = tokio::spawn(async move {
+        let response = request.send().await.unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    });
+    let call = receive(&mut socket).await;
+    assert_eq!(call["type"], "tool_call");
+    let disabled = success(action(
+        &client,
+        base,
+        &token,
+        "browser.session.enable",
+        json!({"session_id":session["id"],"enabled":false,"catalog_digest":session["catalog_digest"]}),
+    ))
+    .await;
+    assert_eq!(disabled["enabled"], false);
+    let cancellation = receive(&mut socket).await;
+    assert_eq!(cancellation["type"], "tool_cancel");
+    assert_eq!(cancellation["call_id"], call["call_id"]);
+    let (status, body) = disabled_call.await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["kind"], "stale_document", "{body}");
+    assert_eq!(body["side_effects"], "unknown", "{body}");
+    assert_eq!(body["recovery"]["same_arguments"], "never", "{body}");
+    success(action(
+        &client,
+        base,
+        &token,
+        "browser.session.enable",
+        json!({"session_id":session["id"],"enabled":true,"catalog_digest":session["catalog_digest"]}),
+    ))
+    .await;
+
     // The peer repeats its claimed revision and fingerprint but changes the
     // actual schema. Neither old consent nor an old call may follow that change.
     send(&mut socket, json!({
