@@ -115,6 +115,23 @@ test('a chosen workspace that is gone after a reload is named, once', async () =
   await third.close()
 })
 
+test('the notice calls the workspace now shown what the switcher calls it', async () => {
+  const bound = (projects: { id: string; role: string; name?: string }[]) => ({
+    ...serverSession('ada', []), principal_id: 'ada', owner: { kind: 'project', id: 'project-9' }, project_id: 'project-9', projects,
+  })
+  const nine = { id: 'project-9', role: 'member', name: 'Project Nine' }
+  served = bound([nine, { id: 'project-1', role: 'member' }]) as never
+  const first = await openPage()
+  await first.choose('project-1')
+  await first.close()
+
+  served = bound([nine]) as never
+  const second = await openPage()
+  assert.equal(second.label(), 'Project Nine')
+  assert.match(second.page(), /project-1 is no longer available to you\. This tab now shows Project Nine\./)
+  await second.close()
+})
+
 test('losing a workspace while the page is open says so, and choosing another one ends the notice', async () => {
   served = serverSession('ada', ['project-1', 'project-2'])
   const page = await openPage()

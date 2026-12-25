@@ -27,9 +27,12 @@ export function AuthBootstrap({ children }: AuthBootstrapProps) {
   // An effect here runs after the page's own Toaster has mounted, so the
   // notice also shows on the first paint after a reload.
   const unavailableWorkspace = session.status === 'authenticated' ? session.unavailableWorkspace : undefined
-  const activeWorkspace = session.status === 'authenticated' && session.authority?.activeOwner.kind !== 'personal'
-    ? session.authority?.activeOwner.id
-    : 'Personal'
+  const authority = session.status === 'authenticated' ? session.authority : undefined
+  const activeOwner = authority?.activeOwner
+  // The same name the workspace switcher shows.
+  const activeWorkspace = !activeOwner || activeOwner.kind === 'personal'
+    ? 'Personal'
+    : authority.projects.find((project) => project.id === activeOwner.id)?.name ?? activeOwner.id
   React.useEffect(() => {
     if (!unavailableWorkspace) return
     const name = unavailableWorkspace.length > 80 ? `${unavailableWorkspace.slice(0, 79)}…` : unavailableWorkspace
