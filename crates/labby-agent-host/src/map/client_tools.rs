@@ -108,10 +108,13 @@ impl AcpMapper {
         });
         for (child, id) in open {
             let chat = self.chat_at(dispatcher, session, child.as_deref());
-            let chat = chat.and_then(|chat| dispatcher.chat_state(&chat));
-            let call = chat.as_ref().and_then(|chat| call_in(chat, &id));
-            let result = match call {
-                Some(call) => client_tools::result(call),
+            let result = chat.and_then(|chat| {
+                dispatcher.look_at(&chat, |chat| {
+                    Some(client_tools::result(call_in(chat, &id)?))
+                })
+            });
+            let result = match result {
+                Some(result) => result,
                 None => Some(json!({"resultType": "complete", "isError": true,
                     "content": [{"type": "text", "text": "the call is no longer in the chat"}]})),
             };

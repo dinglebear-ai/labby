@@ -186,6 +186,11 @@ pub(super) struct SessionEntry {
     extras_queued: bool,
     /// The copies of clients' plugins, by customization id.
     plugins: HashMap<String, std::path::PathBuf>,
+    /// The number of the last offer of each plugin that is a new version, or may
+    /// be one.
+    plugin_offers: HashMap<String, u64>,
+    /// Held while they are copied.
+    copying_plugins: Arc<tokio::sync::Mutex<()>>,
     /// Those that this run of the agent has.
     plugins_given: Vec<std::path::PathBuf>,
     /// The token a client handed over that this run of the agent has.
@@ -385,6 +390,9 @@ pub(super) struct Core {
     /// The tokens clients handed over, by whose they are and what for.
     tokens: HashMap<(OwnerId, String), sign_in::Token>,
     last_token: u64,
+    /// The copies of plugins that are being made, for any session.
+    copying: HashSet<std::path::PathBuf>,
+    last_offer: u64,
     /// Agents that cannot call the tools of clients, as their last start showed.
     no_client_tools: HashSet<ProviderKind>,
     /// Labby is stopping, which ends every agent.
@@ -467,6 +475,8 @@ impl Core {
             sign_ins: BTreeMap::new(),
             tokens: HashMap::new(),
             last_token: 0,
+            copying: HashSet::new(),
+            last_offer: 0,
             no_client_tools: HashSet::new(),
             ending: false,
             stopping: 0,
@@ -1351,6 +1361,8 @@ impl Core {
                 extras_unread: false,
                 extras_unsaved: false,
                 plugins: HashMap::new(),
+                plugin_offers: HashMap::new(),
+                copying_plugins: Arc::default(),
                 plugins_given: Vec::new(),
                 signed_in: None,
                 labby_given: false,
@@ -2496,7 +2508,10 @@ impl Core {
     /// the agent would not hear of otherwise, if it can open its session again.
     pub(super) fn begin_lending(&mut self, uri: &str) -> bool {
         let entry = self.sessions.get_mut(uri);
-        let Some(entry) = entry.filter(|entry| entry.attached && entry.reopens) else {
+        // One that waits brings what was lent meanwhile too.
+        let can =
+            |entry: &&mut SessionEntry| entry.attached && entry.reopens && entry.reopening == 0;
+        let Some(entry) = entry.filter(can) else {
             return false;
         };
         entry.reopening += 1;
@@ -2628,8 +2643,13 @@ impl Core {
         changed
     }
 
-    /// Show clients that the host's own settings are these after all.
+    /// Show clients that the host's own settings are these after all, if they
+    /// were shown others.
     pub(super) fn show_settings(&mut self, values: &Map<String, Value>) {
+        let shown = self.root.config.as_ref();
+        if shown.is_none_or(|config| config.values == *values) {
+            return;
+        }
         let news = json!({"type": "root/configChanged", "config": values, "replace": true});
         self.commit_internal(ahp_types::common::ROOT_RESOURCE_URI, action(news));
     }
@@ -2641,6 +2661,15 @@ impl Core {
         } else {
             self.no_client_tools.insert(provider);
         }
+    }
+
+    /// What `look` finds in a chat's state.
+    pub(super) fn look_at<T>(
+        &self,
+        uri: &str,
+        look: impl FnOnce(&ChatState) -> Option<T>,
+    ) -> Option<T> {
+        look(&self.chats.get(uri)?.state)
     }
 
     /// Whether a client lends tools to the session that lists this entry's chat.
@@ -3590,12 +3619,13 @@ impl Core {
         let Some(entry) = self.sessions.get(session) else {
             return;
         };
-        let chats: Vec<String> = entry
-            .state
-            .chats
-            .iter()
-            .map(|c| c.resource.clone())
-            .collect();
+        let chats = entry.state.chats.iter();
+        let chats = chats.map(|chat| chat.resource.clone()).collect();
+        self.end_client_calls(chats, |client| client == client_id);
+    }
+
+    /// End the calls in these chats of the clients that are `gone`.
+    fn end_client_calls(&mut self, chats: Vec<String>, gone: impl Fn(&str) -> bool) {
         for chat_uri in chats {
             let Some(turn) = self
                 .chats
@@ -3611,7 +3641,7 @@ impl Core {
                 let ToolCallState::Running(running) = &part.tool_call else {
                     continue;
                 };
-                if client_owner(running.contributor.as_ref()) != Some(client_id) {
+                if !client_owner(running.contributor.as_ref()).is_some_and(&gone) {
                     continue;
                 }
                 self.commit_internal(

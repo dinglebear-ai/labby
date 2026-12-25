@@ -355,6 +355,7 @@ struct SessionEntry {
 /// host id is reserved for this start, so no other session owns those routes.
 struct UnpublishedRoutes<'a> {
     process: &'a AdapterProcess,
+    client_tools: &'a ClientTools,
     session_id: &'a SessionId,
     armed: bool,
 }
@@ -369,6 +370,7 @@ impl Drop for UnpublishedRoutes<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.process.unregister_session(self.session_id);
+            self.client_tools.close(self.session_id);
         }
     }
 }
@@ -1205,6 +1207,7 @@ impl ProviderRuntime for AcpProviderRuntime {
         // is dropped if start ends early, including by cancellation.
         let unpublished = UnpublishedRoutes {
             process: &process,
+            client_tools: &self.client_tools,
             session_id: &request.session_id,
             armed: true,
         };
@@ -1232,7 +1235,10 @@ impl ProviderRuntime for AcpProviderRuntime {
                     && let Some(servers) =
                         params.get_mut("mcpServers").and_then(Value::as_array_mut)
                 {
-                    servers.push(self.client_tools.declare(&request.session_id));
+                    let own = self
+                        .client_tools
+                        .declare(&request.session_id, process.number);
+                    servers.push(own);
                 }
                 self.open(&process, &request, params).await
             }
@@ -1241,6 +1247,7 @@ impl ProviderRuntime for AcpProviderRuntime {
         let (provider_session_id, result) = match opened {
             Ok(opened) => opened,
             Err(error) => {
+                self.end_client_tools(&process, &request.session_id).await;
                 drop(lease);
                 self.stop_if_idle(&process).await;
                 return Err(error);
@@ -1285,6 +1292,7 @@ impl ProviderRuntime for AcpProviderRuntime {
             }
         }
         process.unregister(&provider_session_id, &request.session_id);
+        self.end_client_tools(&process, &request.session_id).await;
         drop(lease);
         self.stop_if_idle(&process).await;
         if self.stopped.load(Ordering::Acquire) {
@@ -1457,6 +1465,17 @@ impl ProviderRuntime for AcpProviderRuntime {
 }
 
 impl AcpProviderRuntime {
+    /// The agent no longer has the session, or never got it: answer what it still
+    /// listens for.
+    async fn end_client_tools(&self, process: &AdapterProcess, session_id: &SessionId) {
+        let unheard = self.client_tools.close(session_id);
+        if process.is_alive()
+            && let Err(error) = process.write_all(unheard).await
+        {
+            tracing::debug!(%error, "could not end an agent's subscriptions");
+        }
+    }
+
     /// The process an account's session with these options runs in, and the
     /// environment that goes to the session itself. Codex reads its options,
     /// over those in the operator's own `CODEX_CONFIG`, once per process.
@@ -1619,12 +1638,9 @@ impl AcpProviderRuntime {
         // Requests that arrived after the first settlement: unroute first so
         // no more can, then settle what is left.
         process.unregister(&provider_session_id, session_id);
-        let unheard = self.client_tools.close(session_id);
         if process.is_alive() {
             let settle = async {
-                if let Err(error) = process.write_all(unheard).await {
-                    tracing::debug!(%error, "could not end an agent's subscriptions");
-                }
+                self.end_client_tools(&process, session_id).await;
                 self.settle_open_requests(&process, session_id).await;
             };
             if tokio::time::timeout(grace, settle).await.is_err() {

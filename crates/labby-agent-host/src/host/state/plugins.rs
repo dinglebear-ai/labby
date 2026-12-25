@@ -7,7 +7,9 @@
 //! An agent reads plugins when it opens a session, so a change waits for the
 //! session's next message, before which its agent opens the session again.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ahp_types::state::{Customization, SessionActiveClient, SessionState};
@@ -18,11 +20,16 @@ use super::{Core, action, to_value};
 use crate::ProviderKind;
 use crate::host::Dispatcher;
 
+/// Where the copies are, in the folder for sessions' own ones.
+pub(in crate::host) const FOLDER: &str = ".plugins";
+/// Most plugins one client brings to a session.
+const MAX_PLUGINS: usize = 64;
+/// Most files and folders in one.
 const MAX_FILES: usize = 512;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 8;
-/// How long a client may take over one plugin. The session's next message waits
-/// for it.
+/// How long a client may take over its plugins. The session's next message waits
+/// for them.
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// Where an [Open Plugins](https://open-plugins.com/) manifest is, and where
@@ -35,13 +42,20 @@ pub(in crate::host) fn refusal(
     session: Option<&SessionState>,
     client: &SessionActiveClient,
 ) -> Option<String> {
-    let mut own = std::collections::HashSet::new();
+    if client.customizations.iter().flatten().count() > MAX_PLUGINS {
+        return Some(format!(
+            "a client can bring at most {MAX_PLUGINS} customizations to a session"
+        ));
+    }
+    let mut own = HashSet::new();
     let plugins = client.customizations.iter().flatten();
     let mut ids = plugins.map(|plugin| plugin.id.as_str());
     ids.find_map(|id| {
         let listed = session.and_then(|session| find(session, id));
         let other = listed.is_some_and(|listed| listed["clientId"] != client.client_id.as_str());
-        (id.is_empty() || other || !own.insert(id))
+        // Those of the session's own servers begin as they do.
+        let server = crate::host::dispatchable::server_name(id).is_some();
+        (id.is_empty() || server || other || !own.insert(id))
             .then(|| format!("a customization needs an id of its own in the session, and {id:?} is empty or taken"))
     })
 }
@@ -69,6 +83,8 @@ struct Wanted {
     id: String,
     uri: String,
     client: String,
+    /// Which offer of it this is.
+    offer: u64,
 }
 
 impl Core {
@@ -81,6 +97,7 @@ impl Core {
         let takes = entry.provider == ProviderKind::Claude;
         let agent = entry.provider.as_str();
         let mut wanted = Vec::new();
+        let mut offered = Vec::new();
         for client in &entry.state.active_clients {
             for plugin in client.customizations.iter().flatten() {
                 let mut plugin = to_value(plugin);
@@ -96,7 +113,16 @@ impl Core {
                     }
                 }
                 let same = |key: &str| before.as_ref().is_some_and(|one| one[key] == plugin[key]);
-                let known = same("uri") && same("nonce") && plugin["nonce"].is_string();
+                let failed_before =
+                    (before.as_ref()).is_some_and(|one| one["load"]["kind"] == "error");
+                // One that failed is worth another try.
+                let known = same("uri")
+                    && same("nonce")
+                    && plugin["nonce"].is_string()
+                    && !(takes && failed_before);
+                if !known {
+                    offered.push(plugin["id"].as_str().unwrap_or_default().to_owned());
+                }
                 match before.as_ref().filter(|_| known) {
                     Some(before) => {
                         plugin["load"] = before["load"].clone();
@@ -123,6 +149,15 @@ impl Core {
         let gone: Vec<&Value> = (listed.iter())
             .filter(|one| wanted.iter().all(|kept| kept["id"] != one["id"]))
             .collect();
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry
+                .plugins
+                .retain(|id, _| wanted.iter().any(|one| one["id"] == id.as_str()));
+            for id in offered {
+                self.last_offer += 1;
+                entry.plugin_offers.insert(id, self.last_offer);
+            }
+        }
         for one in gone {
             let removed = json!({"type": "session/customizationRemoved", "id": one["id"]});
             self.commit_internal(uri, action(removed));
@@ -177,6 +212,7 @@ impl Core {
                     id: text("id")?,
                     uri: text("uri")?,
                     client: text("clientId")?,
+                    offer: entry.plugin_offers.get(one["id"].as_str()?).copied()?,
                 })
             })
             .collect()
@@ -189,13 +225,16 @@ impl Core {
         plugin: &Wanted,
         copied: Result<(PathBuf, Vec<Value>), String>,
     ) {
+        if let Ok((folder, _)) = &copied {
+            self.copying.remove(folder);
+        }
         let Some(entry) = self.sessions.get_mut(uri) else {
             return;
         };
         let Some(mut now) = find(&entry.state, &plugin.id) else {
             return;
         };
-        if now["uri"] != plugin.uri.as_str() || !is_new(&now) {
+        if entry.plugin_offers.get(&plugin.id) != Some(&plugin.offer) || !is_new(&now) {
             return;
         }
         match copied {
@@ -209,13 +248,11 @@ impl Core {
         self.show_plugin(uri, &now);
     }
 
-    /// The copies that a session's agents have or are to have.
-    fn plugins_in_use(&self, uri: &str) -> Vec<PathBuf> {
-        let mut entries = self.children(uri);
-        entries.push(uri.to_owned());
-        let given = entries.iter().filter_map(|uri| self.sessions.get(uri));
-        let given = given.flat_map(|entry| entry.plugins_given.iter().cloned());
-        given.chain(self.plugin_folders(uri)).collect()
+    /// The copies that agents have, or may get.
+    fn plugins_in_use(&self) -> HashSet<PathBuf> {
+        let entries = self.sessions.values();
+        let kept = entries.flat_map(|one| one.plugins.values().chain(&one.plugins_given));
+        kept.chain(&self.copying).cloned().collect()
     }
 
     /// Ask a session's client for something, on the newest connection it has.
@@ -270,25 +307,23 @@ fn failed(why: &str) -> Value {
     json!({"kind": "error", "message": why})
 }
 
-/// Copy the plugins that are on and new into `folder`, the session's own for
-/// them, and delete the copies that no agent has any more.
-pub(in crate::host) async fn copy(dispatcher: &Dispatcher, uri: &str, folder: Option<&Path>) {
+/// Copy the session's plugins that are on and new into `root`, and delete the
+/// copies there that no agent has any more. A second call waits for the first.
+pub(in crate::host) async fn copy(dispatcher: &Dispatcher, uri: &str, root: Option<&Path>) {
+    let turn = dispatcher
+        .lock()
+        .sessions
+        .get(uri)
+        .map(|one| Arc::clone(&one.copying_plugins));
+    let _turn = match &turn {
+        Some(turn) => Some(turn.lock().await),
+        None => None,
+    };
     let wanted = dispatcher.lock().plugins_to_copy(uri);
+    let end = tokio::time::Instant::now() + LIMIT;
     for plugin in wanted {
-        let copied = match folder {
-            Some(folder) => {
-                let copy = folder.join(uuid::Uuid::new_v4().to_string());
-                let reading = read_plugin(dispatcher, uri, &plugin, &copy);
-                let late = || {
-                    Err(format!(
-                        "the client did not hand it over within {} s",
-                        LIMIT.as_secs()
-                    ))
-                };
-                let read = tokio::time::timeout(LIMIT, reading).await;
-                read.unwrap_or_else(|_| late())
-                    .map(|children| (copy, children))
-            }
+        let copied = match root {
+            Some(root) => copy_one(dispatcher, uri, &plugin, root, end).await,
             None => Err("this host keeps no files for sessions".to_owned()),
         };
         match &copied {
@@ -308,18 +343,50 @@ pub(in crate::host) async fn copy(dispatcher: &Dispatcher, uri: &str, folder: Op
         }
         dispatcher.lock().plugin_copied(uri, &plugin, copied);
     }
-    let Some(folder) = folder else {
+    if let Some(root) = root {
+        delete_unused(dispatcher, root).await;
+    }
+}
+
+async fn copy_one(
+    dispatcher: &Dispatcher,
+    uri: &str,
+    plugin: &Wanted,
+    root: &Path,
+    end: tokio::time::Instant,
+) -> Result<(PathBuf, Vec<Value>), String> {
+    let copy = root.join(uuid::Uuid::new_v4().to_string());
+    dispatcher.lock().copying.insert(copy.clone());
+    let reading = read_plugin(dispatcher, uri, plugin, &copy);
+    let read = tokio::time::timeout_at(end, reading).await;
+    let read = read.unwrap_or_else(|_| {
+        Err(format!(
+            "the client did not hand it over within {} s",
+            LIMIT.as_secs()
+        ))
+    });
+    if read.is_err() {
+        dispatcher.lock().copying.remove(&copy);
+    }
+    read.map(|children| (copy, children))
+}
+
+/// Delete the copies that no agent of any session has or may get.
+async fn delete_unused(dispatcher: &Dispatcher, root: &Path) {
+    let Ok(mut listed) = tokio::fs::read_dir(root).await else {
         return;
     };
-    let used = dispatcher.lock().plugins_in_use(uri);
-    let Ok(mut copies) = tokio::fs::read_dir(folder).await else {
-        return;
-    };
-    while let Ok(Some(copy)) = copies.next_entry().await {
-        if !used.contains(&copy.path())
-            && let Err(error) = crate::remove_tree(&copy.path()).await
+    let mut copies = Vec::new();
+    while let Ok(Some(copy)) = listed.next_entry().await {
+        copies.push(copy.path());
+    }
+    // Read after the folder: a copy is noted before it is there.
+    let used = dispatcher.lock().plugins_in_use();
+    for copy in copies.into_iter().filter(|copy| !used.contains(copy)) {
+        if let Err(error) = crate::remove_tree(&copy).await
+            && copy.exists()
         {
-            tracing::warn!(surface = "agent_host", session = uri, %error, "could not delete an old copy of a client's plugin");
+            tracing::warn!(surface = "agent_host", %error, "could not delete an old copy of a client's plugin");
         }
     }
 }
@@ -344,6 +411,7 @@ async fn read_plugin(
     let mut folders = vec![(plugin.uri.trim_end_matches('/').to_owned(), PathBuf::new())];
     let mut files: Vec<PathBuf> = Vec::new();
     let mut size = 0;
+    let mut seen = 0;
     while let Some((uri, path)) = folders.pop() {
         if path.components().count() >= MAX_DEPTH {
             return Err(format!(
@@ -353,6 +421,10 @@ async fn read_plugin(
         make_folder(&copy.join(&path)).await?;
         let list = ask("resourceList", &uri).await?;
         for entry in list["entries"].as_array().into_iter().flatten() {
+            seen += 1;
+            if seen > MAX_FILES {
+                return Err(format!("it has more than {MAX_FILES} files and folders"));
+            }
             let name = entry["name"].as_str().unwrap_or_default();
             if !is_plain(name) {
                 return Err("it has a file with a name that is no file name".to_owned());
@@ -369,9 +441,6 @@ async fn read_plugin(
                     return Err(format!("it is larger than {} MiB", MAX_BYTES >> 20));
                 }
                 write_file(&copy.join(&path), bytes).await?;
-            }
-            if files.len() + folders.len() > MAX_FILES {
-                return Err(format!("it has more than {MAX_FILES} files"));
             }
         }
     }

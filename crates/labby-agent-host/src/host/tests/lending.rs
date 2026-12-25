@@ -213,6 +213,35 @@ async fn a_setting_that_cannot_be_kept_goes_back() {
     assert_eq!(json!(changes), json!([{"fast": true}, {"fast": false}]));
 }
 
+/// The second change comes while the first one, which fails, is under way.
+#[tokio::test]
+async fn a_setting_shows_as_it_is_after_a_change_that_failed() {
+    let (host, ..) = host(Limits::default());
+    let settings = json!({
+        "schema": {"type": "object", "properties": {"fast": {"type": "boolean", "title": "Fast"}}},
+        "values": {"fast": false}});
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (wait, tries) = (Mutex::new(wait), std::sync::atomic::AtomicU8::new(0));
+    host.set_settings(serde_json::from_value(settings).unwrap(), move |_| {
+        wait.lock().unwrap().recv().unwrap();
+        let first = tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        if first {
+            Err("disk full".to_owned())
+        } else {
+            Ok(())
+        }
+    });
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    assert_eq!(set(&mut alice, 1, json!({"fast": true}), false).await, None);
+    assert_eq!(set(&mut alice, 2, json!({"fast": true}), false).await, None);
+    go.send(()).unwrap();
+    go.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let root = session(&mut alice, "ahp-root://").await;
+    assert_eq!(root["config"]["values"], json!({"fast": true}), "{root}");
+}
+
 /// A plugin's files as the client that has them serves them.
 type Files = Vec<(&'static str, Value)>;
 
@@ -406,4 +435,117 @@ async fn a_plugin_that_cannot_be_copied_says_why_and_leaves_nothing() {
         copies.count()
     };
     eventually(|| left() == 0).await;
+}
+
+/// A client that brings another version while the host still reads the last one.
+#[tokio::test]
+async fn a_plugin_that_changes_while_it_is_copied_is_copied_again() {
+    let root = tempfile::tempdir().unwrap();
+    let (host, ..) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, S1).await;
+    alice.dispatch(S1, 1, brings("virtual://c1/p")).await;
+    let first = alice.wait(|m| m["method"] == "resourceList").await;
+    alice.dispatch(S1, 2, brings("virtual://c1/p")).await;
+    alice
+        .wait(|m| m["params"]["origin"]["clientSeq"] == 2)
+        .await;
+    let empty = json!({"jsonrpc": "2.0", "id": first["id"], "result": {"entries": []}});
+    alice.send(empty).await;
+    let loaded = serve(&mut alice, &good()).await;
+    assert_eq!(loaded["children"][0]["name"], "a b", "{loaded}");
+
+    // One that failed is tried again as it is, and an MCP server's id is not
+    // a plugin's to take.
+    let versioned = |id: &str| {
+        let mut one = brings("virtual://c1/q");
+        one["activeClient"]["customizations"][0]["nonce"] = json!("1");
+        one["activeClient"]["customizations"][0]["id"] = json!(id);
+        one
+    };
+    alice.dispatch(S1, 3, versioned("q")).await;
+    assert_eq!(serve(&mut alice, &vec![]).await["load"]["kind"], "error");
+    let files = vec![("virtual://c1/q", json!({"entries": []}))];
+    alice.dispatch(S1, 4, versioned("q")).await;
+    assert_eq!(serve(&mut alice, &files).await["load"]["kind"], "loaded");
+    alice.dispatch(S1, 5, versioned("mcp:labby")).await;
+    let refused = alice
+        .wait(|m| m["params"]["origin"]["clientSeq"] == 5)
+        .await;
+    assert!(
+        refused["params"]["rejectionReason"].is_string(),
+        "{refused}"
+    );
+}
+
+/// A client that says nothing holds up neither a cancel nor a tool's result.
+#[tokio::test]
+async fn a_turn_can_be_stopped_while_a_plugin_is_copied() {
+    let root = tempfile::tempdir().unwrap();
+    let (host, _, _, recorder) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let chat = ready_session(&mut alice, S1).await;
+    let mut hold = says("t1");
+    hold["message"]["text"] = json!("hold");
+    alice.dispatch(&chat, 1, hold).await;
+    let heard = |what: &str| recorder.0.lock().unwrap().iter().any(|kind| kind == what);
+    eventually(|| heard("chat/turnStarted")).await;
+    alice.dispatch(S1, 2, brings("virtual://c1/p")).await;
+    alice.wait(|m| m["method"] == "resourceList").await;
+    let stop = json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1});
+    alice.dispatch(&chat, 3, stop).await;
+    eventually(|| heard("chat/turnCancelled")).await;
+}
+
+#[tokio::test]
+async fn a_moved_chat_gets_what_the_clients_of_its_new_session_lend() {
+    let root = tempfile::tempdir().unwrap();
+    let (host, _, provider, _) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, S1).await;
+    ready_session(&mut alice, "ahp-session:/s2").await;
+    alice.dispatch(S1, 1, brings("virtual://c1/p")).await;
+    serve(&mut alice, &good()).await;
+    let made = alice
+        .call(
+            "createChat",
+            json!({"channel": S1, "chat": "ahp-chat:/two"}),
+        )
+        .await;
+    assert!(made.get("error").is_none(), "{made}");
+    let given = provider
+        .calls()
+        .into_iter()
+        .rfind(|call| call.starts_with("options "));
+    let options: Value =
+        serde_json::from_str(given.unwrap().splitn(3, ' ').nth(2).unwrap()).unwrap();
+    let copy = std::path::PathBuf::from(options["plugins"][0]["path"].as_str().unwrap());
+    let moved = json!({"channel": "ahp-chat:/two",
+        "destination": {"kind": "session", "session": "ahp-session:/s2"}});
+    let moved = alice.call("moveChat", moved).await;
+    assert!(moved.get("error").is_none(), "{moved}");
+
+    // Its agent still runs with the copy when the session it was in goes.
+    alice.call("disposeSession", json!({"channel": S1})).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(copy.exists());
+    let before = provider.calls().len();
+    alice.dispatch("ahp-chat:/two", 2, says("t1")).await;
+    let fresh = || {
+        let calls = provider.calls();
+        let start = calls[before..]
+            .iter()
+            .any(|call| call.starts_with("start "));
+        start
+            && !calls[before..]
+                .iter()
+                .any(|call| call.starts_with("options "))
+    };
+    eventually(fresh).await;
 }

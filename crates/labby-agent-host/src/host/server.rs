@@ -255,6 +255,15 @@ impl Dispatcher {
         self.lock().chat_state(uri)
     }
 
+    /// What `look` finds in a chat's state, without a copy of it.
+    pub(crate) fn look_at<T>(
+        &self,
+        uri: &str,
+        look: impl FnOnce(&ChatState) -> Option<T>,
+    ) -> Option<T> {
+        self.lock().look_at(uri, look)
+    }
+
     /// Replace a session's config: its schema and values. AHP has no action
     /// for a schema, so subscribers see it on their next subscribe; the values
     /// go out as `session/configChanged` from the caller. `pending` names keys
@@ -486,11 +495,15 @@ where
                     }
                     Err(error) => {
                         tracing::error!(surface = "agent_host", settings = ?names, %error, "settings of the agent host could not be changed; they stay as they were");
-                        let Some(inner) = core.upgrade() else {
-                            return;
-                        };
-                        inner.dispatcher.lock().show_settings(&kept);
                     }
+                }
+                let Some(inner) = core.upgrade() else {
+                    return;
+                };
+                let mut core = inner.dispatcher.lock();
+                // Changes come in under this lock, and each has its say first.
+                if changes.is_empty() {
+                    core.show_settings(&kept);
                 }
             }
         });
@@ -2096,13 +2109,7 @@ async fn run_session<S, P, A, M>(
                 {
                     discard_workspace(&folder).await;
                 }
-                if let Some(folder) = inner
-                    .workspaces
-                    .get()
-                    .and_then(|root| plugins_folder(root, &session))
-                {
-                    discard_workspace(&folder).await;
-                }
+                copy_plugins(&inner, &uri).await;
                 // Keep the tombstone until the row is really gone, so restore
                 // never brings back a session whose disposal was answered.
                 drop(inner);
@@ -2216,7 +2223,11 @@ async fn run_session<S, P, A, M>(
             {
                 lend(&inner, &uri, &session).await;
             }
+            Job::Lend => lend(&inner, &uri, &session).await,
             Job::Action { channel, action } => {
+                if matches!(*action, StateAction::ChatTurnStarted(_)) {
+                    copy_plugins(&inner, &uri).await;
+                }
                 if matches!(*action, StateAction::ChatTurnStarted(_))
                     && let Some(method) = outdated(&inner, &uri, &session)
                     && inner.dispatcher.lock().begin_lending(&uri)
@@ -2243,6 +2254,21 @@ async fn run_session<S, P, A, M>(
             }
         }
     }
+}
+
+/// What an agent needs to change a session that it need not run.
+async fn account_of<S, P, A: AccountResolver, M>(
+    inner: &Inner<S, P, A, M>,
+    record: &SessionRecord,
+) -> crate::Result<crate::AccountLaunch> {
+    let (owner, provider) = (&record.owner, record.provider);
+    let account = inner
+        .accounts
+        .resolve(owner, provider, record.account.as_ref());
+    let mut account = account.await?;
+    let signed_in = inner.dispatcher.lock().signed_in(owner, provider);
+    account.env.extend(signed_in);
+    Ok(account)
 }
 
 /// What clients changed since the session's agent started that it only gets by
@@ -2285,23 +2311,28 @@ fn shows_artifact<S, P, A, M>(
     (!lent.any(|tool| tool.name == canvases::TOOL)).then(|| (request_id.clone(), asked.clone()))
 }
 
-/// Where the copies of the plugins that clients bring to a session are.
-fn plugins_folder(workspaces: &Path, session: &SessionId) -> Option<PathBuf> {
-    workspace_of(&workspaces.join(".plugins"), session)
+/// Copy the plugins that clients brought to the session, for its next agent.
+async fn copy_plugins<S, P, A, M>(inner: &Inner<S, P, A, M>, uri: &str) {
+    let folder = inner
+        .workspaces
+        .get()
+        .map(|root| root.join(plugins::FOLDER));
+    let shown = inner.dispatcher.lock().shown_in(uri);
+    plugins::copy(&inner.dispatcher, &shown, folder.as_deref()).await;
 }
 
-/// Have what a session's clients lend it now, tools and plugins, ready for its
-/// agent.
-async fn lend<S, P, A, M>(inner: &Inner<S, P, A, M>, uri: &str, session: &SessionId)
+/// Tell a session's agent what tools its clients lend it now, and begin to copy
+/// their plugins. The copy goes on beside the session's queue, where a client
+/// could want to stop a turn, and its next message waits for it.
+async fn lend<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
 where
-    P: ProviderRuntime,
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
 {
-    // One task copies them, for the agents of its other chats too.
-    if inner.dispatcher.lock().shown_in(uri) == uri {
-        let root = inner.workspaces.get();
-        let folder = root.and_then(|root| plugins_folder(root, session));
-        plugins::copy(&inner.dispatcher, uri, folder.as_deref()).await;
-    }
+    let (copying, copied) = (Arc::clone(inner), uri.to_owned());
+    tokio::spawn(async move { copy_plugins(&copying, &copied).await });
     let Some(state) = inner.dispatcher.shown_session(session) else {
         return;
     };
@@ -2485,10 +2516,7 @@ async fn rename<S, P, A, M>(
         if let Some(agent_session) = &record.provider_session_id {
             let options = agent_options(&inner, &uri);
             let result = async {
-                let account = inner
-                    .accounts
-                    .resolve(&record.owner, record.provider, record.account.as_ref())
-                    .await?;
+                let account = account_of(&inner, &record).await?;
                 inner
                     .provider
                     .set_title(
@@ -2623,10 +2651,7 @@ where
                 ),
             )
         };
-        let account = inner
-            .accounts
-            .resolve(&record.owner, record.provider, record.account.as_ref())
-            .await;
+        let account = account_of(inner, &record).await;
         let account = match (account, &record.account) {
             (Ok(account), _) => Some(account),
             // Its Codex home went with it, and the chat's file in there.
@@ -2735,10 +2760,7 @@ where
         return;
     };
     let result = async {
-        let account = inner
-            .accounts
-            .resolve(&record.owner, record.provider, record.account.as_ref())
-            .await?;
+        let account = account_of(inner, &record).await?;
         inner
             .provider
             .set_archived(
@@ -4018,9 +4040,7 @@ where
                 "no account to start an agent under"
             );
         })?;
-    if let Some(signed_in) = signed_in {
-        launch.env.insert(signed_in.env, signed_in.token);
-    }
+    launch.env.extend(signed_in);
     let account_id = launch.account_id.clone();
     tracing::info!(
         surface = "agent_host",
@@ -4035,6 +4055,7 @@ where
         "picked an account"
     );
     lend(inner, &uri, id).await;
+    copy_plugins(inner, &uri).await;
     let plugins = inner.dispatcher.lock().give_plugins(&uri);
     if !plugins.is_empty() {
         let given = extras

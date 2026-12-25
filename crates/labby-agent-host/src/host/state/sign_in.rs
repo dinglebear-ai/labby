@@ -25,12 +25,6 @@ pub(super) struct Token {
     ends: Option<Instant>,
 }
 
-/// What an agent is to start with.
-pub(in crate::host) struct SignedIn {
-    pub(in crate::host) env: String,
-    pub(in crate::host) token: SecretValue,
-}
-
 impl Core {
     /// Let the agent `provider` ask clients to sign in.
     pub(in crate::host) fn set_sign_in(&mut self, provider: ProviderKind, spec: SignInSpec) {
@@ -111,23 +105,29 @@ impl Core {
         uri: &str,
         owner: &OwnerId,
         provider: ProviderKind,
-    ) -> Result<Option<SignedIn>, String> {
+    ) -> Result<Option<(String, SecretValue)>, String> {
         if self.missing_sign_in(owner, provider).is_some() {
             self.ask_sign_in(owner, provider);
             return Err(sign_in_first(provider));
         }
-        let token = self.token(owner, provider);
-        let id = token.map(|token| token.id);
-        let given = token
-            .zip(self.sign_ins.get(&provider))
-            .map(|(token, spec)| SignedIn {
-                env: spec.env.clone(),
-                token: token.value.clone(),
-            });
+        let id = self.token(owner, provider).map(|token| token.id);
         if let Some(entry) = self.sessions.get_mut(uri) {
             entry.signed_in = id;
         }
-        Ok(given)
+        Ok(self.signed_in(owner, provider))
+    }
+
+    /// The owner's sign-in to an agent, as the environment variable it reads.
+    pub(in crate::host) fn signed_in(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+    ) -> Option<(String, SecretValue)> {
+        let token = self.token(owner, provider)?;
+        Some((
+            self.sign_ins.get(&provider)?.env.clone(),
+            token.value.clone(),
+        ))
     }
 
     /// Whether the agent that runs has another sign-in than it is to have.

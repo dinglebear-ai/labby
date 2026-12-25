@@ -760,18 +760,22 @@ impl Core {
         let Some(own) = self.chats.get(chat) else {
             return;
         };
-        let (uri, folders) = (own.session.clone(), own.state.working_directories.clone());
+        // One that chose none has none to keep: it works in all of its session's.
+        let Some(folders) = own.state.working_directories.clone() else {
+            return;
+        };
+        let uri = own.session.clone();
         let Some(entry) = self.sessions.get_mut(&uri) else {
             return;
         };
         if entry.parent.is_some() {
             // An entry beside the session's own runs in the folders it lists.
-            entry.extras.own_directories = folders.is_some();
-            entry.state.working_directories = folders;
+            entry.extras.own_directories = true;
+            entry.state.working_directories = Some(folders);
             self.enqueue(&uri, Job::Persist);
         } else {
             entry.extras.own_directories = false;
-            entry.extras.chat_directories = folders.unwrap_or_default();
+            entry.extras.chat_directories = folders;
         }
         self.enqueue(&uri, Job::PersistExtras(None));
     }
@@ -983,6 +987,18 @@ impl Core {
             let news = json!({"type": "session/isArchivedChanged", "isArchived": archived});
             self.commit_internal(uri, action(news));
         }
+        self.lend_anew(uri);
+    }
+
+    /// An entry's chats are in another session now, whose clients lend other
+    /// things. A call that waits for a client of the one before ends.
+    fn lend_anew(&mut self, uri: &str) {
+        let shown = self.sessions.get(&self.shown_in(uri));
+        let clients = shown.into_iter().flat_map(|one| &one.state.active_clients);
+        let here: Vec<String> = clients.map(|client| client.client_id.clone()).collect();
+        let chats = self.own_chats(uri);
+        self.end_client_calls(chats, |client| !here.iter().any(|one| one == client));
+        self.enqueue(uri, Job::Lend);
     }
 
     /// Make an entry a session of its own, with the chat as its first.
@@ -1005,6 +1021,7 @@ impl Core {
             action(json!({"type": "chat/movableChanged", "movable": false})),
         );
         self.tell_moved(uri, uri);
+        self.lend_anew(uri);
     }
 
     /// Have an entry's chats say what they are in the session they are in now.

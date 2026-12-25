@@ -79,6 +79,8 @@ enum Job {
     /// Stop the agent and start it again, for a change that ACP lets it take
     /// only when it opens a session.
     Reopen(Reopen),
+    /// The session's chats moved to where clients lend other tools and plugins.
+    Lend,
     /// Every message accepted before one was held back has had its turn in the
     /// queue, so the ones after it were sent knowing why.
     EndHold,

@@ -226,7 +226,14 @@ pub(super) struct AdapterProcess {
     /// through it.
     v2: Mutex<Option<Translator>>,
     client_tools: Arc<ClientTools>,
+    /// No other process has it.
+    pub(super) number: u64,
+    /// The sign-in it was given, which nothing it says to clients may show.
+    secrets: Vec<String>,
 }
+
+/// How many processes were started.
+static STARTED: AtomicU64 = AtomicU64::new(0);
 
 /// Removes a host request's pending entry unless its frame was queued.
 struct Unsent<'a> {
@@ -362,6 +369,13 @@ impl AdapterProcess {
             leases: Mutex::new(0),
             v2: Mutex::default(),
             client_tools,
+            number: STARTED.fetch_add(1, Ordering::Relaxed),
+            // Labby's accounts are for Claude and Codex. What another agent is
+            // given is what a client signed in with.
+            secrets: match provider {
+                ProviderKind::Custom(_) => env.iter().map(|(_, value)| value.clone()).collect(),
+                ProviderKind::Claude | ProviderKind::Codex => Vec::new(),
+            },
         });
         let errors = tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
         let (drained, stdout_done) = oneshot::channel();
@@ -489,7 +503,7 @@ impl AdapterProcess {
         match answer.await {
             Ok((Ok(result), turnstile)) => Ok((Ok(result), turnstile)),
             Ok((Err(mut error), turnstile)) => {
-                redact_value(&mut error);
+                redact_value(&mut error, &self.secrets);
                 let error = AgentHostError::Provider(error.to_string());
                 Ok((Err(error), turnstile))
             }
@@ -522,7 +536,7 @@ impl AdapterProcess {
     /// answered elsewhere: answer it as cancelled and tell clients. An ACP v1
     /// agent takes back only what it asks of an MCP server.
     async fn withdraw(&self, request_id: &Value, events: &ProviderEventSink) {
-        if let Some(answer) = self.client_tools.stop_listening(request_id) {
+        if let Some(answer) = self.client_tools.stop_listening(self.number, request_id) {
             if let Err(error) = self.write(answer).await {
                 tracing::debug!(%error, "could not end an agent's subscription");
             }
@@ -1125,7 +1139,7 @@ async fn read_stdout(
                         Err(error) => json!({ "error": error }),
                     };
                     let mut notice = json!({ "id": id, "outcome": outcome });
-                    redact_value(&mut notice);
+                    redact_value(&mut notice, &process.secrets);
                     broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
                     continue;
                 };
@@ -1221,7 +1235,7 @@ async fn read_stdout(
                 }
             }
             Incoming::StrayResponse(mut notice) => {
-                redact_value(&mut notice);
+                redact_value(&mut notice, &process.secrets);
                 broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
             }
             Incoming::Request {
@@ -1239,9 +1253,12 @@ async fn read_stdout(
                     continue;
                 }
                 let called = if method == MESSAGE_METHOD {
-                    let taken = process
-                        .client_tools
-                        .take(&id, &params, |session, named| process.runs(session, named));
+                    let taken = process.client_tools.take(
+                        process.number,
+                        &id,
+                        &params,
+                        |session, named| process.runs(session, named),
+                    );
                     match taken {
                         Taken::Answered(lines) => {
                             if let Err(error) = process.write_all(lines).await {
@@ -1313,7 +1330,7 @@ async fn read_stdout(
                 deliver(&process, &events, method, params).await;
             }
             Incoming::Invalid(text) => {
-                let (line, truncated) = redact_line(&text);
+                let (line, truncated) = redact_line(&text, &process.secrets);
                 broadcast(
                     &process,
                     &events,
@@ -1437,7 +1454,7 @@ async fn read_stderr(
         if text.trim().is_empty() {
             continue;
         }
-        let (line, truncated) = redact_line(&text);
+        let (line, truncated) = redact_line(&text, &process.secrets);
         {
             let mut routing = lock(&process.routing);
             if !routing.had_session {

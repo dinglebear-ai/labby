@@ -37,6 +37,8 @@ pub(super) enum Taken {
 #[derive(Default)]
 struct Served {
     tools: Vec<Value>,
+    /// The number of the process that the agent runs in.
+    process: u64,
     /// The id the running agent has for the server; `None` when it has none.
     server: Option<String>,
     /// The tools the agent last listed.
@@ -54,12 +56,14 @@ impl ClientTools {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The server's declaration for a session that is about to start.
-    pub(super) fn declare(&self, session: &SessionId) -> Value {
+    /// The server's declaration for a session that is about to start in
+    /// `process`.
+    pub(super) fn declare(&self, session: &SessionId, process: u64) -> Value {
         let id = uuid::Uuid::new_v4().to_string();
         let mut sessions = self.lock();
         let served = sessions.entry(session.clone()).or_default();
         served.server = Some(id.clone());
+        served.process = process;
         served.listed = None;
         served.listeners.clear();
         json!({"type": "acp", "name": SERVER, "serverId": id})
@@ -119,20 +123,23 @@ impl ClientTools {
         }
     }
 
-    /// The agent no longer listens on this request (`$/cancel_request`).
-    pub(super) fn stop_listening(&self, id: &Value) -> Option<String> {
+    /// An agent of `process` no longer listens on this request
+    /// (`$/cancel_request`). Each process counts its requests by itself.
+    pub(super) fn stop_listening(&self, process: u64, id: &Value) -> Option<String> {
         let mut sessions = self.lock();
-        sessions.values_mut().find_map(|served| {
+        let mut own = sessions.values_mut().filter(|one| one.process == process);
+        own.find_map(|served| {
             let at = served.listeners.iter().position(|(open, _)| open == id)?;
             served.listeners.remove(at);
             Some(cancelled(id))
         })
     }
 
-    /// Take an `mcp/message` request. `has` says whether the asking process runs
+    /// Take an `mcp/message` request of an agent in `process`. `has` says whether the asking process runs
     /// the host session, under the agent session that the request names, if any.
     pub(super) fn take(
         &self,
+        process: u64,
         id: &Value,
         params: &Value,
         has: impl Fn(&SessionId, Option<&str>) -> bool,
@@ -148,9 +155,9 @@ impl ClientTools {
             return refuse(-32602, "serverId, requestId and method are required");
         };
         let mut sessions = self.lock();
-        let known = sessions
-            .iter_mut()
-            .find(|(_, served)| served.server.as_deref() == Some(server));
+        let known = sessions.iter_mut().find(|(_, served)| {
+            served.process == process && served.server.as_deref() == Some(server)
+        });
         let Some((session, served)) = known else {
             return refuse(-32002, "no such MCP server");
         };
@@ -214,4 +221,38 @@ fn notice(server: &str, request: &str, method: &str, mut params: Value) -> Strin
     let message =
         json!({"serverId": server, "requestId": request, "method": method, "params": params});
     rpc::notification_line(MESSAGE_METHOD, &message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two agents number their requests alike.
+    #[test]
+    fn an_agent_ends_only_its_own_subscriptions() {
+        let tools = ClientTools::default();
+        let sessions = [SessionId::new("alice"), SessionId::new("bob")];
+        let mut servers = Vec::new();
+        for (process, session) in (1..).zip(&sessions) {
+            let own = tools.declare(session, process)["serverId"].clone();
+            let listen = json!({"serverId": own, "requestId": "r", "method": "subscriptions/listen",
+                "params": {"notifications": {"toolsListChanged": true}}});
+            let taken = tools.take(process, &json!(5), &listen, |_, _| true);
+            assert!(matches!(taken, Taken::Answered(_)));
+            servers.push(own);
+        }
+        assert_eq!(tools.stop_listening(3, &json!(5)), None);
+        assert!(tools.stop_listening(2, &json!(5)).is_some());
+        let look = vec![json!({"name": "look"})];
+        assert_eq!(tools.set(&sessions[0], look.clone()).len(), 1);
+        assert_eq!(tools.set(&sessions[1], look).len(), 0);
+
+        // Nor does it reach the tools of another agent's session.
+        let list = json!({"serverId": servers[0], "requestId": "r", "method": "tools/list"});
+        let Taken::Answered(lines) = tools.take(2, &json!(6), &list, |_, _| true) else {
+            panic!("a list is answered");
+        };
+        assert!(lines[0].contains("no such MCP server"), "{lines:?}");
+        assert_eq!(tools.close(&sessions[0]).len(), 1);
+    }
 }

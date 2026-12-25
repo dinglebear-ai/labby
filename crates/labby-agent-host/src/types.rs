@@ -435,6 +435,8 @@ impl SessionExtras {
             && self.config.is_none()
             && !self.archived
             && !self.agent_archived
+            && !self.own_directories
+            && self.chat_directories.is_empty()
             && self.replaced_title.is_none()
             && self.automation.is_none()
             && !self.unprompted
