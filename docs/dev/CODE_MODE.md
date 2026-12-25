@@ -135,7 +135,7 @@ Inside the sandbox:
   resolved the target. When recovery suggests a narrower top-level `upstreams`
   scope, pass the canonical namespace returned by discovery (for example
   `linear-notification-worker`), not the underscored JavaScript helper namespace.
-- `await codemode.run("gateway-summary", input)` resolves and runs a snippet
+- `await codemode.run(name, input)` resolves and runs a snippet
   inside the same sandbox runtime.
 - `await codemode.github.list_pull_requests(params)` calls the generated helper.
 - `await callTool("github::list_pull_requests", params)` calls the raw bridge.
@@ -447,18 +447,23 @@ values stay inside one sandbox execution.
 ## Snippets
 
 Snippet metadata appears in `codemode.search()` and `codemode.describe()` for
-trusted-local or `lab:admin` callers. Snippets are listed as `kind: "snippet"`
-and are invoked through the single helper:
+trusted-local or `lab:admin` callers. Snippets are listed as `kind: "snippet"`.
+Create this example in the Labby home used by your Code Mode gateway. It needs
+no upstream tools.
+
+```bash
+labby snippet add hello-snippet --code 'async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })'
+```
+
+Then invoke it in Code Mode:
 
 ```ts
 async () => {
-  const found = await codemode.search("snippet gateway");
-  const docs = await codemode.describe(found.results[0].id);
-  const summary = await codemode.run("gateway-summary", { includeHealth: true });
-  await writeArtifact("gateway-summary.json", JSON.stringify(summary, null, 2), {
+  const result = await codemode.run("hello-snippet", {});
+  await writeArtifact("greeting.json", JSON.stringify(result, null, 2), {
     contentType: "application/json"
   });
-  return { docs: docs.path, summary };
+  return result;
 }
 ```
 

@@ -399,6 +399,13 @@ class ProductDocsInstructionTests(unittest.TestCase):
                 MODULE.repository_paths()
 
 
+class ProductDocsSnippetExampleTests(unittest.TestCase):
+    def test_introductory_examples_use_shipped_or_documented_snippets(self) -> None:
+        failures: list[str] = []
+        MODULE.validate_snippet_examples(failures)
+        self.assertEqual(failures, [], "\n".join(failures))
+
+
 class ProductDocsJustRecipeTests(unittest.TestCase):
     JUSTFILE = (
         'profile := "fast"\nset shell := ["bash"]\nexport TOKEN := "a:b"\n\n'

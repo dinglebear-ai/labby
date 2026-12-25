@@ -513,6 +513,36 @@ def validate_documented_cli_commands(failures: list[str]) -> None:
         failures.append(f"{cli_reference}: resource groups omit labby {group}")
 
 
+def validate_snippet_examples(failures: list[str]) -> None:
+    """Check literal snippet names in the introductory runnable examples."""
+    builtins = {
+        path.stem for path in (ROOT / "docs/snippets").iterdir()
+        if path.suffix in {".md", ".js"} and path.name != "README.md"
+    }
+    for name in ("README.md", "docs/dev/CODE_MODE.md", "docs/snippets/README.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        commands = [
+            (line, args[1], args[2], args[3:])
+            for line, args in documented_cli_invocations(text)
+            if len(args) >= 3 and args[0] == "snippet" and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args[2])
+        ]
+        created = {
+            snippet for _, action, snippet, _ in commands if action == "add"
+        }
+        calls = [
+            (line, snippet) for line, action, snippet, flags in commands
+            if action in {"get", "run", "test", "validate"}
+            and not (action == "validate" and {"--file", "--code"}.intersection(flags))
+        ]
+        calls.extend(
+            (text.count("\n", 0, match.start()) + 1, match[1])
+            for match in re.finditer(r"""\bcodemode\.run\(\s*\\?["']([a-z0-9][a-z0-9_-]*)\\?["']""", text)
+        )
+        for line, snippet in calls:
+            if snippet not in builtins and snippet not in created:
+                failures.append(f"{name}:{line}: snippet {snippet!r} is neither shipped nor created here")
+
+
 def validate_documented_just_recipes(failures: list[str]) -> None:
     """Require every `just NAME` in current documentation to be a Justfile recipe or alias.
 
@@ -612,6 +642,7 @@ def main() -> int:
     validate_provisioning_guide(failures)
     validate_shipped_skill_cli_examples(failures)
     validate_documented_cli_commands(failures)
+    validate_snippet_examples(failures)
     validate_documented_just_recipes(failures)
 
     if failures:

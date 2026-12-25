@@ -32,6 +32,20 @@ tags: [homelab, readonly, ops]
 
 The filename stem is the stable id. If frontmatter is present, `name` must match that id and `description` must be non-empty.
 
+## Built-in Snippet Upstreams
+
+The four built-ins ship with Labby. Live runs need the following configured
+upstreams and access to the tools declared in each snippet:
+
+| Snippet | Upstream namespaces |
+| --- | --- |
+| [docker-host-inventory](docker-host-inventory.md) | `claude-macpoo` |
+| [homelab-docker-inventory](homelab-docker-inventory.md) | `claude-macpoo`, including for its two child snippets |
+| [homelab-ssh-targets](homelab-ssh-targets.md) | `claude-macpoo` |
+| [homelab-readonly-pulse](homelab-readonly-pulse.md) | `time`, `dozzle`, `cortex`, `synapse` |
+
+## Calling Upstream Tools
+
 Inside that function, the sandbox can call upstream MCP tools through:
 
 ```js
@@ -170,10 +184,12 @@ async (input) => {
 
 The returned value must be JSON-serializable. The sandbox has `callTool` and, when proxy generation succeeds, `codemode`. The host validates `callTool` params against the upstream tool input schema before dispatching the call.
 
-CLI execution passes repeated `--param key=value` flags as the `input` object:
+CLI execution passes repeated `--param key=value` flags as the `input` object.
+Create and run an example that needs no upstream tools:
 
 ```bash
-labby snippet run homelab-readonly-pulse --param timezone=UTC
+labby snippet add hello-snippet --code 'async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })'
+labby snippet run hello-snippet --param name=world
 ```
 
 MCP and API callers pass the same shape through `params`:
@@ -255,11 +271,13 @@ budget; an explicit `"/ok": false` assertion can test an expected failure.
 `snippets.list`, `help`, and `schema` are read-only discovery actions. Actions
 that expose snippet bodies or execute/manage snippets require `lab:admin`.
 
-Inside Code Mode, trusted-local and `lab:admin` callers can discover snippets:
+Inside Code Mode, trusted-local and `lab:admin` callers can discover snippets.
+For the examples below, create `hello-snippet` as shown above in the Labby home
+used by your Code Mode gateway.
 
 ```js
 async () => {
-  const found = await codemode.search("snippet gateway");
+  const found = await codemode.search({ query: "hello-snippet", kinds: ["snippet"] });
   const docs = await codemode.describe(found.results[0].id);
   return { found, docs };
 }
@@ -269,11 +287,11 @@ They can run a snippet in the same sandbox with:
 
 ```js
 async () => {
-  const summary = await codemode.run("gateway-summary", { includeHealth: true });
-  await writeArtifact("gateway-summary.json", JSON.stringify(summary, null, 2), {
+  const result = await codemode.run("hello-snippet", { name: "world" });
+  await writeArtifact("greeting.json", JSON.stringify(result, null, 2), {
     contentType: "application/json"
   });
-  return summary;
+  return result;
 }
 ```
 
