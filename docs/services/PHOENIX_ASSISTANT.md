@@ -27,6 +27,12 @@ the announcement holds it, and says so when no input came at all. Everything on 
 is the agent's text and is never read as markup. Characters that draw nothing or
 change the direction of text show by their code, such as `[U+202E]`. The row of the call in the timeline stays a one-line summary.
 
+The buttons are the options that the host offers. An approval without options has
+Approve and Deny, which answer without naming an option. Only Deny is there when the
+host says that an approval [has to name an option](AGENT_HOST.md#answers-to-a-permission-question)
+and offers none, or when it offers only options of a kind that Phoenix does not know.
+When no option denies, the card adds Deny, so every approval can be turned down.
+
 An approval or a question comes into view once, a question first when both wait, and
 the conversation then stays where the operator scrolls it until the answer is given.
 A button points to another one that arrives meanwhile, of either kind. An approval
@@ -161,7 +167,8 @@ The focused suite covers:
 - a chat title that is saved only when it was changed;
 - each unavailable reason in the table above;
 - turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`);
-- approvals and questions of a subagent, answered in its own chat, refused, during a dropped connection and in an idle chat (same file).
+- approvals and questions of a subagent, answered in its own chat, refused, during a dropped connection and in an idle chat (same file);
+- approvals without options, or without one that denies (same file).
 
 Browser regression coverage should additionally exercise paste, steering while
 streaming, expansion and collapse, keyboard focus, and screenshot comparison

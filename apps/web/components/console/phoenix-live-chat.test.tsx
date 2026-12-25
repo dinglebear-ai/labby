@@ -177,6 +177,64 @@ test('each question about one call is answered with the id its own option has', 
   assert.deepEqual([chat.dispatched.at(-1)!.action.toolCallId, chat.dispatched.at(-1)!.action.selectedOptionId], ['t1-c', '2#yes'])
 })
 
+/** The labels of the answers on the only approval card. */
+const answersOf = () => [...document.querySelectorAll('[aria-label="Approval request"] button')].map((button) => button.textContent)
+
+test('an approval without options is answered with a plain yes or no', async (t) => {
+  const chat = await openChat(t)
+  const [start, ask] = command('t1', 'npm test')
+  chat.tell(chat.begin('t1', 'Test'), start, { ...ask, options: undefined })
+  await chat.settle()
+  assert.deepEqual(answersOf(), ['Approve', 'Deny'])
+  await chat.press('Approve')
+  await chat.settle(20)
+  const yes = { type: 'chat/toolCallConfirmed', turnId: 't1', toolCallId: 't1-c', approved: true, confirmed: 'user-action' }
+  assert.deepEqual(chat.dispatched.at(-1)?.action, yes)
+  chat.refuse('the call is over')
+  await chat.settle()
+  assert.match(chat.alert() ?? '', /the call is over/)
+  await chat.press('Deny')
+  await chat.settle(20)
+  const no = { type: 'chat/toolCallConfirmed', turnId: 't1', toolCallId: 't1-c', approved: false, reason: 'denied' }
+  assert.deepEqual(chat.dispatched.at(-1)?.action, no)
+  chat.tell(no)
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), [])
+})
+
+test('an approval without options that needs one, or with none of a known kind, can only be denied', async (t) => {
+  const chat = await openChat(t)
+  const [start, ask] = command('t1', 'npm test')
+  const only: Action[] = [
+    { options: undefined, _meta: { labby: { needsOption: true } } },
+    { options: [], _meta: { labby: { needsOption: true } } },
+    { options: [{ id: 'plan', label: 'Allow the plan', kind: 'plan' }] },
+  ]
+  for (const [index, ready] of only.entries()) {
+    const call = { toolCallId: `c${index}` }
+    chat.tell(...(index ? [] : [chat.begin('t1', 'Test')]), { ...start, ...call }, { ...ask, ...call, ...ready })
+    await chat.settle()
+    assert.deepEqual(answersOf(), ['Deny'])
+    await chat.press('Deny')
+    await chat.settle(20)
+    const { action } = chat.dispatched.at(-1)!
+    assert.deepEqual([action.toolCallId, action.approved, 'selectedOptionId' in action], [call.toolCallId, false, false])
+    chat.tell(action)
+    await chat.settle()
+  }
+})
+
+test('an approval whose options only approve can be denied too, whatever their ids are', async (t) => {
+  const chat = await openChat(t)
+  const [start, ask] = command('t1', 'npm test')
+  chat.tell(chat.begin('t1', 'Test'), start, { ...ask, options: ['Deny', 'deny', ''].map((id) => ({ id, label: `Allow ${id}`, kind: 'approve' })) })
+  await chat.settle()
+  assert.deepEqual(answersOf(), ['Allow Deny', 'Allow deny', 'Allow ', 'Deny'])
+  await chat.press('Deny')
+  await chat.settle(20)
+  assert.deepEqual(chat.dispatched.at(-1)?.action, { type: 'chat/toolCallConfirmed', turnId: 't1', toolCallId: 't1-c', approved: false, reason: 'denied' })
+})
+
 test('a question another client raises shows, and goes when that client answers it', async (t) => {
   const chat = await openChat(t)
   const questions = [{ id: 'c', message: 'Which color?', kind: 'text' }]
@@ -464,6 +522,19 @@ test('an approval of a subagent shows in the open chat with its name and input, 
   assert.deepEqual(chat.approvals(), [])
   assert.ok(chat.working(), 'the turn it works for goes on')
   assert.ok(!chat.log.includes(`subscribe ${WORKER}`), 'the session tells enough')
+})
+
+test('an approval of a subagent without options is answered with a plain yes in its chat', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Clean up'))
+  const ask = needsApproval('rm -rf old') as { request: { toolCall: Action } }
+  delete ask.request.toolCall.options
+  chat.tellSession(added(), ask as unknown as Action)
+  await chat.settle()
+  assert.deepEqual(answersOf(), ['Approve', 'Deny'])
+  await chat.press('Approve')
+  await chat.settle(20)
+  assert.deepEqual(chat.dispatched.map(({ channel, action }) => [channel, action]), [[WORKER, { type: 'chat/toolCallConfirmed', turnId: 'wt', toolCallId: 'w1', approved: true, confirmed: 'user-action' }]])
 })
 
 test('a question of a subagent is answered in the open chat, and stays with the reason when the host refuses the answer', async (t) => {
