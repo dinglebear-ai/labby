@@ -1348,7 +1348,7 @@
     "master_only": true,
     "cache_posture": "private, no-store",
     "failure_disclosure": "standard",
-    "side_effects": "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use or the tokens chats used; installs or removes Labby on the caller's devices over SSH",
+    "side_effects": "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use, the tokens chats used or how sessions went, also from linked Labbys; gives webhook triggers their keys; installs or removes Labby on the caller's devices over SSH",
     "notes": "agent host call"
   },
   {

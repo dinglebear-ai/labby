@@ -1528,16 +1528,17 @@ Manage your Claude and Codex accounts for agent sessions on the selected server
 Usage: labby auth account [OPTIONS] <COMMAND>
 
 Commands:
-  list     List your accounts, defaults first. Tokens are never shown
-  add      Add a Claude or Codex account by signing in to it in your browser
-  login    Sign in again to an account you have, such as after its login expired
-  remove   Remove an account with its stored token or Codex login. Its chats can no longer go on
-  default  Use an account for its provider's sessions that name none
-  check    Check whether a session can start under an account
-  usage    Show how much of its plan an account has used and when each limit resets
-  tokens   Show who used how many tokens in agent chats, by model, account, chat and more
-  pool     Group accounts of one provider, and pick the one new sessions run under
-  relay    Use the accounts of one Labby on your other machines
+  list      List your accounts, defaults first. Tokens are never shown
+  add       Add a Claude or Codex account by signing in to it in your browser
+  login     Sign in again to an account you have, such as after its login expired
+  remove    Remove an account with its stored token or Codex login. Its chats can no longer go on
+  default   Use an account for its provider's sessions that name none
+  check     Check whether a session can start under an account
+  usage     Show how much of its plan an account has used and when each limit resets
+  tokens    Show who used how many tokens in agent chats, by model, account, chat and more
+  activity  Show how agent chats went: turns, failures, times, tool calls and agent problems, or what runs now
+  pool      Group accounts of one provider, and pick the one new sessions run under
+  relay     Use the accounts of one Labby on your other machines
 
 Options:
       --json
