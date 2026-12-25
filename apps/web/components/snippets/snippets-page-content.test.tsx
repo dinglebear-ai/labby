@@ -874,6 +874,31 @@ test('start from code saves a zero-tool custom snippet without guided generation
   } finally { await view.unmount() }
 })
 
+test('every field in the snippet builder has an accessible name', async () => {
+  const view = await remediationPage((async (_input, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    return jsonResponse(action === 'snippets.list' ? { snippets: [] } : { receipts: [] })
+  }) as typeof fetch)
+  const click = async (name: string) => act(async () => { buttonNamed(name).click() })
+  const fieldNames = () => Array.from(document.body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[role="dialog"] input, [role="dialog"] textarea'))
+    .map((field) => [field.id, field.getAttribute('aria-label') ?? document.body.querySelector(`label[for="${field.id}"]`)?.textContent])
+  try {
+    await waitFor(() => assert.ok(buttonNamed('New snippet')))
+    await click('New snippet')
+    const custom = Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!
+    await act(async () => custom.click())
+    await click('Use this pattern')
+    assert.deepEqual(fieldNames(), [['snippet-name', 'Workflow name'], ['snippet-description', 'What should it accomplish?'], ['snippet-inputs', 'Example inputs']])
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'named-fields'))
+    await click('Review code')
+    assert.deepEqual(fieldNames(), [['snippet-body', 'Snippet source']])
+    await click('Guided view')
+    assert.deepEqual(fieldNames(), [])
+    await click('Edit code')
+    assert.deepEqual(fieldNames(), [['snippet-body', 'Snippet source']])
+  } finally { await view.unmount() }
+})
+
 test('description edits round-trip authoritative frontmatter and preserve other metadata', async () => {
   const original = '---\nname: description-edit\ndescription: Original description\ntags: [kept]\ninputs:\n  count:\n    type: integer\n    default: 2\ntools: []\n---\n\n```js\nasync () => ({ok:true})\n```'
   let stored = original
