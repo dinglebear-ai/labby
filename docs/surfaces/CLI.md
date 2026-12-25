@@ -65,7 +65,7 @@ labby host service status
 labby host update --dry-run
 ```
 
-`server list` preserves the configured-upstream view. `server status` preserves the detailed runtime-state view. `gateway status` contacts the authoritative daemon and reports reachability with its upstream state; it does not claim every configured upstream is healthy merely because the daemon responded.
+`server list` preserves the configured-upstream view. `server status` preserves the detailed runtime-state view. `gateway status` contacts the authoritative daemon and reports reachability with its upstream state; it does not claim every configured upstream is healthy merely because the daemon responded. `host service status` reports the local service and exits 0 also when that service is not installed, stopped, or not ready; scripts read [its JSON fields](../runtime/HOST_GATEWAY.md#system-service).
 
 `server set` and `loadout set` patch supplied fields. `route replace` retains the existing complete-replacement semantics, including existing project-preservation rules. Authentication to Labby (`auth login`) is distinct from an upstream OAuth flow (`server auth login NAME`). Central Google credential revocation is under `auth provider google revoke` because it also affects dependent grants and retains explicit confirmation.
 

@@ -181,6 +181,26 @@ Readiness verification requires both an active `labby.service` unit and a
 successful loopback `/ready` response. This prevents stale processes from
 masking failed service restarts.
 
+`labby host service status` reports state and is not a check. It exits 0 when it
+can read the state, also for a service that is not installed, stopped, or not
+ready. It exits nonzero only when it cannot read the state, for example when
+`systemctl` fails. A script reads the fields of `labby host service status --json`:
+
+| Field | Value for a running service | Otherwise |
+|---|---|---|
+| `installed` | `true` | `false` when the unit file is absent |
+| `active_state` | `"active"` | another systemd state such as `"inactive"` or `"failed"`, or `null` when not installed |
+| `local_ready` | `true` | `false` when `/ready` refuses or another process answers it, `null` when there is no answer or its owner is unknown |
+| `local_ready_error` | `null` | the reason, when one is known |
+
+```bash
+sudo labby host service status --json |
+  jq -e '.installed and .active_state == "active" and .local_ready == true' >/dev/null
+```
+
+`local_ready` is a single probe. After `systemctl start`, wait for `/ready` first.
+A degraded process counts as ready here, as it does for `curl -f`.
+
 `/ready` returns 503 with `status: "not_ready"` and `pending` until the
 readiness predicates pass. After that it returns 200 with `status: "ready"`
 only when nothing is degraded. It returns 200 with `status: "degraded"` and a

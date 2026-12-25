@@ -372,7 +372,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         # v1.13.3's `setup host-service status` rejects -y.
         self.assertIn("local prefix=(host service)", host_service)
         self.assertIn("prefix=(setup host-service)", host_service)
-        self.assertIn('sudo /usr/local/bin/labby "${prefix[@]}" status', host_service)
+        self.assertIn('sudo /usr/local/bin/labby "${prefix[@]}" status --json', host_service)
         self.assertIn('"$candidate" host service install --install-self -y', host_service)
         # v1.13.3's unit refuses to start unless every ReadWritePaths entry exists.
         self.assertIn("/home/labby/{.labby,.local,.cache,.config,.npm,.codex,.claude,.gemini,downloads}", host_install)
@@ -1369,6 +1369,81 @@ sudo() { test "$*" = 'systemctl reset-failed labby.service'; record reset; }
         upgrade = text[text.index("  upgrade)"):text.index("  verify-candidate)")]
         self.assertLess(upgrade.index("recover_state restore"), upgrade.index("begin_candidate_phase"))
         self.assertLess(upgrade.index("begin_candidate_phase"), upgrade.index('-- sudo "$candidate"'))
+
+    def test_host_service_verify_stages_require_a_running_service(self) -> None:
+        running = {"installed": True, "active_state": "active", "local_ready": True, "local_ready_error": None}
+        absent = {"installed": False, "active_state": None, "local_ready": None, "local_ready_error": "no answer"}
+        down = "labby.service is not running: "
+        reports = {
+            "running": (running, 0, None),
+            "absent": (absent, 0, down + 'installed is false, expected true; active_state is null, expected "active"; '
+                       "local_ready is null, expected true (no answer)"),
+            "stopped": ({**running, "active_state": "inactive"}, 0, down + 'active_state is "inactive"'),
+            "not-ready": ({**running, "local_ready": False}, 0, down + "local_ready is false"),
+            "wrong-type": ({**running, "local_ready": 1.5}, 0, down + "local_ready is 1.5"),
+            "field-missing": ({"installed": True, "local_ready": True}, 0, down + "active_state is null"),
+            "empty": ("", 0, "labby.service status is not JSON"),
+            "text": ("installed : yes", 0, "labby.service status is not JSON"),
+            "list": ([], 0, "labby.service status is not a JSON object"),
+            "command-failed": (running, 1, "labby.service status command failed"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            scripts, commands = work / "scripts/ci", work / "commands"
+            home, state = work / "labby-home", work / "labby-n-minus-one/host-service"
+            for directory in (scripts / "n-minus-one", commands, home, state):
+                directory.mkdir(parents=True)
+            # Run whole stages of the real adapter against a stub binary and home.
+            adapter = scripts / "n-minus-one/host-service"
+            adapter.write_text(self.text("scripts/ci/n-minus-one/host-service")
+                               .replace("/usr/local/bin/labby", str(commands / "labby"))
+                               .replace("/home/labby/.labby", str(home)))
+            (scripts / "n-minus-one-token.sh").write_text(self.text("scripts/ci/n-minus-one-token.sh"))
+            (scripts / "n-minus-one-durable-state.py").write_text("")
+            stubs = {
+                "uname": "echo Linux",
+                "ps": "echo systemd",
+                "systemctl": "exit 97",
+                "sudo": 'exec "$@"',
+                # HTTP keeps answering: only the status fields tell the cases apart.
+                "curl": 'case "$*" in *snippets.get*) echo preserved-state;; esac',
+                "labby": """case "$*" in
+  --version) echo "labby $VERSION" ;;
+  'host service --help') test "$GRAMMAR" = current ;;
+  'host service status --json') test "$GRAMMAR" = current && cat "$REPORT" && exit "$STATUS_EXIT" ;;
+  'setup host-service status --json') test "$GRAMMAR" = older && cat "$REPORT" && exit "$STATUS_EXIT" ;;
+  *) exit 98 ;;
+esac""",
+            }
+            for name, body in stubs.items():
+                (commands / name).write_text(f"#!/bin/sh\n{body}\n")
+                (commands / name).chmod(0o755)
+            (home / ".env").write_text("LABBY_MCP_HTTP_TOKEN=fixture\n")
+            (home / "config.toml").write_text("config_version = 1\n")
+            (state / "baseline-token").write_text("fixture\n")
+            (state / "full-durable-state.tar.gz").write_text("fixture")
+            digest = hashlib.sha256((home / "config.toml").read_bytes()).hexdigest()
+            (state / "state.sha256").write_text(f"{digest}  config.toml\n")
+            report = work / "report"
+            stages = (("verify-previous", "2.9.1", "current"), ("verify-previous", "1.13.3", "older"),
+                      ("verify-candidate", "3.0.0", "current"), ("verify-restart", "3.0.0", "current"),
+                      ("verify-rollback", "2.9.1", "current"))
+            for stage, version, grammar in stages:
+                for case, (body, status_exit, message) in reports.items():
+                    with self.subTest(stage=stage, grammar=grammar, case=case):
+                        report.write_text(body if isinstance(body, str) else json.dumps(body))
+                        result = subprocess.run(
+                            ["bash", str(adapter), stage], text=True, capture_output=True, timeout=30,
+                            env={**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "RUNNER_TEMP": str(work),
+                                 "VERSION": version, "GRAMMAR": grammar, "REPORT": str(report),
+                                 "STATUS_EXIT": str(status_exit), "LABBY_PREVIOUS_VERSION": f"v{version}",
+                                 "LABBY_CANDIDATE_VERSION": f"v{version}"},
+                        )
+                        if message is None:
+                            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                        else:
+                            self.assertNotEqual(0, result.returncode)
+                            self.assertIn(message, result.stderr)
 
     def test_baseline_credentials_survive_formatting_but_reject_rotation(self) -> None:
         for adapter in ("host-service",):
