@@ -347,6 +347,29 @@ fn check_admission(
     )
 }
 
+/// Whether an MCP client gets a grant for `scope` on behalf of this identity.
+async fn admit_client_sign_in(
+    state: &AuthState,
+    identity: &crate::oauth_provider::ProviderExchange,
+    allowed_emails: &[String],
+    scope: &str,
+) -> Result<(), AuthError> {
+    check_admission(state, identity, allowed_emails)?;
+    // First, because it can give the person the account that decides below.
+    pass_sign_in_gate(state, identity).await?;
+    if may_hold_scope(state, &identity.subject, identity.email.as_deref(), scope).await? {
+        return Ok(());
+    }
+    warn!(
+        subject_id = %fingerprint(&identity.subject),
+        scope_id = %fingerprint(scope),
+        "oauth callback rejected: administrative scope requested by somebody who is no administrator"
+    );
+    Err(AuthError::AuthFailed(
+        "identity is not permitted to request administrative scope; connect again without an `:admin` scope".into(),
+    ))
+}
+
 /// Let the product refuse an admitted sign-in before anything is kept about it.
 async fn pass_sign_in_gate(
     state: &AuthState,
@@ -395,10 +418,63 @@ pub(crate) async fn may_renew(
     email: &str,
     scope: &str,
 ) -> Result<bool, AuthError> {
-    let kind = state.inbound_provider.kind();
-    Ok(state.config.scope_allowed(kind, email, scope)
-        && state.is_email_authorized(email).await?
+    Ok(state.is_email_authorized(email).await?
+        && may_hold_scope(state, subject, Some(email), scope).await?
         && renewal_passes_sign_in_gate(state, subject, email).await?)
+}
+
+fn has_admin_scope(scope: &str) -> bool {
+    scope
+        .split_whitespace()
+        .any(|scope| scope.ends_with(":admin"))
+}
+
+/// Whether today's policy lets an admitted person hold `scope`. An `:admin`
+/// scope is for the configured administrators and for people the product made
+/// administrators itself, whichever login vouches for them.
+async fn may_hold_scope(
+    state: &AuthState,
+    subject: &str,
+    email: Option<&str>,
+    scope: &str,
+) -> Result<bool, AuthError> {
+    if !has_admin_scope(scope) || email.is_some_and(|email| state.config.is_admin_email(email)) {
+        return Ok(true);
+    }
+    let identity = crate::verified_identity::verified_browser_session_identity(
+        state.inbound_provider.issuer(),
+        subject,
+        &state.config,
+    );
+    match (state.sign_in_gate(), identity) {
+        (Some(gate), Ok(identity)) => gate.is_administrator(&identity).await,
+        _ => Ok(false),
+    }
+}
+
+/// [`may_hold_scope`] for somebody who signed in earlier, by the address the
+/// provider vouched for last.
+pub(crate) async fn may_still_hold_scope(
+    state: &AuthState,
+    subject: &str,
+    scope: &str,
+) -> Result<bool, AuthError> {
+    if !has_admin_scope(scope) {
+        return Ok(true);
+    }
+    let email = if state.inbound_provider.kind().keeps_verified_identity() {
+        state
+            .store
+            .current_verified_inbound_email(state.inbound_provider.issuer(), subject)
+            .await?
+    } else {
+        state
+            .store
+            .find_google_provider_credential(subject)
+            .await?
+            .and_then(|credential| credential.email)
+    };
+    may_hold_scope(state, subject, email.as_deref(), scope).await
 }
 
 /// Whether the product still lets a signed-in person renew. Asked only for the
@@ -421,7 +497,7 @@ async fn renewal_passes_sign_in_gate(
 }
 
 /// Browser login admission and verified identity persistence.
-/// This deliberately does not use the OAuth-client grant's admin elevation.
+/// A session carries no scope: the middleware decides it on every request.
 async fn create_admitted_browser_session(
     state: &AuthState,
     identity: crate::oauth_provider::ProviderExchange,
@@ -661,9 +737,8 @@ pub async fn callback(
     // not surface as a JSON HTTP error. The denial reason is sourced from the
     // AuthError so we only log once (inside check_email_allowlist).
     let allowed = callback_try!(state.resolve_allowed_emails().await, "server_error");
-    // Viewer-domain admission is browser-only. In particular an alias whose
-    // Google `hd` matches a legacy administrative domain must not acquire the
-    // unconditional admin elevation used by this OAuth-client grant flow.
+    // Viewer-domain admission is browser-only, also for an alias whose Google
+    // `hd` matches a domain on the legacy login allowlist.
     let domain_only_viewer = state
         .config
         .viewer_domain_for_verified_email(google.email.as_deref(), google.email_verified)
@@ -675,25 +750,12 @@ pub async fn callback(
                 .any(|entry| crate::util::normalize_email(entry) == email)
         });
     let provider_kind = state.inbound_provider.kind();
-    let scope_denied = provider_kind.reserves_admin_scope()
-        && !google.email.as_deref().is_some_and(|email| {
-            state
-                .config
-                .scope_allowed(provider_kind, email, &request.scope)
-        });
-    let admission = if scope_denied {
-        Err(AuthError::AuthFailed(
-            "identity is not permitted to request administrative scope".into(),
-        ))
-    } else if domain_only_viewer {
+    let admission = if domain_only_viewer {
         Err(AuthError::AuthFailed(
             "domain Viewer admission is limited to browser sessions".into(),
         ))
     } else {
-        match check_admission(&state, &google, &allowed) {
-            Ok(()) => pass_sign_in_gate(&state, &google).await,
-            denied => denied,
-        }
+        admit_client_sign_in(&state, &google, &allowed, &request.scope).await
     };
     if let Err(denial) = admission {
         let mut redirect_target = callback_try!(

@@ -39,7 +39,9 @@ Where the ceiling comes from depends on the caller kind:
 
 - **Static bearer** (`LABBY_MCP_HTTP_TOKEN`): the configured static-token scopes
   (default `lab:read lab:admin`).
-- **OAuth JWT** (MCP clients): the scopes granted in the token.
+- **OAuth JWT** (MCP clients): the scopes granted in the token. An
+  `<prefix>:admin` scope is granted, and renewed, only for a configured
+  administrator or a Principal that holds durable `platform.manage`.
 - **Browser session**: the admission kind. The session whose verified email
   equals `LABBY_AUTH_ADMIN_EMAIL` receives the configured static-token scopes.
   Every other allowlisted identity receives them with each `<prefix>:admin`

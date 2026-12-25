@@ -87,8 +87,9 @@ Labby requests only Linear's `read` scope with a user actor and S256 PKCE.
 It uses Linear's authenticated `viewer` to verify membership in the configured
 workspace, and rejects inactive accounts, guests and apps. The workspace UUID
 and viewer UUID form the stable external subject. Workspace membership does
-not grant Labby access by itself: explicitly allow each user in Labby. Admins
-remain explicitly configured; ordinary allowlisted users cannot request an administrative scope.
+not grant Labby access by itself: explicitly allow each user in Labby. Ordinary
+allowlisted users cannot request an
+[administrative scope](#admin-scope-of-oauth-clients).
 Linear roles and email domains do not grant Labby roles.
 
 #### Linear through an MCP upstream
@@ -164,9 +165,8 @@ there proves nothing by itself. Labby admits a person only when the login says
 their email address is verified and the address is an administrator, is on the
 allowlist, or has a domain in `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS`. An empty
 policy, an unverified address and an address that is not one plain
-`name@domain` are all refused. Only administrators can be granted the `:admin`
-scope; a client that asks for it on behalf of anybody else is refused, so have
-clients ask for `lab:read lab`.
+`name@domain` are all refused. As with every provider, only administrators can
+be granted the [`:admin` scope](#admin-scope-of-oauth-clients).
 
 Somebody suspended in Labby is refused as well, also when they come back with a
 second account at the login that has the same address or a `name+tag` form of it.
@@ -528,6 +528,29 @@ from the access store (`crates/labby/src/api/platform_admin_elevation.rs`).
 Elevation needs a Ready access runtime; if the store is unavailable, the
 session keeps its lowered scopes. Elevation does not apply to MCP routes,
 OAuth JWTs, or the static bearer.
+
+### Admin scope of OAuth clients
+
+An MCP client gets the scopes it asks for, except that an `:admin` scope is
+only for administrators, whichever provider signs them in: an address in
+`LABBY_AUTH_ADMIN_EMAIL`, or a Principal that holds durable `platform.manage`
+in the access store. A sign-in that asks for it on behalf of anybody else is
+refused with `access_denied` and issues nothing, so have the clients of other
+people ask for `lab:read lab`. This includes `labby` signing in to a remote
+gateway, which asks for `lab:admin`.
+
+The rule is checked again when a code is redeemed and at every refresh. When
+the person is no longer an administrator, or the token is older than this rule,
+the refresh is refused and the client has to sign in again. With Google that
+ends this one token; with the other providers it ends all sign-ins of the
+person. If the access store cannot be read, durable administrators get a
+retryable server error and keep their tokens; configured administrators do not
+depend on it. An access token that was already issued lasts until it expires
+(`LABBY_AUTH_ACCESS_TOKEN_TTL_SECS`, one hour by default); replacing the signing
+key ends all of them at once.
+
+Machine clients and enterprise issuers are not people who sign in: their scopes
+are what the operator configured or the trusted issuer asserted.
 
 Consequences for operators:
 
