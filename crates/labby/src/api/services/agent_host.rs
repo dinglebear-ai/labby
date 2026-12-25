@@ -683,7 +683,9 @@ mod tests {
             "/",
             get(move |upgrade: WebSocketUpgrade| async move {
                 let (peer, _) = tokio_tungstenite::connect_async(linked).await.unwrap();
-                upgrade.on_upgrade(|socket| peers::relay(socket, peer, None))
+                upgrade.on_upgrade(|socket| async move {
+                    peers::relay(socket, peer, std::future::pending()).await;
+                })
             }),
         );
         let (mut socket, _) = tokio_tungstenite::connect_async(serve(relay).await)
