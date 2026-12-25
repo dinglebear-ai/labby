@@ -1,7 +1,7 @@
 ---
 title: Phoenix Assistant
 created: "2026-09-16"
-updated: 2026-12-23
+updated: 2026-12-25
 ---
 
 # Phoenix Assistant
@@ -16,6 +16,13 @@ the operator sets in Phoenix settings, and Phoenix stops watching a session when
 it leaves it, so the host can stop idle adapters. A dropped connection is reopened
 with a new client id and fresh snapshots, not AHP reconnect replay, and a turn
 being sent when it drops fails.
+
+The open chat is live: a turn that another client of the host starts there shows
+as it runs, with its approvals and questions, and can be steered, stopped and
+answered in Phoenix. What another client answers goes from the panel. A chat that
+another client closes stops waiting for its turn and keeps its transcript. While the
+connection is down the panel shows what it last had. A running turn opens the
+connection again; an idle chat catches up at the next thing Phoenix asks of the host.
 
 The operator answers an agent's question there: picks from its choices, or types an
 answer where the agent allows one, or declines. When an answer misses something the
@@ -96,7 +103,8 @@ The focused suite covers:
 - consecutive identical calls group into one icon-only node;
 - context usage parsing;
 - attachment-only and text-file input conversion;
-- each unavailable reason in the table above.
+- each unavailable reason in the table above;
+- turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`).
 
 Browser regression coverage should additionally exercise paste, steering while
 streaming, expansion and collapse, keyboard focus, and screenshot comparison

@@ -35,6 +35,8 @@ export const phoenixTestHost: PhoenixHost = {
   settings: () => undefined,
   offered: async () => [],
   configure: async () => undefined,
+  // Nothing changes by itself here; phoenix-live-chat.test.tsx has a host that does.
+  watched: () => undefined,
   onChange: () => () => undefined,
 }
 

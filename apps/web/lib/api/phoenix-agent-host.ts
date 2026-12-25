@@ -114,6 +114,10 @@ export function userMessage(text: string, attachments: PhoenixAttachment[]) {
   return message
 }
 
+function cancelled(turn: { id: string; startedAt: string }) {
+  return { type: 'chat/turnCancelled', turnId: turn.id, duration: Math.max(0, Date.now() - Date.parse(turn.startedAt)) } as unknown as ChatAction
+}
+
 export class PhoenixAgentHost {
   private client?: AgentHostClient
   private opening?: Promise<AgentHostClient>
@@ -134,6 +138,8 @@ export class PhoenixAgentHost {
   /** The sequence number each session's config was last read at. */
   private readonly configSeq = new Map<string, number>()
   private readonly settingViews = new Map<string, { config: unknown; view: PhoenixSettings }>()
+  /** What each state of a chat reads as; the reducers never change a state in place. */
+  private readonly views = new WeakMap<ChatState, PhoenixSession>()
 
   private providers?: Promise<string[]>
   private accountsFailure?: Error
@@ -308,7 +314,7 @@ export class PhoenixAgentHost {
       for await (const event of events) {
         if (generation !== this.generation) continue
         if (event.type === 'action') this.applyAction(event.params)
-        else if (event.type === 'sessionRemoved') { this.removed.add(event.params.session); this.changed() }
+        else if (event.type === 'sessionRemoved') this.sessionClosed(event.params.session)
       }
     } catch (error) {
       failure = error
@@ -317,6 +323,15 @@ export class PhoenixAgentHost {
     // A dropped socket ends its subscriptions without an error; an unsubscribe ends one too, on a live socket.
     if (failure === undefined && client.connectionState.status === 'connected') return
     this.failure = failure instanceof Error ? failure : new Error('The agent host connection closed')
+    this.changed()
+  }
+
+  // The host closes a session without an action that ends its turn.
+  private sessionClosed(sessionId: string) {
+    this.removed.add(sessionId)
+    const uri = this.mirror.getSession(sessionId)?.defaultChat
+    const chat = uri ? this.chats.get(uri) : undefined
+    if (uri && chat?.activeTurn) this.chats.set(uri, chatReducer(chat, cancelled(chat.activeTurn)))
     this.changed()
   }
 
@@ -383,9 +398,24 @@ export class PhoenixAgentHost {
   }
 
   private session(sessionId: string, chatUri: string): PhoenixSession {
+    const chat = this.chats.get(chatUri)
+    const known = chat && this.views.get(chat)
+    if (known) return known
     const view = this.view(chatUri)
     const provider = this.mirror.getSession(sessionId)?.provider
-    return { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals: view.approvals, inputs: view.inputs, running: view.running }
+    const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals: view.approvals, inputs: view.inputs, running: view.running }
+    if (chat) this.views.set(chat, session)
+    return session
+  }
+
+  /**
+   * What a session that was read holds now, without a call to the host: the
+   * same object until its chat changes, and nothing while the connection is down.
+   */
+  watched(sessionId: string): PhoenixSession | undefined {
+    const chat = this.mirror.getSession(sessionId)?.defaultChat
+    if (!chat || !this.chats.has(chat) || this.failure || this.client?.connectionState.status !== 'connected') return undefined
+    return this.session(sessionId, chat)
   }
 
   async status(): Promise<PhoenixStatus> {
@@ -498,8 +528,7 @@ export class PhoenixAgentHost {
     const active = this.chats.get(chat)?.activeTurn
     if (active) {
       const client = await this.connection()
-      const duration = Math.max(0, Date.now() - Date.parse(active.startedAt))
-      client.dispatch(chat, { type: 'chat/turnCancelled', turnId: active.id, duration } as unknown as StateAction)
+      client.dispatch(chat, cancelled(active))
     }
     return { session_id: sessionId, status: 'interrupting', turn_id: active?.id }
   }
@@ -589,7 +618,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'send' | 'steer' | 'interrupt' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
 
 let shared: { identity: string; host: PhoenixAgentHost } | undefined
 let testHost: PhoenixHost | undefined

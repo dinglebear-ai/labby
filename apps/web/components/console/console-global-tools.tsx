@@ -1,6 +1,6 @@
 'use client'
 
-import { FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { ArrowDownUp, ArrowUp, ArrowUpRight, Bot, File, Folder, MessageSquareText, MessagesSquare, Paperclip, Send, Settings, Square, Terminal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -21,6 +21,9 @@ import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 function PhoenixMark() {
   return <svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="3.6" r="1.05"/><path d="M12.9 4.5c.5.7.6 1.5.3 2.4M11.7 7.2C9.7 4.9 7 3.8 3.7 4.1c1.5 2.4 3.5 4.1 6 5M12.3 7.2c2-2.3 4.7-3.4 8-3.1-1.5 2.4-3.5 4.1-6 5M12 7.6c-1.4 1.3-2.2 3.2-2.5 5.6-.3 2.5.5 4.8 2.5 7 2-2.2 2.8-4.5 2.5-7-.3-2.4-1.1-4.3-2.5-5.6zM9.6 15.4 7.1 18.7M14.4 15.4l2.5 3.3M12 20.5v1.4"/></svg>
 }
+
+// An agent streams many small changes; the panel draws them together.
+const REDRAW_MS = 100
 
 export function PhoenixAvailability() {
   const shell = useOptionalConsoleShell()
@@ -57,7 +60,9 @@ export function PhoenixAvailability() {
   const [approvals, setApprovals] = useState<PhoenixPendingApproval[]>([])
   const [inputs, setInputs] = useState<PhoenixPendingInput[]>([])
   const [hostFolder, setHostFolder] = useState(agentHostWorkingFolder)
+  const shownRef = useRef<PhoenixSession | undefined>(undefined)
   const showSession = (current: PhoenixSession) => {
+    shownRef.current = current
     setMessages(current.messages)
     setEvents(current.events ?? [])
     setApprovals(current.approvals ?? [])
@@ -68,7 +73,7 @@ export function PhoenixAvailability() {
   const closeAfterTurnRef = useRef<string | undefined>(undefined)
   const sessionIdRef = useRef<string | undefined>(undefined)
   const modelRef = useRef('')
-  // The session whose turn this page is sending, so another thread's poll never ends it.
+  // The open session while this page sends from it, so what it reads meanwhile never ends the send.
   const pendingSendRef = useRef<string | undefined>(undefined)
   const requestGenerationRef = useRef(0)
 
@@ -201,8 +206,37 @@ export function PhoenixAvailability() {
     setVisited((current) => [...current, cards[missed].id])
   }
 
+  // Shows a session, and whether a turn runs there, whoever started it.
+  const follow = useCallback((id: string, current: PhoenixSession) => {
+    // The host does not have this page's message yet, so the panel is ahead of it.
+    if (current.running === false && pendingSendRef.current === id) return
+    showSession(current)
+    if (current.running !== undefined) setSending(current.running)
+  }, [])
+
+  // The open chat is drawn again when it changes on the host, also by another client.
+  // `sending` is a dependency because the end of a send may leave another turn running.
+  useEffect(() => {
+    if (!open || !sessionId) return
+    let timer: number | undefined
+    const redraw = () => {
+      timer = undefined
+      const current = sessionId === sessionIdRef.current ? agentHost.watched(sessionId) : undefined
+      if (!current) return
+      // A transcript cut for an edit stays until the chat itself changes.
+      if (current !== shownRef.current) follow(sessionId, current)
+      else if (current.running) setSending(true)
+    }
+    const stop = agentHost.onChange(() => { timer ??= window.setTimeout(redraw, REDRAW_MS) })
+    redraw()
+    return () => { stop(); window.clearTimeout(timer) }
+  }, [agentHost, follow, open, sending, sessionId])
+
+  // A running turn is also read, which opens a dropped connection again.
   useEffect(() => {
     if (!sending || !sessionId) return
+    // A closed panel only waits for a turn of its own.
+    if (!open && pendingSendRef.current !== sessionId) return
     const controller = new AbortController()
     let reading = false
     const refresh = async () => {
@@ -213,8 +247,7 @@ export function PhoenixAvailability() {
         if (controller.signal.aborted) {
           if (sessionId !== sessionIdRef.current) void agentHost.release(sessionId)
         } else {
-          showSession(current)
-          if (current.running === false && pendingSendRef.current !== sessionId) setSending(false)
+          follow(sessionId, current)
         }
       } catch {
         // The pending turn request owns terminal errors; polling only streams progress.
@@ -224,7 +257,7 @@ export function PhoenixAvailability() {
     }
     const timer = window.setInterval(() => { void refresh() }, 400)
     return () => { controller.abort(); window.clearInterval(timer) }
-  }, [agentHost, sending, sessionId])
+  }, [agentHost, follow, open, sending, sessionId])
 
   const sendTurn = async (draft: string, forceNewThread = false) => {
     const text = draft.trim()
@@ -239,7 +272,8 @@ export function PhoenixAvailability() {
     setInput('')
     setAttachments([])
     setMessages((current) => [...current, { role: 'user', text: displayText }])
-    let sentOn: string | undefined
+    let sentOn = sessionId
+    pendingSendRef.current = sentOn
     try {
       let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
       if (!activeSessionId) {
