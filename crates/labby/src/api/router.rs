@@ -63,6 +63,9 @@ use super::app_routes::{
     apps_launcher_page, apps_manifest, labby_app_host_js, server_logs_app_page,
 };
 use super::dev_mockup::{dev_mockup, dev_mockup_named};
+use super::route_observability::{
+    keep_only_safe_request_id, loggable_client_value, loggable_request_path,
+};
 use super::{health, services, state::AppState};
 use crate::api::error::ApiError;
 use crate::dispatch::error::ToolError;
@@ -112,8 +115,7 @@ async fn request_timeout(
     next: Next,
 ) -> axum::response::Response {
     // Relay tickets in the path are bearer-like; never log one.
-    let path =
-        crate::api::route_observability::loggable_request_path(request.uri().path()).into_owned();
+    let path = loggable_request_path(request.uri().path()).into_owned();
     let timeout = http_request_timeout(&state.config);
     // A relayed upload has its own, longer bound; the backstop stays behind it.
     #[cfg(feature = "gateway")]
@@ -189,8 +191,8 @@ async fn auth_protected_resource_metadata(
         .await
     {
         tracing::info!(
-            host = %host,
-            path = %request.uri().path(),
+            host = %loggable_client_value(&host),
+            path = %loggable_request_path(request.uri().path()),
             route = %route.name,
             resource = %route.public_resource(),
             scopes = ?route.scopes,
@@ -245,15 +247,15 @@ async fn protected_route_resource_metadata(
     let path = request.uri().path();
     let Some(route) = manager.resolve_protected_route_metadata(&host, path).await else {
         tracing::warn!(
-            host = %host,
-            path = %path,
+            host = %loggable_client_value(&host),
+            path = %loggable_request_path(path),
             "oauth protected resource metadata not found"
         );
         return StatusCode::NOT_FOUND.into_response();
     };
     tracing::info!(
-        host = %host,
-        path = %path,
+        host = %loggable_client_value(&host),
+        path = %loggable_request_path(path),
         route = %route.name,
         resource = %route.public_resource(),
         scopes = ?route.scopes,
@@ -1330,8 +1332,8 @@ pub(crate) fn build_router_with_external_auth(
                 tracing::span!(
                     Level::INFO,
                     "request",
-                    method = %req.method(),
-                    path = %crate::api::route_observability::loggable_request_path(req.uri().path()),
+                    method = %loggable_client_value(req.method().as_str()),
+                    path = %loggable_request_path(req.uri().path()),
                     request_id,
                     status = tracing::field::Empty,
                 )
@@ -1339,6 +1341,10 @@ pub(crate) fn build_router_with_external_auth(
         )
         // SetRequestId generates a UUID for every request that lacks one.
         .layer(SetRequestIdLayer::new(x_request_id, MakeRequestUuid))
+        // Outermost: a client id that is not one short token counts as absent.
+        .layer(tower::util::MapRequestLayer::new(
+            keep_only_safe_request_id::<Body>,
+        ))
 }
 
 #[allow(clippy::too_many_lines)]

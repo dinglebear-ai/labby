@@ -138,7 +138,7 @@ pub async fn host_validation_layer(
         tracing::warn!(
             surface = "api",
             kind = "host_validation_failed",
-            host = %host,
+            host = %crate::api::route_observability::loggable_client_value(host),
             path = %crate::api::route_observability::loggable_request_path(req.uri().path()),
             "rejecting non-loopback Host header"
         );

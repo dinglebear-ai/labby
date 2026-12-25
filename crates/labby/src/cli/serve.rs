@@ -2228,7 +2228,8 @@ async fn log_mcp_request(
             })
     }
 
-    let method = req.method().to_string();
+    let method =
+        crate::api::route_observability::loggable_client_value(req.method().as_str()).into_owned();
     // Query and credential values remain opaque. Transport observability keeps
     // non-secret protocol/correlation evidence, fingerprints session ids, and
     // records header names so client behavior is debuggable without logging
@@ -2263,7 +2264,7 @@ async fn log_mcp_request(
     let header_count = headers.len();
     let mut header_names = headers
         .keys()
-        .map(|name| name.as_str().to_string())
+        .map(|name| name.as_str().chars().take(64).collect::<String>())
         .collect::<Vec<_>>();
     header_names.sort_unstable();
     header_names.dedup();

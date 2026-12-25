@@ -103,7 +103,7 @@ pub(crate) async fn protected_mcp_route_entry(
         tracing::warn!(
             route = %route.name,
             resource = %route.public_resource(),
-            method = %request.method(),
+            method = %crate::api::route_observability::loggable_client_value(request.method().as_str()),
             path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
             "protected MCP route rejected unsupported method"
         );
@@ -375,7 +375,7 @@ pub(super) async fn protected_mcp_intercept(
         tracing::info!(
             route = %route.name,
             resource = %route.public_resource(),
-            method = %request.method(),
+            method = %crate::api::route_observability::loggable_client_value(request.method().as_str()),
             path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
             "protected MCP route matched"
         );
