@@ -27,6 +27,8 @@ pub mod client_registry;
 pub mod code_mode_app;
 /// Caller-requested Code Mode response budgets for programmatic MCP clients.
 pub mod code_mode_response_budget;
+/// Numbered, retained recovery copies of host configuration files.
+pub mod config_backup;
 /// Lossless edits of complete credential assignments using the dotenv parser.
 pub mod dotenv;
 pub mod error;

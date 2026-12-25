@@ -8,8 +8,7 @@
 //!
 //! The manager reaches those host concerns exclusively through this trait. The
 //! host (`lab`) implements it over its live `Arc<RwLock<LabConfig>>` + the
-//! existing `write_gateway_config`/`render_gateway_config` toml_edit logic,
-//! reused verbatim. The manager mutates its in-memory `GatewayConfig` and then
+//! shared `config_render` toml_edit logic. The manager mutates its in-memory `GatewayConfig` and then
 //! calls [`GatewayConfigStore::persist`] to write it back through the host.
 //!
 //! **Consistency invariant.** The gateway-owned config sections (`upstream`,
