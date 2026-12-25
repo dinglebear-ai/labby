@@ -125,6 +125,11 @@ export function parseEnvText(text: string): { pairs: Record<string, string>; det
   return { pairs, detectedServices: [...found] }
 }
 
+function hasUnfinishedEnvLine(text: string): boolean {
+  return text.split('\n').map((line) => line.trim())
+    .some((line) => line.length > 0 && !line.startsWith('#') && line.indexOf('=') < 1)
+}
+
 function envPrefixForGatewayName(name: string): string | null {
   const trimmed = name.trim()
   if (!trimmed) return null
@@ -352,6 +357,8 @@ export function GatewayFormDialog({
     || protectedPublicPath.trim() !== protectedRoutePathInputValue(existingProtectedRoute)
     || (authModeTouchedRef.current && authMode !== (gateway ? initialGatewayAuthMode(gateway, existingProtectedRoute) : 'none'))
     || (jsonDrawerOpen && jsonText.trim().length > 0 && !jsonValid)
+    // A line that is not KEY=VALUE yet reaches no other field.
+    || (envText !== buildEnvTextFromGatewayForm({ name, transport, url, stdioEnv }) && hasUnfinishedEnvLine(envText))
   )
 
   /** Cancel, Escape, the close button and an outside click. */
@@ -979,6 +986,8 @@ export function GatewayFormDialog({
       if (isAbortError(error)) return
       if (error instanceof GatewayApiError && error.status === 409) {
         setSaveError(error.message)
+        // With the page left, the form cannot show it.
+        if (controller.signal.aborted) toast.error(error.message)
         return
       }
       const message = getErrorMessage(error, isEditing ? 'Failed to update server' : 'Failed to create server')
@@ -1189,7 +1198,8 @@ export function GatewayFormDialog({
         </DialogHeader>
 
         <div className="flex-1 min-h-0 overflow-y-auto aurora-scrollbar -mx-6 px-6 pb-24 sm:pb-6">
-          <div className="flex flex-col gap-4">
+          {/* What is typed after the write started would be lost when it closes the form. */}
+          <fieldset disabled={committing} className="flex min-w-0 flex-col gap-4">
             <GatewayCustomConnectionForm
               key={`${gateway?.id ?? 'new'}-${open}`}
               transport={transport}
@@ -1644,7 +1654,7 @@ export function GatewayFormDialog({
 
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5">
-                    <Label htmlFor="proxy-skills" className="font-medium">
+                    <Label htmlFor="aggregate-skills" className="font-medium">
                       Proxy skills
                     </Label>
                     <p className="text-sm text-aurora-text-muted">
@@ -1652,7 +1662,7 @@ export function GatewayFormDialog({
                     </p>
                   </div>
                   <Switch
-                    id="proxy-skills"
+                    id="aggregate-skills"
                     checked={proxySkills}
                     onCheckedChange={setProxySkills}
                   />
@@ -1676,7 +1686,7 @@ export function GatewayFormDialog({
               </div>
             </details>
             </>}
-          </div>
+          </fieldset>
         </div>
 
         {/* JSON drawer */}
@@ -1693,8 +1703,8 @@ export function GatewayFormDialog({
           style={{ width: jsonDrawerOpen ? 'min(480px, 100vw)' : '0px' }}
           aria-hidden={!jsonDrawerOpen}
           // The drawer stays mounted while closed; inert keeps it out of the
-          // tab order, so nothing typed can reach it.
-          inert={!jsonDrawerOpen}
+          // tab order, so nothing typed can reach it. Nor during a write.
+          inert={!jsonDrawerOpen || committing}
         >
           <div className="flex shrink-0 items-start justify-between gap-3 border-b border-aurora-border-strong bg-aurora-panel-strong px-5 py-4 shadow-[var(--aurora-shadow-medium),var(--aurora-highlight-medium)]">
             <div className="flex min-w-0 items-start gap-3">

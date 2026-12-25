@@ -1719,7 +1719,7 @@ for (const editing of [false, true]) test(`${editing ? 'an edit' : 'an add'} in 
     assert.equal(buttonNamed('Cancel')?.disabled, true)
     assert.equal(buttonNamed('Close') === undefined, true)
     await pressEscape(window)
-    assert.equal(discardDialog(), null)
+    assert.equal(discardDialog() === null, true)
     assert.deepEqual(closed, [])
     await act(async () => { finish() })
     await waitFor(() => assert.deepEqual(closed, [false]))
@@ -1747,8 +1747,18 @@ test('a changed form asks before it is discarded and an untouched one closes at 
     await pressEscape(window)
     assert.deepEqual(closed, [])
     assert.match(discardDialog()?.textContent ?? '', /Discard/)
+    await pressEscape(window)
+    assert.equal(discardDialog() === null, true, 'Escape answers the question, not the form behind it')
+    assert.equal(url().value, 'https://typed.example/mcp')
+
+    await act(async () => {
+      document.body.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event)
+      document.body.click()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    assert.ok(discardDialog(), 'an outside click asks too')
     await clickNamed('Keep editing', discardDialog()!)
-    assert.equal(discardDialog(), null)
+    assert.deepEqual(closed, [])
     assert.equal(url().value, 'https://typed.example/mcp')
 
     await clickNamed('Cancel')
@@ -1757,7 +1767,7 @@ test('a changed form asks before it is discarded and an untouched one closes at 
   })
   await withGatewayDialog(null, async ({ window, closed }) => {
     await pressEscape(window)
-    assert.equal(discardDialog(), null)
+    assert.equal(discardDialog() === null, true)
     assert.deepEqual(closed, [false])
   })
 })
@@ -1774,7 +1784,108 @@ test('hydrating a saved server and its route is not an unsaved change, and undoi
     await clickNamed('Keep editing', discardDialog()!)
     await setInputValue(window, label, '')
     await clickNamed('Cancel')
-    assert.equal(discardDialog(), null)
+    assert.equal(discardDialog() === null, true)
     assert.deepEqual(closed, [false])
   }, { protectedRoutes: [protectedRouteFixture('old-route', '/old', 'tools')] })
+})
+
+async function enterEnvironment(window: Window, value: string) {
+  const field = document.querySelector<HTMLTextAreaElement>('textarea[placeholder*="MCP_LOG_LEVEL"]')!
+  await setTextareaValue(window, field, value)
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+  return field
+}
+
+test('an unfinished line in the environment field asks before it is discarded', async () => {
+  await withGatewayDialog(null, async ({ window, closed }) => {
+    const field = await enterEnvironment(window, 'API_TOKEN')
+    await clickNamed('Cancel')
+    assert.deepEqual(closed, [])
+    assert.ok(discardDialog())
+    await clickNamed('Keep editing', discardDialog()!)
+    assert.equal(field.value, 'API_TOKEN')
+    await enterEnvironment(window, '')
+    await clickNamed('Cancel')
+    assert.equal(discardDialog() === null, true)
+    assert.deepEqual(closed, [false])
+  })
+  const local = gatewayFixture('local')
+  Object.assign(local, { transport: 'stdio', config: { ...local.config, url: undefined, command: 'npx', args: ['server'], env: { KEY: 'first\nsecond' } } })
+  await withGatewayDialog(local, async ({ window, closed }) => {
+    await enterEnvironment(window, 'KEY=first\nsecond\nLOG')
+    await clickNamed('Cancel')
+    assert.ok(discardDialog())
+    assert.deepEqual(closed, [])
+  })
+  await withGatewayDialog(local, async ({ closed }) => {
+    await clickNamed('Cancel')
+    assert.equal(discardDialog() === null, true, 'a saved value of several lines is not a change')
+    assert.deepEqual(closed, [false])
+  })
+})
+
+test('the form takes no edits while a save it would not include is in progress', async () => {
+  let finish: () => void = () => {}
+  const commit = new Promise<void>((resolve) => { finish = resolve })
+  await withGatewayDialog(gatewayFixture('tools'), async ({ closed, saves }) => {
+    const group = () => document.querySelector<HTMLInputElement>('#display_name')!.closest('fieldset')
+    await clickNamed('JSON')
+    assert.equal(group()?.disabled, false)
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    assert.equal(group()?.disabled, true)
+    assert.equal(document.querySelector('[data-gateway-json-drawer]')!.hasAttribute('inert'), true)
+    await act(async () => { finish() })
+    await waitFor(() => assert.deepEqual(closed, [false]))
+  }, { onSave: () => commit })
+})
+
+test('a conflict found after the page was left during a save is still reported', async () => {
+  let refuse: (error: Error) => void = () => {}
+  const commit = new Promise<void>((_resolve, reject) => { refuse = reject })
+  await withGatewayDialog(gatewayFixture('tools'), async ({ saves, toasts, unmount }) => {
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    await unmount()
+    const { GatewayApiError } = await import('../../lib/api/gateway-client-core')
+    await act(async () => { refuse(new GatewayApiError('The server changed meanwhile', 409)); await new Promise((resolve) => setTimeout(resolve, 10)) })
+    assert.deepEqual(toasts, ['The server changed meanwhile'])
+  }, { onSave: () => commit })
+})
+
+test('every control in the form has its own id', async () => {
+  await withGatewayDialog(null, async () => {
+    const ids = [...document.querySelectorAll('[role="dialog"] [id]')].map((element) => element.id)
+    assert.deepEqual(ids.filter((id, index) => ids.indexOf(id) !== index), [])
+  })
+})
+
+test('another authentication mode is a change until it is set back', async () => {
+  await withGatewayDialog(gatewayFixture('tools'), async ({ window, closed }) => {
+    const choose = async (label: string) => {
+      const trigger = [...document.querySelectorAll<HTMLElement>('[role="combobox"]')].find((item) => /No auth|Bearer token/.test(item.textContent ?? ''))!
+      await act(async () => { trigger.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event) })
+      const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim() === label)!
+      await act(async () => { option.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }) as unknown as Event) })
+    }
+    await choose('Bearer token')
+    await clickNamed('Cancel')
+    assert.ok(discardDialog())
+    await clickNamed('Keep editing', discardDialog()!)
+    await choose('No auth')
+    await clickNamed('Cancel')
+    assert.equal(discardDialog() === null, true)
+    assert.deepEqual(closed, [false])
+  })
+})
+
+test('JSON that could not be read asks before it is discarded', async () => {
+  await withGatewayDialog(null, async ({ closed }) => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => '{ "tools": ' } })
+    await clickNamed('JSON')
+    await clickNamed('Paste')
+    await clickNamed('Cancel')
+    assert.ok(discardDialog())
+    assert.deepEqual(closed, [])
+  })
 })
