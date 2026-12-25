@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import subprocess
 import tempfile
@@ -295,6 +297,92 @@ class ProductDocsInstructionTests(unittest.TestCase):
         with patch.object(MODULE.subprocess, "check_output", side_effect=subprocess.CalledProcessError(128, "git")):
             with self.assertRaises(subprocess.CalledProcessError):
                 MODULE.repository_paths()
+
+
+class ProductDocsJustRecipeTests(unittest.TestCase):
+    JUSTFILE = (
+        'profile := "fast"\nset shell := ["bash"]\nexport TOKEN := "a:b"\n\n'
+        "# Run note: this comment names no recipe\n"
+        'build: _prepare\n    just link\n    echo indented:\n\n'
+        '@link-bin mode="a:b" *ARGS:\n    true\n\n_prepare:\n    true\n\nalias b := build\n'
+    )
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        root_patch = patch.object(MODULE, "ROOT", self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        self.write("Justfile", self.JUSTFILE)
+
+    def write(self, relative_path: str, text: str) -> None:
+        path = self.root / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def failures(self) -> list[str]:
+        found: list[str] = []
+        MODULE.validate_documented_just_recipes(found)
+        return found
+
+    def test_existing_recipes_and_ordinary_prose_are_accepted(self) -> None:
+        self.write(
+            "AGENTS.md",
+            "Use `just build`, `just b`, `just`, `just --list`, `just <recipe>` or `just profile=x build`.\n"
+            "```bash\njust build # compile\njust link-bin -- --flag \\\n  value\n```\n"
+            "It takes just one step,\njust to be sure.\n```text\njust an aside\n```\n",
+        )
+        self.assertEqual(self.failures(), [])
+
+    def test_names_that_are_not_recipes_are_reported(self) -> None:
+        self.write(
+            "AGENTS.md",
+            "Run `just gone -- --url\nvalue`.\n```sh\njust build && just missing\n```\n"
+            "~~~sh\nLEVEL=x just absent\n~~~\n`just mode=y lost`\n",
+        )
+        self.write("docs/guide.md", "".join(
+            f"`just {name}`\n" for name in ("profile", "shell", "link", "echo")
+        ))
+        self.assertEqual(
+            self.failures(),
+            [
+                "AGENTS.md:4: just missing is not a Justfile recipe",
+                "AGENTS.md:7: just absent is not a Justfile recipe",
+                "AGENTS.md:1: just gone is not a Justfile recipe",
+                "AGENTS.md:9: just lost is not a Justfile recipe",
+                "docs/guide.md:1: just profile is not a Justfile recipe",
+                "docs/guide.md:2: just shell is not a Justfile recipe",
+                "docs/guide.md:3: just link is not a Justfile recipe",
+                "docs/guide.md:4: just echo is not a Justfile recipe",
+            ],
+        )
+
+    def test_current_documentation_is_checked_and_dated_records_are_not(self) -> None:
+        checked = (
+            "README.md", "crates/x/src/AGENTS.md", "docs/dev/NOTES.md", "docs/services/A.md",
+            "plugins/labby/.apm/skills/s/SKILL.md", "tools/verification/README.md",
+        )
+        dated = (
+            "CHANGELOG.md", "docs/archive/A.md", "docs/plans/A.md", "docs/sessions/A.md",
+            "docs/superpowers/A.md", "plugins/labby/codex/skills/s/SKILL.md",
+        )
+        for name in (*checked, *dated):
+            self.write(name, "`just gone`\n")
+        self.assertEqual(
+            self.failures(), [f"{name}:1: just gone is not a Justfile recipe" for name in checked]
+        )
+
+    def test_the_command_line_check_reports_missing_recipes(self) -> None:
+        errors = io.StringIO()
+        with (
+            patch.object(MODULE, "ROOT", SCRIPT.parents[1]),
+            patch.object(MODULE, "documented_cli_invocations", return_value=[(1, ["gone"])]),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(MODULE.main(), 1)
+        self.assertIn("README.md:1: just gone is not a Justfile recipe", errors.getvalue())
 
 
 if __name__ == "__main__":
