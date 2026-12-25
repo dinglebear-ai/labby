@@ -1,8 +1,10 @@
 import importlib.util
+import json
 import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("mcp_upstream_drift.py")
@@ -17,6 +19,50 @@ SKILLS_REGRESSION_COMMAND = re.compile(
     r"(?<!\S)cargo\s+test\s+-p\s+labby\s+--no-default-features"
     r"\s+--features\s+skills\s+--locked\s+skills::(?!\S)"
 )
+
+
+class DriftReportTest(unittest.TestCase):
+    def test_renames_match_either_watched_path_and_report_both(self):
+        baseline_file = (
+            SCRIPT.resolve().parents[2]
+            / "tools/verification/conformance/upstream-baseline.json"
+        )
+        baseline = json.loads(baseline_file.read_text())
+        watched = baseline["skills_extension"]["watched_paths"][0]
+        unwatched = "docs/renamed-sep.mdx"
+        rmcp = baseline["rmcp_production_base"]
+        release = {"tag_name": rmcp["release_tag"], "draft": False, "prerelease": False}
+
+        for previous, current, expected_drift in [
+            (watched, unwatched, True),
+            (unwatched, watched, True),
+            (unwatched, "docs/other-sep.mdx", False),
+        ]:
+            with self.subTest(previous=previous, current=current):
+                rename = {
+                    "status": "renamed",
+                    "previous_filename": previous,
+                    "filename": current,
+                }
+                responses = [
+                    {"sha": baseline["mcp_spec"]["commit"]},
+                    [release],
+                    {"sha": rmcp["commit"]},
+                    {"files": []},
+                    {"files": []},
+                    {"sha": "updated-sep"},
+                    {"files": [rename]},
+                ]
+                with patch.object(MODULE, "api_json", side_effect=responses):
+                    report, drift = MODULE.generate_report(baseline, None)
+
+                self.assertEqual(drift, expected_drift)
+                for name in (previous, current):
+                    self.assertEqual(
+                        f"- `{name}`" in report,
+                        expected_drift,
+                        f"wrong report visibility for {name}",
+                    )
 
 
 class OwnershipMappingTest(unittest.TestCase):

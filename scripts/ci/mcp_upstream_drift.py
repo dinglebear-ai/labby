@@ -159,9 +159,12 @@ def generate_report(baseline: dict[str, Any], token: str | None) -> tuple[str, b
                 compare_url(skills["repository"], skills["commit"], skills_head), token
             )
             watched = set(skills.get("watched_paths", ()))
-            skills_files = [
-                path for path in changed_files(skills_compare) if path in watched
-            ]
+            for entry in skills_compare.get("files", []):
+                paths = [entry["filename"]]
+                if entry["status"] == "renamed":
+                    paths.insert(0, entry["previous_filename"])
+                if watched.intersection(paths):
+                    skills_files.extend(paths)
 
     drift = (
         spec_head != spec["commit"]

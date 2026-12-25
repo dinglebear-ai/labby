@@ -397,9 +397,11 @@ The advisory `MCP upstream drift` workflow watches both the MCP specification
 repository and the latest rmcp release. Its pinned inputs live in
 `tools/verification/conformance/upstream-baseline.json`; `scripts/ci/mcp_upstream_drift.py`
 translates upstream file/release changes into the Labby modules and validation
-commands that must be reviewed. It updates a stable issue rather than creating
-notification spam. Never advance the baseline merely to silence the issue:
-land the required code/tests and the baseline update together.
+commands that must be reviewed. For the Skills extension, a rename from or to a
+watched path counts as drift and the report lists both paths. The workflow
+updates a stable issue rather than creating notification spam. Never advance
+the baseline merely to silence the issue: land the required code/tests and the
+baseline update together.
 
 ## CI Platform
 
