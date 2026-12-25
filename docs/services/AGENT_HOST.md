@@ -520,6 +520,63 @@ relayed, and none that named itself anything but `labby` when the gateway connec
 Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` for each
 one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
 
+## Devices
+
+A device is another machine that this Labby installed itself on over SSH. An
+administrator adds it from the web UI. Beforehand, the machine only has to
+accept an SSH key of the OS user this Labby runs as. The
+[design](../design/AGENT_HOST_DEVICES.md) has the actions and the reasons.
+
+- **What it does there.** Labby runs as a service of the SSH user and listens
+  on loopback only. Agents and terminals see that user's files.
+- **What it needs.** Linux with systemd (x86_64 or arm64) or macOS on Apple
+  silicon, `curl`, about 1.3 GB, and access to github.com, nodejs.org and npm.
+  It never uses `sudo`. Signing in as `root` is refused. On Linux without
+  polkit, an administrator first runs `sudo loginctl enable-linger USER`; on
+  macOS that user must be logged in at the Mac.
+- **A Labby already there.** If the SSH user already runs a Labby with an agent
+  host, that one is used. It is not changed, and removing the device leaves it.
+- **Opening it.** `GET /v1/agent-host/peers/{name}` relays its agent host, as
+  for a linked Labby, and `POST` on that path takes the
+  `agent_host.accounts.*` actions for the accounts there. Every connection is
+  an `ssh` of its own, so there is nothing to repair after sleep or a restart:
+  open it again.
+- **Whose it is.** A device belongs to who added it, and nobody else sees or
+  opens it. That is not a wall between administrators: the SSH key is this
+  Labby's, so another administrator can add the same machine, and gets the
+  same chats there.
+- **Host keys.** Labby shows the fingerprint of a machine it does not know and
+  keeps the key only once you confirm it, in
+  `agent-host/device_known_hosts`. It also trusts the keys its OS user already
+  knows. A machine whose key changed is refused (`device_host_key_changed`).
+- **What is stored.** `agent-host/devices.json` holds names, hosts and ports.
+  Each connection reads the token of the Labby there over SSH and forgets it.
+- **SSH configuration.** `~/.ssh/config` of the OS user applies. A jump host
+  must already be in that user's `~/.ssh/known_hosts`, since Labby only
+  confirms the key of the machine itself. Do not set
+  `ForkAfterAuthentication`, `StdinNull` or `SessionType` for a device.
+- **When it is away.** The page says why. While the page is open or a chat is
+  opened, Labby tries it again after 15 seconds, then after longer, up to about
+  a minute. After three failures in a row a new connection is refused at once
+  until the next try is due. This Labby's own chats do not depend on it. A
+  connection that is lost closes with code 1012, which tells the client to open
+  it again, or 1008 when the device was removed; a close by the device's own
+  Labby is passed on as it is. Labby's log has each change, each connection and each step of a
+  setup.
+- **Open connections.** Removing a device closes them. Signing out here, or
+  losing `lab:admin`, does not: as with this host's own socket, an open one
+  lasts until it is closed.
+- **Removing it** closes its connections and removes the programs and the
+  service. Chats, accounts, settings and the token in `~/.labby-device` stay,
+  and so do systemd's linger setting and the confirmed host key here. If
+  another administrator here has the same machine, only your entry goes. For a machine that is gone, `forget` only
+  drops it here. From the machine's side, delete this Labby's key from
+  `authorized_keys` and stop its open `sshd` sessions.
+
+**Whoever controls this Labby as an administrator controls every machine its
+SSH keys reach**, added as a device or not. Give the OS user of a Labby on the
+internet no key for a machine you would not open to it.
+
 ## Why this is not the retired ACP service
 
 Labby retired its standalone ACP service in July 2026 because of scope. Two

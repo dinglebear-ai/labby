@@ -134,8 +134,16 @@ impl IntoResponse for ApiError {
             | "install_failed"
             | "verify_failed"
             | "not_connected"
-            | "invalid_provider_output" => StatusCode::BAD_GATEWAY,
-            "conflict"
+            | "invalid_provider_output"
+            | "device_command_failed"
+            | "device_not_ready"
+            | "device_sign_in_refused"
+            | "device_unreachable"
+            | "agent_host_peer_refused"
+            | "agent_host_peer_unreachable" => StatusCode::BAD_GATEWAY,
+            "device_host_key_changed"
+            | "device_host_key_unknown"
+            | "conflict"
             | "preview_stale"
             | "preview_unavailable"
             | "stale_document"

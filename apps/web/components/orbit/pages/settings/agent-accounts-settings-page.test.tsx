@@ -164,6 +164,7 @@ test('a dropped wait keeps the sign-in and its code on the page', async () => {
   const waits: Array<() => Response> = [
     () => { throw new TypeError('Load failed') },
     () => new Response('<html>', { status: 504 }),
+    () => Response.json({ kind: 'device_unreachable', message: 'dev cannot be reached' }, { status: 500 }),
     () => Response.json({ status: 'done', account: codex }),
   ]
   const page = await open((call) => {
@@ -177,6 +178,7 @@ test('a dropped wait keeps the sign-in and its code on the page', async () => {
     await pass()
     assert.match(page.container.textContent ?? '', /WXYZ-98765/)
     assert.equal(page.container.querySelector('[role=alert]'), null)
+    await pass()
     await pass()
     assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
   } finally { await page.unmount() }

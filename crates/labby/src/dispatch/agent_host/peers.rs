@@ -214,6 +214,11 @@ impl Links {
         })
     }
 
+    /// Whether an upstream is called NAME.
+    pub async fn has(&self, name: &str) -> bool {
+        self.manager.upstream_config(name).await.is_some()
+    }
+
     /// The upgrade request for upstream NAME's agent host as this caller,
     /// after checking that NAME is a linked Labby, and the sign-in it uses.
     pub async fn request(&self, name: &str) -> Result<(PeerRequest, Option<SignIn>), ToolError> {

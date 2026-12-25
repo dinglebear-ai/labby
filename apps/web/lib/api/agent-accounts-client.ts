@@ -1,4 +1,4 @@
-import { agentHostActionUrl } from './gateway-config.ts'
+import { agentHostActionUrl, agentHostPeerActionUrl } from './gateway-config.ts'
 import { performServiceAction, type ServiceActionError } from './service-action-client.ts'
 
 export type AgentProvider = 'claude' | 'codex'
@@ -84,10 +84,10 @@ export class AgentAccountsApiError extends Error implements ServiceActionError {
   }
 }
 
-/** Whether the connection, or a proxy on the way, dropped a call the server may still be answering. */
+/** Whether the connection, a proxy on the way or the way to a device dropped a call the server may still be answering. */
 export function isDroppedCall(reason: unknown): boolean {
   if (!(reason instanceof AgentAccountsApiError)) return false
-  return reason.code === 'backend_unreachable' || (reason.code === undefined && [502, 503, 504].includes(reason.status))
+  return reason.code === 'backend_unreachable' || reason.code === 'device_unreachable' || (reason.code === undefined && [502, 503, 504].includes(reason.status))
 }
 
 const MOCK_ACCOUNTS: AgentAccount[] = [
@@ -108,83 +108,84 @@ export interface AgentPool {
   switch_at_limit: boolean
 }
 
-function call<T>(action: string, params: object, signal?: AbortSignal): Promise<T> {
+/** An agent host action, on this gateway or on one of the caller's `device`s. */
+export function agentHostAction<T>(action: string, params: object, { device, signal }: { device?: string; signal?: AbortSignal } = {}): Promise<T> {
   return performServiceAction<T, AgentAccountsApiError>({
     action: `agent_host.${action}`,
     params,
     signal,
-    serviceLabel: 'Agent accounts',
-    url: agentHostActionUrl(),
+    serviceLabel: 'Agent host',
+    url: device === undefined ? agentHostActionUrl() : agentHostPeerActionUrl(device),
     createError: (message, status, code, param) => new AgentAccountsApiError(message, status, code, param),
   })
 }
 
-/** The caller's accounts, defaults first. */
-export async function listAgentAccounts(signal?: AbortSignal): Promise<AgentAccount[]> {
+/** The caller's accounts, defaults first. Every call here takes a `device` whose accounts to use instead of this gateway's. */
+export async function listAgentAccounts(signal?: AbortSignal, device?: string): Promise<AgentAccount[]> {
   if (process.env.NEXT_PUBLIC_MOCK_DATA === 'true') return MOCK_ACCOUNTS
-  return call<AgentAccount[]>('accounts.list', {}, signal)
+  return agentHostAction<AgentAccount[]>('accounts.list', {}, { device, signal })
 }
 
 /** Start the agent's own login on the server. It replaces one that was still waiting. */
-export function startAgentSignIn(wanted: AgentSignInFor): Promise<AgentSignIn> {
-  return call('accounts.sign_in', wanted)
+export function startAgentSignIn(wanted: AgentSignInFor, device?: string): Promise<AgentSignIn> {
+  return agentHostAction('accounts.sign_in', wanted, { device })
 }
 
 /** Hand over the code Claude's page showed, or wait up to 20 seconds for approval. */
-export function finishAgentSignIn(id: string, code?: string, signal?: AbortSignal): Promise<AgentSignInStatus> {
-  return call('accounts.sign_in_finish', code === undefined ? { sign_in_id: id } : { sign_in_id: id, code }, signal)
+export function finishAgentSignIn(id: string, code?: string, signal?: AbortSignal, device?: string): Promise<AgentSignInStatus> {
+  return agentHostAction('accounts.sign_in_finish', code === undefined ? { sign_in_id: id } : { sign_in_id: id, code }, { device, signal })
 }
 
 /** Stop a sign-in that is still waiting. */
-export function cancelAgentSignIn(id: string): Promise<unknown> {
-  return call('accounts.sign_in_cancel', { sign_in_id: id })
+export function cancelAgentSignIn(id: string, device?: string): Promise<unknown> {
+  return agentHostAction('accounts.sign_in_cancel', { sign_in_id: id }, { device })
 }
 
 /** Add an account without the sign-in. The token is sent once, sealed by the server and never returned. */
-export function addAgentAccount(account: NewAgentAccount): Promise<AddedAgentAccount> {
-  return call('accounts.add', account)
+export function addAgentAccount(account: NewAgentAccount, device?: string): Promise<AddedAgentAccount> {
+  return agentHostAction('accounts.add', account, { device })
 }
 
 /** Remove an account with its stored token or Codex login. */
-export function removeAgentAccount(id: string): Promise<AgentAccount> {
-  return call('accounts.remove', { account_id: id })
+export function removeAgentAccount(id: string, device?: string): Promise<AgentAccount> {
+  return agentHostAction('accounts.remove', { account_id: id }, { device })
 }
 
 /** Use this account for its provider's sessions that name none. */
-export function setDefaultAgentAccount(id: string): Promise<AgentAccount> {
-  return call('accounts.set_default', { account_id: id })
+export function setDefaultAgentAccount(id: string, device?: string): Promise<AgentAccount> {
+  return agentHostAction('accounts.set_default', { account_id: id }, { device })
 }
 
 /** Whether a session can start under the account now. */
-export function checkAgentAccount(id: string): Promise<AgentAccountHealth> {
-  return call('accounts.check', { account_id: id })
+export function checkAgentAccount(id: string, device?: string): Promise<AgentAccountHealth> {
+  return agentHostAction('accounts.check', { account_id: id }, { device })
 }
 
 /** How much of its plan the account has used. Asking Codex takes a moment. */
-export function readAgentAccountUsage(id: string): Promise<AgentAccountUsage> {
+export function readAgentAccountUsage(id: string, device?: string): Promise<AgentAccountUsage> {
   if (process.env.NEXT_PUBLIC_MOCK_DATA === 'true') {
     return Promise.resolve({ account_id: id, windows: [{ name: 'Weekly', used_percent: 42, limit_reached: false, resets_at: '2027-01-04T09:00:00Z', read_at: '2026-12-31T09:00:00Z' }] })
   }
-  return call('accounts.usage', { account_id: id })
+  return agentHostAction('accounts.usage', { account_id: id }, { device })
 }
 
 /** The caller's pools. */
 export async function listAgentPools(signal?: AbortSignal): Promise<AgentPool[]> {
   if (process.env.NEXT_PUBLIC_MOCK_DATA === 'true') return []
-  return call<AgentPool[]>('pools.list', {}, signal)
+  return agentHostAction<AgentPool[]>('pools.list', {}, { signal })
 }
 
 /** Group accounts of one agent. The first is the active one. */
 export function createAgentPool(label: string, accountIds: string[]): Promise<AgentPool> {
-  return call('pools.create', { label, account_ids: accountIds })
+  return agentHostAction('pools.create', { label, account_ids: accountIds })
 }
 
 /** Change a pool. Sessions that already run keep their account, unless it moves them at a limit. */
 export function updateAgentPool(id: string, change: { label?: string; account_ids?: string[]; active?: string; switch_at_limit?: boolean }): Promise<AgentPool> {
-  return call('pools.update', { pool_id: id, ...change })
+  return agentHostAction('pools.update', { pool_id: id, ...change })
 }
 
 /** Remove a pool. Its accounts stay. */
 export function removeAgentPool(id: string): Promise<AgentPool> {
-  return call('pools.remove', { pool_id: id })
+  return agentHostAction('pools.remove', { pool_id: id })
 }
