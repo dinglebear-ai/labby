@@ -673,6 +673,7 @@ pub(super) struct CustomAgent {
     conn: Connection,
     transcript: PathBuf,
     pub(super) runtime: Arc<AcpProviderRuntime>,
+    pub(super) accounts: Accounts,
     pub(super) dispatcher: crate::host::Dispatcher,
     pub(super) chat: String,
     next_id: i64,
@@ -733,6 +734,7 @@ impl CustomAgent {
         };
         let (sink, events) = mpsc::channel(64);
         let runtime = Arc::new(AcpProviderRuntime::new(config, sink.clone()));
+        let accounts = Accounts::memory(dir.path().join("codex"), Arc::new(NoSecrets)).unwrap();
         let host = Host::with_agents(
             Limits::default(),
             agent_info(provider, "Helper", "Helper over ACP")
@@ -740,7 +742,7 @@ impl CustomAgent {
                 .collect(),
             SqliteSessionStore::memory().unwrap(),
             Arc::clone(&runtime),
-            Accounts::memory(dir.path().join("codex"), Arc::new(NoSecrets)).unwrap(),
+            accounts.clone(),
             AcpMapper::new(sink).with_rewind_timeout(rewind_timeout),
         );
         drop(host.run_provider_events(events));
@@ -748,6 +750,7 @@ impl CustomAgent {
             conn: host.connect(OwnerId::new("jake")),
             transcript,
             runtime,
+            accounts,
             dispatcher: host.dispatcher(),
             chat: String::new(),
             next_id: 0,
@@ -1113,6 +1116,7 @@ async fn connect_over(
     };
     let (sink, events) = mpsc::channel(64);
     let runtime = Arc::new(AcpProviderRuntime::new(config, sink.clone()));
+    let accounts = Accounts::memory(dir.join("codex"), Arc::new(NoSecrets)).unwrap();
     let host = Host::with_agents(
         Limits::default(),
         agent_info(ProviderKind::from_name(offered).unwrap(), offered, "")
@@ -1120,7 +1124,7 @@ async fn connect_over(
             .collect(),
         store,
         Arc::clone(&runtime),
-        Accounts::memory(dir.join("codex"), Arc::new(NoSecrets)).unwrap(),
+        accounts.clone(),
         AcpMapper::new(sink),
     );
     host.set_session_workspaces(dir.join("workspaces"));
@@ -1129,6 +1133,7 @@ async fn connect_over(
         conn: host.connect(OwnerId::new("jake")),
         transcript: dir.join("transcript.jsonl"),
         runtime,
+        accounts,
         dispatcher: host.dispatcher(),
         chat: String::new(),
         next_id: 0,

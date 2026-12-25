@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ahp_types::actions::StateAction;
 use serde_json::{Value, json};
@@ -2456,7 +2456,7 @@ impl AccountResolver for Noting {
         Accounts.resolve(owner, provider, requested).await
     }
 
-    fn note_update(&self, account: &AccountId, params: &Value) {
+    fn note_update(&self, account: &AccountId, _began: Instant, params: &Value) {
         let noted = (account.as_str().to_owned(), params.clone());
         self.0.lock().unwrap().push(noted);
     }

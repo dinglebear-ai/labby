@@ -22,6 +22,7 @@ mod usage;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use ahp_types::state::SessionConfigPropertySchema;
 use serde::Serialize;
@@ -43,6 +44,50 @@ pub const CLAUDE_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /// Environment variable that selects a Codex account in `codex-acp`.
 pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
+
+/// What an agent program Labby runs for an account may read from Labby's
+/// environment besides what an adapter gets: how to reach the network.
+const NETWORK_ENV: &[&str] = &[
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+];
+
+fn network_env() -> impl Iterator<Item = (String, String)> {
+    std::env::vars().filter(|(name, _)| NETWORK_ENV.contains(&name.as_str()))
+}
+
+/// A program in a process group of its own, killed with all it started when
+/// dropped: `codex` can be a script around the real program.
+struct Group(tokio::process::Child);
+
+impl Group {
+    fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        command.process_group(0);
+        command.spawn().map(Self)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        let running = self.0.id().and_then(|id| i32::try_from(id).ok());
+        if let Some(group) = running.and_then(rustix::process::Pid::from_raw) {
+            let signal = rustix::process::Signal::KILL;
+            if let Err(error) = rustix::process::kill_process_group(group, signal) {
+                tracing::debug!(%error, "an agent program was not stopped");
+            }
+        }
+    }
+}
 
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
@@ -305,11 +350,14 @@ impl Accounts {
         let (windows, message) = match record.account.provider {
             ProviderKind::Claude => self.claude_reports.read(account),
             ProviderKind::Codex => {
-                usage::codex(
-                    &self.codex_program,
-                    &codex::home(&self.codex_root, account)?,
-                )
-                .await
+                let home = codex::home(&self.codex_root, account)?;
+                let reading = usage::codex(&self.codex_program, &home).await;
+                if let Err(gone @ AgentHostError::NotFound(_)) = self.owned(owner, account).await {
+                    // Removed meanwhile, so what Codex wrote must not stay.
+                    tokio::fs::remove_dir_all(&home).await.ok();
+                    return Err(gone);
+                }
+                reading
             }
             // The store holds no accounts for custom agents.
             ProviderKind::Custom(_) => (Vec::new(), None),
@@ -319,6 +367,12 @@ impl Accounts {
             windows,
             message,
         })
+    }
+
+    /// What agents reported of `account`'s limits.
+    #[cfg(test)]
+    pub(crate) fn reported(&self, account: &AccountId) -> Vec<UsageWindow> {
+        self.claude_reports.read(account).0
     }
 
     /// The account choice for AHP `resolveSessionConfig`, under
@@ -429,8 +483,8 @@ impl AccountResolver for Accounts {
         self.session_config_property(owner, provider).await
     }
 
-    fn note_update(&self, account: &AccountId, params: &serde_json::Value) {
-        self.claude_reports.note(account, params);
+    fn note_update(&self, account: &AccountId, began: Instant, params: &serde_json::Value) {
+        self.claude_reports.note(account, began, params);
     }
 
     async fn resolve(

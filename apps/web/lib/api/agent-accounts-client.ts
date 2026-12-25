@@ -145,9 +145,9 @@ export function checkAgentAccount(id: string): Promise<AgentAccountHealth> {
 }
 
 /** How much of its plan the account has used. Asking Codex takes a moment. */
-export function readAgentAccountUsage(id: string, signal?: AbortSignal): Promise<AgentAccountUsage> {
+export function readAgentAccountUsage(id: string): Promise<AgentAccountUsage> {
   if (process.env.NEXT_PUBLIC_MOCK_DATA === 'true') {
     return Promise.resolve({ account_id: id, windows: [{ name: 'Weekly', used_percent: 42, limit_reached: false, resets_at: '2027-01-04T09:00:00Z', read_at: '2026-12-31T09:00:00Z' }] })
   }
-  return call('usage', { account_id: id }, signal)
+  return call('usage', { account_id: id })
 }

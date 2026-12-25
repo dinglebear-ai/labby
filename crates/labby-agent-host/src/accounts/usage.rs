@@ -4,14 +4,14 @@
 //!   `CODEX_HOME` answers `account/rateLimits/read` without spending a message.
 //! - **Claude** is not asked: the login Labby stores (`claude setup-token`) can
 //!   run a chat but not read its plan's usage. Its adapter reports the limits
-//!   while a chat runs, under `_meta` of a `session/update`, so Labby keeps the
-//!   last report of each window, in memory, until that window resets.
+//!   while a chat runs, so Labby keeps the last report of each window, in
+//!   memory, until that window resets.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,8 +24,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// Most a Codex answer, and what comes before it, may take up.
 const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
-/// Where `claude-agent-acp` puts Claude Code's `rate_limit_info`.
-const CLAUDE_REPORT: &str = "/update/_meta/_claude~1rateLimit";
+/// Where `claude-agent-acp` puts Claude Code's `rate_limit_info`: in an update,
+/// and in the error of a turn that was refused.
+const CLAUDE_REPORTS: [&str; 2] = ["/update/_meta/_claude~1rateLimit", "/error/data/rateLimit"];
+/// Codex's id for the limits of the account itself, not of one model.
+const CODEX_LIMIT: &str = "codex";
 /// The plan windows Claude Code names, in display order.
 const CLAUDE_WINDOWS: &[(&str, &str)] = &[
     ("five_hour", "5-hour"),
@@ -54,7 +57,8 @@ pub struct UsageWindow {
     pub name: String,
     /// How much is used. `None` when the provider did not say.
     pub used_percent: Option<f64>,
-    /// Whether the provider refuses more work until it resets.
+    /// Whether it is used up. Work can still go on where the provider sells
+    /// more on top of the plan.
     pub limit_reached: bool,
     /// When it starts over.
     pub resets_at: Option<jiff::Timestamp>,
@@ -67,7 +71,15 @@ pub(super) type Reading = (Vec<UsageWindow>, Option<String>);
 
 /// The last report of each Claude account's windows, by the window's own name.
 #[derive(Clone, Default)]
-pub(super) struct ClaudeReports(Arc<Mutex<HashMap<AccountId, BTreeMap<String, UsageWindow>>>>);
+pub(super) struct ClaudeReports(Arc<Mutex<HashMap<AccountId, Reports>>>);
+
+#[derive(Default)]
+struct Reports {
+    windows: BTreeMap<&'static str, UsageWindow>,
+    /// When the account was last signed in to again, or removed. An agent that
+    /// began before that runs under the old login.
+    since: Option<Instant>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,14 +92,19 @@ struct ClaudeWindow {
 }
 
 impl ClaudeReports {
-    /// Keep what `params` of a `session/update` says of `account`'s limits.
-    pub(super) fn note(&self, account: &AccountId, params: &Value) {
-        let Some(report) = params.pointer(CLAUDE_REPORT) else {
+    /// Keep what `params` says of the limits of `account`, from an agent that
+    /// began at `began`.
+    pub(super) fn note(&self, account: &AccountId, began: Instant, params: &Value) {
+        let Some(report) = CLAUDE_REPORTS.iter().find_map(|at| params.pointer(at)) else {
             return;
         };
         let read_at = jiff::Timestamp::now();
         let named = report["rateLimitType"].as_str();
-        let mut windows = BTreeMap::new();
+        let mut all = self.lock();
+        let kept = all.entry(account.clone()).or_default();
+        if kept.since.is_some_and(|since| began < since) {
+            return;
+        }
         for (kind, name) in CLAUDE_WINDOWS {
             let mut fields = report["unifiedWindows"][kind].clone();
             // The window the report is about has its own fields at the top.
@@ -104,32 +121,49 @@ impl ClaudeReports {
             let Ok(window) = serde_json::from_value::<ClaudeWindow>(fields) else {
                 continue;
             };
+            let limit_reached = window.status.as_deref() == Some("rejected");
             // Without a reset time nothing would say when it is out of date.
             let Some(resets_at) = window.resets_at.and_then(unix_seconds) else {
+                if limit_reached {
+                    // What was said before is wrong now.
+                    kept.windows.remove(kind);
+                }
                 continue;
             };
-            windows.insert(
-                (*kind).to_owned(),
-                UsageWindow {
-                    name: (*name).to_owned(),
-                    used_percent: window.utilization.and_then(|used| percent(used * 100.0)),
-                    limit_reached: window.status.as_deref() == Some("rejected"),
-                    resets_at: Some(resets_at),
-                    read_at,
-                },
-            );
-        }
-        if !windows.is_empty() {
-            self.lock()
-                .entry(account.clone())
-                .or_default()
-                .extend(windows);
+            let mut new = UsageWindow {
+                name: (*name).to_owned(),
+                used_percent: window.utilization.and_then(|used| percent(used * 100.0)),
+                limit_reached,
+                resets_at: Some(resets_at),
+                read_at,
+            };
+            // The adapter can hold a report back for a turn or more, so it can
+            // be older than one from another chat. Until a window resets, its
+            // use only grows.
+            if let Some(old) = kept.windows.get(kind) {
+                if old.resets_at > new.resets_at {
+                    continue;
+                }
+                if old.resets_at == new.resets_at {
+                    new.limit_reached |= old.limit_reached;
+                    if old.used_percent > new.used_percent {
+                        new.used_percent = old.used_percent;
+                        new.read_at = old.read_at;
+                    }
+                }
+            }
+            kept.windows.insert(kind, new);
         }
     }
 
-    /// Forget `account`: it is gone, or signed in to another login.
+    /// Forget `account`: it is gone, or signed in to another login. Agents that
+    /// still run under the old one are not listened to any more.
     pub(super) fn forget(&self, account: &AccountId) {
-        self.lock().remove(account);
+        let reports = Reports {
+            since: Some(Instant::now()),
+            ..Reports::default()
+        };
+        self.lock().insert(account.clone(), reports);
     }
 
     pub(super) fn read(&self, account: &AccountId) -> Reading {
@@ -138,7 +172,7 @@ impl ClaudeReports {
         let kept = reports.get(account);
         let windows: Vec<_> = CLAUDE_WINDOWS
             .iter()
-            .filter_map(|(kind, _)| kept?.get(*kind))
+            .filter_map(|(kind, _)| kept?.windows.get(kind))
             .filter(|window| window.resets_at.is_some_and(|at| at > now))
             .cloned()
             .collect();
@@ -148,7 +182,7 @@ impl ClaudeReports {
         (windows, message)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<AccountId, BTreeMap<String, UsageWindow>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<AccountId, Reports>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -158,21 +192,23 @@ pub(super) async fn codex(program: &Path, home: &Path) -> Reading {
     if !home.join(super::codex::LOGIN_FILE).is_file() {
         return (Vec::new(), Some("not signed in".into()));
     }
-    match tokio::time::timeout(READ_TIMEOUT, ask_codex(program, home)).await {
-        Ok(Ok(Ok(answer))) => codex_reading(&answer),
-        Ok(Ok(Err(error))) => {
+    match ask_codex(program, home).await {
+        Ok(Ok(answer)) => codex_reading(&answer),
+        Ok(Err(error)) => {
             // Its text is the provider's, so only the code is logged.
             tracing::warn!(code = %error["code"], "codex did not give an account's usage");
             unknown("Codex could not say; check that the account is still signed in")
         }
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             unknown("`codex` is not installed or not on PATH")
         }
-        Ok(Err(error)) => {
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            unknown("Codex did not answer in time")
+        }
+        Err(error) => {
             tracing::warn!(%error, "could not read an account's usage from codex");
             unknown("could not ask Codex")
         }
-        Err(_) => unknown("Codex did not answer in time"),
     }
 }
 
@@ -182,104 +218,132 @@ fn unknown(why: &str) -> Reading {
 
 /// The result of `account/rateLimits/read`, or the error Codex answered with.
 async fn ask_codex(program: &Path, home: &Path) -> std::io::Result<Result<Value, Value>> {
-    let mut child = super::codex::command(program, home)
+    let mut command = super::codex::command(program, home);
+    command
         .arg("app-server")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
+        .stdout(Stdio::piped());
+    let mut codex = super::Group::spawn(&mut command)?;
     let closed = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
-    let mut stdin = child.stdin.take().ok_or_else(closed)?;
-    let stdout = child.stdout.take().ok_or_else(closed)?;
+    let mut stdin = codex.0.stdin.take().ok_or_else(closed)?;
+    let stdout = codex.0.stdout.take().ok_or_else(closed)?;
     let mut lines = BufReader::new(stdout.take(MAX_OUTPUT_BYTES)).lines();
 
-    let client = json!({ "name": "labby", "version": env!("CARGO_PKG_VERSION") });
-    for message in [
-        json!({ "id": 1, "method": "initialize", "params": { "clientInfo": client } }),
-        json!({ "method": "initialized" }),
-        json!({
-            "id": 2,
-            "method": "account/rateLimits/read",
-            "params": { "excludeResetCreditDetails": true },
-        }),
-    ] {
-        stdin.write_all(format!("{message}\n").as_bytes()).await?;
-    }
-    stdin.flush().await?;
-
-    let answer = loop {
-        let line = lines.next_line().await?.ok_or_else(closed)?;
-        // Notifications come in between, and Codex may print other lines.
-        let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if message.get("method").is_some() {
-            continue;
+    let question = async {
+        let client = json!({ "name": "labby", "version": env!("CARGO_PKG_VERSION") });
+        for message in [
+            json!({ "id": 1, "method": "initialize", "params": { "clientInfo": client } }),
+            json!({ "method": "initialized" }),
+            json!({
+                "id": 2,
+                "method": "account/rateLimits/read",
+                "params": { "excludeResetCreditDetails": true },
+            }),
+        ] {
+            stdin.write_all(format!("{message}\n").as_bytes()).await?;
         }
-        let failed = message.get("error").is_some();
-        match message["id"].as_u64() {
-            Some(1) if failed => break Err(message["error"].take()),
-            Some(2) if failed => break Err(message["error"].take()),
-            Some(2) => break Ok(message["result"].take()),
-            _ => {}
+        stdin.flush().await?;
+        loop {
+            let line = lines.next_line().await?.ok_or_else(closed)?;
+            // Notifications come in between, and Codex may print other lines.
+            let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if message.get("method").is_some() {
+                continue;
+            }
+            let failed = message.get("error").is_some();
+            match message["id"].as_u64() {
+                Some(1 | 2) if failed => return std::io::Result::Ok(Err(message["error"].take())),
+                Some(2) => return Ok(Ok(message["result"].take())),
+                _ => {}
+            }
         }
     };
-    // Codex stops when its input closes. `codex` can be a script around the
-    // real program, which a kill alone would leave running.
+    let answer = tokio::time::timeout(READ_TIMEOUT, question)
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+    // Codex stops when its input closes; what does not is killed.
     drop(stdin);
     drop(lines);
-    tokio::time::timeout(STOP_TIMEOUT, child.wait()).await.ok();
+    tokio::time::timeout(STOP_TIMEOUT, codex.0.wait())
+        .await
+        .ok();
     Ok(answer)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexBucket {
-    limit_name: Option<String>,
-    primary: Option<CodexWindow>,
-    secondary: Option<CodexWindow>,
-    rate_limit_reached_type: Option<Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexWindow {
-    used_percent: f64,
-    resets_at: Option<f64>,
-    window_duration_mins: Option<u64>,
-}
-
-/// One bucket of limits as Codex sends it; `rateLimitsByLimitId` has them all,
-/// and an older Codex sends only `rateLimits`.
+/// The windows of Codex's answer. `rateLimitsByLimitId` has all its limits, and
+/// an older Codex sends only `rateLimits`.
 fn codex_reading(answer: &Value) -> Reading {
     let read_at = jiff::Timestamp::now();
-    let buckets: Vec<&Value> = match answer["rateLimitsByLimitId"].as_object() {
-        Some(all) if !all.is_empty() => all.values().collect(),
-        _ => vec![&answer["rateLimits"]],
+    let mut buckets: Vec<(Option<&str>, &Value)> = match answer["rateLimitsByLimitId"].as_object() {
+        Some(all) if !all.is_empty() => all
+            .iter()
+            .map(|(id, bucket)| {
+                let other = (id != CODEX_LIMIT).then_some(id.as_str());
+                let name = other.map(|id| bucket["limitName"].as_str().unwrap_or(id));
+                (name, bucket)
+            })
+            .collect(),
+        _ => vec![(None, &answer["rateLimits"])],
     };
+    // The account's own limits, which have no name here, then the others.
+    buckets.sort_by_key(|(name, _)| *name);
+
     let mut windows = Vec::new();
-    let mut reached = answer["ordinaryUsageAllowed"] == json!(false);
-    for bucket in buckets {
-        let Ok(bucket) = serde_json::from_value::<CodexBucket>(bucket.clone()) else {
-            continue;
+    let mut blocked = Vec::new();
+    let mut account_refused = answer["ordinaryUsageAllowed"] == json!(false);
+    let mut account_shown = false;
+    for (limit, bucket) in buckets {
+        let named = |name: String| match limit {
+            Some(limit) => format!("{name}, {limit}"),
+            None => name,
         };
-        // One model's own limit does not stop the others.
-        reached |= bucket.limit_name.is_none() && bucket.rate_limit_reached_type.is_some();
-        for window in [bucket.primary, bucket.secondary].into_iter().flatten() {
-            let length = window_name(window.window_duration_mins);
+        let from = windows.len();
+        for window in [&bucket["primary"], &bucket["secondary"]] {
+            let Some(used) = window["usedPercent"].as_f64() else {
+                continue;
+            };
             windows.push(UsageWindow {
-                name: match &bucket.limit_name {
-                    Some(limit) => format!("{length}, {limit}"),
-                    None => length,
-                },
-                used_percent: percent(window.used_percent),
-                limit_reached: window.used_percent >= 100.0,
-                resets_at: window.resets_at.and_then(unix_seconds),
+                name: named(window_name(window["windowDurationMins"].as_u64())),
+                used_percent: percent(used),
+                limit_reached: used >= 100.0,
+                resets_at: window["resetsAt"].as_f64().and_then(unix_seconds),
                 read_at,
             });
         }
+        let spent = bucket["spendControlReached"] == json!(true);
+        let spending = &bucket["individualLimit"];
+        if let Some(left) = spending["remainingPercent"].as_f64()
+            && spending["limit"] != json!("unlimited")
+        {
+            windows.push(UsageWindow {
+                name: named("Spending limit".to_owned()),
+                used_percent: percent(100.0 - left),
+                limit_reached: spent || left <= 0.0,
+                resets_at: spending["resetsAt"].as_f64().and_then(unix_seconds),
+                read_at,
+            });
+        }
+        // Codex can refuse work for a reason no window of its shows.
+        let refused = spent || !bucket["rateLimitReachedType"].is_null();
+        let shown = windows[from..].iter().any(|window| window.limit_reached);
+        match limit {
+            Some(limit) if refused && !shown => {
+                blocked.push(format!("Codex says the limit for {limit} is reached"));
+            }
+            Some(_) => {}
+            None => {
+                account_refused |= refused;
+                account_shown = shown;
+            }
+        }
     }
-    let message = if reached && !windows.iter().any(|window| window.limit_reached) {
-        Some("Codex says this account has reached a limit".to_owned())
+    if account_refused && !account_shown {
+        blocked.insert(0, "Codex says this account has reached a limit".to_owned());
+    }
+    let message = if !blocked.is_empty() {
+        Some(blocked.join("; "))
     } else if windows.is_empty() {
         Some("Codex named no limits for this account".to_owned())
     } else {
@@ -299,8 +363,7 @@ fn window_name(minutes: Option<u64>) -> String {
 }
 
 fn percent(used: f64) -> Option<f64> {
-    used.is_finite()
-        .then(|| (used.max(0.0) * 10.0).round() / 10.0)
+    (used.is_finite() && used >= 0.0).then(|| (used * 10.0).round() / 10.0)
 }
 
 fn unix_seconds(seconds: f64) -> Option<jiff::Timestamp> {

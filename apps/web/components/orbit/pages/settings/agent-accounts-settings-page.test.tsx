@@ -20,12 +20,12 @@ type Reply = (call: Call) => Response
 const claude = { id: 'id-1', provider: 'claude', label: 'personal', is_default: true, created_at: '2026-12-01T09:00:00Z' }
 const codex = { id: 'id-2', provider: 'codex', label: 'work', is_default: false, created_at: '2026-12-02T09:00:00Z' }
 
-async function open(reply: Reply, usageReply: Reply | undefined = (call) => Response.json({ account_id: call.params.account_id, windows: [], message: 'not known yet' })) {
+async function open(reply: Reply, usageReply: (call: Call) => Response | Promise<Response> = (call) => Response.json({ account_id: call.params.account_id, windows: [], message: 'not known yet' })) {
   const calls: Call[] = []
   globalThis.fetch = async (url, init) => {
     const call = { url: String(url), ...JSON.parse(String(init?.body)) } as Call
     calls.push(call)
-    if (call.action === 'agent_host.accounts.usage' && usageReply) return usageReply(call)
+    if (call.action === 'agent_host.accounts.usage') return usageReply(call)
     return reply(call)
   }
   const { renderClient } = await import('@/lib/testing/dom-test-utils')
@@ -268,11 +268,55 @@ test('each account shows its own plan use, and one that cannot be read says so',
       : Response.json({ kind: 'internal_error', message: 'no answer from the host' }, { status: 500 }),
   )
   try {
-    const [first, second] = [...page.container.querySelectorAll('[aria-label="Plan use"]')].map((item) => item.textContent ?? '')
+    const [first, second] = [...page.container.querySelectorAll('[aria-label^="Plan use of "]')].map((item) => item.textContent ?? '')
     assert.match(first, /Plan use: .*no answer from the host/)
     assert.doesNotMatch(first, /%/)
     assert.match(second, /5-hour: limit reached, resets /)
     assert.doesNotMatch(second, /0%/)
     assert.match(second, /Weekly: use not given \(as of /)
+    assert.ok(page.container.querySelector('[aria-label="Plan use of Codex work"]'))
+  } finally { await page.unmount() }
+})
+
+test('a new login does not show the old one\u2019s plan use, and only what changed is read again', async () => {
+  let answer: (() => void) | undefined
+  let used = 80
+  const reading = (id: string, percent: number) => Response.json({
+    account_id: id,
+    windows: [{ name: 'Weekly', used_percent: percent, limit_reached: false, resets_at: null, read_at: new Date().toISOString() }],
+  })
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([claude, codex])
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ expires_at: new Date(Date.now() + 600_000).toISOString(), sign_in_id: 's-9', provider: 'codex', url: 'https://codex.example/device', user_code: 'ABCD-12345', needs_code: false })
+    if (call.action === 'agent_host.accounts.sign_in_finish') return Response.json({ status: 'done', account: codex })
+    return Response.json(codex)
+  }, (call) => {
+    const id = call.params.account_id
+    if (id !== codex.id || used === 80) return reading(id, 80)
+    return new Promise((resolve) => { answer = () => resolve(reading(id, used)) })
+  })
+  const reads = (id: string) => page.calls.filter((call) => call.action === 'agent_host.accounts.usage' && call.params.account_id === id).length
+  const shown = () => page.container.querySelector('[aria-label="Plan use of Codex work"]')?.textContent
+  try {
+    assert.match(shown() ?? '', /80% used/)
+    await page.click('Make Codex work the default')
+    assert.deepEqual([reads(claude.id), reads(codex.id)], [1, 1])
+    used = 5
+    await page.click('Sign in to Codex work again')
+    for (let tries = 0; !answer && tries < 200; tries += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    assert.equal(shown(), undefined)
+    await act(async () => { answer?.(); await new Promise((resolve) => setTimeout(resolve, 20)) })
+    assert.match(shown() ?? '', /5% used/)
+    assert.deepEqual([reads(claude.id), reads(codex.id)], [1, 2])
+
+    // Coming back later reads again; coming straight back does not.
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    assert.equal(reads(claude.id), 1)
+    const now = Date.now
+    Date.now = () => now() + 120_000
+    try {
+      await act(async () => { window.dispatchEvent(new Event('focus')); await new Promise((resolve) => setTimeout(resolve, 20)) })
+    } finally { Date.now = now }
+    assert.equal(reads(claude.id), 2)
   } finally { await page.unmount() }
 })

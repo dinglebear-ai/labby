@@ -69,7 +69,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes or checks the caller's Claude and Codex accounts",
+                "adds, signs in, removes or checks the caller's Claude and Codex accounts, or reads their plan use",
             ),
         RouteDescriptor::new(
             "GET",

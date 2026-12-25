@@ -36,5 +36,8 @@ uuid.workspace = true
 rustix = { version = "1.1", features = ["fs", "process", "pty", "termios"] }
 vt100 = "0.18"
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

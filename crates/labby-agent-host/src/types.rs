@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use ahp_types::state::SessionConfigPropertySchema;
 use serde::{Deserialize, Serialize};
@@ -696,10 +697,10 @@ pub trait AccountResolver: Send + Sync {
         async { Ok(None) }
     }
 
-    /// The `params` of a `session/update` from an agent that runs under
-    /// `account`, which can say how much of its plan is left. Called for every
-    /// update, so it must not block.
-    fn note_update(&self, _account: &AccountId, _params: &Value) {}
+    /// The `params` of an update, or of how a turn ended, from an agent that
+    /// runs under `account` and began to start at `began`. They can say how
+    /// much of its plan is left. Called for every update, so it must not block.
+    fn note_update(&self, _account: &AccountId, _began: Instant, _params: &Value) {}
 }
 
 impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
@@ -720,8 +721,8 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         (**self).session_config(owner, provider)
     }
 
-    fn note_update(&self, account: &AccountId, params: &Value) {
-        (**self).note_update(account, params);
+    fn note_update(&self, account: &AccountId, began: Instant, params: &Value) {
+        (**self).note_update(account, began, params);
     }
 }
 

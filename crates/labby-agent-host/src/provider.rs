@@ -93,6 +93,9 @@ pub(crate) const QUOTA_STATUS_METHOD: &str = "quota/status";
 /// Notification method saying which message (`messageId`) the agent took the
 /// prompt of a turn (`turnId`) as. Only ACP v2 tells.
 pub(crate) const PROMPT_TAKEN_METHOD: &str = "_labby/prompt_taken";
+/// The error of a prompt that was refused for the account's limits, which it
+/// names. Only from an ACP v1 agent: v2 has it in [`AGENT_STATE_METHOD`].
+pub(crate) const RATE_LIMITED_METHOD: &str = "_labby/rate_limited";
 /// Tells the mapper which of `fork`, `delete` and `title` the agent offers.
 pub(crate) const OFFERS_METHOD: &str = "_labby/offers";
 

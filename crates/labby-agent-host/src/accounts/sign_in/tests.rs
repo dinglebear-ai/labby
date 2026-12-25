@@ -321,6 +321,34 @@ async fn signing_in_again_replaces_a_claude_token() {
 }
 
 #[tokio::test]
+async fn after_signing_in_again_the_old_logins_use_is_not_shown() {
+    let (_dir, accounts) = signing_in();
+    let jake = owner("user-jake");
+    let added = accounts.add_claude(&jake, "work", SecretValue::new("old-token"));
+    let id = added.await.unwrap().id;
+    let report = serde_json::json!({ "update": { "_meta": { "_claude/rateLimit": {
+        "status": "allowed", "rateLimitType": "five_hour", "utilization": 0.4,
+        "resetsAt": jiff::Timestamp::now().as_second() + 3600,
+    }}}});
+    let old_chat = std::time::Instant::now();
+    accounts.note_update(&id, old_chat, &report);
+    assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows.len(), 1);
+    let started = accounts
+        .sign_in(&jake, SignInFor::Existing(id.clone()))
+        .await
+        .unwrap();
+    accounts
+        .finish_sign_in(&jake, &started.sign_in_id, code("good#state"))
+        .await
+        .unwrap();
+    // The chat goes on under the old login, and says so again.
+    accounts.note_update(&id, old_chat, &report);
+    assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows, []);
+    accounts.note_update(&id, std::time::Instant::now(), &report);
+    assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows.len(), 1);
+}
+
+#[tokio::test]
 async fn a_missing_program_is_named() {
     let (dir, accounts) = fixture();
     let accounts = accounts.with_codex_program("labby-no-such-codex");

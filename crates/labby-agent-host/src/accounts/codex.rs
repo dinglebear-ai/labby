@@ -125,6 +125,7 @@ pub(super) fn command(program: &Path, home: &Path) -> tokio::process::Command {
         // Labby's environment can hold secrets, or a key that changes the answer.
         .env_clear()
         .envs(crate::provider::inherited_env(std::env::vars()))
+        .envs(super::network_env())
         .env(super::CODEX_HOME_ENV, home)
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so it runs in its own home, not wherever Labby runs.

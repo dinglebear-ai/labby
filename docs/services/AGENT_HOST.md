@@ -121,8 +121,12 @@ which limits there are.
 - **Claude** cannot be asked: the login Labby stores can run a chat, but not
   read the plan's usage. Its adapter reports the limits while a chat runs, so
   Labby shows the last report and when it came. Reports are kept in memory, so
-  a restart of Labby forgets them, and one is dropped when its limit resets or
-  the account is signed in to again.
+  a restart of Labby forgets them, and one is dropped when its limit resets.
+  After the account is signed in to again, or removed, chats that were already
+  running go on under the old login and are no longer listened to.
+
+`limit_reached` means that limit is used up. A provider that sells more on top
+of the plan can still take work.
 
 A limit that is not known is said to be unknown, never shown as unused.
 
