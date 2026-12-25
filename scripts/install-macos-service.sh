@@ -199,9 +199,6 @@ install_service() {
         echo "error: LABBY_SERVICE_AUTO_UPDATE must be 0 or 1" >&2
         return 1
     fi
-    if [[ "$service_auto_update" == 1 ]]; then
-        command -v gh >/dev/null || { echo "error: GitHub CLI (gh) is required for automatic updates" >&2; return 1; }
-    fi
 
     local previous_plist=""
     local was_loaded=0

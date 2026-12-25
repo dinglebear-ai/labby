@@ -122,6 +122,7 @@ case "$url" in
 esac
 case "$url" in
     */cli/cli/releases/download/v2.102.0/gh_2.102.0_linux_amd64.tar.gz) source_path="$LABBY_TEST_FIXTURES/verifier.tar.gz" ;;
+    */cli/cli/releases/download/v2.102.0/gh_2.102.0_macOS_arm64.zip) source_path="$LABBY_TEST_FIXTURES/verifier.zip" ;;
     */jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64) source_path="$LABBY_TEST_FIXTURES/jq" ;;
     https://api.github.com/repos/*/releases\?per_page=100\&page=*)
         # Discovery must disable curl configuration and never supply credentials.
@@ -1304,8 +1305,6 @@ printf '%s\n' "$*" >>"$HOME/binary-calls"
 EOF
     chmod 755 "$home/.local/bin/labby"
     make_fake_launchd_tools "$fake_bin"
-    printf '#!/bin/sh\nexit 0\n' >"$fake_bin/gh"
-    chmod 755 "$fake_bin/gh"
     run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 >/dev/null
     assert_contains "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" '<string>--auto-update</string>'
     assert_contains "$home/binary-calls" 'update --auto-update disable'
@@ -1328,12 +1327,109 @@ exit 0
 EOF
     chmod 755 "$home/.local/bin/labby"
     make_fake_launchd_tools "$fake_bin"
-    printf '#!/bin/sh\nexit 0\n' >"$fake_bin/gh"; chmod 755 "$fake_bin/gh"
     if run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 >"$rollback_root/out" 2>"$rollback_root/err"; then
         fail "scheduler handoff failure left the combined service installed"
     fi
     [ ! -e "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" ] || fail "scheduler handoff failure retained the combined plist"
     [ ! -e "$home/launchctl.state" ] || fail "scheduler handoff failure retained the combined launchd job"
+}
+
+# The service needs no GitHub CLI: the update that it runs later fetches the
+# pinned verifier itself, with nothing but the environment in the LaunchAgent.
+test_macos_updates_without_gh_use_the_recorded_environment() {
+    local case_root="$test_root/launchd-update-without-gh"
+    local fixtures="$case_root/fixtures" fake_bin="$case_root/fake-bin" home="$case_root/home" sysbin="$case_root/sysbin"
+    local asset=lab-aarch64-apple-darwin.tar.gz member=gh_2.102.0_macOS_arm64/bin/gh
+    local pin=da922c20d1792e5b2cbf375593d7a658acf034c12c84e007e71c76ef959c337e
+    local release="$fixtures/releases/v2.0.0" plist digest gh_mode
+    mkdir -p "$release" "$home/.local/bin" "$case_root/archive" "$case_root/$(dirname "$member")"
+    printf '#!/bin/sh\necho installed\n' >"$home/.local/bin/labby"
+    printf '#!/bin/sh\necho release-v2\n' >"$case_root/archive/labby"
+    chmod 755 "$home/.local/bin/labby" "$case_root/archive/labby"
+    tar -czf "$release/$asset" -C "$case_root/archive" labby
+    shasum -a 256 "$release/$asset" | awk -v name="$asset" '{print $1 "  " name}' >"$release/$asset.sha256"
+
+    # The pinned verifier in this fixture is not signed in to GitHub.
+    cat >"$case_root/$member" <<'EOF'
+#!/bin/sh
+case "$*" in
+  "--version") echo "gh version 2.102.0" ;;
+  "attestation verify --help") ;;
+  "attestation verify "*) : >"$HOME/verifier-executed" ;;
+  *) exit 1 ;;
+esac
+EOF
+    python3 - "$fixtures/verifier.zip" "$case_root/$member" "$member" <<'PYTHON'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as archive:
+    archive.write(sys.argv[2], sys.argv[3])
+PYTHON
+    digest=$(shasum -a 256 "$fixtures/verifier.zip" | awk '{print $1}')
+    # Substitute the fixture digest in a private copy, never in the reviewed pins.
+    sed "s/$pin/$digest/g" "$repo_root/scripts/install.sh" >"$case_root/installer.sh"
+    assert_contains "$case_root/installer.sh" "$digest"
+
+    make_path_without_gh "$sysbin"
+    ln -s "$(command -v bash)" "$sysbin/bash"
+    make_fake_launchd_tools "$fake_bin"
+    run_macos_service "$home" "$fake_bin" install PATH="$fake_bin:$sysbin" LABBY_SERVICE_AUTO_UPDATE=1 \
+        >"$case_root/service.out" 2>"$case_root/service.err" || {
+        cat "$case_root/service.err" >&2
+        fail "automatic updates could not be enabled without GitHub CLI"
+    }
+    plist="$home/Library/LaunchAgents/ai.dinglebear.labby.plist"
+    assert_contains "$plist" '<string>--auto-update</string>'
+
+    make_fake_tools "$fake_bin" "$fixtures"
+    printf '#!/bin/sh\ncase "${1:-}" in -m) echo arm64 ;; *) echo Darwin ;; esac\n' >"$fake_bin/uname"
+    for gh_mode in missing old; do
+        if [ "$gh_mode" = missing ]; then
+            rm "$fake_bin/gh"
+        else
+            printf '#!/bin/sh\ncase "$*" in "--version") echo "gh version 2.101.0" ;; *) exit 97 ;; esac\n' >"$fake_bin/gh"
+            chmod 755 "$fake_bin/gh"
+        fi
+
+        # Without a public bundle the release needs a GitHub login. The update
+        # stops before the archive and keeps the installed version.
+        rm -rf "$release/$asset.sigstore.jsonl" "$case_root/curl.log"
+        run_update_from_launch_agent "$plist" "$case_root/installer.sh" "$fixtures" "$case_root/curl.log" \
+            >"$case_root/out" 2>"$case_root/err" && fail "release without a bundle was installed without a login ($gh_mode)"
+        assert_contains "$case_root/err" "GitHub CLI must be authenticated"
+        if grep -q "/$asset\$" "$case_root/curl.log"; then fail "archive was downloaded before the login check ($gh_mode)"; fi
+        [ "$("$home/.local/bin/labby")" = installed ] || fail "stopped update changed the binary ($gh_mode)"
+        [ ! -e "$home/verifier-executed" ] || fail "release without a bundle reached verification ($gh_mode)"
+
+        printf '{"fixture":"signed"}\n' >"$release/$asset.sigstore.jsonl"
+        run_update_from_launch_agent "$plist" "$case_root/installer.sh" "$fixtures" "$case_root/curl.log" \
+            >"$case_root/out" 2>"$case_root/err" || { cat "$case_root/err" >&2; fail "update failed ($gh_mode)"; }
+        assert_contains "$case_root/err" "Bootstrapping pinned GitHub verifier"
+        [ -e "$home/verifier-executed" ] || fail "update did not run the pinned verifier ($gh_mode)"
+        [ "$("$home/.local/bin/labby")" = release-v2 ] || fail "update did not install the release ($gh_mode)"
+        rm -rf "$home/verifier-executed" "$home/.local/bin/.labby-install"
+        printf '#!/bin/sh\necho installed\n' >"$home/.local/bin/labby"
+    done
+}
+
+# Run installer $2 as the update job does: only the LaunchAgent's environment
+# plus the variables that `labby serve --auto-update` sets for its installer.
+run_update_from_launch_agent() {
+    python3 - "$@" <<'PYTHON'
+import os, plistlib, sys
+plist, installer, fixtures, curl_log = sys.argv[1:]
+with open(plist, "rb") as source:
+    job = plistlib.load(source)
+env = dict(job["EnvironmentVariables"])
+env.update(
+    LABBY_INSTALL_CHANNEL="stable", LABBY_INSTALL_VERSION="v2.0.0",
+    LABBY_INSTALL_DIR=os.path.dirname(job["ProgramArguments"][0]),
+    LABBY_INSTALL_REPO="example/labby", LABBY_INSTALL_NO_SETUP="1",
+    LABBY_ALLOW_SOURCE_FALLBACK="0",
+    LABBY_TEST_FIXTURES=fixtures, LABBY_TEST_CURL_LOG=curl_log,
+)
+os.chdir(job["WorkingDirectory"])
+os.execve("/bin/sh", ["sh", installer], env)
+PYTHON
 }
 
 test_failed_journal_retirement_preserves_backups() {
@@ -1852,6 +1948,7 @@ test_artifact_retention_keeps_only_current_and_rollback
 test_install_removes_only_retired_tailcat_companions
 test_durability_barrier_failure_prevents_activation
 test_launchd_integrates_updates_after_health_check
+test_macos_updates_without_gh_use_the_recorded_environment
 test_root_installer_is_self_contained_when_piped_from_arbitrary_cwd
 test_pinned_verifier_bootstrap_handles_missing_old_and_corrupt_bytes
 test_release_install_fails_before_download_without_gh

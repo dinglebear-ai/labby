@@ -125,8 +125,8 @@ In ChatGPT web, create a custom MCP app in the workspace's developer/app setting
 On Apple Silicon, the persistent server can own its update schedule. This uses
 one per-user LaunchAgent for both the server and its daily update check.
 
-After installing the Labby binary and GitHub CLI (`gh`), run this command from
-a trusted repository checkout:
+After installing the Labby binary, run this command from a trusted repository
+checkout. You do not need to install GitHub CLI (`gh`) first:
 
 ```bash
 LABBY_SERVICE_AUTO_UPDATE=1 bash scripts/install-macos-service.sh install
@@ -134,7 +134,8 @@ bash scripts/install-macos-service.sh status
 ```
 
 The installer enables `labby serve --auto-update`, preserves a stable `LABBY_HOME`
-(default `~/.labby`), and records the executable search path for release verification.
+(default `~/.labby`), and records the executable search path. An update looks for
+GitHub CLI there and follows [Release verification](#release-verification).
 After the server passes its health check, it removes `net.labby.auto-update`, the
 standalone updater job. Existing user configuration and durable state remain in
 `LABBY_HOME`. If startup or the scheduler handoff fails, the installer removes
@@ -330,7 +331,7 @@ already installed can no longer sign in; delete it by hand:
   `~/Library/Application Support/tv.tootie.labby.desktop`
 
 The Linux/macOS release installer invokes this same setup flow after verifying
-and installing the binary. This contract requires an installer-bearing release that includes the first-run role interface; public `v1.13.3` predates it and rejects `labby setup --role ...`. The verified installer also requires an attestation-capable, authenticated GitHub CLI; Ubuntu 26.04's packaged `gh 2.46.0` is too old. Verify `gh attestation verify --help` and `gh auth status --hostname github.com` before bootstrap. Unattended callers must select `LABBY_SETUP_ROLE`;
+and installing the binary. This contract requires an installer-bearing release that includes the first-run role interface; public `v1.13.3` predates it and rejects `labby setup --role ...`. Unattended callers must select `LABBY_SETUP_ROLE`;
 other shell options include `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`,
 `LABBY_SETUP_PORT`, `LABBY_SETUP_SERVER_URL`, `LABBY_SETUP_PUBLIC_URL`,
 `LABBY_SETUP_AUTH`, `LABBY_SETUP_OAUTH`, and
@@ -338,6 +339,23 @@ other shell options include `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`,
 Provider/client secrets use the normal credential environment variables, not
 command-line arguments. Set `LABBY_INSTALL_NO_SETUP=1` to install only the binary.
 Updates set this flag automatically so they cannot restart onboarding.
+
+### Release verification
+
+The Linux/macOS release installer, `labby host update`, and both macOS automatic
+update jobs verify a release in the same way:
+
+- GitHub CLI does not have to be installed. The installer uses an installed `gh`
+  2.102.0 or newer. If `gh` is missing or older, such as the `gh 2.46.0` that
+  Ubuntu 26.04 packages, it downloads pinned 2.102.0, checks its SHA-256, and
+  runs it from a private temporary directory. On macOS this also uses `unzip`,
+  which is part of the system.
+- A release that publishes an `<archive>.sigstore.jsonl` bundle needs no GitHub
+  account.
+- An older release without that bundle needs an authenticated GitHub CLI. Without
+  a login the installer stops before it downloads the archive and keeps the
+  installed version. Automatic updates do not receive `GH_TOKEN` from your shell,
+  so sign in with `gh auth login` as the user that runs the job.
 
 ## Related Docs
 

@@ -227,8 +227,12 @@ labby host update auto status
 labby host update auto disable
 ```
 
-Both modes require Apple Silicon. The installer uses a suitable existing GitHub
-CLI or bootstraps its pinned verifier in a private temporary directory. They skip drafts, prereleases, missing platform assets, and versions
+Both modes require Apple Silicon. Neither needs GitHub CLI installed: the installer
+uses an existing `gh` 2.102.0 or newer, or bootstraps its pinned verifier in a
+private temporary directory. Only a release without a public provenance bundle
+needs an authenticated GitHub CLI; see
+[Release verification](docs/services/SETUP.md#release-verification). Both modes skip
+drafts, prereleases, missing platform assets, and versions
 equal to or older than the installed binary. The installer verifies attestations
 and checksums before atomic replacement. No separate language runtime is required.
 Use `labby host update --automatic --dry-run` to check without installing.
