@@ -443,6 +443,31 @@ impl LabMcpServer {
         );
     }
 
+    /// The logged refusal of a call to one of Labby's own tools whose `action`
+    /// or `params` has the wrong type, or `None` when both are usable.
+    fn mistyped_envelope_refusal(
+        &self,
+        context: &RequestContext<RoleServer>,
+        service: &str,
+        action: &str,
+        args: &serde_json::Map<String, Value>,
+        start: Instant,
+    ) -> Option<CallToolResult> {
+        let error = require_envelope_types(args).err()?;
+        tracing::warn!(
+            surface = "mcp",
+            service,
+            action,
+            subject = self.request_subject_log_tag(context),
+            elapsed_ms = start.elapsed().as_millis(),
+            kind = error.kind(),
+            error = error.user_message(),
+            "MCP call rejected: mistyped action or params"
+        );
+        let envelope = tool_error_envelope(service, action, &error);
+        Some(error_result_from_envelope(envelope))
+    }
+
     pub(crate) fn log_route_scope_denial(
         &self,
         context: &RequestContext<RoleServer>,
@@ -1631,9 +1656,10 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
-                if let Err(error) = require_envelope_types(&args) {
-                    let envelope = tool_error_envelope(&service, synthetic_action, &error);
-                    return Ok(error_result_from_envelope(envelope).into());
+                if let Some(refusal) =
+                    self.mistyped_envelope_refusal(&context, &service, synthetic_action, &args, start)
+                {
+                    return Ok(refusal.into());
                 }
                 let result = match synthetic_action {
                     "open" | "refresh" => {
@@ -1734,9 +1760,10 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
-                if let Err(error) = require_envelope_types(&args) {
-                    let envelope = tool_error_envelope(&service, synthetic_action, &error);
-                    return Ok(error_result_from_envelope(envelope).into());
+                if let Some(refusal) =
+                    self.mistyped_envelope_refusal(&context, &service, synthetic_action, &args, start)
+                {
+                    return Ok(refusal.into());
                 }
                 let setup_action = match synthetic_action {
                     "open" | "schema" => Some("settings.schema"),
@@ -2001,19 +2028,10 @@ impl LabMcpServer {
         // `action` and `params` are its own and pass through untouched.
         if svc.is_some()
             && has_envelope
-            && let Err(error) = require_envelope_types(&args)
+            && let Some(refusal) =
+                self.mistyped_envelope_refusal(&context, &service, &action, &args, start)
         {
-            tracing::warn!(
-                surface = "mcp",
-                service = %service,
-                action = %action,
-                subject = self.request_subject_log_tag(&context),
-                elapsed_ms = start.elapsed().as_millis(),
-                kind = error.kind(),
-                "builtin action rejected: mistyped action or params"
-            );
-            let envelope = tool_error_envelope(&service, &action, &error);
-            return Ok(error_result_from_envelope(envelope).into());
+            return Ok(refusal.into());
         }
 
         let subject = self.request_subject_log_tag(&context);

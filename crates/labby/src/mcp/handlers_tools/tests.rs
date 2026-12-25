@@ -776,6 +776,54 @@ async fn service_tool_params_must_be_an_object_or_absent() {
     );
 }
 
+/// What a caller may not reach answers the same whatever `params` holds.
+#[tokio::test]
+async fn mistyped_params_do_not_change_the_answer_about_an_unreachable_service() {
+    let elsewhere = || {
+        crate::mcp::route_scope::McpRouteScope::protected_subset(
+            "team",
+            Vec::<String>::new(),
+            ["gateway".to_string()],
+            false,
+        )
+    };
+    let root = || crate::mcp::route_scope::McpRouteScope::Root;
+    for (label, route, code_mode, tool, scopes) in [
+        ("route", elsewhere(), false, "server_logs", ["lab:admin"]),
+        ("scope", root(), false, "server_logs", ["lab"]),
+        ("code mode", root(), true, "server_logs", ["lab:admin"]),
+        ("unknown", root(), false, "no_such_tool", ["lab:admin"]),
+    ] {
+        let server = test_server(
+            crate::registry::build_default_registry(),
+            Some(code_mode_manager(code_mode).await),
+            route,
+        );
+        let (transport, _client) = tokio::io::duplex(64 * 1024);
+        let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+            server, transport, None,
+        );
+        let mut answers = Vec::new();
+        for params in [serde_json::json!({}), serde_json::json!("{}")] {
+            let result = Box::pin(
+                running.service().call_tool_impl(
+                    CallToolRequestParams::new(tool).with_arguments(envelope_arguments(
+                        serde_json::json!("server_logs.query"),
+                        Some(params),
+                    )),
+                    scoped_context(running.peer().clone(), &scopes),
+                ),
+            )
+            .await
+            .expect("call tool result");
+            assert!(result.is_error.unwrap_or(false), "{label}");
+            answers.push(result_envelope(&result)["error"].clone());
+        }
+        assert_ne!(answers[0]["kind"], "invalid_param", "{label}");
+        assert_eq!(answers[0], answers[1], "{label}");
+    }
+}
+
 #[tokio::test]
 async fn app_tools_refuse_mistyped_action_and_params() {
     let server = test_server(
