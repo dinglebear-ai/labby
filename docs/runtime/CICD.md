@@ -237,11 +237,14 @@ Protected historical work products are enforced separately by
 `.github/workflows/protected-docs.yml`. It runs on `pull_request_target`, checks
 out only the trusted base revision, and queries the pull request file list
 through the read-only GitHub token. Any change below `docs/sessions/` or
-`docs/superpowers/` fails `Protected docs guard` unless a maintainer explicitly
-applies the `protected-docs-approved` label. Label and unlabel events rerun the
-guard. The guard is a separate required branch-protection context because it
-must remain anchored to the base workflow rather than the pull request's
-branch-controlled `ci.yml`.
+`docs/superpowers/`, including moving a file into, within, or out of them, fails
+`Protected docs guard` unless a maintainer explicitly applies the
+`protected-docs-approved` label. The guard also fails when it cannot read the
+complete file list: an unusable GitHub answer, a file entry without a valid
+path, or a pull request at GitHub's 3,000-file listing limit. Label and unlabel
+events rerun the guard. The guard is a separate required branch-protection
+context because it must remain anchored to the base workflow rather than the
+pull request's branch-controlled `ci.yml`.
 
 If you add another normal CI job that must block merges, wire it into `ci-gate`
 rather than adding another required context. Separate required contexts are
