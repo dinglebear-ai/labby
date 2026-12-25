@@ -482,7 +482,7 @@ pub(crate) async fn talking(host: &Host, report: &Report) -> Check {
         })
         .await;
     turns(host, report, &peer, &session).await;
-    chats(report, &peer, &session).await;
+    chats(host, report, &peer, &session).await;
     settings(host, report, &peer, &session).await;
     folders(host, report, &peer, &session).await;
     flags(report, &peer, &session).await;
@@ -625,7 +625,7 @@ fn queue(id: &str, text: &str) -> Value {
     json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": id, "message": message(text)})
 }
 
-async fn chats(report: &Report, peer: &Peer, session: &Session) {
+async fn chats(host: &Host, report: &Report, peer: &Peer, session: &Session) {
     let Session { uri, chat, .. } = session;
     let second = "ahp-chat:/a-second-chat";
     report
@@ -668,6 +668,52 @@ async fn chats(report: &Report, peer: &Peer, session: &Session) {
                 state["chats"][0]["resource"] == second,
                 format!("the chat is not first: {state}"),
             )
+        })
+        .await;
+    let aside = "ahp-chat:/a-side-chat";
+    report
+        .check("request/createChat/ok-side-chat", async {
+            let state = peer.state(second).await?;
+            let turn = state["turns"][0]["id"].clone();
+            let source = json!({"kind": "sideChat", "chat": second, "turnId": turn});
+            let params = json!({"channel": uri, "chat": aside, "source": source});
+            peer.call::<()>("createChat", params).await?;
+            let state = peer.state(aside).await?;
+            ensure(state["origin"] == source, format!("{state}"))?;
+            ensure(state["turns"] == json!([]), format!("{state}"))?;
+            peer.say(aside, "just asking").await?;
+            peer.ended(aside, "just asking").await?;
+            let prompts = host.sent("talker", "session/prompt");
+            let told = prompts.iter().map(|prompt| prompt["prompt"].to_string());
+            ensure(
+                told.into_iter().any(|told| {
+                    told.contains("just asking") && told.contains("in the second chat")
+                }),
+                "the agent was not told what was said in the source chat",
+            )?;
+            // The client sees what the person wrote.
+            let state = peer.state(aside).await?;
+            ensure(
+                state["turns"][0]["message"]["text"] == "just asking",
+                format!("{state}"),
+            )
+        })
+        .await;
+    report
+        .check("request/moveChat/ok-new-session", async {
+            let params = json!({"channel": aside, "destination": {"kind": "newSession"}});
+            let moved: MoveChatResult = peer.call("moveChat", params).await?;
+            ensure(moved.session != *uri, "it is in the same session")?;
+            let state = peer.state(&moved.session).await?;
+            ensure(state["defaultChat"] == aside, format!("{state}"))?;
+            let left = peer.state(uri).await?;
+            ensure(
+                !has(&left["chats"], |listed| listed["resource"] == aside),
+                format!("still listed in the session it left: {left}"),
+            )?;
+            peer.say(aside, "still here").await?;
+            let end = peer.ended(aside, "still here").await?;
+            ensure(end["type"] == "chat/turnComplete", format!("{end}"))
         })
         .await;
     report
@@ -1346,7 +1392,17 @@ pub(crate) async fn recovering(host: &Host, report: &Report) -> Check {
         .await;
     // The next message goes to a session of the agent that has nothing before it:
     // a copy, or a new one of an agent that offers no way back.
-    let plain = peer.session(host, "talker", json!({})).await?;
+    let folder = json!({"workingDirectories": [host.uri("anew")]});
+    let plain = peer.session(host, "talker", folder).await?;
+    // Other cases start sessions of the talker meanwhile, in other folders.
+    let starts = |agent: &str, method: &str| {
+        let anew = host.work.join("anew").display().to_string();
+        let sent = host.sent(agent, method);
+        let ours = sent
+            .iter()
+            .filter(|start| agent != "talker" || start["cwd"] == anew.as_str());
+        ours.count()
+    };
     peer.say(&plain.chat, "cut").await?;
     peer.ended(&plain.chat, "cut").await?;
     for (case, agent, chat, method) in [
@@ -1355,11 +1411,11 @@ pub(crate) async fn recovering(host: &Host, report: &Report) -> Check {
     ] {
         report
             .check(&format!("action/chat/truncated/{case}"), async {
-                let before = host.sent(agent, method).len();
+                let before = starts(agent, method);
                 peer.act(chat, json!({"type": "chat/truncated"})).await?;
                 peer.say(chat, "after").await?;
                 peer.ended(chat, "after").await?;
-                let started = host.sent(agent, method).len();
+                let started = starts(agent, method);
                 ensure(
                     started == before + 1,
                     format!("{method}: {before}, then {started}"),
@@ -1414,7 +1470,7 @@ pub(crate) async fn contributing(host: &Host, report: &Report) -> Check {
         .await;
     client_tools(host, report, &peer, chat).await;
     customizations(report, &peer, uri).await;
-    super::surfaces::reviewing(host, report, &peer, uri, chat).await;
+    super::surfaces::reviewing(host, report, &peer, watcher, uri, chat).await;
     super::surfaces::files(host, report).await?;
     report
         .check("action/session/activeClientRemoved/refused", async {

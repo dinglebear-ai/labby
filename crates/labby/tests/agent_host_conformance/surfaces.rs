@@ -30,7 +30,7 @@ fn has(list: &Value, is: impl Fn(&Value) -> bool) -> bool {
 /// The files the cases use, in a repository with a change that is not
 /// committed.
 pub(crate) fn prepare(work: &std::path::Path) -> Check {
-    for folder in ["own", "added", "moved", "watched", "full"] {
+    for folder in ["own", "anew", "added", "moved", "watched", "full"] {
         std::fs::create_dir(work.join(folder)).map_err(text)?;
     }
     for (name, content) in [
@@ -1001,7 +1001,14 @@ async fn windows(report: &Report, peer: &Peer) {
 }
 
 /// What a session offers beside its chats, in a folder with a change.
-pub(crate) async fn reviewing(host: &Host, report: &Report, peer: &Peer, uri: &str, chat: &str) {
+pub(crate) async fn reviewing(
+    host: &Host,
+    report: &Report,
+    peer: &Peer,
+    watcher: &Peer,
+    uri: &str,
+    chat: &str,
+) {
     report
         .check("channel/annotations", async {
             annotations(report, peer, uri).await
@@ -1059,7 +1066,13 @@ pub(crate) async fn reviewing(host: &Host, report: &Report, peer: &Peer, uri: &s
             let (_, file) = shown().await?;
             let review = json!({"type": "changeset/filesReviewChanged", "files": [file["id"]],
                 "reviewed": true});
+            watcher.state(&changeset).await?;
             peer.act(&changeset, review).await?;
+            watcher
+                .action(&changeset, "changeset/filesReviewChanged", |action| {
+                    action["files"] == json!([file["id"]]) && action["reviewed"] == true
+                })
+                .await?;
             let (_, file) = shown().await?;
             ensure(file["reviewed"] == true, format!("{file}"))
         })
