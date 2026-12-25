@@ -818,6 +818,35 @@ async fn a_copy_has_only_the_cursors_it_announced() {
     }
 }
 
+/// Nor does the host go by the old ones when the agent cannot tell what is in
+/// the copy.
+#[tokio::test]
+async fn a_copy_that_tells_no_history_keeps_no_cursor() {
+    let says_end = |n: usize| {
+        let end = json!({"sessionUpdate": "cursor_update", "cursorId": format!("c{n}"),
+            "capabilities": {"fork": {}},
+            "anchor": {"type": "agent_message", "messageId": format!("m{n}"), "position": "after"}});
+        json!({"updates": [says(&format!("m{n}"))[1], end], "result": {"stopReason": "end_turn"}})
+    };
+    let profile = json!({
+        "initialize": {"protocolVersion": 1, "agentCapabilities": {
+            "sessionCapabilities": {"fork": {}, "close": {}}}},
+        "on": {
+            "session/prompt": [says_end(1), says_end(2), says_end(3)],
+            "session/fork": {"result": {"sessionId": "s-2"}},
+        },
+    });
+    let script = super::conformance_tests::MOCK_AGENT;
+    let agent = CustomAgent::start_as(script, profile, false).await;
+    let mut agent = answered(agent, 3).await;
+    assert_eq!(offered(&agent).len(), 3);
+    assert_eq!(act(&mut agent, cut(Some("t2"))).await, None);
+    eventually(|| offered(&agent).is_empty()).await;
+    assert_eq!(shown(&agent), ["t1", "t2"]);
+    assert_eq!(agent.sent("session/fork")[0]["cursorId"], "c2");
+    assert!(act(&mut agent, cut(Some("t1"))).await.is_some());
+}
+
 #[tokio::test]
 async fn a_cursor_after_all_of_a_turn_can_be_cut_at_once_it_is_over() {
     let end = json!(["update", {"sessionUpdate": "cursor_update", "cursorId": "end",
