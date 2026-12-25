@@ -124,7 +124,6 @@ struct Live {
 /// How the device last answered.
 #[derive(Clone, Debug)]
 struct Seen {
-    at: Instant,
     /// When it is worth asking again.
     again: Instant,
     /// Why it did not answer, and how often in a row.
@@ -139,7 +138,6 @@ impl Seen {
             .map_or(0, |(_, n)| *n);
         let Err(error) = answer else {
             return Self {
-                at,
                 again: at + ASK_AGAIN,
                 away: None,
             };
@@ -148,7 +146,6 @@ impl Seen {
             .saturating_mul(1 << failures.min(8))
             .min(ONLINE_FOR);
         Self {
-            at,
             // Not all of them at once when the network is back.
             again: at + wait + crate::proxy::oauth::bounded_jitter(wait / 4),
             away: Some((Failure::new(error), failures.saturating_add(1))),
@@ -170,7 +167,7 @@ impl Device {
         }
         if self.state == State::Ready
             && let Some(seen) = &self.live.seen
-            && seen.again.max(seen.at + ONLINE_FOR) >= Instant::now()
+            && seen.again + ONLINE_FOR >= Instant::now()
         {
             view["online"] = json!(seen.away.is_none());
             if let Some((why, _)) = &seen.away {
@@ -636,7 +633,14 @@ impl Devices {
                 tracing::info!(service = SERVICE, device = name, host, "a device is online");
             }
             Err(error) if was_away != Some(true) => {
-                tracing::warn!(service = SERVICE, device = name, host, kind = error.kind(), %error, "a device is away");
+                tracing::warn!(
+                    service = SERVICE,
+                    device = name,
+                    host,
+                    kind = error.kind(),
+                    error = error.user_message(),
+                    "a device is away"
+                );
             }
             _ => {}
         }
@@ -777,7 +781,13 @@ impl Devices {
         let opened = self.open_ready(name, device, &place).await;
         self.saw(owner, name, opened.as_ref().map(|_| ()));
         opened.inspect_err(|error| {
-            tracing::warn!(service = SERVICE, device = name, kind = error.kind(), %error, "a device's agent host did not open");
+            tracing::warn!(
+                service = SERVICE,
+                device = name,
+                kind = error.kind(),
+                error = error.user_message(),
+                "a device's agent host did not open"
+            );
         })
     }
 
