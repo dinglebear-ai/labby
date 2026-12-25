@@ -232,6 +232,7 @@ async fn handle_action(
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
     identity: Option<Extension<VerifiedIdentity>>,
+    grant: Option<Extension<VerifiedOAuthGrant>>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let auth = match auth {
@@ -239,6 +240,7 @@ async fn handle_action(
         Some(Extension(auth)) if request.action == usage::REPORT => auth,
         auth => require_admin(auth)?,
     };
+    grant_holds(&state, &auth, grant).await?;
     let caller = UsageCaller {
         is_admin: is_admin(&auth),
         people: if is_admin(&auth) && usage::is_for_everyone(&request.params) {
@@ -422,6 +424,33 @@ impl SignedIn {
         }
     }
 
+    /// Refuse what a sign-in that is over asks for, although its
+    /// access token has yet to expire.
+    async fn admit(&self) -> Result<(), ApiError> {
+        let (sdk_kind, message) = match self.ask().await {
+            EventAuthorityDecision::Current => return Ok(()),
+            EventAuthorityDecision::Revoked => (
+                "auth_failed",
+                "your sign-in is over: you signed out, or are no administrator here any more. Sign in again",
+            ),
+            EventAuthorityDecision::RefreshRequired => (
+                "service_unavailable",
+                "Labby could not check your sign-in, so it did nothing: try again",
+            ),
+        };
+        tracing::warn!(
+            surface = "api",
+            service = accounts::SERVICE,
+            kind = sdk_kind,
+            reason = message,
+            "refused an ended or unchecked sign-in"
+        );
+        Err(ApiError::new(ToolError::Sdk {
+            sdk_kind: sdk_kind.to_owned(),
+            message: message.to_owned(),
+        }))
+    }
+
     /// Where a renewal would turn a suspended person away, so does this. It
     /// only looks: the sign-in gate itself can also move an account.
     async fn not_suspended(&self, email: String) -> EventAuthorityDecision {
@@ -464,6 +493,24 @@ impl SignedIn {
     }
 }
 
+/// Refuse a single request with an access token whose grant is over. Every
+/// other sign-in was asked about when the request came.
+async fn grant_holds(
+    state: &AppState,
+    auth: &AuthContext,
+    grant: Option<Extension<VerifiedOAuthGrant>>,
+) -> Result<(), ApiError> {
+    let Some(Extension(grant)) = grant.filter(|grant| grant.is_named()) else {
+        return Ok(());
+    };
+    let signed_in = SignedIn {
+        state: state.clone(),
+        subject: auth.sub.clone(),
+        proof: Proof::Grant(grant),
+    };
+    signed_in.admit().await
+}
+
 impl EventAuthorizer for SignedIn {
     fn check(&self) -> futures::future::BoxFuture<'_, EventAuthorityDecision> {
         Box::pin(self.ask())
@@ -490,6 +537,7 @@ async fn upgrade(
     }
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    signed_in.admit().await?;
     let gate = accounts::automations::AdministratorGate::new(
         Arc::clone(&state.access_runtime),
         state.oauth_state.clone(),
@@ -540,6 +588,7 @@ async fn peer_upgrade(
         .max_frame_size(MAX_MESSAGE_BYTES);
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity.clone()).await?;
+    signed_in.admit().await?;
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     // Linked Labbys do not depend on the devices.
     let devices = accounts::devices::installation_devices()
@@ -646,9 +695,11 @@ async fn device_action(
     Path(name): Path<String>,
     auth: Option<Extension<AuthContext>>,
     identity: Option<Extension<VerifiedIdentity>>,
+    grant: Option<Extension<VerifiedOAuthGrant>>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Response, ApiError> {
     let auth = require_admin(auth)?;
+    grant_holds(&state, &auth, grant).await?;
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     let answer = async {
@@ -949,8 +1000,53 @@ mod tests {
         assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
         address("owner@corp.example").await;
         assert_eq!(named.check().await, EventAuthorityDecision::Current);
+        assert!(named.admit().await.is_ok());
+
+        // The access token itself still has minutes to go.
         store.revoke_refresh_token("made-up").await.unwrap();
         assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
+        let refused = named.admit().await.unwrap_err().error;
+        assert_eq!(refused.kind(), "auth_failed");
+        assert!(refused.user_message().contains("signed out"));
+        // Both routes ask before they open anything.
+        let Proof::Grant(grant) = &named.proof else {
+            unreachable!("checked above");
+        };
+        let router = axum::Router::new()
+            .route("/", get(upgrade))
+            .route("/peers/{name}", get(peer_upgrade))
+            .layer(Extension(grant.clone()))
+            .layer(Extension(unreadable().1))
+            .with_state(named.state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        for path in ["", "peers/other"] {
+            let refused = tokio_tungstenite::connect_async(format!("ws://{address}/{path}")).await;
+            let Err(tokio_tungstenite::tungstenite::Error::Http(refused)) = refused else {
+                panic!("a sign-in that is over opened /{path}");
+            };
+            assert_eq!(refused.status(), 401, "/{path}");
+        }
+        server.abort();
+        let list = || {
+            let request = serde_json::json!({ "action": "agent_host.accounts.list" });
+            Json(serde_json::from_value(request).unwrap())
+        };
+        let state = State(named.state.clone());
+        let admin = Some(Extension(unreadable().1));
+        let sent = Some(Extension(grant.clone()));
+        let to_device = device_action(
+            state.clone(),
+            Path("other".into()),
+            admin.clone(),
+            None,
+            sent.clone(),
+            list(),
+        );
+        assert_eq!(to_device.await.unwrap_err().error.kind(), "auth_failed");
+        let here = handle_action(state, None, HeaderMap::new(), admin, None, sent, list());
+        assert_eq!(here.await.unwrap_err().error.kind(), "auth_failed");
         assert_eq!(unnamed.check().await, EventAuthorityDecision::Current);
         assert_eq!(named.ended().await, SIGNED_OUT);
     }
@@ -996,6 +1092,7 @@ mod tests {
             Some(Extension(crate::access::test_support::browser(
                 "owner-subject",
             ))),
+            None,
             Json(request),
         )
         .await
@@ -1021,6 +1118,7 @@ mod tests {
                 Some(Extension(crate::access::test_support::browser(
                     "owner-subject",
                 ))),
+                None,
                 Json(request),
             )
             .await

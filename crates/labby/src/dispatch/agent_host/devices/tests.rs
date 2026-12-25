@@ -122,7 +122,7 @@ impl Fixture {
         self.put(
             "setup",
             &format!(
-                "[ $setup = remove ] && {{ echo absent; exit 0; }}\necho step labby\necho 'ready 3.0.0 {port} inst_1 {}'\nexit 0\n",
+                "[ $setup = remove ] && {{ echo absent; exit 0; }}\nmkdir -p \"$d/.labby-device\"; echo inst_1 >\"$d/.labby-device/installation-id\"\necho step labby\necho 'ready 3.0.0 {port} inst_1 {}'\nexit 0\n",
                 home.display()
             ),
         );
@@ -387,9 +387,6 @@ async fn a_machine_being_removed_is_neither_added_nor_forgotten() {
     let server = MockServer::start().await;
     let fixture = Fixture::added("ana", &server).await;
     fixture.put("setup", "sleep 30");
-    let installed = fixture.directory.path().join(".labby-device");
-    std::fs::create_dir(&installed).unwrap();
-    std::fs::write(installed.join("installation-id"), "inst_1").unwrap();
     fixture
         .act("ana", "remove", json!({"name": "dev"}))
         .await
@@ -570,4 +567,75 @@ fn a_place_is_a_port_and_an_absolute_home() {
     ] {
         assert_eq!(Place::parse(bad), None, "{bad}");
     }
+}
+
+#[tokio::test]
+async fn removing_a_failed_try_keeps_the_labby_that_another_name_uses() {
+    let server = MockServer::start().await;
+    Mock::given(matchers::path("/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new();
+    fixture.put("known", "");
+    fixture.put("setup", "echo 'error download_failed no network'; exit 1\n");
+    fixture.add("ana").await.unwrap();
+    fixture
+        .until("ana", |list| list[0]["state"] == "failed")
+        .await;
+    fixture.labby(server.address().port());
+    let setup = std::fs::read_to_string(fixture.directory.path().join("setup")).unwrap();
+    fixture.put(
+        "setup",
+        &format!("[ $setup = remove ] || until [ -f \"$d/go\" ]; do sleep 0.05; done\n{setup}"),
+    );
+    fixture
+        .act("ana", "add", json!({"name": "dev2", "ssh": "me@10.0.0.5"}))
+        .await
+        .unwrap();
+    let removals = || fixture.calls().matches("-- remove").count();
+    let remove = async |name: &str| {
+        fixture
+            .act("ana", "remove", json!({ "name": name }))
+            .await
+            .unwrap();
+    };
+
+    // The setup under way can be on the same machine.
+    remove("dev").await;
+    fixture
+        .until("ana", |list| {
+            list.iter()
+                .any(|device| device["name"] == "dev" && device["error"]["kind"] == "conflict")
+        })
+        .await;
+    assert_eq!(removals(), 0);
+    fixture.put("go", "");
+    fixture
+        .until("ana", |list| {
+            list.iter()
+                .any(|device| device["name"] == "dev2" && device["state"] == "ready")
+        })
+        .await;
+
+    // It cannot say which machine it is, so nothing is taken from it.
+    fixture.put("down", "");
+    remove("dev").await;
+    let list = fixture
+        .until("ana", |list| {
+            list.iter()
+                .any(|device| device["name"] == "dev" && device["state"] == "failed")
+        })
+        .await;
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(removals(), 0);
+
+    std::fs::remove_file(fixture.directory.path().join("down")).unwrap();
+    remove("dev").await;
+    fixture.until("ana", |list| list.len() == 1).await;
+    assert_eq!(removals(), 0);
+
+    remove("dev2").await;
+    fixture.until("ana", <[Value]>::is_empty).await;
+    assert_eq!(removals(), 1);
 }

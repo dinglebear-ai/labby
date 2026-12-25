@@ -24,8 +24,8 @@ impl Core {
     /// Whether the agent of `chat` counts cached input as input too.
     pub(in crate::host) fn counts_cached_as_input(&self, chat: &str) -> bool {
         self.session_of(chat)
-            .and_then(|uri| self.sessions.get(&uri))
-            .is_some_and(|entry| counts_cached(entry.provider))
+            .and_then(|uri| self.provider_of(&uri))
+            .is_some_and(counts_cached)
     }
 
     /// Give replayed turns what they used. `said` has the ids of the messages

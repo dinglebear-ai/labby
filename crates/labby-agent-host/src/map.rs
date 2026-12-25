@@ -2313,7 +2313,7 @@ impl AcpMapper {
         }
         if asks
             && !cancelled
-            && let Some((answer, server)) = self.approve(dispatcher, session, child, &params)
+            && let Some(answer) = self.approve(dispatcher, session, child, &params)
         {
             let provider = context.provider.clone();
             let session = session.clone();
@@ -2329,16 +2329,16 @@ impl AcpMapper {
                     Ok(()) => tracing::info!(
                         surface = "agent_host",
                         session = %session,
-                        server = ?server,
-                        tool = ?tool,
+                        server = ?crate::mcp_token::LABBY_MCP_SERVER,
+                        tool = tool.as_deref(),
                         "approved an MCP tool call as the session's client asked"
                     ),
                     // The text is the host's own, with nothing of the call.
                     Err(error) => tracing::warn!(
                         surface = "agent_host",
                         session = %session,
-                        server = ?server,
-                        tool = ?tool,
+                        server = ?crate::mcp_token::LABBY_MCP_SERVER,
+                        tool = tool.as_deref(),
                         kind = error.kind(),
                         error = %error,
                         "the approval of an MCP tool call was not delivered"
@@ -2395,15 +2395,14 @@ impl AcpMapper {
 
     /// The answer to Codex's question whether a tool of an MCP server may run,
     /// when a client asked at the session's start that the host approves the
-    /// calls to Labby's own server, and that server. Only in a mode known to
-    /// write.
+    /// calls to Labby's own server. Only in a mode known to write.
     fn approve(
         &self,
         dispatcher: &Dispatcher,
         session: &SessionId,
         child: Option<&str>,
         params: &Value,
-    ) -> Option<(Value, String)> {
+    ) -> Option<Value> {
         let uri = dispatcher.session_uri(session);
         // It has a client's change before the session's queue gets to it.
         let shown = dispatcher.session_state(&uri)?.config?.values;
@@ -2434,8 +2433,7 @@ impl AcpMapper {
             )
         })?;
         self.publish_in(dispatcher, session, child, actions);
-        let answer = json!({"outcome": {"outcome": "selected", "optionId": option}});
-        Some((answer, server))
+        Some(json!({"outcome": {"outcome": "selected", "optionId": option}}))
     }
 
     fn permission(
@@ -3527,8 +3525,13 @@ where
             .collect()
     }
 
-    async fn provider_event(&self, context: MapContext<'_, P>, event: ProviderEvent) {
+    async fn provider_event(&self, context: MapContext<'_, P>, mut event: ProviderEvent) {
         let (dispatcher, session) = (context.dispatcher, context.session);
+        if let ProviderEvent::Notification { params, .. } | ProviderEvent::Request { params, .. } =
+            &mut event
+        {
+            turns::show_servers(params);
+        }
         let uri = dispatcher.session_uri(session);
         if let ProviderEvent::Notification { method, params, .. } = &event
             && method == CAUGHT_UP_METHOD
