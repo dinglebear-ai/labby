@@ -44,17 +44,20 @@ pub(crate) fn config(scripts: &Path, transcripts: &Path) -> Result<String, Strin
 
 /// Answers every message, and has a mode, settings and a command.
 fn talker() -> Value {
+    let settings = json!({
+        "modes": {"currentModeId": "ask", "availableModes": [
+            {"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"}]},
+        "configOptions": [{"id": "model", "name": "Model", "type": "select",
+            "currentValue": "small", "options": [
+                {"value": "small", "name": "Small"}, {"value": "large", "name": "Large"}]}],
+    });
     json!({
         "initialize": {"protocolVersion": 1, "agentCapabilities": {
             "loadSession": true, "mcpCapabilities": {"http": true},
             "sessionCapabilities": {"additionalDirectories": {}}}},
-        "session": {
-            "modes": {"currentModeId": "ask", "availableModes": [
-                {"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"}]},
-            "configOptions": [{"id": "model", "name": "Model", "type": "select",
-                "currentValue": "small", "options": [
-                    {"value": "small", "name": "Small"}, {"value": "large", "name": "Large"}]}],
-        },
+        "session": settings,
+        // It lists them again when it opens the session again, as real agents do.
+        "on": {"session/load": {"result": settings}},
         "prompt_notifications": [
             update(json!({"sessionUpdate": "available_commands_update", "availableCommands": [
                 {"name": "plan", "description": "Plan the work"}]})),
