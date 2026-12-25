@@ -156,3 +156,22 @@ test('an opener that is gone is skipped, and a real trigger still gets focus bac
     assert.equal(document.activeElement?.textContent, 'Trigger')
   } finally { await view.unmount() }
 })
+
+test('a sheet opened from page state returns focus too', async () => {
+  const { renderClient } = await load()
+  const { Sheet, SheetContent, SheetTitle, SheetDescription } = await import('./sheet')
+  function Page() {
+    const [open, setOpen] = React.useState(false)
+    return <>
+      <button onClick={() => setOpen(true)}>Open</button>
+      <Sheet open={open} onOpenChange={setOpen}><SheetContent><SheetTitle>Title</SheetTitle><SheetDescription>Body</SheetDescription></SheetContent></Sheet>
+    </>
+  }
+  const view = await renderClient(<Page />)
+  try {
+    await press('Open')
+    await escape()
+    assert.equal(document.querySelector('[role="dialog"]'), null)
+    assert.equal(document.activeElement?.textContent, 'Open')
+  } finally { await view.unmount() }
+})
