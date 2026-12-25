@@ -471,7 +471,17 @@ pub(crate) fn materialize_tree(
     }
     canonicalize_and_reject_write_path(root)
         .map_err(|_| ArtifactError::UnsafePath("destination_root"))?;
+    write_tree(root, files, allow_overwrite)
+}
 
+/// Write `files` below `root`, a directory the caller already validated and
+/// created: a checked export destination, or one inside the store's own root.
+pub(crate) fn write_tree(
+    root: &Path,
+    files: &[SnapshotFile],
+    allow_overwrite: bool,
+) -> Result<(), ArtifactError> {
+    reject_existing_symlinks_in_path(root).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
     for file in files {
         validate_relative_path(&file.path)?;
         let target = root.join(&file.path);
