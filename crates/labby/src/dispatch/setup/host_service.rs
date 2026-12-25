@@ -1923,22 +1923,22 @@ where
         if !unit_path.try_exists().map_err(io_error)? {
             continue;
         }
-        let failures = stop_and_disable_unit_with(unit, |args| {
-            let output = run(args);
-            async move { output.await.map(|output| output.stdout) }
-        })
-        .await;
-        if !failures.is_empty() {
-            return Err(ToolError::Sdk {
-                sdk_kind: "internal_error".into(),
-                message: format!(
-                    "could not stop and disable {unit}; it was not removed: {}",
-                    failures.join("; ")
-                ),
-            });
-        }
-        std::fs::remove_file(&unit_path).map_err(io_error)?;
-        let daemon = run(vec!["daemon-reload".into()]).await?;
+        let daemon = match remove_watchdog_unit_with(unit, &unit_path, &mut run).await {
+            Ok(daemon) => daemon,
+            Err(error) => {
+                let remaining = if path.exists() {
+                    format!("; {SERVICE_NAME} is still installed")
+                } else {
+                    String::new()
+                };
+                return Err(ToolError::Sdk {
+                    sdk_kind: "internal_error".into(),
+                    message: format!(
+                        "uninstall stopped at {unit}{remaining}; fix the cause and run it again: {error}"
+                    ),
+                });
+            }
+        };
         stdout.push_str(&daemon.stdout);
         stderr.push_str(&daemon.stderr);
         removed.push(unit);
@@ -1948,7 +1948,7 @@ where
         let disable = run(vec!["disable".into(), "--now".into(), SERVICE_NAME.into()]).await?;
         stdout.push_str(&disable.stdout);
         stderr.push_str(&disable.stderr);
-        std::fs::remove_file(&path).map_err(io_error)?;
+        remove_unit_file(&path)?;
         let daemon = run(vec!["daemon-reload".into()]).await?;
         stdout.push_str(&daemon.stdout);
         stderr.push_str(&daemon.stderr);
@@ -1969,6 +1969,39 @@ where
         stdout,
         stderr,
     })
+}
+
+async fn remove_watchdog_unit_with<F, Fut>(
+    unit: &str,
+    unit_path: &Path,
+    run: &mut F,
+) -> Result<CommandCapture, ToolError>
+where
+    F: FnMut(Vec<String>) -> Fut,
+    Fut: Future<Output = Result<CommandCapture, ToolError>>,
+{
+    let failures = stop_and_disable_unit_with(unit, |args| {
+        let output = run(args);
+        async move { output.await.map(|output| output.stdout) }
+    })
+    .await;
+    if !failures.is_empty() {
+        return Err(ToolError::Sdk {
+            sdk_kind: "internal_error".into(),
+            message: failures.join("; "),
+        });
+    }
+    remove_unit_file(unit_path)?;
+    run(vec!["daemon-reload".into()]).await
+}
+
+/// `systemctl disable` itself removes a unit that is a link to a file kept
+/// elsewhere, so an absent file is already the wanted result.
+fn remove_unit_file(path: &Path) -> Result<(), ToolError> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(io_error(error)),
+        _ => Ok(()),
+    }
 }
 
 fn unit_text() -> &'static str {
@@ -3706,12 +3739,82 @@ mod tests {
             let (outcome, calls) = uninstall_recorded(root.path(), "", deny).await;
             let error = outcome.unwrap_err().to_string();
             assert!(error.contains(&format!("{deny} denied")), "{error}");
+            assert!(
+                error.contains("labby.service is still installed"),
+                "{error}"
+            );
             assert!(root.path().join(SERVICE_NAME).exists());
             assert!(!calls.iter().any(|call| call.ends_with(" labby.service")));
             let (outcome, _) = uninstall_recorded(root.path(), "", "").await;
             outcome.unwrap();
             assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn uninstall_reports_a_failed_step_without_naming_an_absent_service() {
+        let root = tempfile::tempdir().unwrap();
+        write_units(root.path(), &[WATCHDOG_TIMER_NAME]);
+        let deny = "stop labby-watchdog.timer";
+        let (outcome, calls) = uninstall_recorded(root.path(), "", deny).await;
+        let error = outcome.unwrap_err().to_string();
+        assert!(
+            error.contains("uninstall stopped at labby-watchdog.timer; fix the cause"),
+            "{error}"
+        );
+        assert!(!error.contains("still installed"), "{error}");
+        assert!(root.path().join(WATCHDOG_TIMER_NAME).exists());
+        assert!(!calls.iter().any(|call| call == "daemon-reload"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn uninstall_accepts_unit_links_that_disable_already_removed() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        write_units(elsewhere.path(), &ALL_UNITS);
+        for unit in ALL_UNITS {
+            std::os::unix::fs::symlink(elsewhere.path().join(unit), root.path().join(unit))
+                .unwrap();
+        }
+        let outcome = uninstall_units_with(root.path(), |args| {
+            if args[0] == "disable" {
+                std::fs::remove_file(root.path().join(args.last().unwrap())).unwrap();
+            }
+            std::future::ready(Ok(CommandCapture {
+                status: ExitStatus::from_raw(0),
+                stdout: "inactive\n".into(),
+                stderr: String::new(),
+            }))
+        })
+        .await
+        .unwrap();
+        assert!(outcome.changed);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 4);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn uninstall_removes_masked_units_and_keeps_going_past_dangling_links() {
+        let root = tempfile::tempdir().unwrap();
+        write_units(root.path(), &[SERVICE_NAME]);
+        std::os::unix::fs::symlink("/dev/null", root.path().join(WATCHDOG_TIMER_NAME)).unwrap();
+        std::os::unix::fs::symlink("/absent/unit", root.path().join(WATCHDOG_SERVICE_NAME))
+            .unwrap();
+        let (outcome, calls) = uninstall_recorded(root.path(), "", "").await;
+        assert_eq!(
+            outcome.unwrap().message,
+            "labby.service disabled and removed; also removed labby-watchdog.timer"
+        );
+        assert!(std::fs::symlink_metadata(root.path().join(WATCHDOG_TIMER_NAME)).is_err());
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.ends_with("labby-watchdog.service"))
+        );
+        assert!(!root.path().join(SERVICE_NAME).exists());
     }
 
     #[test]

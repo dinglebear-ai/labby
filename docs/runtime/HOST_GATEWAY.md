@@ -143,7 +143,9 @@ unbounded restart loop.
 `labby host service uninstall -y` stops, disables, and removes the watchdog
 timer, probe, and escalation units before it removes `labby.service`. It also
 removes watchdog units on a host where `labby.service` is already gone. The
-recovery log stays in place.
+recovery log stays in place. If a watchdog unit cannot be stopped, disabled, or
+removed, uninstall stops there with an error and leaves `labby.service`
+installed. Fix the reported cause and run the command again.
 
 The stock unit limits the service to 4 GiB of memory and 1,000 tasks. Five
 starts within 60 seconds can exhaust its restart allowance. When the memory runs
