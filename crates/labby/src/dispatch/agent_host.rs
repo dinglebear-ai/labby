@@ -30,7 +30,9 @@ use tokio::sync::OnceCell;
 
 use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
-use crate::dispatch::helpers::{action_schema, help_payload, optional_bool, optional_str, require_str, to_json};
+use crate::dispatch::helpers::{
+    action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
+};
 
 pub mod mcp_tokens;
 
