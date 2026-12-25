@@ -31,12 +31,14 @@ const command = (id: string, title: string): Action[] => [
 async function openChat(t: TestContext) {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work', setItem: () => undefined, removeItem: () => undefined } })
   const turns = [finished('t0', 'First')]
+  const log: string[] = []
   const dispatched: Array<{ channel: string; action: Action }> = []
   let seq = 0
   let opened = 0
   let subscribed = 0
   let finishCreate: (() => void) | undefined
-  const sessions = [SESSION]
+  let held: Array<() => void> | undefined
+  const sessions = [SESSION, 'ahp-session:/s2']
   const agents = [{ provider: 'claude', displayName: 'Claude', description: '', models: [] }, { provider: 'other', displayName: 'Other', description: '', models: [] }]
   let far: ReturnType<typeof InMemoryTransport.pair>[1]
   const open = async () => {
@@ -47,12 +49,13 @@ async function openChat(t: TestContext) {
       for (let frame = await end.recv(); frame; frame = await end.recv()) {
         if (frame.kind !== 'text') continue
         const { id, method, params } = JSON.parse(frame.text)
+        log.push(`${method} ${params?.channel ?? ''}`)
         if (method === 'dispatchAction') { dispatched.push(params); continue }
         if (id === undefined) continue
         let result: unknown = null
         if (method === 'initialize') result = { protocolVersion: '1.1.0', serverSeq: seq, snapshots: [{ resource: 'ahp-root://', fromSeq: seq, state: { agents } }] }
-        if (method === 'listSessions') result = { items: sessions.map((resource) => ({ resource, title: 'Shared chat', provider: 'claude', status: 1 })) }
-        if (method === 'createSession') await new Promise<void>((resolve) => { finishCreate = resolve })
+        if (method === 'listSessions') result = { items: sessions.map((resource) => ({ resource, title: resource === SESSION ? 'Shared chat' : 'Second chat', provider: 'claude', status: 1 })) }
+        if (method === 'createSession') { finishCreate = () => far.send(JSON.stringify({ jsonrpc: '2.0', id, result: null })); continue }
         if (method === 'subscribe') {
           subscribed += 1
           const uri = String(params.channel)
@@ -61,7 +64,9 @@ async function openChat(t: TestContext) {
             : { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: uri === CHAT ? turns : [] }
           result = { snapshot: { resource: uri, fromSeq: seq, state } }
         }
-        end.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
+        const answer = () => { void end.send(JSON.stringify({ jsonrpc: '2.0', id, result })) }
+        if (method === 'subscribe' && held) held.push(answer)
+        else answer()
       }
     })()
     const client = new AhpClient(near)
@@ -94,10 +99,13 @@ async function openChat(t: TestContext) {
   await press('Shared chat')
   await settle(50)
   return {
-    turns, dispatched, settle, press, toggle, composer,
+    turns, dispatched, log, settle, press, toggle, composer,
     opened: () => opened,
     subscribed: () => subscribed,
     finishCreate: () => finishCreate?.(),
+    /** Keeps the answers to `subscribe` back until `answer`. */
+    hold: () => { held = [] },
+    answer: () => { const waiting = held; held = undefined; waiting?.forEach((send) => send()) },
     /** The host applies actions of the chat, in one go. */
     tell: (...actions: Action[]) => {
       for (const action of actions) far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel: CHAT, serverSeq: ++seq, action } }))
@@ -287,4 +295,100 @@ test('a chat Phoenix left, by another chat or a closed panel, is not drawn any m
   await chat.settle()
   assert.deepEqual(chat.messages(), [])
   assert.equal(chat.working(), false)
+})
+
+test('a new chat that is still starting is not mixed up with a turn that goes on in the chat it leaves', async (t) => {
+  const chat = await openChat(t)
+  await chat.press('Edit message')
+  await chat.write('Something else')
+  await chat.submit()
+  await chat.settle(50)
+  chat.tell(chat.begin('t1', 'Theirs'), ...command('t1', 'ls'))
+  await chat.settle(600)
+  assert.equal(chat.messages().at(-1), 'Something else')
+  assert.deepEqual(chat.approvals(), [], 'the approval belongs to the other chat')
+  await chat.press('Stop Phoenix')
+  await chat.settle(20)
+  assert.deepEqual(chat.dispatched, [], 'the turn of the other client is not stopped')
+  await chat.toggle()
+  await chat.settle(50)
+  await chat.toggle()
+  await chat.settle()
+  assert.equal(chat.messages().at(-1), 'Something else', 'also after the panel was closed and opened')
+  assert.ok(chat.working())
+})
+
+test('coming back to a chat while the new one still starts follows it again', async (t) => {
+  const chat = await openChat(t)
+  await chat.press('Edit message')
+  await chat.write('Something else')
+  await chat.submit()
+  await chat.settle(50)
+  await chat.press('Switch Phoenix thread')
+  await chat.press('Shared chat')
+  await chat.settle(50)
+  chat.tell(chat.begin('t1', 'Theirs'), { type: 'chat/turnComplete', turnId: 't1', duration: 1 })
+  await chat.settle()
+  assert.equal(chat.messages().at(-1), 'Theirs')
+  assert.equal(chat.working(), false)
+})
+
+test('Working is what the open chat does, right after another chat or the panel is opened', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Theirs'))
+  await chat.settle()
+  assert.ok(chat.working())
+  await chat.toggle()
+  await chat.settle(50)
+  await chat.toggle()
+  await chat.settle(50)
+  assert.equal(chat.working(), false, 'the turn ended while the panel was closed')
+  chat.tell(chat.begin('t2', 'Theirs'))
+  await chat.settle()
+  assert.ok(chat.working())
+  await chat.press('Switch Phoenix thread')
+  await chat.press('Second chat')
+  await chat.settle(50)
+  assert.deepEqual(chat.messages(), [])
+  assert.equal(chat.working(), false)
+})
+
+test('a panel closed during its own turn lets go of the chat when the turn ends', async (t) => {
+  const chat = await openChat(t)
+  await chat.write('Mine')
+  await chat.submit()
+  await chat.settle(20)
+  chat.turns.push(finished(String(chat.dispatched.at(-1)!.action.turnId), 'Mine'))
+  chat.log.length = 0
+  await chat.toggle()
+  // In short steps, since a step renders when it ends.
+  for (let step = 0; step < 18; step += 1) await chat.settle(50)
+  assert.deepEqual(chat.log.slice(-4), [`subscribe ${SESSION}`, `subscribe ${CHAT}`, `unsubscribe ${CHAT}`, `unsubscribe ${SESSION}`])
+  await chat.toggle()
+  await chat.settle(50)
+  assert.equal(chat.messages().at(-1), 'Mine is done')
+  assert.equal(chat.working(), false)
+})
+
+test('a chat that is being read again when the panel closes is let go once it is read', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Theirs'))
+  await chat.settle()
+  chat.log.length = 0
+  chat.hold()
+  chat.drop()
+  for (let step = 0; step < 30 && !chat.log.includes(`subscribe ${SESSION}`); step += 1) await chat.settle(50)
+  await chat.toggle()
+  chat.answer()
+  await chat.settle(600)
+  assert.deepEqual(chat.log.slice(-4), [`subscribe ${SESSION}`, `subscribe ${CHAT}`, `unsubscribe ${CHAT}`, `unsubscribe ${SESSION}`])
+})
+
+test('editing a message takes its answer off the screen, and keeps what came before', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Second'), { type: 'chat/responsePart', turnId: 't1', part: { kind: 'markdown', id: 'm', content: 'Second is done' } }, { type: 'chat/turnComplete', turnId: 't1', duration: 1 })
+  await chat.settle()
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit message"]')].at(-1)!.click())
+  assert.deepEqual(chat.messages(), ['First', 'First is done'])
+  assert.equal(chat.composer().value, 'Second')
 })

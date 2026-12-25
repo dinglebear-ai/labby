@@ -76,9 +76,14 @@ export function PhoenixAvailability() {
   const closeAfterTurnRef = useRef<string | undefined>(undefined)
   const sessionIdRef = useRef<string | undefined>(undefined)
   const modelRef = useRef('')
-  // The open session while this page sends from it, so what it reads meanwhile never ends the send.
-  const pendingSendRef = useRef<string | undefined>(undefined)
+  const openRef = useRef(open)
   const requestGenerationRef = useRef(0)
+  // The message this page is sending: the chat it is in, and whether that chat is being left for a new one.
+  const pendingSendRef = useRef<{ generation: number; sessionId?: string; starting: boolean } | undefined>(undefined)
+  const pendingSend = (id: string) => {
+    const pending = pendingSendRef.current
+    return pending?.sessionId === id && pending.generation === requestGenerationRef.current ? pending : undefined
+  }
 
   // Phoenix docks as a left column; the shell moves the sheet, pill and dock aside.
   useEffect(() => {
@@ -127,6 +132,15 @@ export function PhoenixAvailability() {
     }
   }, [identity])
 
+  // Shows a session, and whether a turn runs there, whoever started it.
+  const follow = useCallback((id: string, current: PhoenixSession, draw = true) => {
+    const pending = pendingSend(id)
+    // The host does not have this page's message yet, so the panel is ahead of it.
+    if (pending?.starting || (pending && current.running === false)) return
+    if (draw) showSession(current)
+    if (current.running !== undefined) setSending(current.running)
+  }, [])
+
   useEffect(() => {
     if (!open || session.status !== 'authenticated') return
     const controller = new AbortController()
@@ -140,8 +154,7 @@ export function PhoenixAvailability() {
         // Closing the panel stopped watching the open chat, so it is read again.
         void agentHost.read(resumed).then((thread) => {
           if (controller.signal.aborted || resumed !== sessionIdRef.current) return void agentHost.release(resumed)
-          showSession(thread)
-          if (thread.running) setSending(true)
+          follow(resumed, thread)
         }, (reason: unknown) => {
           if (!controller.signal.aborted && resumed === sessionIdRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not read this chat again')
         })
@@ -160,7 +173,7 @@ export function PhoenixAvailability() {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Phoenix status is unavailable')
     })
     return () => controller.abort()
-  }, [agentHost, identity, open, session.status])
+  }, [agentHost, follow, identity, open, session.status])
 
   useEffect(() => {
     if (!open || session.status !== 'authenticated' || status?.available !== true) return
@@ -171,6 +184,7 @@ export function PhoenixAvailability() {
     return () => controller.abort()
   }, [agentHost, identity, open, session.status, status?.available])
 
+  useEffect(() => { openRef.current = open }, [open])
   useEffect(() => { sessionIdRef.current = sessionId }, [sessionId])
   useEffect(() => { modelRef.current = model }, [model])
   // A read or start that a newer navigation superseded still subscribed on the host; let it go.
@@ -210,14 +224,6 @@ export function PhoenixAvailability() {
     setVisited((current) => [...current, cards[missed].id])
   }
 
-  // Shows a session, and whether a turn runs there, whoever started it.
-  const follow = useCallback((id: string, current: PhoenixSession) => {
-    // The host does not have this page's message yet, so the panel is ahead of it.
-    if (current.running === false && pendingSendRef.current === id) return
-    showSession(current)
-    if (current.running !== undefined) setSending(current.running)
-  }, [])
-
   // The open chat is drawn again when it changes on the host, also by another client.
   // `sending` is a dependency because the end of a send may leave another turn running.
   useEffect(() => {
@@ -226,10 +232,8 @@ export function PhoenixAvailability() {
     const redraw = () => {
       timer = undefined
       const current = sessionId === sessionIdRef.current ? agentHost.watched(sessionId) : undefined
-      if (!current) return
       // A transcript cut for an edit stays until the chat itself changes.
-      if (current !== shownRef.current) follow(sessionId, current)
-      else if (current.running) setSending(true)
+      if (current) follow(sessionId, current, current !== shownRef.current)
     }
     const stop = agentHost.onChange(() => { timer ??= window.setTimeout(redraw, REDRAW_MS) })
     redraw()
@@ -240,7 +244,7 @@ export function PhoenixAvailability() {
   useEffect(() => {
     if (!sending || !sessionId) return
     // A closed panel only waits for a turn of its own.
-    if (!open && pendingSendRef.current !== sessionId) return
+    if (!open && !pendingSend(sessionId)) return
     const controller = new AbortController()
     let reading = false
     const refresh = async () => {
@@ -249,7 +253,7 @@ export function PhoenixAvailability() {
       try {
         const current = await agentHost.read(sessionId)
         if (controller.signal.aborted) {
-          if (sessionId !== sessionIdRef.current) void agentHost.release(sessionId)
+          if (!openRef.current || sessionId !== sessionIdRef.current) void agentHost.release(sessionId)
         } else {
           follow(sessionId, current)
         }
@@ -277,10 +281,10 @@ export function PhoenixAvailability() {
     setInput((current) => current === draft ? '' : current)
     setAttachments([])
     setMessages((current) => [...current, { role: 'user', text: displayText }])
-    let sentOn = sessionId
-    pendingSendRef.current = sentOn
+    let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
+    const pending = { generation: requestGeneration, sessionId, starting: !activeSessionId }
+    pendingSendRef.current = pending
     try {
-      let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
       if (!activeSessionId) {
         const started = await agentHost.start(model || undefined, undefined, undefined, agentChoices.picks)
         if (requestGeneration !== requestGenerationRef.current) {
@@ -294,8 +298,7 @@ export function PhoenixAvailability() {
         setNewThreadOnSend(modelRef.current !== model)
         setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: displayText.slice(0, 54), preview: displayText, model: model || null, message_count: 1, turn_status: 'in_progress' }, ...current])
       }
-      sentOn = activeSessionId
-      pendingSendRef.current = activeSessionId
+      Object.assign(pending, { sessionId: activeSessionId, starting: false })
       const updated = await agentHost.send(activeSessionId, text, outgoingAttachments)
       if (requestGeneration !== requestGenerationRef.current) return
       showSession(updated)
@@ -306,7 +309,9 @@ export function PhoenixAvailability() {
       setMessages((current) => current.filter((message, index) => index !== current.length - 1 || message.role !== 'user' || message.text !== displayText))
       setError(reason instanceof Error ? reason.message : 'Phoenix could not complete the turn')
     } finally {
-      if (pendingSendRef.current === sentOn) pendingSendRef.current = undefined
+      if (pendingSendRef.current === pending) pendingSendRef.current = undefined
+      // A closed panel watched the chat only for this turn.
+      if (!openRef.current && pending.sessionId) void agentHost.release(pending.sessionId)
       if (requestGeneration === requestGenerationRef.current) {
         setSending(false)
         const closing = closeAfterTurnRef.current
@@ -409,7 +414,8 @@ export function PhoenixAvailability() {
   }
 
   const interruptTurn = async () => {
-    if (!sessionId || !sending || interrupting) return
+    // While a new chat starts, a turn in the chat it leaves is not the one to stop.
+    if (!sessionId || !sending || interrupting || pendingSend(sessionId)?.starting) return
     const requestGeneration = requestGenerationRef.current
     const isCurrent = () => requestGeneration === requestGenerationRef.current
     setInterrupting(true)
@@ -463,6 +469,15 @@ export function PhoenixAvailability() {
     setAttachments([])
     setInput(text)
     setWorkflowNotice('New conversation: only this prompt is copied. Earlier messages and attachments are not included. Review it before sending.')
+  }
+
+  const editFrom = (index: number, text: string) => {
+    // What the agent did in the turns that go away goes with them.
+    const cut = new Set(messages.slice(index).map((message) => message.turn_id).filter(Boolean))
+    setInput(text)
+    setMessages(messages.slice(0, index))
+    setEvents(events.filter((event) => !cut.has((event.params as { turnId?: string } | undefined)?.turnId)))
+    setNewThreadOnSend(true)
   }
 
   const copyMessage = async (text: string, index: number) => {
@@ -580,7 +595,7 @@ export function PhoenixAvailability() {
     {connecting ? <div role="status" className="m-auto flex items-center gap-2 rounded-[11px] border border-aurora-accent-pink/30 bg-aurora-accent-pink/[.06] px-4 py-3 text-[11.5px] font-bold text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span>Connecting to Phoenix</div> : available ? <>
       <div ref={scrollRef} role="log" aria-live="polite" className="aurora-scrollbar phoenix-chat">
         {messages.length === 0 && <p className="phoenix-meta">Connected to this Labby's agent host. Ask a question, or start with a suggestion below.</p>}
-        <PhoenixConversation messages={messages} events={events} copiedIndex={copiedIndex} onRetry={retryFrom} onCopy={(text, index) => { void copyMessage(text, index) }} onEdit={(index, text) => { setInput(text); setMessages(messages.slice(0, index)); setNewThreadOnSend(true) }}/>
+        <PhoenixConversation messages={messages} events={events} copiedIndex={copiedIndex} onRetry={retryFrom} onCopy={(text, index) => { void copyMessage(text, index) }} onEdit={editFrom}/>
         {approvals.map((approval) => <PhoenixApprovalCard key={approval.toolCallId} approval={approval} onAnswer={(optionId) => void answerApproval(approval, optionId)}/>)}
         {inputs.map((request) => <PhoenixAgentQuestion key={`${sessionId}:${request.requestId}`} request={request} problem={unanswered?.id === `${sessionId}:${request.requestId}` ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
