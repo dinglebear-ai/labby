@@ -446,7 +446,7 @@ test('SettingsScalarSection announces the reason a field was refused until Reset
 
     await click([...view.container.querySelectorAll('button')].find((button) => button.textContent === 'Reset') ?? null)
     assert.equal(input.value, '127.0.0.1')
-    assert.equal(view.container.querySelector('[role="alert"]'), null, 'Reset removes the refusal')
+    assert.equal(view.container.querySelectorAll('[role="alert"]').length, 0, 'Reset removes the refusal')
     assert.equal(input.getAttribute('aria-invalid'), 'false')
   } finally {
     await view.unmount()
@@ -525,7 +525,7 @@ test('SettingsScalarSection drops text typed into a field that the running save 
     await setInputValue(filter, 'labby=trace')
     await act(async () => answer())
     assert.deepEqual([filter.value, filter.disabled], ['labby=debug', true])
-    assert.equal(view.container.querySelector('[data-slot="checkbox"]'), null, 'nothing is left to save')
+    assert.equal(view.container.querySelectorAll('[data-slot="checkbox"]').length, 0, 'nothing is left to save')
   } finally {
     await view.unmount()
     setupApi.settingsEnvUpdate = originalEnvUpdate
