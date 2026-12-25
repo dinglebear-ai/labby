@@ -1429,6 +1429,12 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   pointer-events: none;
 }
 
+/* The dock comes later on the same layer, so it would cover the last rows of a
+   menu that reaches it on a short screen. */
+.orbit-chrome:has([role='menu']) {
+  z-index: calc(var(--z-popover) + 1);
+}
+
 .orbit-chrome > * {
   pointer-events: auto;
 }
