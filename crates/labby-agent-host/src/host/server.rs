@@ -235,7 +235,7 @@ struct Inner<S, P, A, M> {
     /// For each owner, held by a file request that looks at a file and then
     /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
-    file_writes: Mutex<std::collections::HashMap<OwnerId, Arc<Mutex<()>>>>,
+    file_writes: Mutex<HashMap<OwnerId, Arc<Mutex<()>>>>,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {

@@ -292,7 +292,7 @@ impl Core {
             .collect();
         for (uri, claim) in claims {
             let claimed = json!({"type": "terminal/claimed", "claim": super::to_value(&claim)});
-            self.commit_internal(&uri, super::action(claimed));
+            self.commit_internal(&uri, action(claimed));
         }
     }
 
