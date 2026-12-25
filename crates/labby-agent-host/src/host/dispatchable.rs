@@ -20,10 +20,10 @@ use ahp_types::state::{
 
 use serde_json::Value;
 
-use crate::map::CURSORS_KEY;
-
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
+const WATCH_PREFIX: &str = "ahp-resource-watch:/";
+const TERMINAL_PREFIX: &str = "ahp-terminal:/";
 
 /// Client-dispatchable action types on the channels this host serves.
 const CLIENT_DISPATCHABLE: &[&str] = &[
@@ -60,6 +60,11 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "chat/inputAnswerChanged",
     "chat/inputCompleted",
     "chat/truncated",
+    "terminal/input",
+    "terminal/resized",
+    "terminal/claimed",
+    "terminal/titleChanged",
+    "terminal/cleared",
 ];
 
 /// The kind of channel a URI names.
@@ -68,6 +73,9 @@ pub(super) enum Kind {
     Root,
     Session,
     Chat,
+    /// A file watch, which only the host sends actions on.
+    Watch,
+    Terminal,
 }
 
 impl Kind {
@@ -76,6 +84,8 @@ impl Kind {
             Self::Root => "root",
             Self::Session => "session",
             Self::Chat => "chat",
+            Self::Watch => "resource watch",
+            Self::Terminal => "terminal",
         }
     }
 }
@@ -88,6 +98,10 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if uri.strip_prefix(CHAT_PREFIX).is_some_and(valid_id) {
         Some(Kind::Chat)
+    } else if uri.strip_prefix(WATCH_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Watch)
+    } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Terminal)
     } else {
         None
     }
@@ -106,6 +120,12 @@ pub(super) fn session_uri(id: &str) -> String {
 /// A fresh chat URI.
 pub(crate) fn new_chat_uri() -> String {
     format!("{CHAT_PREFIX}{}", uuid::Uuid::new_v4())
+}
+
+/// A fresh file watch URI.
+#[cfg(unix)]
+pub(super) fn new_watch_uri() -> String {
+    format!("{WATCH_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
 /// A local path as a `file://` URI, percent-encoding what a URI path cannot
@@ -176,6 +196,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if action_type.starts_with("chat/") {
         Some(Kind::Chat)
+    } else if action_type.starts_with("terminal/") {
+        Some(Kind::Terminal)
     } else {
         None
     }
@@ -194,22 +216,18 @@ pub(super) struct Env<'a> {
     pub(super) rewinding: bool,
     /// Why the session's agent cannot be stopped and started again now.
     pub(super) reopen_refusal: Option<&'static str>,
+    /// The chat lacks history that its agent has.
+    pub(super) partial: bool,
+    pub(super) cuts: Option<&'a Cuts>,
 }
 
-/// The agent's cursor for a cut of `chat` that keeps the turns up to `kept`:
-/// the newest one the session lists for exactly that cut.
-pub(super) fn rewind_point<'a>(
-    session: &'a SessionState,
-    chat: &str,
-    kept: Option<&str>,
-) -> Option<&'a Value> {
-    let cursors = session.meta.as_ref()?.get(CURSORS_KEY)?.as_array()?;
-    cursors.iter().rev().find(|cursor| {
-        cursor.get("chat").and_then(Value::as_str) == Some(chat)
-            && cursor
-                .get("truncate")
-                .is_some_and(|cut| cut.get("turnId").and_then(Value::as_str) == kept)
-    })
+/// The agent's cursor for each cut of the session's own chat it can follow, by
+/// the last turn that stays.
+pub(crate) type Cuts = HashMap<Option<String>, Value>;
+
+/// Whether the agent takes a listed cursor for `method`.
+pub(crate) fn takes(cursor: &Value, method: &str) -> bool {
+    cursor["capabilities"][method].is_object()
 }
 
 /// `None` when the host should accept the action, otherwise the reason it
@@ -234,6 +252,10 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
             .session
             .and_then(|session| validate_session(env, session, action)),
         Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
+        // No client action has this scope.
+        Kind::Watch => None,
+        // The host checks the rest against its clients and the shell.
+        Kind::Terminal => None,
     }
 }
 
@@ -615,12 +637,27 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             Some("a turn is in progress; stop it first".to_owned())
         }
         StateAction::ChatTruncated(_) if env.rewinding => {
-            Some("the agent is still going back to an earlier point".to_owned())
+            Some("the agent is still going back to an earlier point, or deletes the session".to_owned())
+        }
+        // The agent would lose what nobody has seen.
+        StateAction::ChatTruncated(cut)
+            if env.partial
+                && cut.turn_id.is_none()
+                && env.cuts.is_none_or(|cuts| !cuts.contains_key(&None)) =>
+        {
+            Some("the chat does not show its whole history, so it cannot be cut as a whole".to_owned())
         }
         StateAction::ChatTruncated(cut) => env
             .session
-            .and_then(|session| rewind_point(session, &chat.resource, cut.turn_id.as_deref()))
-            .is_none()
+            .filter(|session| session.default_chat.as_deref() == Some(chat.resource.as_str()))
+            .is_none_or(|_| {
+                let listed = env.cuts.is_some_and(|cuts| cuts.contains_key(&cut.turn_id));
+                // A cut of all of it needs no cursor: the session goes on in a
+                // new one of its agent. A chat that shows nothing may only not
+                // have its history yet.
+                let whole = cut.turn_id.is_none() && !chat.turns.is_empty();
+                !listed && !whole
+            })
             .then(|| {
                 "the agent cannot go back to this point; `_meta.acpCursors` lists where it can, with a `truncate` each".to_owned()
             }),
@@ -747,7 +784,8 @@ mod tests {
         assert_eq!(kind_of("ahp-chat:/abc"), Some(Kind::Chat));
         assert_eq!(kind_of("ahp-session:/"), None);
         assert_eq!(kind_of("ahp-session:/a b"), None);
-        assert_eq!(kind_of("ahp-terminal:/x"), None);
+        assert_eq!(kind_of("ahp-terminal:/x"), Some(Kind::Terminal));
+        assert_eq!(kind_of("ahp-canvas:/x"), None);
         assert_eq!(session_id_of("ahp-session:/abc"), Some("abc"));
     }
 
@@ -783,6 +821,8 @@ mod tests {
             cancellable: false,
             rewinding: false,
             reopen_refusal: None,
+            partial: false,
+            cuts: None,
         };
         let action: StateAction = serde_json::from_value(
             serde_json::json!({"type":"root/activeSessionsChanged","activeSessions":3}),
@@ -827,6 +867,8 @@ mod tests {
             cancellable: false,
             rewinding: false,
             reopen_refusal: None,
+            partial: false,
+            cuts: None,
         };
         for truncate in [
             serde_json::json!({"type": "chat/truncated"}),

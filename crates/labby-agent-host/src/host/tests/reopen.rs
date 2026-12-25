@@ -321,3 +321,89 @@ async fn a_steering_message_on_its_way_holds_off_the_next_restart() {
     assert!(refused.unwrap().contains("steering message"));
     gate.add_permits(10);
 }
+
+/// A stored chat that a client opened is read by an agent that stops again. A
+/// change of the folders or MCP servers waits for that, and starts no agent of
+/// its own.
+#[tokio::test]
+async fn a_chat_being_read_is_not_restarted_for_a_change() {
+    let (first, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&first, "alice");
+    alice.initialize("c1").await;
+    let acp = json!({"mcpServers": given(&["browser", "notes"])});
+    create(&mut alice, S1, acp).await;
+    is_ready(&first, S1).await;
+    store.had_a_message("s1");
+    let second = Host::new(
+        Limits::default(),
+        store,
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut alice = Client::new(&second, "alice");
+    alice.initialize("c2").await;
+    let snapshot = alice.call("subscribe", json!({"channel": S1})).await;
+    let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
+
+    let gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    started_times(&provider, "s1", 2).await;
+    let mode = json!({"type": "session/configChanged", "config": {"mode": "plan"}});
+    for (seq, change) in [
+        folder("file:///var"),
+        server("Stop", "browser"),
+        server("Stop", "notes"),
+        server("Start", "notes"),
+        mode,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = i64::try_from(seq).unwrap() + 1;
+        assert_eq!(act(&mut alice, S1, seq, change).await, None);
+    }
+    let closes = || {
+        let calls = provider.calls();
+        calls.iter().filter(|call| *call == "close s1").count()
+    };
+    assert_eq!((starts(&provider, "s1"), closes()), (2, 0));
+
+    // The start that was asked for goes with every change, after the reading.
+    gate.add_permits(20);
+    started_times(&provider, "s1", 3).await;
+    lists(&second, S1, &[("browser", "stopped"), ("notes", "ready")]).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!((starts(&provider, "s1"), closes()), (3, 1));
+    let calls = provider.calls();
+    let last = calls.iter().rfind(|call| call.starts_with("start "));
+    assert!(last.unwrap().contains("s1 /tmp/work"), "{calls:?}");
+    let state = second.dispatcher().session_state(S1).unwrap();
+    assert_eq!(state.config.unwrap().values["mode"], "plan");
+    let folders = state.working_directories.unwrap();
+    assert!(folders.contains(&"file:///var".to_owned()), "{folders:?}");
+}
+
+/// A chat with no message yet has no history to run an agent for.
+#[tokio::test]
+async fn a_chat_with_no_message_yet_is_not_read() {
+    let (first, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&first, "alice");
+    alice.initialize("c1").await;
+    create(&mut alice, S1, json!({})).await;
+    is_ready(&first, S1).await;
+    let second = Host::new(
+        Limits::default(),
+        store,
+        provider.clone(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut alice = Client::new(&second, "alice");
+    alice.initialize("c2").await;
+    let snapshot = alice.call("subscribe", json!({"channel": S1})).await;
+    let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
+    alice.call("subscribe", json!({"channel": chat})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(starts(&provider, "s1"), 1);
+}

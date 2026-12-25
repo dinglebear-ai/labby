@@ -1,8 +1,8 @@
 //! AHP host core: connections, channels, per-session sequence numbers,
 //! subscriptions and replay after reconnect.
 //!
-//! The host serves AHP 1.1's root, session and chat channels to any number
-//! of connections and keeps their state with the `ahp` crate's reducers. It
+//! The host serves AHP 1.1's root, session, chat and terminal channels to any
+//! number of connections and keeps their state with the `ahp` crate's reducers. It
 //! is generic over the crate's seams: it starts, resumes and stops adapters
 //! through a [`ProviderRuntime`](crate::ProviderRuntime), picks their account
 //! through an [`AccountResolver`](crate::AccountResolver), keeps the session
@@ -21,8 +21,12 @@
 mod dispatchable;
 mod owners;
 mod replay;
+#[cfg(unix)]
+mod resources;
 mod server;
 mod state;
+#[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
+mod terminal;
 
 use std::future::Future;
 
@@ -33,7 +37,7 @@ use ahp_types::state::Turn;
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 
-pub(crate) use dispatchable::{file_uri, new_chat_uri};
+pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
 pub(crate) use state::WorkerChat;
 
 use crate::{AccountId, ForkPoint, ProviderEvent, SessionId};
@@ -72,6 +76,10 @@ enum Job {
     EndHold,
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
+    /// A client opened the chat of a session that has not run since the host
+    /// started: read its history from the agent. Only a few sessions are read
+    /// at a time, and this one may go ahead once it holds a permit.
+    ReadHistory(Option<tokio::sync::OwnedSemaphorePermit>),
     /// Write the session's title and working directories to the index.
     Persist,
     /// Write the session's extras beside the index.
@@ -91,12 +99,26 @@ struct Reopen {
     server: Option<(String, bool)>,
 }
 
+/// How a session's agent goes back to an earlier point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoBack {
+    /// `session/rewind`: the agent cuts its own session.
+    Rewind,
+    /// `session/fork`: the session goes on in a copy that ends there.
+    Fork,
+    /// `session/new`: nothing is left, so the session goes on in an empty one.
+    New,
+}
+
 /// A client's `chat/truncated`, already applied to the chat.
 #[derive(Debug, Clone)]
 pub struct Rewind {
     /// The chat's URI.
     pub chat: String,
-    /// The agent's cursor for the point it goes back to.
+    /// How the agent goes back.
+    pub how: GoBack,
+    /// The agent's cursor for the point it goes back to; empty for
+    /// [`GoBack::New`], which needs none.
     pub cursor_id: String,
     /// Where the agent said that point is. A restarted agent can have another
     /// cursor there.
@@ -212,13 +234,23 @@ pub trait Mapper<P>: Send + Sync + 'static {
         serde_json::Map::new()
     }
 
+    /// The host keeps these settings for the agent's next start. They are newer
+    /// than what [`Self::session_detached`] returned.
+    fn settings_kept(
+        &self,
+        _session: &SessionId,
+        _settings: &serde_json::Map<String, serde_json::Value>,
+    ) {
+    }
+
     /// The host ended a turn itself, before its prompt went out.
     fn turn_failed(&self, _session: &SessionId, _turn_id: &str) {}
 
     /// Wait until this mapper has handled all the agent has sent so far. An
-    /// answer to a request can overtake what the agent sent before it.
-    fn caught_up(&self, _session: &SessionId) -> impl Future<Output = ()> + Send {
-        std::future::ready(())
+    /// answer to a request can overtake what the agent sent before it. Returns
+    /// `false` when that takes too long.
+    fn caught_up(&self, _session: &SessionId) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
     }
 
     /// The session's adapter (re)started with this session result, whose

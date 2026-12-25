@@ -255,10 +255,13 @@ pub async fn auth_dispatch_observability(request: Request, next: Next) -> Respon
         HeaderValue::from_static("no-referrer"),
     );
     if matches!(action, "oauth.callback" | "oauth.native_callback") {
-        response.headers_mut().insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
-        );
+        // Pages set their own policy, which allows their inline styles.
+        response
+            .headers_mut()
+            .entry(header::CONTENT_SECURITY_POLICY)
+            .or_insert(HeaderValue::from_static(
+                "default-src 'none'; frame-ancestors 'none'",
+            ));
     }
     response
 }

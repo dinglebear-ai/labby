@@ -496,12 +496,6 @@ impl Translator {
                 });
                 vec![gone, update]
             }
-            // Only v2 has `session/rewind`, whatever a cursor says.
-            "cursor_update" => {
-                let mut update = update;
-                update[MARK] = json!({"rewind": true});
-                vec![update]
-            }
             "config_option_update" => {
                 let mut update = update;
                 config_options(&mut update);
