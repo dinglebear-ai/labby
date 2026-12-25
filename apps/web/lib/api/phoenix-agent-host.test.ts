@@ -61,6 +61,17 @@ test('turns keep the order of the host when a start time is earlier than, equal 
   assert.deepEqual(shown, [0, -300_000, 0, 2, 60_000, -86_400_000].map((ms) => Date.parse(startedAt) + ms), 'the time shown is the one the turn came with')
 })
 
+test('a turn that starts in the millisecond of the last entry above it, a message or an event, goes below it', () => {
+  const turn = (id: string, ms: number, state: string) => ({ id, startedAt: new Date(Date.parse(startedAt) + ms).toISOString(), state, message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: 'done' }] })
+  for (const state of ['complete', 'cancelled']) {
+    const alone = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('above', 0, state)] })
+    const last = Math.max(...alone.messages.map((message) => message.created_at_ms ?? 0), ...alone.events.map((event) => event.received_at_ms ?? 0))
+    const { messages } = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('above', 0, state), turn('below', last - Date.parse(startedAt), 'complete')] })
+    const below = messages.find((message) => message.turn_id === 'below')
+    assert.deepEqual([below?.created_at_ms, below?.sent_at_ms], [last + 1, last], state)
+  }
+})
+
 test('a running turn exposes its pending approval and question, and no final answer', () => {
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',
