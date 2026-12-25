@@ -251,6 +251,7 @@ export function SnippetsPageContent() {
   const [executionPreview, setExecutionPreview] = React.useState<{name:string;executionId?:string;params:Record<string,unknown>;epoch:number}>()
   const [builderInputSpecsState, setBuilderInputSpecsState] = React.useState<Record<string,SnippetInputSpec>>({})
   const [builderMappingError, setBuilderMappingError] = React.useState('')
+  const [builderUncommittedText, setBuilderUncommittedText] = React.useState(false)
   const [builderEditDigest, setBuilderEditDigest] = React.useState<string>()
   const [workflowPlan, setWorkflowPlan] = React.useState<WorkflowPlan>({version:1,steps:[]})
   const [editDigest, setEditDigest] = React.useState<string | undefined>()
@@ -434,6 +435,7 @@ export function SnippetsPageContent() {
   const resetCreate = () => {
     setBuilderInputSpecsState({})
     setBuilderEditDigest(undefined)
+    setBuilderMappingError('')
     setCreateStep(0)
     setCreateIntent('inspect')
     setWorkflowPlan({version:1,steps:[]})
@@ -457,7 +459,7 @@ export function SnippetsPageContent() {
   const requestCloseDraft = (kind: 'create' | 'edit') => {
     if (kind === 'create' ? creating : saving) return
     const changed = kind === 'create'
-      ? createDraft !== openedCreateDraftRef.current
+      ? createDraft !== openedCreateDraftRef.current || Boolean(builderMappingError) || builderUncommittedText
       : editBody !== (selectedDetail?.body ?? '') || editDescription !== (selectedDetail?.description ?? '')
     if (changed) setDiscardDraft(kind)
     else closeDraft(kind)
@@ -1115,7 +1117,7 @@ export function SnippetsPageContent() {
           </section>
       </div>
       <Dialog open={createOpen} onOpenChange={(open) => { if (open) setCreateOpen(true); else requestCloseDraft('create') }}>
-        <DialogContent className="max-w-3xl">
+        <DialogContent className="max-w-3xl" showCloseButton={!creating}>
           <DialogHeader className="shrink-0">
             <DialogTitle className="flex items-center gap-2"><WandSparkles className="size-5 text-cyan-400" /> Build a snippet</DialogTitle>
             <DialogDescription>
@@ -1155,7 +1157,7 @@ export function SnippetsPageContent() {
                   <p className="text-xs text-aurora-text-muted">{createIntent === 'custom' ? 'Continue to edit your async JavaScript source. Tools are optional for custom code.' : 'Choose tools below. Each addition creates a separate named step.'}</p>
                   <p className="text-xs text-aurora-text-muted">{createIntent === 'custom' ? 'Validation checks source syntax and metadata before saving.' : 'Search the current authorized catalog. Add distinct steps, map values, and review dependencies before building.'}</p>
                 </div>
-                {createIntent !== 'custom' ? <WorkflowStepEditor key={authorityEpoch} plan={workflowPlan} sequential={createIntent === 'transform'} onChange={setWorkflowPlan} inputs={(() => { try { const parsed = JSON.parse(createInputJson); return isObject(parsed) && !Array.isArray(parsed) ? parsed : {} } catch { return {} } })()} onInputsChange={inputs => setCreateInputJson(JSON.stringify(inputs,null,2))} schemas={toolSchemas} onValidationError={setBuilderMappingError} declaredInputs={builderInputSpecsState} onInputSchema={(name,schema)=>setBuilderInputSpecsState(current=>({...current,...Object.prototype.hasOwnProperty.call(current,name)?{}:{[name]:inputSpecFromSchema(schema)}}))} onSchema={(id,schema)=>setToolSchemas(current=>({...current,[id]:schema}))} /> : null}
+                {createIntent !== 'custom' ? <WorkflowStepEditor key={authorityEpoch} plan={workflowPlan} sequential={createIntent === 'transform'} onChange={setWorkflowPlan} inputs={(() => { try { const parsed = JSON.parse(createInputJson); return isObject(parsed) && !Array.isArray(parsed) ? parsed : {} } catch { return {} } })()} onInputsChange={inputs => setCreateInputJson(JSON.stringify(inputs,null,2))} schemas={toolSchemas} onValidationError={setBuilderMappingError} onUncommittedText={setBuilderUncommittedText} declaredInputs={builderInputSpecsState} onInputSchema={(name,schema)=>setBuilderInputSpecsState(current=>({...current,...Object.prototype.hasOwnProperty.call(current,name)?{}:{[name]:inputSpecFromSchema(schema)}}))} onSchema={(id,schema)=>setToolSchemas(current=>({...current,[id]:schema}))} /> : null}
                 <div className="grid gap-2">
                   <Label htmlFor="snippet-inputs">Example inputs</Label>
                   <Textarea id="snippet-inputs" value={createInputJson} onChange={(event) => setCreateInputJson(event.target.value)} placeholder={'{"query":"unhealthy services","limit":10}'} className="min-h-20 font-mono text-xs" />
@@ -1164,8 +1166,8 @@ export function SnippetsPageContent() {
               </div>
             ) : (
               <div className="grid gap-3">
-                <div className="flex items-center justify-between"><div><strong className="text-sm">Runnable draft</strong><p className="text-xs text-aurora-text-muted">Validation checks the real Labby snippet parser. Runtime errors remain visible after save.</p></div><Button type="button" size="sm" variant="outline" onClick={() => setExpertCreate((value) => !value)}>{expertCreate ? 'Guided view' : 'Edit code'}</Button></div>
-                {expertCreate ? <Textarea id="snippet-body" aria-label="Snippet source" value={createBody} onChange={(event) => setCreateBody(event.target.value)} className="min-h-64 font-mono text-[12px] leading-5" spellCheck={false} /> : <pre className="max-h-64 overflow-auto rounded-aurora-2 border border-aurora-border-subtle bg-aurora-page-bg/60 p-4 font-mono text-xs leading-5 text-aurora-text-muted whitespace-pre-wrap">{createBody}</pre>}
+                <div className="flex items-center justify-between"><div><strong className="text-sm">Runnable draft</strong><p className="text-xs text-aurora-text-muted">Validation checks the real Labby snippet parser. Runtime errors remain visible after save.</p></div><Button type="button" size="sm" variant="outline" disabled={creating} onClick={() => setExpertCreate((value) => !value)}>{expertCreate ? 'Guided view' : 'Edit code'}</Button></div>
+                {expertCreate ? <Textarea id="snippet-body" aria-label="Snippet source" disabled={creating} value={createBody} onChange={(event) => setCreateBody(event.target.value)} className="min-h-64 font-mono text-[12px] leading-5" spellCheck={false} /> : <pre className="max-h-64 overflow-auto rounded-aurora-2 border border-aurora-border-subtle bg-aurora-page-bg/60 p-4 font-mono text-xs leading-5 text-aurora-text-muted whitespace-pre-wrap">{createBody}</pre>}
               </div>
             )}
             {createError ? <p role="alert" className="text-sm text-aurora-error">{createError}</p> : null}
@@ -1178,7 +1180,7 @@ export function SnippetsPageContent() {
         </DialogContent>
       </Dialog>
       <Dialog open={editOpen} onOpenChange={(open) => { if (open) setEditOpen(true); else requestCloseDraft('edit') }}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl" showCloseButton={!saving}>
           <DialogHeader>
             <DialogTitle>Edit {selected?.name ?? 'snippet'}</DialogTitle>
             <DialogDescription>
@@ -1190,6 +1192,7 @@ export function SnippetsPageContent() {
               <Label htmlFor="snippet-edit-description">Description</Label>
               <Input
                 id="snippet-edit-description"
+                disabled={saving}
                 value={editDescription}
                 onChange={(event) => setEditDescription(event.target.value)}
                 placeholder="What this workflow does"
@@ -1199,6 +1202,7 @@ export function SnippetsPageContent() {
               <Label htmlFor="snippet-edit-body">Snippet body</Label>
               <Textarea
                 id="snippet-edit-body"
+                disabled={saving}
                 value={editBody}
                 onChange={(event) => setEditBody(event.target.value)}
                 className="min-h-64 font-mono text-[13px] leading-5"

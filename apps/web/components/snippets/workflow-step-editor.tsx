@@ -29,6 +29,7 @@ export function WorkflowStepEditor({
   onSchema,
   onValidationError,
   onInputSchema,
+  onUncommittedText,
   sequential = false,
 }: {
   plan: WorkflowPlan
@@ -41,6 +42,8 @@ export function WorkflowStepEditor({
   onInputsChange: (inputs: Record<string, unknown>) => void
   schemas: Record<string, ParameterSchema>
   onValidationError: (error: string) => void
+  /** Whether a step name or dependency list holds typing that is not in the plan yet. */
+  onUncommittedText?: (uncommitted: boolean) => void
   sequential?: boolean
   onInputSchema: (name: string, schema: ParameterSchema) => void
   onSchema: (id: string, schema: ParameterSchema) => void
@@ -108,6 +111,13 @@ export function WorkflowStepEditor({
         (invalid ? `${invalid[0]}: repair parameter JSON before building` : ''),
     )
   }, [drafts, plan, onValidationError, renameError])
+  const uncommittedText = plan.steps.some((step) =>
+    (nameDrafts[step.id] ?? step.id).trim() !== step.id
+    || (dependencyDrafts[step.id] ?? step.dependsOn.join(', ')) !== step.dependsOn.join(', '))
+  useEffect(() => {
+    onUncommittedText?.(uncommittedText)
+    return () => onUncommittedText?.(false)
+  }, [onUncommittedText, uncommittedText])
   const patch = (id: string, changes: Partial<WorkflowPlan['steps'][number]>) =>
     onChange({
       ...plan,
