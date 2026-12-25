@@ -309,6 +309,36 @@ test('every status chip opens exactly the servers it counts', async () => {
   } finally { await view.cleanup() }
 })
 
+test('a disabled server without a catalog does not make the capability totals incomplete', async () => {
+  const unknown = { state: 'unknown', discovered: null, exposed: null }
+  const known = { state: 'known', discovered: 1, exposed: 1 }
+  const observe = (value: unknown) => ({ scope: 'global', tools: value, resources: value, prompts: value, skills: value })
+  const paused = { ...summary, id: 'paused', name: 'paused', enabled: false, connected: false, capability_observation: observe(unknown) }
+  for (const [enabled, shown] of [[false, false], [true, true]] as const) {
+    const view = await mountList((action) => action === 'gateway.list'
+      ? [{ ...summary, capability_observation: observe(known) }, { ...paused, enabled }]
+      : defaultResponse(action))
+    try {
+      await view.wait(() => assert.equal(rowNames(view.container).length, 2))
+      assert.equal(/totals are incomplete/.test(view.container.textContent ?? ''), shown)
+    } finally { await view.cleanup() }
+  }
+})
+
+test('the scan panel lists every config it counts', async () => {
+  const configs = Array.from({ length: 9 }, (_, index) => ({
+    name: `config-${index}`, source_client: 'test', source_path: '/fixture.json', transport: 'stdio', command_preview: 'fixture',
+    env_key_count: 0, already_configured: false, tombstoned: index === 8,
+  }))
+  const view = await mountList((action) => action === 'gateway.discover' ? configs : defaultResponse(action))
+  try {
+    await view.click('Scan configs')
+    await view.wait(() => assert.match(view.container.textContent ?? '', /9 found/))
+    for (const { name } of configs) assert.ok(view.container.querySelector(`[title="${name}"]`), `${name} is listed`)
+    assert.ok([...view.container.querySelectorAll('button')].some(button => button.textContent?.trim() === 'Restore'), 'the removed config can be restored')
+  } finally { await view.cleanup() }
+})
+
 test('Reload all is unavailable while only disabled servers are in view', async () => {
   const view = await mountList((action) => action === 'gateway.list' ? [{ ...summary, enabled: false, connected: false }] : defaultResponse(action))
   try {

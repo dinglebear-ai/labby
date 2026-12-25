@@ -57,6 +57,7 @@ import { describeGatewayOperationalState } from '@/lib/gateway-operational-state
 const DEFAULT_GATEWAY_LENS: GatewayPrimaryLens = 'configured'
 const DEFAULT_DENSITY: 'comfortable' | 'condensed' = 'comfortable'
 const BULK_RELOAD_CONCURRENCY = 4
+const CAPABILITY_KINDS = ['tools', 'resources', 'prompts', 'skills'] as const
 const IMPORT_SKIP_LABELS = {
   already_configured: 'already configured',
   conflict: 'configuration conflicts with an existing server',
@@ -233,7 +234,8 @@ export function GatewayListContent() {
     const operationalStates = items.map((gateway) => describeGatewayOperationalState(gateway))
     const healthy = operationalStates.filter((state) => state.kind === 'healthy').length
     const disconnected = operationalStates.filter((state) => state.kind === 'disconnected').length
-    const capabilities = Object.fromEntries(['tools', 'resources', 'prompts', 'skills'].map(kind => [kind, summarizeCapabilities(items.map(gateway => gateway.status), kind as 'tools' | 'resources' | 'prompts' | 'skills')]))
+    const capabilities = Object.fromEntries(CAPABILITY_KINDS.map(kind => [kind, summarizeCapabilities(items.map(gateway => gateway.status), kind)]))
+    const enabledStatuses = items.filter((gateway) => gateway.enabled ?? true).map((gateway) => gateway.status)
     const tools = capabilities.tools.discovered
 
     const serverStates = items.map((gateway) => {
@@ -260,7 +262,8 @@ export function GatewayListContent() {
       exposedResources: capabilities.resources.exposed,
       discoveredSkills: capabilities.skills.discovered,
       exposedSkills: capabilities.skills.exposed,
-      incompleteCapabilities: Object.values(capabilities).reduce((sum, capability) => sum + capability.incomplete, 0),
+      // A disabled server has no catalog to discover, so it leaves nothing incomplete.
+      incompleteCapabilities: CAPABILITY_KINDS.reduce((sum, kind) => sum + summarizeCapabilities(enabledStatuses, kind).incomplete, 0),
       serverStates,
     }
   }, [items])
@@ -1000,7 +1003,7 @@ function McpConfigImportReviewPanel({
             Review scanned configs
           </summary>
           <div className="grid gap-2 border-t border-aurora-border-subtle p-2">
-            {discoveredConfigs.slice(0, 6).map((server) => (
+            {discoveredConfigs.map((server) => (
               <div
                 key={`${server.source_client}:${server.name}:${server.source_path}`}
                 className="min-w-0 rounded-aurora-1 border border-aurora-border-strong bg-aurora-panel/70 p-2.5"
