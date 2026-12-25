@@ -344,3 +344,25 @@ fn preflight_checks_fail_on_what_serve_refuses() {
     assert!(text.contains("blocking_failure"), "{text}");
     assert!(text.contains("LABBY_AUTH_ADMIN_EMAIL"), "{text}");
 }
+
+#[test]
+fn a_route_that_lists_a_retired_service_still_starts_and_is_reported() {
+    let home = tempfile::tempdir().expect("labby home");
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[[protected_mcp_routes]]\nname = \"ops\"\nenabled = true\npublic_host = \"labby.example.invalid\"\npublic_path = \"/mcp/ops\"\nscopes = [\"lab\"]\n[protected_mcp_routes.target]\nkind = \"gateway_subset\"\nservices = [\"fs\", \"gateway\"]\n",
+    )
+    .expect("config");
+    let output = labby(home.path(), &["config", "check"])
+        .output()
+        .expect("run labby");
+    let text = output_text(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("no longer has: `fs`"), "{text}");
+    let served = Served::start(home.path()).expect("serve must start");
+    assert!(
+        served.log().contains("no longer has: `fs`"),
+        "{}",
+        served.log()
+    );
+}

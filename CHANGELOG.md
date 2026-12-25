@@ -68,6 +68,14 @@ identifiers were removed. Commit links remain the authoritative historical recor
   configuration, environment, service, action, CLI, API, and OpenAPI inventory
   coverage with drift tests.
 
+### Fixed
+
+- **config:** an enabled protected route that still lists a built-in service
+  removed in this release (`agents`, `artifact_publish`, `bundles`,
+  `dev_containers`, `fs`, `jobs`, `projects`, `sources`, `tasks`, `uploads`) no
+  longer stops Labby from starting. The name is ignored, as in a Loadout, and
+  startup, `config check`, `setup check` and Doctor name what to remove.
+
 ### Removed
 
 - **gateway (breaking):** virtual servers are gone: the eight

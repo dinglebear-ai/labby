@@ -996,7 +996,9 @@ fn validate_protected_mcp_route_for_startup(
                 }
             }
             for service in &target.services {
-                if !service_names.contains(service.as_str()) {
+                if !service_names.contains(service.as_str())
+                    && !RETIRED_SERVICES.contains(&service.as_str())
+                {
                     return invalid_protected_route(
                         route,
                         "target.services",
@@ -2541,6 +2543,62 @@ pub(crate) const GATEWAY_OWNED_KEYS: &[&str] = &[
     "gateway",
 ];
 
+/// Built-in services that earlier releases had. A protected route or Loadout
+/// that still lists one keeps working for the rest of what it lists: the name
+/// matches nothing, and the startup checks report it.
+const RETIRED_SERVICES: &[&str] = &[
+    "agents",
+    "artifact_publish",
+    "bundles",
+    "dev_containers",
+    "fs",
+    "jobs",
+    "projects",
+    "sources",
+    "tasks",
+    "uploads",
+];
+
+/// One operator-facing message per enabled protected route or Loadout that
+/// lists services this release no longer has.
+#[must_use]
+pub(crate) fn retired_service_references(config: &LabConfig) -> Vec<(String, String)> {
+    let listed = |owner: String, key: String, services: &[String]| {
+        let retired: Vec<String> = services
+            .iter()
+            .filter(|service| RETIRED_SERVICES.contains(&service.as_str()))
+            .map(|service| format!("`{service}`"))
+            .collect();
+        (!retired.is_empty()).then(|| {
+            let message = format!(
+                "{owner} lists built-in services this Labby no longer has: {}. They are ignored and the rest still applies; remove them from `services`.",
+                retired.join(", ")
+            );
+            (key, message)
+        })
+    };
+    let routes = config
+        .protected_mcp_routes
+        .iter()
+        .filter(|route| route.enabled)
+        .filter_map(|route| match &route.target {
+            Some(ProtectedMcpRouteTarget::GatewaySubset(target)) => listed(
+                format!("protected MCP route `{}`", route.name),
+                "protected_mcp_routes.target.services".to_owned(),
+                &target.services,
+            ),
+            _ => None,
+        });
+    let loadouts = config.loadouts.iter().filter_map(|loadout| {
+        listed(
+            format!("loadout `{}`", loadout.name),
+            "loadouts.services".to_owned(),
+            &loadout.services,
+        )
+    });
+    routes.chain(loadouts).collect()
+}
+
 /// Top-level names older releases wrote and this one ignores. They are arrays,
 /// so without this list the extension rule below would stop an upgraded
 /// installation from starting. Config writes leave them in the file.
@@ -3667,6 +3725,39 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         // A copy saved by an older release is not trusted blindly.
         std::fs::write(last_good_config_path(&path), refused).unwrap();
         assert!(load_last_good_config(&path).is_err());
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn retired_services_are_ignored_and_reported_while_unknown_ones_still_fail() {
+        let registry = crate::registry::build_docs_registry();
+        for retired in RETIRED_SERVICES {
+            assert!(
+                registry.service(retired).is_none(),
+                "{retired} still exists"
+            );
+        }
+        let route = |services: &str, enabled: bool| {
+            format!(
+                "[[protected_mcp_routes]]\nname = \"ops\"\nenabled = {enabled}\npublic_host = \"labby.example.invalid\"\npublic_path = \"/mcp/ops\"\nscopes = [\"lab\"]\n[protected_mcp_routes.target]\nkind = \"gateway_subset\"\nservices = {services}\n"
+            )
+        };
+        let mut both = route("[\"fs\", \"gateway\", \"tasks\"]", true);
+        both.push_str("[[loadouts]]\nname = \"old\"\nservices = [\"jobs\", \"gateway\"]\n");
+        let config = parse_snapshot(&both).unwrap();
+        validate_for_serve(&config).unwrap();
+        let reported = retired_service_references(&config);
+        assert_eq!(reported.len(), 2, "{reported:?}");
+        assert!(reported[0].1.contains("`ops`") && reported[0].1.contains("`fs`, `tasks`"));
+        assert!(reported[1].1.contains("`old`") && reported[1].1.contains("`jobs`"));
+        assert!(!reported[0].1.contains("`gateway`"));
+
+        // Only retired names: the route starts and reaches no service.
+        parse_snapshot(&route("[\"fs\"]", true)).unwrap();
+        // A typo is still an error, and a disabled route is nobody's problem.
+        assert!(parse_snapshot(&route("[\"gatewya\"]", true)).is_err());
+        let disabled = parse_snapshot(&route("[\"fs\"]", false)).unwrap();
+        assert_eq!(retired_service_references(&disabled), Vec::new());
     }
 
     #[cfg(feature = "gateway")]

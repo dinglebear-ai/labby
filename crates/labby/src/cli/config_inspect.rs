@@ -66,7 +66,10 @@ fn startup_warnings(
         ))
     };
     crate::config::validate_for_serve(config).map_err(|error| refused(format!("{error:#}")))?;
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<_> = crate::config::retired_service_references(config)
+        .into_iter()
+        .map(|(key, message)| json!({"key": key, "message": message}))
+        .collect();
     let root = path.parent().unwrap_or(path);
     if let Some(problem) = crate::composition::config_check::installation_root_problem(root) {
         if problem.fatal {

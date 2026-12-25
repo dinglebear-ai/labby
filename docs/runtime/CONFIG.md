@@ -92,6 +92,13 @@ running gateway keeps its servers, no command writes over it, and the copy stays
 To start from defaults on purpose, delete `config.toml` or leave a comment line
 in it.
 
+An enabled protected route or a Loadout that still lists a built-in service an
+earlier release removed (`agents`, `artifact_publish`, `bundles`,
+`dev_containers`, `fs`, `jobs`, `projects`, `sources`, `tasks`, `uploads`) keeps
+working for the rest of what it lists. The name matches nothing; serve logs a
+warning at startup, and `config check`, `setup check` and Doctor report it. Any
+other unknown service in an enabled route is still an error.
+
 Gateway bearer-token mutations commit the selected `.env` key with their
 configuration transaction and restore that key on failure, preserving unrelated
 entries. They reconnect upstreams referencing the changed key. A manual
