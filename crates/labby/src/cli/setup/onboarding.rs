@@ -119,7 +119,7 @@ pub(super) async fn run_standard(
         print_banner();
     }
     if args.config_only {
-        let outcome = configure_only(&args, interactive)?;
+        let outcome = configure_only(&args, interactive).await?;
         print(&outcome, format)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -144,8 +144,12 @@ pub(super) async fn run_standard(
     apply(plan, format).await
 }
 
-/// Service-free OAuth/bearer configuration, rendered by the calling adapter.
-pub(super) fn configure_only(args: &SetupArgs, interactive: bool) -> Result<serde_json::Value> {
+/// Service-free OAuth/bearer configuration, rendered by the calling adapter. A bearer-only
+/// server gets its owner here, as with a native install; OAuth owners sign in to become one.
+pub(super) async fn configure_only(
+    args: &SetupArgs,
+    interactive: bool,
+) -> Result<serde_json::Value> {
     if args.role != Some(SetupRoleArg::Server) {
         bail!("--config-only requires --role server");
     }
@@ -157,6 +161,11 @@ pub(super) fn configure_only(args: &SetupArgs, interactive: bool) -> Result<serd
     let mut plan = collect_plan(args, interactive)?;
     let paths = crate::installation::InstallationPaths::resolve()?;
     resolve_existing_native_defaults(&mut plan, paths.root())?;
+    let token_only = matches!(resolved_server_auth(&plan), SetupAuthArg::Bearer);
+    if token_only {
+        refuse_oauth_from_environment()?;
+        refuse_another_accounts_root(paths.root())?;
+    }
     let mut outcome = redacted_plan(&plan);
     outcome["config_only"] = json!(true);
     outcome["env_path"] = json!(paths.root().join(".env"));
@@ -164,8 +173,53 @@ pub(super) fn configure_only(args: &SetupArgs, interactive: bool) -> Result<serd
     outcome["dry_run"] = json!(args.dry_run);
     if !args.dry_run {
         configure_server_env(&paths.root().join(".env"), &plan)?;
+        if token_only {
+            bootstrap_static_owner_at(paths.root())
+                .await
+                .context("the server settings were saved, but owner setup did not finish")?;
+        }
     }
     Ok(outcome)
+}
+
+/// `.env` cannot turn off OAuth that a service manager or container sets, so a token-only
+/// setup would make the token the owner of a server whose people sign in.
+fn refuse_oauth_from_environment() -> Result<()> {
+    if crate::config::env_key_set_outside_dotenv("LABBY_AUTH_MODE")
+        && std::env::var("LABBY_AUTH_MODE").is_ok_and(|mode| mode == "oauth")
+    {
+        return Err(refused_before_writing(
+            "LABBY_AUTH_MODE=oauth is set in the environment, so this Labby signs people in and its owner is set up in the Labby web UI; nothing was changed. For a token-only server, remove that variable and run setup again".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Files written for another account would be ones its Labby cannot read.
+fn refuse_another_accounts_root(root: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if let Ok(metadata) = std::fs::metadata(root) {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.uid() != nix::unistd::geteuid().as_raw() {
+            return Err(refused_before_writing(format!(
+                "{} belongs to another account (user id {}); nothing was changed. Run setup as that account, with the same LABBY_HOME",
+                root.display(),
+                metadata.uid()
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = root;
+    Ok(())
+}
+
+/// Typed, so the command line does not call the side effects unknown.
+fn refused_before_writing(message: String) -> anyhow::Error {
+    crate::dispatch::error::ToolError::Sdk {
+        sdk_kind: "validation_failed".into(),
+        message,
+    }
+    .into()
 }
 
 pub(super) async fn apply_plan_file(path: &Path, format: OutputFormat) -> Result<ExitCode> {
@@ -1128,7 +1182,10 @@ fn configure_client_env(path: &Path, server_url: &str, bearer: Option<&str>) -> 
 }
 
 pub(super) async fn bootstrap_static_owner_at(root: &Path) -> Result<()> {
-    use crate::access::{AccessRuntime, AccessRuntimeStatus, BootstrapOwnerInput};
+    use crate::access::{
+        AccessRuntime, AccessRuntimeStatus, AccessSetupReason, AccessStore, AccessStoreError,
+        BootstrapOwnerInput,
+    };
 
     let paths = crate::installation::InstallationPaths::from_root(root)?;
     let env = paths.dotenv();
@@ -1145,20 +1202,31 @@ pub(super) async fn bootstrap_static_owner_at(root: &Path) -> Result<()> {
         AccessRuntimeStatus::Blocked(reason) => bail!(
             "owner setup is blocked ({reason:?}); repair the existing access store before retrying setup"
         ),
+        AccessRuntimeStatus::SetupRequired(AccessSetupReason::ProofPending) => bail!(
+            "an owner access bootstrap was prepared here but not completed; finish it with `{} --prepare-id <id>` or, with Labby stopped, remove it with `{} --prepare-id <id>`, then run setup again",
+            labby_runtime::agent_error::ACCESS_BOOTSTRAP_CONSUME_COMMAND,
+            labby_runtime::agent_error::ACCESS_BOOTSTRAP_CLEANUP_COMMAND
+        ),
         AccessRuntimeStatus::SetupRequired(_) => {
             let identity = labby_auth::VerifiedIdentity::local_credential(
                 labby_auth::Authenticator::StaticBearer,
                 "static-bearer:primary",
             )
             .context("construct static bearer owner identity")?;
-            runtime
-                .bootstrap_owner(
-                    BootstrapOwnerInput::new(identity, "Local", "Default")
-                        .context("construct local owner bootstrap")?,
-                )
-                .await
-                .context("bootstrap durable static bearer owner")?;
-            Ok(())
+            let input = BootstrapOwnerInput::new(identity, "Local", "Default")
+                .context("construct local owner bootstrap")?;
+            let Err(error) = runtime.bootstrap_owner(input).await else {
+                return Ok(());
+            };
+            // The runtime reports an older store as one that was never set up.
+            if let Err(AccessStoreError::MigrationApprovalRequired { .. }) =
+                AccessStore::open(paths.access_db()).await
+            {
+                bail!(
+                    "the access store was made by an older Labby and must be upgraded first; with Labby stopped, run `labby state access migrate`, then run setup again"
+                );
+            }
+            Err(error).context("bootstrap durable static bearer owner")
         }
     }
 }
@@ -2068,6 +2136,111 @@ mod tests {
         )
         .unwrap();
         assert!(bootstrap_static_owner_at(&root).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn static_owner_setup_names_a_pending_bootstrap_and_leaves_it_alone() {
+        use crate::access::{AccessRuntime, AccessRuntimeStatus, AccessSetupReason, AccessStore};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        configure_server_env(&root.join(".env"), &server_plan(root.clone())).unwrap();
+        let store = AccessStore::open(root.join("access.db")).await.unwrap();
+        store
+            .activate_bootstrap_proof(crate::access::ActivateProofInput {
+                proof_id: "proof".into(),
+                prepare_id: "prepare".into(),
+                installation_id: "installation".into(),
+                installation_generation: 1,
+                proof_digest: [1; 32],
+                manifest_digest: [2; 32],
+                request_digest: [3; 32],
+                idempotency_digest: [4; 32],
+                credential_id: "credential".into(),
+                credential_digest: [5; 32],
+                proof_generation: 1,
+                created_at: 10,
+                expires_at: 100,
+            })
+            .await
+            .unwrap();
+        drop(store);
+
+        let refused = bootstrap_static_owner_at(&root)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("labby auth bootstrap consume"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("labby auth bootstrap cleanup"),
+            "{refused}"
+        );
+        assert_eq!(
+            AccessRuntime::initialize(root.join("access.db"))
+                .await
+                .status()
+                .await,
+            AccessRuntimeStatus::SetupRequired(AccessSetupReason::ProofPending)
+        );
+    }
+
+    #[tokio::test]
+    async fn static_owner_setup_sends_an_older_store_to_its_upgrade() {
+        use crate::access::migration_fixture as old;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        configure_server_env(&root.join(".env"), &server_plan(root.clone())).unwrap();
+        let path = root.join("access.db");
+        let store = rusqlite::Connection::open(&path).unwrap();
+        store.execute_batch(old::V1_METADATA_SCHEMA).unwrap();
+        store.execute_batch(old::DOMAIN_SCHEMA).unwrap();
+        store
+            .execute(
+                "INSERT INTO access_metadata VALUES (1, ?1, ?2, 7, unixepoch())",
+                rusqlite::params![old::V1_SCHEMA_VERSION, old::V1_SCHEMA_FINGERPRINT],
+            )
+            .unwrap();
+        store
+            .pragma_update(None, "application_id", old::APPLICATION_ID)
+            .unwrap();
+        store
+            .pragma_update(None, "user_version", old::V1_SCHEMA_VERSION)
+            .unwrap();
+        drop(store);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let refused = bootstrap_static_owner_at(&root)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("labby state access migrate"), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn token_only_setup_refuses_another_accounts_home() {
+        let directory = tempfile::tempdir().unwrap();
+        refuse_another_accounts_root(directory.path()).unwrap();
+        refuse_another_accounts_root(&directory.path().join("missing")).unwrap();
+        let other = if is_unix_root() {
+            nix::unistd::chown(
+                directory.path(),
+                Some(nix::unistd::Uid::from_raw(65534)),
+                None,
+            )
+            .unwrap();
+            directory.path()
+        } else {
+            Path::new("/")
+        };
+        let refused = refuse_another_accounts_root(other).unwrap_err().to_string();
+        assert!(refused.contains("belongs to another account"), "{refused}");
     }
 
     #[test]

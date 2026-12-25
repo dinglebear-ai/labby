@@ -770,19 +770,17 @@ async fn a_chat_that_leaves_the_machines_codex_login_changes_nothing_there() {
 async fn a_chat_leaves_the_machines_claude_login_only_with_its_history() {
     let (dir, mut accounts) = on_a_machine();
     let jake = owner("user-jake");
-    let machine = accounts
-        .add_machine_login(&jake, ProviderKind::Claude, "machine")
-        .await
-        .unwrap()
-        .id;
     let own = claude(&accounts, &jake, "own").await;
     for elsewhere in [None, Some(dir.path().join("claude"))] {
         accounts.machine.claude_config = elsewhere.clone();
+        let machine = accounts.add_machine_login(&jake, ProviderKind::Claude, "machine");
+        let machine = machine.await.unwrap().id;
         let from = accounts
             .resolve(&jake, ProviderKind::Claude, Some(&machine))
             .await
             .unwrap();
         let moved = accounts.copy_session(&from, &own, "chat").await;
         assert_eq!(moved.is_ok(), elsewhere.is_none());
+        accounts.remove(&jake, &machine).await.unwrap();
     }
 }

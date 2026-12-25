@@ -326,10 +326,6 @@ pub struct SessionExtras {
     /// tool calls, so that the agent goes on while no client is connected.
     /// `None` when the client did not say.
     pub approve_mcp_servers: Option<Vec<String>>,
-    /// What the agent knows Labby's own MCP server as while the host approves
-    /// its calls. No other server can have the name, whatever the person's or
-    /// the project's agent configuration holds.
-    pub own_server: Option<String>,
     /// A prompt has carried the `systemPrompt`'s text to an agent that takes
     /// none, so a restarted host does not send it again.
     pub instructions_delivered: bool,
@@ -413,7 +409,6 @@ impl SessionExtras {
             && self.system_prompt.is_none()
             && self.agent_options.is_empty()
             && self.approve_mcp_servers.is_none()
-            && self.own_server.is_none()
             && self.settings.is_empty()
             && self.config.is_none()
             && !self.archived
@@ -441,7 +436,6 @@ impl fmt::Debug for SessionExtras {
             .field("system_prompt", &self.system_prompt.is_some())
             .field("agent_options", &self.agent_options.len())
             .field("approve_mcp_servers", &self.approve_mcp_servers)
-            .field("own_server", &self.own_server)
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
             .field("config", &self.config.is_some())

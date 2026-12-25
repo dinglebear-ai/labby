@@ -1531,7 +1531,7 @@ Commands:
   list     List your accounts, defaults first. Tokens are never shown
   add      Add a Claude or Codex account by signing in to it in your browser
   login    Sign in again to an account you have, such as after its login expired
-  remove   Remove an account with its stored token or Codex login. The machine's own login stays signed in
+  remove   Remove an account with its stored token or Codex login. Its chats can no longer go on
   default  Use an account for its provider's sessions that name none
   check    Check whether a session can start under an account
   usage    Show how much of its plan an account has used and when each limit resets
@@ -1720,7 +1720,9 @@ Options:
 ## `labby auth account remove`
 
 ```text
-Remove an account with its stored token or Codex login. The machine's own login stays signed in
+Remove an account with its stored token or Codex login. Its chats can no longer go on.
+
+The history in a Codex account's folder goes with it. Claude keeps it, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again.
 
 Usage: labby auth account remove [OPTIONS] <ACCOUNT>
 
@@ -1765,7 +1767,7 @@ Options:
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ## `labby auth account default`
@@ -7002,7 +7004,7 @@ Options:
           Explicit Labby server URL; uses credentials bound to that destination
 
       --config-only
-          Prepare server authentication in LABBY_HOME without installing or starting a service
+          Prepare server authentication, and a token-only server's owner, in LABBY_HOME without installing or starting a service
 
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)

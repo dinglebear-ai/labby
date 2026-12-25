@@ -61,8 +61,12 @@ pub enum AccountCommand {
     Add(AddArgs),
     /// Sign in again to an account you have, such as after its login expired.
     Login(AccountRef),
-    /// Remove an account with its stored token or Codex login. The machine's own
-    /// login stays signed in.
+    /// Remove an account with its stored token or Codex login. Its chats can no
+    /// longer go on.
+    ///
+    /// The history in a Codex account's folder goes with it. Claude keeps it, and
+    /// Labby can no longer delete it there. The machine's own login stays signed
+    /// in, and gets its chats back when it is added again.
     Remove(RemoveArgs),
     /// Use an account for its provider's sessions that name none.
     Default(AccountRef),
@@ -185,11 +189,7 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
                     account["provider"].as_str().unwrap_or_default(),
                     account["label"].as_str().unwrap_or_default(),
                     live.server_url(),
-                    if account["machine_login"] == true {
-                        ". That machine stays signed in"
-                    } else {
-                        ", with its stored login"
-                    },
+                    removal_note(&account),
                 );
             }
             ("remove", json!({ "account_id": account["id"] }), args.yes)
@@ -371,6 +371,17 @@ async fn list_accounts(live: &LiveGateway) -> Result<Value, ToolError> {
             },
             _ => error,
         })
+}
+
+/// What goes with an account, and what becomes of its chats.
+fn removal_note(account: &Value) -> &'static str {
+    if account["machine_login"] == true {
+        ". That machine stays signed in. The account's chats can no longer go on, or be deleted from the agent, until you add this login again"
+    } else if account["provider"] == "codex" {
+        ", with its stored login and the chat history in its folder. Its chats can no longer go on"
+    } else {
+        ", with its stored login. Its chats can no longer go on. Claude keeps their history, and Labby can no longer delete it there, also not after you add the login again"
+    }
 }
 
 /// A token pasted where the name goes would be stored and listed in plain text.
