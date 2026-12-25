@@ -146,8 +146,9 @@ address families, and explicit `ReadWritePaths` for the `labby` user's runtime
 state.
 
 Readiness verification requires both an active `labby.service` unit and a
-successful loopback `/ready` response. This prevents stale processes from
-masking failed service restarts.
+successful `/ready` response. The probe uses the configured listen address
+(`LABBY_MCP_HTTP_HOST`, then `mcp.host`), or loopback when that is a wildcard or
+unset. This prevents stale processes from masking failed service restarts.
 
 `/ready` returns 503 with `status: "not_ready"` and `pending` until the
 readiness predicates pass. After that it returns 200 with `status: "ready"`

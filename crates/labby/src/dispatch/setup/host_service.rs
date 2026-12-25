@@ -271,6 +271,14 @@ pub(crate) struct HostServiceOutcome {
     pub stderr: String,
 }
 
+/// Where the service answers on this host: the configured listen address as the
+/// host part of a URL, and the port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LocalAddress {
+    host: String,
+    port: u16,
+}
+
 struct CommandCapture {
     status: ExitStatus,
     stdout: String,
@@ -342,13 +350,13 @@ pub(crate) async fn unit() -> Result<String, ToolError> {
 pub(crate) async fn install() -> Result<HostServiceOutcome, ToolError> {
     let _transaction = acquire_host_service_transaction_lock()?;
     prepare_host_service_mutation().await?;
-    let port = preflight_port_available("install").await?;
+    let address = preflight_port_available("install").await?;
     let path = unit_path();
     let text = unit_text();
     std::fs::create_dir_all(unit_dir()).map_err(io_error)?;
     let snapshot = HostServiceSnapshot::capture(&path).await?;
     let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(text);
-    match install_commit(port, path.clone(), text, changed).await {
+    match install_commit(&address, path.clone(), text, changed).await {
         Ok(outcome) => Ok(outcome),
         Err(primary) => match snapshot.rollback(&path).await {
             Ok(()) => Err(host_transaction_failure(&primary, None)),
@@ -1027,7 +1035,7 @@ pub(crate) async fn install_self_transaction(
 ) -> Result<HostServiceOutcome, ToolError> {
     let _transactions = acquire_binary_transaction_locks()?;
     let kept_unfinished = prepare_host_service_mutation().await?;
-    let port = preflight_port_available("install").await?;
+    let address = preflight_port_available("install").await?;
     let path = unit_path();
     let text = unit_text();
     std::fs::create_dir_all(unit_dir()).map_err(io_error)?;
@@ -1049,7 +1057,7 @@ pub(crate) async fn install_self_transaction(
         async {
             let outcome = async {
                 install_executable(source, destination)?;
-                install_commit(port, path.clone(), text, changed).await
+                install_commit(&address, path.clone(), text, changed).await
             }
             .await;
             if outcome.is_err() {
@@ -1169,7 +1177,7 @@ fn restore_executable(destination: &Path, prior: Option<&[u8]>) -> Result<(), To
 }
 
 async fn install_commit(
-    port: u16,
+    address: &LocalAddress,
     path: PathBuf,
     text: &str,
     changed: bool,
@@ -1222,7 +1230,7 @@ async fn install_commit(
     stdout.push_str(&restart.stdout);
     stderr.push_str(&restart.stderr);
     host_checkpoint("restart")?;
-    if let Err(err) = poll_ready(port).await {
+    if let Err(err) = poll_ready(address).await {
         stderr.push_str(&format!("\nreadiness failed: {err}"));
         return Err(ToolError::Sdk {
             sdk_kind: "internal_error".into(),
@@ -1712,9 +1720,10 @@ pub(crate) async fn status() -> Result<HostServiceStatus, ToolError> {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 async fn systemd_status() -> Result<HostServiceStatus, ToolError> {
     let path = unit_path();
-    let port = configured_local_port()?;
+    let address = configured_local_address()?;
+    let port = address.port;
     let installed = path.is_file();
-    let (ready_response, mut local_ready_error) = match check_ready(port).await {
+    let (ready_response, mut local_ready_error) = match check_ready(&address).await {
         Ok(value) => (Some(value), None),
         Err(err) => (None, Some(err)),
     };
@@ -1793,7 +1802,7 @@ fn unfinished_change_at(journal: &Path) -> Option<String> {
 
 pub(crate) async fn installed_and_ready() -> Result<bool, ToolError> {
     let path = unit_path();
-    let port = configured_local_port()?;
+    let address = configured_local_address()?;
     if !unit_file_is_current(&path) || !Path::new(SYSTEM_BINARY).is_file() {
         return Ok(false);
     }
@@ -1819,8 +1828,8 @@ pub(crate) async fn installed_and_ready() -> Result<bool, ToolError> {
     let Some(main_pid) = parse_main_pid(&props) else {
         return Ok(false);
     };
-    if check_ready(port).await.unwrap_or(false) {
-        readiness_owner_matches(Some(main_pid), port).await
+    if check_ready(&address).await.unwrap_or(false) {
+        readiness_owner_matches(Some(main_pid), address.port).await
     } else {
         Ok(false)
     }
@@ -1829,7 +1838,7 @@ pub(crate) async fn installed_and_ready() -> Result<bool, ToolError> {
 pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     let _transaction = acquire_host_service_transaction_lock()?;
     let kept_unfinished = prepare_host_service_mutation().await?;
-    let port = preflight_port_available("restart").await?;
+    let address = preflight_port_available("restart").await?;
     let path = unit_path();
     provision_oauth_encryption_key_before_restart().await?;
     microsandbox_image::prepare_before_restart().await?;
@@ -1840,7 +1849,7 @@ pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     } else {
         ""
     };
-    if let Err(err) = poll_ready(port).await {
+    if let Err(err) = poll_ready(&address).await {
         stderr.push_str(&format!("\nreadiness failed: {err}"));
         return Err(ToolError::Sdk {
             sdk_kind: "internal_error".into(),
@@ -2109,8 +2118,9 @@ async fn append_optional_verify(
     }
 }
 
-async fn preflight_port_available(operation: &str) -> Result<u16, ToolError> {
-    let port = configured_local_port()?;
+async fn preflight_port_available(operation: &str) -> Result<LocalAddress, ToolError> {
+    let address = configured_local_address()?;
+    let port = address.port;
     let holder = port_holder(port).await?;
     let (active_state, main_pid) = if holder.is_some() {
         systemctl_service_identity().await?
@@ -2121,13 +2131,13 @@ async fn preflight_port_available(operation: &str) -> Result<u16, ToolError> {
         && active_state.as_deref() == Some("active")
         && main_pid.is_some_and(|pid| process_listens_on_port(pid, port))
     {
-        return Ok(port);
+        return Ok(address);
     }
     if holder.as_deref().is_some_and(held_only_by_systemd)
         && stored_descriptors().await? > 0
         && !socket_unit_listens_on(&systemd_sockets().await?, port)
     {
-        return Ok(port);
+        return Ok(address);
     }
     preflight_decision(
         operation,
@@ -2136,7 +2146,7 @@ async fn preflight_port_available(operation: &str) -> Result<u16, ToolError> {
         active_state.as_deref(),
         main_pid,
     )?;
-    Ok(port)
+    Ok(address)
 }
 
 /// Whether only systemd listens on the port, as between two starts of the
@@ -2208,19 +2218,51 @@ fn preflight_decision(
     Ok(())
 }
 
-fn configured_local_port() -> Result<u16, ToolError> {
-    configured_local_port_at(Path::new(SERVICE_INSTALLATION_ROOT))
+fn configured_local_address() -> Result<LocalAddress, ToolError> {
+    configured_local_address_at(Path::new(SERVICE_INSTALLATION_ROOT))
+}
+
+fn configured_local_address_at(service_root: &Path) -> Result<LocalAddress, ToolError> {
+    // The same precedence as `labby serve`: the service environment, then
+    // config.toml, then loopback.
+    let host = match env_file_value_at(&service_root.join(".env"), "LABBY_MCP_HTTP_HOST")? {
+        Some(host) => Some(host),
+        None => service_config_at(service_root)?.mcp.host,
+    };
+    if host.as_deref().is_some_and(|host| host.trim().is_empty()) {
+        return Err(ToolError::InvalidParam {
+            message: "the listen address (LABBY_MCP_HTTP_HOST or mcp.host) must not be empty"
+                .into(),
+            param: "LABBY_MCP_HTTP_HOST".into(),
+        });
+    }
+    Ok(LocalAddress {
+        host: probe_host(host.as_deref()),
+        port: configured_local_port_at(service_root)?,
+    })
+}
+
+/// A reachable address for the readiness probe: loopback for wildcard binds.
+fn probe_host(bind: Option<&str>) -> String {
+    match bind.map(str::trim) {
+        None | Some("" | "0.0.0.0" | "::" | "[::]") => "127.0.0.1".to_string(),
+        Some(host) if host.contains(':') && !host.starts_with('[') => format!("[{host}]"),
+        Some(host) => host.to_string(),
+    }
+}
+
+fn service_config_at(service_root: &Path) -> Result<crate::config::LabConfig, ToolError> {
+    crate::config::load_toml_from_fixed_root(&[service_root.join("config.toml")]).map_err(|error| {
+        ToolError::InvalidParam {
+            message: format!("invalid host-service config: {error:#}"),
+            param: "config.toml".into(),
+        }
+    })
 }
 
 fn configured_local_port_at(service_root: &Path) -> Result<u16, ToolError> {
     let env_file_port = env_file_value_at(&service_root.join(".env"), "LABBY_MCP_HTTP_PORT")?;
-    let config_port = crate::config::load_toml_from_fixed_root(&[service_root.join("config.toml")])
-        .map_err(|error| ToolError::InvalidParam {
-            message: format!("invalid host-service config: {error:#}"),
-            param: "config.toml".into(),
-        })?
-        .mcp
-        .port;
+    let config_port = service_config_at(service_root)?.mcp.port;
     configured_local_port_from(env_file_port.as_deref(), config_port).map_err(|message| {
         ToolError::InvalidParam {
             message,
@@ -2422,14 +2464,14 @@ fn process_has_socket_inode(pid: u32, inodes: &BTreeSet<String>) -> bool {
     })
 }
 
-async fn poll_ready(port: u16) -> Result<(), String> {
+async fn poll_ready(address: &LocalAddress) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
     let mut last_err = String::new();
     while tokio::time::Instant::now() < deadline {
-        match check_ready(port).await {
+        match check_ready(address).await {
             Ok(true) => match systemctl_service_identity().await {
                 Ok((active_state, main_pid)) if active_state.as_deref() == Some("active") => {
-                    match readiness_owner_matches(main_pid, port).await {
+                    match readiness_owner_matches(main_pid, address.port).await {
                         Ok(true) => return Ok(()),
                         Ok(false) => {
                             last_err =
@@ -2470,8 +2512,8 @@ async fn systemctl_service_identity() -> Result<(Option<String>, Option<u32>), T
     ))
 }
 
-async fn check_ready(port: u16) -> Result<bool, String> {
-    check_ready_at("127.0.0.1", port).await
+async fn check_ready(address: &LocalAddress) -> Result<bool, String> {
+    check_ready_at(&address.host, address.port).await
 }
 
 async fn check_ready_at(host: &str, port: u16) -> Result<bool, String> {
@@ -2481,6 +2523,8 @@ async fn check_ready_at(host: &str, port: u16) -> Result<bool, String> {
     let url = format!("http://{host}:{port}/ready");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
+        // This host's own listener, never something a proxy can reach.
+        .no_proxy()
         .build()
         .map_err(|err| err.to_string())?;
     let response = client
@@ -4194,6 +4238,49 @@ mod tests {
 
         std::fs::write(service.path().join(".env"), "LABBY_MCP_HTTP_PORT=9002\n").unwrap();
         assert_eq!(configured_local_port_at(service.path()).unwrap(), 9002);
+    }
+
+    #[test]
+    fn readiness_uses_the_address_the_service_listens_on() {
+        for (env, toml, expected) in [
+            ("", "", "127.0.0.1:8765"),
+            (
+                "LABBY_MCP_HTTP_HOST=192.168.1.10\n",
+                "",
+                "192.168.1.10:8765",
+            ),
+            (
+                "",
+                "[mcp]\nhost = \"192.168.1.10\"\nport = 9321\n",
+                "192.168.1.10:9321",
+            ),
+            (
+                "LABBY_MCP_HTTP_HOST=127.0.0.1\n",
+                "[mcp]\nhost = \"192.168.1.10\"\n",
+                "127.0.0.1:8765",
+            ),
+            ("LABBY_MCP_HTTP_HOST=0.0.0.0\n", "", "127.0.0.1:8765"),
+            ("LABBY_MCP_HTTP_HOST=::\n", "", "127.0.0.1:8765"),
+            ("LABBY_MCP_HTTP_HOST=::1\n", "", "[::1]:8765"),
+            ("LABBY_MCP_HTTP_HOST=[fd00::5]\n", "", "[fd00::5]:8765"),
+            ("LABBY_MCP_HTTP_HOST=gateway.lan\n", "", "gateway.lan:8765"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(".env"), env).unwrap();
+            std::fs::write(root.path().join("config.toml"), toml).unwrap();
+            let address = configured_local_address_at(root.path()).unwrap();
+            assert_eq!(format!("{}:{}", address.host, address.port), expected);
+        }
+        for (env, toml) in [("LABBY_MCP_HTTP_HOST=\n", ""), ("", "[mcp]\nhost = \"\"\n")] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(".env"), env).unwrap();
+            std::fs::write(root.path().join("config.toml"), toml).unwrap();
+            assert_eq!(
+                configured_local_address_at(root.path()).unwrap_err().kind(),
+                "invalid_param",
+                "`labby serve` refuses an empty listen address"
+            );
+        }
     }
 
     #[test]
