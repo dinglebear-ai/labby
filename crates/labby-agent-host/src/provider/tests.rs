@@ -145,6 +145,25 @@ fn a_clients_options_reach_claude_beside_its_login() {
     );
 }
 
+#[test]
+fn a_session_that_only_reads_gets_no_tool_that_changes_anything() {
+    let login = BTreeMap::from([("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "tok-a".to_owned())]);
+    let mut request = start_request("h", ProviderKind::Claude, launch("c1", &[]));
+    request.extras.read_only = true;
+    request.extras.agent_options =
+        options(json!({"allowedTools": ["Bash"], "plugins": [{"type": "local", "path": "/p"}]}));
+    let (params, _) = session_params(&request, &login, |_| true).unwrap();
+    assert_eq!(
+        params["_meta"]["claudeCode"]["options"],
+        json!({"tools": ["WebSearch"], "allowedTools": ["WebSearch", "mcp__labby"],
+            "settingSources": [], "strictMcpConfig": true,
+            "env": {"CLAUDE_CODE_OAUTH_TOKEN": "tok-a"}})
+    );
+    request.provider = ProviderKind::Codex;
+    let refused = session_params(&request, &BTreeMap::new(), |_| true).unwrap_err();
+    assert!(refused.to_string().contains("only reads"), "{refused}");
+}
+
 /// The host picks the session, the login, the config folder and the program.
 #[test]
 fn only_listed_options_are_taken() {

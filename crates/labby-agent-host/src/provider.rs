@@ -1591,7 +1591,14 @@ fn session_params(
     params.insert("mcpServers".to_owned(), servers);
     // Codex got its options with its process.
     let mut options = match request.provider {
+        ProviderKind::Claude if request.extras.read_only => read_only_options(),
         ProviderKind::Claude => request.extras.agent_options.clone(),
+        other if request.extras.read_only => {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "this session only reads, which the {} agent cannot be kept to; use Claude",
+                other.as_str()
+            )));
+        }
         _ => Map::new(),
     };
     if !session_env.is_empty() {
@@ -1632,6 +1639,19 @@ fn session_params(
         });
     }
     Ok((params, instructions))
+}
+
+/// A Claude session that changes nothing: of its own tools only web search, and
+/// Labby's, which its token keeps to reading. The settings files could bring
+/// hooks, plugins and more servers.
+fn read_only_options() -> Map<String, Value> {
+    let labby = format!("mcp__{}", crate::mcp_token::LABBY_MCP_SERVER);
+    let mut options = Map::new();
+    options.insert("tools".to_owned(), json!(["WebSearch"]));
+    options.insert("allowedTools".to_owned(), json!(["WebSearch", labby]));
+    options.insert("settingSources".to_owned(), json!([]));
+    options.insert("strictMcpConfig".to_owned(), json!(true));
+    options
 }
 
 /// Refuse options a client may not set, or any at all for an agent with no

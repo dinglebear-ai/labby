@@ -2771,11 +2771,13 @@ impl McpTokens for Tokens {
         &self,
         owner: &OwnerId,
         session: &SessionId,
+        read_only: bool,
     ) -> std::result::Result<McpEndpoint, String> {
+        let reads = if read_only { " to read" } else { "" };
         self.calls
             .lock()
             .unwrap()
-            .push(format!("issue {owner} {session}"));
+            .push(format!("issue {owner} {session}{reads}"));
         if self.refuse {
             return Err("no OAuth sign-in".into());
         }

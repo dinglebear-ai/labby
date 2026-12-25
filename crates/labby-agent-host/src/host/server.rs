@@ -995,6 +995,7 @@ where
             extras.instructions_delivered = source.extras.instructions_delivered;
         }
         extras.context = source.extras.context;
+        extras.read_only = source.extras.read_only;
         if extras.agent_options.is_empty() {
             extras.agent_options = source.extras.agent_options;
         }
@@ -2917,7 +2918,11 @@ where
         .resolve(owner, provider, account.as_ref())
         .await?;
     let account_id = launch.account_id.clone();
-    let mcp_servers = match inner.mcp_tokens.get().map(|tokens| tokens.issue(owner, id)) {
+    let mcp_servers = match inner
+        .mcp_tokens
+        .get()
+        .map(|tokens| tokens.issue(owner, id, extras.read_only))
+    {
         Some(Ok(endpoint)) => vec![endpoint],
         Some(Err(reason)) => {
             crate::map::pass_through(

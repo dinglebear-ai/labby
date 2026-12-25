@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 
 use ahp_types::state::{
-    AutomationEventTrigger, AutomationTriggerDefinition, AutomationTriggerEventDefinition,
+    AutomationEventTrigger, AutomationTrigger, AutomationTriggerDefinition,
+    AutomationTriggerEventDefinition,
 };
 
 use base64::Engine as _;
@@ -98,10 +99,28 @@ pub(crate) struct Config {
     /// Most runs in an hour. The sender is told to try again later.
     #[serde(default = "per_hour")]
     pub(crate) most_per_hour: usize,
+    /// Its sessions can look things up and change nothing. On unless the owner
+    /// turns it off, since others can write what an event says.
+    #[serde(default = "yes")]
+    read_only: bool,
+}
+
+const fn yes() -> bool {
+    true
 }
 
 const fn per_hour() -> usize {
     PER_HOUR
+}
+
+/// Whether a trigger's sessions only read.
+pub(crate) fn only_reads(trigger: &AutomationTrigger) -> bool {
+    let AutomationTrigger::Event(trigger) = trigger else {
+        return false;
+    };
+    let config = trigger.config.as_ref();
+    let read_only = config.and_then(|config| config.get("readOnly"));
+    trigger.r#type == WEBHOOK && read_only != Some(&Value::Bool(false))
 }
 
 /// Refuse a trigger that could never run.
@@ -138,6 +157,8 @@ pub(crate) fn definition() -> AutomationTriggerDefinition {
         "eventId": {"type": "string", "title": "Event id",
             "description": "JSON pointer to what tells one event from another, when the request's own id does not"},
         "mostPerHour": {"type": "number", "title": "Most runs in an hour", "default": PER_HOUR},
+        "readOnly": {"type": "boolean", "title": "Read only", "default": true,
+            "description": "Sessions get Labby's read-only tools and web search, and nothing that changes anything. Claude only. Turn it off only when you alone write what the events say"},
     }});
     AutomationTriggerDefinition {
         r#type: WEBHOOK.to_owned(),
@@ -293,6 +314,8 @@ pub(crate) struct Event {
     pub(crate) id: String,
     /// The same for events of one conversation.
     pub(crate) conversation: Option<String>,
+    /// Its session changes nothing.
+    pub(crate) read_only: bool,
     pub(crate) body: Value,
 }
 
@@ -362,11 +385,13 @@ pub(crate) fn judge(
             return Verdict::Unreadable("a field of the trigger's `conversation` is not there");
         };
         let parts = serde_json::to_vec(&parts).unwrap_or_default();
-        Some(hash([&parts]))
+        // A session that may change things never goes on with an event that may not.
+        Some(hash([parts.as_slice(), &[u8::from(config.read_only)]]))
     };
     Verdict::Run(Event {
         id,
         conversation,
+        read_only: config.read_only,
         body: event,
     })
 }

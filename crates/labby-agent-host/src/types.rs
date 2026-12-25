@@ -330,6 +330,9 @@ pub struct SessionExtras {
     pub replaced_title: Option<String>,
     /// The webhook conversation it goes on for: later events of it come here.
     pub conversation: Option<String>,
+    /// The agent reads what others wrote, so it can look things up and change
+    /// nothing, whoever goes on with it.
+    pub read_only: bool,
     /// The automation and run the session was started for.
     pub automation: Option<ahp_types::state::AutomationSessionOrigin>,
     /// For a chat beside a session's first: the URI of the session that lists it.
@@ -363,6 +366,7 @@ impl SessionExtras {
             && !self.agent_archived
             && self.replaced_title.is_none()
             && self.conversation.is_none()
+            && !self.read_only
             && self.automation.is_none()
             && self.parent.is_none()
             && self.chat.is_none()
@@ -388,6 +392,7 @@ impl fmt::Debug for SessionExtras {
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
             .field("conversation", &self.conversation)
+            .field("read_only", &self.read_only)
             .field("automation", &self.automation)
             .field("parent", &self.parent)
             .field("chat", &self.chat)

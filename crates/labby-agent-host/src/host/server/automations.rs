@@ -207,6 +207,12 @@ fn plan(agents: &[AgentInfo], definition: &AutomationDefinition) -> Result<Plan,
     {
         return Err("working directories must be local file: URIs".to_owned());
     }
+    if provider != ProviderKind::Claude && definition.triggers.iter().any(webhook::only_reads) {
+        return Err(format!(
+            "the {} agent cannot be kept to reading; choose Claude, or set the webhook's `readOnly` to false if you alone write what its events say",
+            provider.as_str()
+        ));
+    }
     let mut config = template.config.clone().unwrap_or_default();
     let account = take_account(&mut config);
     Ok(Plan {
@@ -540,7 +546,7 @@ async fn start<S, P, A, M>(
     let jobs = inner.dispatcher.lock().create_run_session(
         &run,
         &session,
-        conversation,
+        event.as_ref(),
         plan.provider,
         plan.directories,
         &message,
@@ -645,7 +651,7 @@ pub(super) async fn dispatch<S, P, A, M>(
             let record = change(inner, automations, &owner, resource, |record, agents| {
                 let record = record.ok_or("there is no such automation")?;
                 let next = record.update(update.changes.clone(), Timestamp::now())?;
-                if update.changes.session.is_some() {
+                if update.changes.session.is_some() || update.changes.triggers.is_some() {
                     plan(agents, &next.definition)?;
                 }
                 Ok(next)

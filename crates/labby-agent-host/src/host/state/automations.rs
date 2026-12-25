@@ -15,6 +15,7 @@ use ahp_types::state::{
 };
 
 use super::*;
+use crate::host::automations::webhook::Event;
 use crate::host::automations::{
     AutomationRecord, MAX_AUTOMATIONS, RUN_HISTORY_LIMIT, RUN_PAGE, RunRecord,
 };
@@ -605,14 +606,15 @@ impl Core {
         &mut self,
         run: &RunRecord,
         uri: &str,
-        conversation: Option<String>,
+        event: Option<&Event>,
         provider: ProviderKind,
         working_directories: Vec<String>,
         message: &Message,
         job: Job,
     ) -> mpsc::UnboundedReceiver<Job> {
         let extras = SessionExtras {
-            conversation,
+            conversation: event.and_then(|event| event.conversation.clone()),
+            read_only: event.is_some_and(|event| event.read_only),
             automation: Some(ahp_types::state::AutomationSessionOrigin {
                 automation: run.state.automation.clone(),
                 run: run.state.resource.clone(),

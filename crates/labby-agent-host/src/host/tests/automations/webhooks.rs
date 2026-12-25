@@ -377,3 +377,47 @@ async fn a_client_can_list_and_check_the_trigger() {
         assert!(refused.contains(why), "{refused}");
     }
 }
+
+#[tokio::test]
+async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
+    let rig = hooks().await;
+    let tokens = Arc::new(Tokens::default());
+    rig.host.set_mcp_tokens(tokens.clone());
+    let issued = || {
+        let calls = tokens.calls.lock().unwrap();
+        let issued = calls.iter().filter(|call| call.starts_with("issue"));
+        issued.cloned().collect::<Vec<_>>()
+    };
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("Answer it.")).await;
+    let to = rig.open("alice").await.unwrap();
+    assert_eq!(rig.deliver(&to, &event("1", "x")).await, Receipt::Accepted);
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let first = entry["runs"][0]["primarySession"].clone();
+    assert!(issued()[0].ends_with(" to read"), "{:?}", issued());
+
+    // What it says holds for new events, which leave the session that reads.
+    let mut triggers = hooked("Answer it.")["triggers"].clone();
+    triggers[0]["config"]["readOnly"] = json!(false);
+    update(&mut alice, 2, json!({"triggers": triggers})).await;
+    assert_eq!(rig.deliver(&to, &event("2", "x")).await, Receipt::Accepted);
+    let entry = rig.entry("alice", runs(2, "completed")).await;
+    assert_ne!(entry["runs"][0]["primarySession"], first);
+    assert!(!issued()[1].ends_with(" to read"), "{:?}", issued());
+
+    // Codex cannot be kept to reading.
+    let codex = |read_only: bool| {
+        let mut definition = hooked("Answer it.");
+        definition["session"]["provider"] = json!("codex");
+        definition["triggers"][0]["config"]["readOnly"] = json!(read_only);
+        definition
+    };
+    let b = "ahp-automation:/b";
+    let refused = json!({"type": "automation/createRequested",
+        "resource": b, "definition": codex(true)});
+    alice.dispatch(CATALOGUE, 3, refused).await;
+    let why = refusal(&mut alice, 3).await;
+    assert!(why.contains("cannot be kept to reading"), "{why}");
+    create(&mut alice, 4, b, codex(false)).await;
+    assert_eq!(rig.entries("alice").await.len(), 2);
+}

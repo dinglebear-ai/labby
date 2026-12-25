@@ -200,6 +200,7 @@ impl SecretSealer for TagSealer {
 
 fn extras() -> SessionExtras {
     SessionExtras {
+        read_only: true,
         config: serde_json::from_value(serde_json::json!({
             "schema": {"type": "object", "properties": {"mode": {"type": "string", "title": "Mode", "enum": ["plan"], "sessionMutable": true}}},
             "values": {"mode": "plan"},

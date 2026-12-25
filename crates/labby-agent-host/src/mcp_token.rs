@@ -21,7 +21,13 @@ pub trait McpTokens: Send + Sync {
     /// A fresh endpoint for `session`, owned by `owner`, replacing any the
     /// session had. `Err` says why this Labby cannot mint one for the owner;
     /// the session then starts without Labby's tools, and clients are told.
-    fn issue(&self, owner: &OwnerId, session: &SessionId) -> Result<McpEndpoint, String>;
+    /// With `read_only` the endpoint serves only tools that change nothing.
+    fn issue(
+        &self,
+        owner: &OwnerId,
+        session: &SessionId,
+        read_only: bool,
+    ) -> Result<McpEndpoint, String>;
 
     /// The session's adapter stopped: its tokens stop working.
     fn revoke(&self, session: &SessionId);
