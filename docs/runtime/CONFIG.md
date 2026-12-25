@@ -76,12 +76,15 @@ finds one, from `gateway.reload` or `SIGUSR1`, fails with the key and the file,
 and the running gateway keeps its previous configuration.
 
 `labby serve` and `labby mcp` copy `config.toml` to `config.toml.last-good`,
-with the same private permissions, each time it loads cleanly: at startup and
-after every successful reload, whether a file save, `SIGUSR1`, `gateway.reload`
-or a gateway mutation started it. If `config.toml` is invalid when either one starts, it
+with the same private permissions, once they accepted it: at startup after the
+gateway validated it, and after every successful reload, whether a file save,
+`SIGUSR1`, `gateway.reload` or a gateway mutation started it. A start that fails
+leaves the copy alone. If `config.toml` is invalid when either one starts, it
 starts on that copy instead, prints a warning to stderr and logs one with the
-error. `config.toml` is left as it is until you fix it. Other commands, such as
-`labby doctor` and `labby config check`, still report the broken file.
+error. That includes a file that loads but that the gateway refuses, such as an
+upstream command outside the allowed list. `config.toml` is left as it is until
+you fix it. Other commands, such as `labby doctor` and `labby config check`,
+still report the broken file.
 
 A blank `config.toml` beside a `config.toml.last-good` with content counts as a
 failed save, for example on a full disk. It is invalid like any broken file: the

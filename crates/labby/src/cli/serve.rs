@@ -425,7 +425,6 @@ async fn run_server(
         &config_path,
         crate::config::OWNED_TOP_LEVEL_KEYS,
     );
-    remember_last_good_config(&config_path);
 
     crate::registry::set_runtime_built_in_upstream_apis_enabled(
         config.services.built_in_upstream_apis_enabled,
@@ -696,6 +695,9 @@ async fn run_server(
     );
     #[cfg(not(feature = "gateway"))]
     reject_protected_routes_without_gateway(config, capability_health.as_ref())?;
+    // Only now has everything that can refuse this config accepted it. Saving it
+    // earlier would let a failed start replace the copy that rescues the next.
+    remember_last_good_config(&config_path);
     if stdio_mode {
         tracing::info!(
             subsystem = "api_server",
@@ -1719,7 +1721,7 @@ async fn reload_on_signal() {
     reload_gateway_on_signal(crate::dispatch::gateway::current_gateway_manager()).await;
 }
 
-/// Keep a copy of `config.toml` once it loads cleanly, so a later broken edit
+/// Keep a copy of `config.toml` once serve accepted it, so a later broken edit
 /// can fall back to it at startup.
 fn remember_last_good_config(path: &Path) {
     if let Err(error) = crate::config::remember_last_good_config(path) {

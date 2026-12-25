@@ -596,30 +596,45 @@ pub async fn run() -> ExitCode {
     // 1. Load config.toml first (lightweight, no tracing needed).
     //    eprintln is intentional — tracing isn't initialized yet.
     //    A daemon whose config.toml is broken starts on the last good copy
-    //    instead, so a bad hand edit doesn't take the gateway down.
+    //    instead, so a bad hand edit doesn't take the gateway down. That covers
+    //    a file that loads but that the gateway would refuse. With no usable
+    //    copy, keep such a file: `mcp` may only bridge to a running daemon, and
+    //    serve reports the refusal itself.
     let starts_daemon = matches!(&cli.command, cli::Command::Serve(_) | cli::Command::Mcp(_));
     let mut broken_config_error = None;
+    let load_last_good =
+        || config::config_toml_path().and_then(|path| config::load_last_good_config(&path));
     let config = match config::toml_candidates().and_then(|paths| config::load_toml(&paths)) {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            match config::config_toml_path().and_then(|path| config::load_last_good_config(&path)) {
-                Ok(cfg) if starts_daemon => {
-                    #[allow(clippy::print_stderr)]
-                    {
-                        eprintln!(
-                            "WARNING: config.toml is invalid, so labby is starting on its last good copy (config.toml.last-good). Fix config.toml and restart or reload. Error: {err:#}"
-                        );
-                    }
+        Ok(cfg) => match starts_daemon.then(|| config::validate_for_serve(&cfg)) {
+            Some(Err(err)) => match load_last_good() {
+                Ok(last_good) => {
                     broken_config_error = Some(format!("{err:#}"));
-                    cfg
+                    last_good
                 }
-                _ => {
-                    emit_cli_failure(json_output, command_label, &err, "invalid_param", false);
-                    return ExitCode::from(2);
-                }
+                Err(_) => cfg,
+            },
+            _ => cfg,
+        },
+        Err(err) => match load_last_good() {
+            Ok(cfg) if starts_daemon => {
+                broken_config_error = Some(format!("{err:#}"));
+                cfg
             }
-        }
+            _ => {
+                emit_cli_failure(json_output, command_label, &err, "invalid_param", false);
+                return ExitCode::from(2);
+            }
+        },
     };
+
+    if let Some(error) = &broken_config_error {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!(
+                "WARNING: config.toml is invalid, so labby is starting on its last good copy (config.toml.last-good). Fix config.toml and restart or reload. Error: {error}"
+            );
+        }
+    }
 
     // 2. Init tracing. If a serve-path `--log-level <level>` was given, pass it
     //    directly to avoid mutating the environment (crate forbids unsafe_code).

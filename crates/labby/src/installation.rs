@@ -91,6 +91,19 @@ impl InstallationPaths {
         self.root.join(LOCK_FILE_NAME)
     }
 
+    /// Validate an existing root as [`Self::prepare_root`] does, changing
+    /// nothing. A missing root is fine: starting Labby creates it.
+    pub(crate) fn check_root(&self) -> Result<(), InstallationError> {
+        match fs::symlink_metadata(&self.root) {
+            Ok(metadata) => validate_root_metadata(&self.root, &metadata),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(InstallationError::InspectRoot {
+                path: self.root.clone(),
+                source,
+            }),
+        }
+    }
+
     /// Create and validate the root before any durable state is opened.
     pub fn prepare_root(&self) -> Result<(), InstallationError> {
         match fs::symlink_metadata(&self.root) {
@@ -190,7 +203,9 @@ pub enum InstallationError {
     RelativeRoot(PathBuf),
     #[error("failed to canonicalize Labby installation root {path}: {source}")]
     CanonicalizeRoot { path: PathBuf, source: io::Error },
-    #[error("Labby installation root is not a secure directory: {0}")]
+    #[error(
+        "Labby installation root is not a secure directory: {0}; it must be a real directory, owned by the account that runs Labby, that group and others cannot write to (chmod go-w)"
+    )]
     InsecureRoot(PathBuf),
     #[error("failed to inspect Labby installation root {path}: {source}")]
     InspectRoot { path: PathBuf, source: io::Error },

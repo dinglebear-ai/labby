@@ -2393,11 +2393,38 @@ pub fn inherited_app_surface_sections(raw: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The copy of `config.toml` that last parsed and validated, kept beside it so
-/// `labby serve` can still start after a bad hand edit.
+/// Run the validations beyond [`LabConfig::validate`] that stop `labby serve`:
+/// the gateway's own, the Artifact private-host policy, and `[openapi]`.
+///
+/// Every place that must know whether serve would start on a config asks here:
+/// the startup fallback, the last-good copy, and the preflight checks.
+pub(crate) fn validate_for_serve(config: &LabConfig) -> Result<()> {
+    config
+        .artifact_private_hosts()
+        .map(drop)
+        .map_err(anyhow::Error::msg)
+        .context("validate Artifact private hosts")?;
+    #[cfg(feature = "gateway")]
+    {
+        // Credentials come from the environment and never make this fail.
+        load_openapi_provider_config(&config.openapi, &|_| None)
+            .context("validate OpenAPI providers")?;
+        labby_gateway::gateway::config::validate_startup_config(config.to_gateway_config())
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "gateway configuration failed validation: {}",
+                    error.user_message()
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// The copy of `config.toml` that `labby serve` last accepted, kept beside it so
+/// it can still start after a bad hand edit.
 pub(crate) use labby_runtime::gateway_config::last_good_config_path;
 
-/// Save `path` as the last good config, if it parses and validates.
+/// Save `path` as the last good config, if `labby serve` would start on it.
 pub(crate) fn remember_last_good_config(path: &Path) -> Result<()> {
     let raw = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     remember_last_good_text(path, &raw)
@@ -2406,7 +2433,7 @@ pub(crate) fn remember_last_good_config(path: &Path) -> Result<()> {
 /// Save `raw`, the text of `path` that a reload applied, as its last-good copy.
 pub(crate) fn remember_last_good_text(path: &Path, raw: &str) -> Result<()> {
     refuse_emptied_config(path, raw)?;
-    parse_snapshot(raw)?;
+    validate_for_serve(&parse_snapshot(raw)?)?;
     let last_good = last_good_config_path(path);
     if std::fs::read_to_string(&last_good).is_ok_and(|saved| saved == raw) {
         return Ok(());
@@ -2429,7 +2456,9 @@ pub(crate) fn load_last_good_config(path: &Path) -> Result<LabConfig> {
     let last_good = last_good_config_path(path);
     let raw = std::fs::read_to_string(&last_good)
         .with_context(|| format!("read {}", last_good.display()))?;
-    parse_snapshot(&raw).with_context(|| format!("invalid {}", last_good.display()))
+    parse_snapshot(&raw)
+        .and_then(|config| validate_for_serve(&config).map(|()| config))
+        .with_context(|| format!("invalid {}", last_good.display()))
 }
 
 /// Refuse a blank `config.toml` beside a last good copy that has content.
@@ -3571,6 +3600,29 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         load_toml(std::slice::from_ref(&path)).unwrap();
         std::fs::remove_file(&path).unwrap();
         load_toml(std::slice::from_ref(&path)).unwrap();
+    }
+
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_config_the_gateway_refuses_never_becomes_the_last_good_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let good = "upstream_request_timeout_ms = 120000\n";
+        std::fs::write(&path, good).unwrap();
+        remember_last_good_config(&path).unwrap();
+
+        let refused = "[[upstream]]\nname = \"b\"\ntransport = \"stdio\"\ncommand = \"bash\"\nenabled = false\n";
+        std::fs::write(&path, refused).unwrap();
+        let config = load_toml(std::slice::from_ref(&path)).unwrap();
+        assert!(validate_for_serve(&config).is_err());
+        assert!(remember_last_good_config(&path).is_err());
+        assert_eq!(
+            std::fs::read_to_string(last_good_config_path(&path)).unwrap(),
+            good
+        );
+        // A copy saved by an older release is not trusted blindly.
+        std::fs::write(last_good_config_path(&path), refused).unwrap();
+        assert!(load_last_good_config(&path).is_err());
     }
 
     #[test]
