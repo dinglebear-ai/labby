@@ -220,10 +220,17 @@ fn extras() -> SessionExtras {
         archived: true,
         agent_archived: true,
         replaced_title: Some("Its own".into()),
-        origin: Some(ahp_types::state::AutomationSessionOrigin {
+        automation: Some(ahp_types::state::AutomationSessionOrigin {
             automation: "ahp-automation:/a".into(),
             run: "ahp-automation-run:/r".into(),
         }),
+        parent: Some("ahp-session:/s0".into()),
+        chat: Some("ahp-chat:/side".into()),
+        chats: vec!["ahp-chat:/side".into()],
+        origin: Some(serde_json::json!({"kind": "user"})),
+        own_directories: true,
+        first_closed: true,
+        context: Some("What was said.".into()),
     }
 }
 

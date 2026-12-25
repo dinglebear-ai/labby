@@ -379,6 +379,7 @@ async fn start<S, P, A, M>(
                 resume: None,
                 fork: None,
                 config: plan.config,
+                chat: None,
             },
         )
     };

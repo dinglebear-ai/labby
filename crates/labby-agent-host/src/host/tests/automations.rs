@@ -701,6 +701,46 @@ async fn a_run_ends_with_the_chat_it_was_to_start_in() {
     gate.add_permits(10);
 }
 
+/// Someone can go on beside a run in its session. Only the run's own chat
+/// decides how it ends.
+#[tokio::test]
+async fn another_chat_in_its_session_does_not_end_a_run() {
+    async fn state(client: &mut Client, uri: &Value, done: impl Fn(&Value) -> bool) -> Value {
+        let mut state = Value::Null;
+        for _ in 0..400 {
+            let answer = client.call("subscribe", json!({"channel": uri})).await;
+            state = answer["result"]["snapshot"]["state"].clone();
+            if done(&state) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(done(&state), "{state}");
+        state
+    }
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, definition("hold")).await;
+    run(&mut alice, "r").await;
+    let entry = rig.entry("alice", last_is("running")).await;
+    let session = entry["runs"][0]["primarySession"].clone();
+    let shown = state(&mut alice, &session, |state| state["lifecycle"] == "ready").await;
+    let beside = json!("ahp-chat:/beside");
+    let message = json!({"text": "hi", "origin": {"kind": "user"}});
+    let params = json!({"channel": session, "chat": beside, "initialMessage": message});
+    let answer = alice.call("createChat", params).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    let answered = |state: &Value| state["turns"].as_array().is_some_and(|t| t.len() == 1);
+    state(&mut alice, &beside, answered).await;
+    alice.call("disposeChat", json!({"channel": beside})).await;
+    rig.entry("alice", last_is("running")).await;
+
+    let own = json!({"channel": shown["defaultChat"]});
+    alice.call("disposeChat", own).await;
+    rig.entry("alice", last_is("cancelled")).await;
+    state(&mut alice, &session, |state| state["chats"] == json!([])).await;
+}
+
 #[tokio::test]
 async fn a_run_a_person_asked_for_does_not_hold_up_the_schedule() {
     let rig = rig().await;

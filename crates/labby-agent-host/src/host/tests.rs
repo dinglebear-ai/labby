@@ -54,6 +54,9 @@ impl SessionStore for Store {
         Ok(())
     }
     async fn put_extras(&self, id: &SessionId, extras: &SessionExtras) -> Result<()> {
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("index unwritable").into());
+        }
         self.1.lock().unwrap().insert(id.clone(), extras.clone());
         Ok(())
     }
@@ -101,6 +104,13 @@ impl Provider {
     fn fail_next_resume(&self, id: &str) {
         self.1.fail_once.lock().unwrap().insert(id.to_owned());
     }
+
+    /// Fail the next start.
+    fn fail_next_start(&self) {
+        self.1
+            .fail_start
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Lets a test hold starts open, or fail one resume once.
@@ -108,10 +118,16 @@ impl Provider {
 struct StartControl {
     /// While set, each start and delete waits for a permit.
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
-    /// Resumed agent sessions whose next start fails.
+    /// While set, each close waits for a permit.
+    close_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Agent sessions whose next start or delete fails.
     fail_once: Mutex<std::collections::HashSet<String>>,
     /// Agent sessions that a process outside the host has open.
     held: Mutex<std::collections::HashSet<String>>,
+    /// The next start fails.
+    fail_start: std::sync::atomic::AtomicBool,
+    /// This provider's agents take no fork.
+    no_fork: Mutex<Option<ProviderKind>>,
     /// No agent has run yet, so nobody knows what it offers.
     offers_unknown: std::sync::atomic::AtomicBool,
 }
@@ -153,8 +169,21 @@ impl ProviderRuntime for Provider {
                 .lock()
                 .unwrap()
                 .push(format!("fork {session} of {from}, instructed {instructed}"));
+            if let Some(cursor) = &fork.cursor_id {
+                self.0.lock().unwrap().push(format!("cursor {cursor}"));
+            }
+        }
+        if let Some(context) = &request.extras.context {
+            self.0.lock().unwrap().push(format!("context {context}"));
         }
         self.pass_gate().await;
+        if self
+            .1
+            .fail_start
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(crate::AgentHostError::Provider("adapter refused".into()));
+        }
         if let Some(resume) = &request.resume
             && self.1.fail_once.lock().unwrap().remove(resume)
         {
@@ -175,7 +204,7 @@ impl ProviderRuntime for Provider {
                 None if own => format!("{new}-copy"),
                 None => new,
             },
-            result: modes_result(&request.session_id),
+            result: modes_result(&request.session_id, &request.cwd),
             reopens: !request.session_id.as_str().starts_with("once"),
         })
     }
@@ -195,6 +224,10 @@ impl ProviderRuntime for Provider {
     }
     async fn close(&self, session_id: &SessionId) -> Result<()> {
         self.0.lock().unwrap().push(format!("close {session_id}"));
+        let gate = self.1.close_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
+        }
         // An adapter that takes a while to stop, as a real one can.
         if session_id.as_str().starts_with("slow") {
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -239,6 +272,9 @@ impl ProviderRuntime for Provider {
         self.0.lock().unwrap().push(format!("stored {id} {title}"));
         Ok(Some(title.to_owned()))
     }
+    fn cannot_fork(&self, provider: ProviderKind) -> bool {
+        *self.1.no_fork.lock().unwrap() == Some(provider)
+    }
     fn knows_offers(&self, _: ProviderKind) -> bool {
         !self
             .1
@@ -258,6 +294,9 @@ impl ProviderRuntime for Provider {
                 .push(format!("deleted with {options}"));
         }
         self.pass_gate().await;
+        if self.1.fail_once.lock().unwrap().remove(session.id) {
+            return Err(crate::AgentHostError::Provider("in use".into()));
+        }
         Ok(true)
     }
     async fn set_archived(
@@ -317,7 +356,8 @@ impl AccountResolver for Accounts {
 }
 
 /// Records the actions it sees and completes every turn at once, but the turn
-/// of a message `"hold"`, which goes on, and of `"fail"`, which fails.
+/// of a message `"hold"` or `"keep going"`, which goes on, and of `"fail"`,
+/// which fails.
 #[derive(Clone, Default)]
 struct Recorder(Arc<Mutex<Vec<String>>>);
 
@@ -326,7 +366,7 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
         let kind = super::dispatchable::type_of(action);
         self.0.lock().unwrap().push(kind);
         if let StateAction::ChatTurnStarted(start) = action
-            && start.message.text != "hold"
+            && !["hold", "keep going"].contains(&start.message.text.as_str())
         {
             let mut done = json!({
                 "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,
@@ -342,6 +382,10 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     }
     async fn provider_event(&self, _: MapContext<'_, P>, event: ProviderEvent) {
         self.0.lock().unwrap().push(format!("event {event:?}"));
+    }
+    async fn caught_up(&self, _: &SessionId) -> bool {
+        self.0.lock().unwrap().push("caught up".to_owned());
+        true
     }
     fn confirmed(&self, _: &SessionId) -> serde_json::Map<String, Value> {
         serde_json::Map::new()
@@ -440,6 +484,49 @@ impl Client {
         }))
         .await;
     }
+}
+
+/// What a client that got `snapshot` of `uri` holds after the actions it was
+/// sent since message AT, in the official client's own words.
+fn followed(client: &Client, at: usize, uri: &str, snapshot: &Value) -> Value {
+    fn run<T: serde::Serialize + serde::de::DeserializeOwned>(
+        snapshot: &Value,
+        actions: Vec<StateAction>,
+        apply: impl Fn(&mut T, &StateAction) -> ahp::reducers::ReduceOutcome,
+    ) -> Value {
+        let mut state: T = serde_json::from_value(snapshot["state"].clone()).unwrap();
+        for action in actions {
+            apply(&mut state, &action);
+        }
+        serde_json::to_value(state).unwrap()
+    }
+    let actions = client.seen[at..]
+        .iter()
+        .filter(|m| m["method"] == "action" && m["params"]["channel"] == uri)
+        .filter(|m| m["params"]["serverSeq"].as_u64() > snapshot["fromSeq"].as_u64())
+        .filter(|m| m["params"]["rejectionReason"].is_null())
+        .map(|m| serde_json::from_value(m["params"]["action"].clone()).unwrap())
+        .collect();
+    if uri.starts_with("ahp-chat:") {
+        run(snapshot, actions, ahp::reducers::apply_action_to_chat)
+    } else {
+        run(snapshot, actions, ahp::reducers::apply_action_to_session)
+    }
+}
+
+/// Fails unless a client that followed `uri` holds what a new one is given.
+async fn in_step(client: &mut Client, at: usize, uri: &str, snapshot: &Value) {
+    let now = client.call("subscribe", json!({"channel": uri})).await;
+    let mut now = now["result"]["snapshot"]["state"].clone();
+    let mut had = followed(client, at, uri, snapshot);
+    for state in [&mut now, &mut had] {
+        // Each side writes down when it heard of a change.
+        state.as_object_mut().unwrap().remove("modifiedAt");
+        for chat in state["chats"].as_array_mut().into_iter().flatten() {
+            chat.as_object_mut().unwrap().remove("modifiedAt");
+        }
+    }
+    assert_eq!(had, now, "{uri}");
 }
 
 fn action_of(message: &Value, kind: &str) -> bool {
@@ -1109,8 +1196,8 @@ async fn an_agent_that_cannot_reopen_a_session_is_not_stopped_for_being_idle() {
 }
 
 /// An agent whose session has modes, for the config tests.
-fn modes_result(session_id: &SessionId) -> Value {
-    if session_id.as_str().starts_with("modes") {
+fn modes_result(session_id: &SessionId, cwd: &std::path::Path) -> Value {
+    if session_id.as_str().starts_with("modes") || cwd.ends_with("modes") {
         json!({"modes": {"currentModeId": "ask", "availableModes": [
             {"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code"},
         ]}})
@@ -2864,13 +2951,17 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 }
 
 mod archive;
+mod authenticate;
 mod automations;
 #[cfg(unix)]
 mod changesets;
+mod chats;
 mod going_back;
 mod manage;
+mod move_chat;
 mod paging;
 #[cfg(unix)]
 mod resources;
+mod settings_search;
 #[cfg(unix)]
 mod terminals;

@@ -325,7 +325,22 @@ pub struct SessionExtras {
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
     /// The automation and run the session was started for.
-    pub origin: Option<ahp_types::state::AutomationSessionOrigin>,
+    pub automation: Option<ahp_types::state::AutomationSessionOrigin>,
+    /// For a chat beside a session's first: the URI of the session that lists it.
+    pub parent: Option<String>,
+    /// The first chat's URI, kept once others can name it.
+    pub chat: Option<String>,
+    /// A session's chats in the order clients see them, once it had several.
+    pub chats: Vec<String>,
+    /// The AHP origin of a chat that `createChat` made.
+    pub origin: Option<Value>,
+    /// That chat names its own working directories, not its session's.
+    pub own_directories: bool,
+    /// A client closed the first chat, and the session goes on without it.
+    pub first_closed: bool,
+    /// What a side chat's agent is told of the chat it was opened from. It goes
+    /// with the instructions, and counts as delivered with them.
+    pub context: Option<String>,
 }
 
 impl SessionExtras {
@@ -340,7 +355,13 @@ impl SessionExtras {
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && self.automation.is_none()
+            && self.parent.is_none()
+            && self.chat.is_none()
+            && !self.first_closed
+            && self.chats.is_empty()
             && self.origin.is_none()
+            && self.context.is_none()
     }
 }
 
@@ -357,7 +378,14 @@ impl fmt::Debug for SessionExtras {
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
-            .field("origin", &self.origin)
+            .field("automation", &self.automation)
+            .field("parent", &self.parent)
+            .field("chat", &self.chat)
+            .field("chats", &self.chats.len())
+            .field("origin", &self.origin.is_some())
+            .field("own_directories", &self.own_directories)
+            .field("first_closed", &self.first_closed)
+            .field("context", &self.context.is_some())
             .finish()
     }
 }
@@ -506,6 +534,11 @@ pub trait ProviderRuntime: Send + Sync {
         false
     }
 
+    /// Whether this provider's agent is known not to copy a session.
+    fn cannot_fork(&self, _provider: ProviderKind) -> bool {
+        false
+    }
+
     /// Whether it is known what this agent offers beyond the basics, so that
     /// asking for it starts no agent in vain.
     fn knows_offers(&self, _provider: ProviderKind) -> bool {
@@ -606,6 +639,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 
     fn instruct_again(&self, session_id: &SessionId, removed: &[String], empty: bool) -> bool {
         (**self).instruct_again(session_id, removed, empty)
+    }
+
+    fn cannot_fork(&self, provider: ProviderKind) -> bool {
+        (**self).cannot_fork(provider)
     }
 
     fn knows_offers(&self, provider: ProviderKind) -> bool {

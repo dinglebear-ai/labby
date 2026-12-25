@@ -231,7 +231,7 @@ impl Core {
         let automatic = || {
             let sessions = self.sessions.values();
             sessions
-                .filter(|entry| entry.extras.origin.is_some())
+                .filter(|entry| entry.extras.automation.is_some())
                 .filter(|entry| entry.attached || creating(entry))
                 .count()
         };
@@ -508,7 +508,7 @@ impl Core {
         job: Job,
     ) -> mpsc::UnboundedReceiver<Job> {
         let extras = SessionExtras {
-            origin: Some(ahp_types::state::AutomationSessionOrigin {
+            automation: Some(ahp_types::state::AutomationSessionOrigin {
                 automation: run.state.automation.clone(),
                 run: run.state.resource.clone(),
             }),
@@ -621,7 +621,7 @@ impl Core {
     /// Whether a session was started for a run.
     pub(in crate::host) fn is_for_run(&self, uri: &str) -> bool {
         let entry = self.sessions.get(uri);
-        entry.is_some_and(|entry| entry.extras.origin.is_some())
+        entry.is_some_and(|entry| entry.extras.automation.is_some())
     }
 
     /// How long a session's agent stays with nobody watching. One made for a
