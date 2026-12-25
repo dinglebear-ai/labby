@@ -380,6 +380,7 @@ export function PhoenixAvailability() {
         setListed([])
         setInputs([])
         // The name given to a chat that had not started; one still being typed is saved when it is done.
+        const firstWords = displayText.slice(0, 54)
         const name = sessionId ? 'Phoenix' : titleBeforeEditRef.current ?? titleRef.current
         if (sessionId) {
           setTitle('Phoenix')
@@ -387,10 +388,13 @@ export function PhoenixAvailability() {
         }
         // Another agent can be picked while this one starts.
         setNewThreadOnSend(modelRef.current !== model)
-        setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: name === 'Phoenix' ? displayText.slice(0, 54) : name, preview: displayText, model: model || null, message_count: 1, turn_status: 'in_progress' }, ...current])
+        setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: name === 'Phoenix' ? firstWords : name, preview: displayText, model: model || null, message_count: 1, turn_status: 'in_progress' }, ...current])
         // Ahead of the message, so that a name the agent makes up from it does not come first.
         if (name !== 'Phoenix') await agentHost.rename(activeSessionId, name).catch((reason: unknown) => {
-          if (requestGeneration === requestGenerationRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not rename that thread')
+          setThreadHistory((current) => current.map((thread) => thread.session_id === started.session_id && thread.title === name ? { ...thread, title: firstWords } : thread))
+          if (requestGeneration !== requestGenerationRef.current) return
+          setTitle((current) => current === name ? 'Phoenix' : current)
+          setError(reason instanceof Error ? reason.message : 'Phoenix could not rename that thread')
         })
       }
       Object.assign(pending, { sessionId: activeSessionId, starting: false })
@@ -619,6 +623,8 @@ export function PhoenixAvailability() {
       if (thread.provider) setModel(thread.provider)
       setAttachments([])
       setTitle(threadHistory.find((item) => item.session_id === id)?.title || 'Phoenix')
+      // A title half typed for the chat that is left is not one for this chat.
+      setEditingTitle(false)
       showSession(thread)
       if (thread.running) setSending(true)
       setThreadMenuOpen(false)
@@ -672,6 +678,8 @@ export function PhoenixAvailability() {
       if (!isCurrent()) return
       setTitle(priorTitle)
       setError(reason instanceof Error ? reason.message : 'Phoenix could not rename that thread')
+    } finally {
+      letGo(activeSessionId)
     }
   }
 

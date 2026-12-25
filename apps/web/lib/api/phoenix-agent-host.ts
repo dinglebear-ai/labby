@@ -151,6 +151,8 @@ export class PhoenixAgentHost {
   private readonly rejected = new Map<string, string>()
   // Sessions another client closed, or closed the first chat of: nothing more is said on them.
   private readonly removed = new Set<string>()
+  // Sessions the host no longer has. It says nothing to what is asked of them.
+  private readonly gone = new Set<string>()
   private failure?: Error
   /** Per session: what this page last asked for, and why it did not take. */
   private readonly asked = new Map<string, Record<string, PhoenixSettingValue>>()
@@ -257,6 +259,7 @@ export class PhoenixAgentHost {
     this.answered.clear()
     this.failure = undefined
     this.removed.clear()
+    this.gone.clear()
     void this.pump(client, this.generation, client.attachSubscription(ROOT))
     const result = await client.initialize({ clientId: uuid(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS, initialSubscriptions: [ROOT] })
     checkWanted()
@@ -393,7 +396,10 @@ export class PhoenixAgentHost {
       for await (const event of events) {
         if (generation !== this.generation) continue
         if (event.type === 'action') this.applyAction(event.params)
-        else if (event.type === 'sessionRemoved') this.sessionClosed(event.params.session)
+        else if (event.type === 'sessionRemoved') {
+          this.gone.add(event.params.session)
+          this.sessionClosed(event.params.session)
+        }
       }
     } catch (error) {
       failure = error
@@ -679,6 +685,7 @@ export class PhoenixAgentHost {
   async rename(sessionId: string, title: string): Promise<PhoenixSessionSummary> {
     await this.subscribe(sessionId)
     const client = await this.connection()
+    if (this.gone.has(sessionId)) throw new Error(CLOSED)
     client.dispatch(sessionId, { type: 'session/titleChanged', title } as unknown as StateAction)
     return { session_id: sessionId, title, preview: '', message_count: 0, turn_status: 'ready' }
   }
