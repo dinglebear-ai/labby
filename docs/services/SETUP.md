@@ -160,6 +160,10 @@ retains only the current and immediately previous verified executable artifacts.
 If a write fails, for example on a full disk, the installer exits with an error
 and keeps the installed version and its rollback copy. If it is stopped by Ctrl-C,
 a hangup or `SIGTERM`, it removes its temporary files and releases the lock first.
+If it is killed or the machine stops, the next installer run reclaims the lock: at
+once when its owner is gone, or after ten minutes when the lock names no owner. If
+an installer still reports another installation and none is running, remove the lock
+directory named in the message.
 
 To disable automatic updates while keeping the server:
 

@@ -202,11 +202,13 @@ binary or either receipt, the installer writes a recovery journal beneath
 snapshot when it finds an interrupted activation. If restoration fails, the
 installer stops and retains the journal for diagnosis.
 All Unix installer entry points share a process-level transaction lock and
-flush journal boundaries before advancing them. A lock whose owner is gone is
-reclaimed; otherwise the message names the lock directory. Successful activation
-retains only the current artifact and the immediately previous artifact required
-for offline rollback. An installer stopped by Ctrl-C, a hangup or `SIGTERM` removes
-its own temporary files and staging first; no other directory is touched.
+flush journal boundaries before advancing them. The next installer reclaims a
+lock whose owner is gone, or one that has named no owner for ten minutes. In any
+other case it stops, and its message names the lock directory to remove if no
+installation is running. Successful activation retains only the current artifact
+and the immediately previous artifact required for offline rollback. An installer
+stopped by Ctrl-C, a hangup or `SIGTERM` removes its own temporary files and
+staging and releases the lock first; no other directory is touched.
 
 ### Automatic updates on macOS
 

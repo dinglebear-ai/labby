@@ -70,7 +70,6 @@ TMP_ROOT=""
 CREATED_TMP_DIR=""
 UNCOMMITTED_ARTIFACT_DIR=""
 TRANSACTION_LOCK_HELD=0
-TAKEOVER_GUARD=""
 
 cleanup() {
     # Another Ctrl-C must not cut the removal short.
@@ -81,7 +80,6 @@ cleanup() {
         [ -e "$ACTIVATION_JOURNAL/state" ] || rm -rf "$ACTIVATION_JOURNAL" || :
         [ -z "$UNCOMMITTED_ARTIFACT_DIR" ] || rm -rf "$UNCOMMITTED_ARTIFACT_DIR" || :
     fi
-    [ -z "$TAKEOVER_GUARD" ] || rmdir "$TAKEOVER_GUARD" 2>/dev/null || :
     release_transaction_lock || :
 }
 # Some shells (dash) skip the EXIT trap when a signal ends them.
@@ -191,25 +189,44 @@ release_transaction_lock() {
     # From here on the staging may be another installer's. Cleanup only finishes
     # an interrupted removal of our own lock.
     TRANSACTION_LOCK_HELD=released
-    [ "$(cat "$TRANSACTION_LOCK/pid" 2>/dev/null || true)" != "$$" ] || rm -rf "$TRANSACTION_LOCK"
+    (
+        # A signal must not leave a lock that has lost its owner.
+        trap '' HUP INT PIPE TERM
+        [ "$(cat "$TRANSACTION_LOCK/pid" 2>/dev/null || true)" != "$$" ] || rm -rf "$TRANSACTION_LOCK"
+    )
+}
+
+process_started() {
+    # Print when process $1 started, or nothing. The value stays the same while
+    # the process lives, so it tells a later process with the same pid apart.
+    if [ -r "/proc/$1/stat" ]; then
+        sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{ print $20 }'
+    else
+        TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || :
+    fi
 }
 
 lock_owner() {
-    # $1 = lock directory. Print its published pid, or nothing.
-    published_owner=$(cat "$1/pid" 2>/dev/null || true)
+    # Print the published pid, or nothing.
+    published_owner=$(cat "$TRANSACTION_LOCK/pid" 2>/dev/null || true)
     case "$published_owner" in *[!0-9]*) ;; *) printf '%s' "$published_owner" ;; esac
 }
 
 lock_is_abandoned() {
-    # An owner publishes its pid right after creating the directory. A lock
-    # without one is a starting installer until it is ten minutes old.
-    abandoned_owner=$(lock_owner "$1")
-    if [ -n "$abandoned_owner" ]; then
-        # kill also fails for a live process of another user; ps still sees it.
-        ! kill -0 "$abandoned_owner" 2>/dev/null && ! ps -p "$abandoned_owner" >/dev/null 2>&1
-    else
-        older_than_ten_minutes "$1"
-    fi
+    owner=$(lock_owner)
+    # A lock without an owner is a starting installer until it is ten minutes old.
+    [ -n "$owner" ] || { older_than_ten_minutes "$TRANSACTION_LOCK"; return; }
+    # This installer has no lock yet, so its pid was used before.
+    [ "$owner" != "$$" ] || return 0
+    owner_started=$(process_started "$owner")
+    # kill also fails for a live process of another user.
+    kill -0 "$owner" 2>/dev/null || [ -n "$owner_started" ] || return 0
+    # The file repeats the pid, so it never describes a newer lock's owner.
+    recorded=$(cat "$TRANSACTION_LOCK/started" 2>/dev/null || true)
+    case "$recorded" in
+        "$owner "?*) [ -n "$owner_started" ] && [ "$recorded" != "$owner $owner_started" ] ;;
+        *) return 1 ;;
+    esac
 }
 
 older_than_ten_minutes() { [ -n "$(find "$1" -prune -mmin +10 2>/dev/null)" ]; }
@@ -220,37 +237,42 @@ replace_abandoned_lock() {
     guard="$TRANSACTION_LOCK.takeover"
     ! older_than_ten_minutes "$guard" || rmdir "$guard" 2>/dev/null || :
     mkdir "$guard" 2>/dev/null || return 1
-    TAKEOVER_GUARD=$guard
-    if lock_is_abandoned "$TRANSACTION_LOCK"; then
+    if lock_is_abandoned; then
         stale="$TRANSACTION_LOCK.stale.$$"
         mv "$TRANSACTION_LOCK" "$stale" 2>/dev/null && rm -rf "$stale" || :
     fi
     replaced=0
     mkdir "$TRANSACTION_LOCK" 2>/dev/null || replaced=1
     rmdir "$guard"
-    TAKEOVER_GUARD=""
     return "$replaced"
 }
 
-acquire_transaction_lock() {
-    mkdir -p "$INSTALL_METADATA_DIR"
+take_transaction_lock() (
+    # A signal waits until the lock names its owner, so that cleanup can remove it.
+    trap '' HUP INT PIPE TERM
+    lock_hint="If no Labby installation is running, remove $TRANSACTION_LOCK and retry."
     if mkdir "$TRANSACTION_LOCK" 2>/dev/null; then
         :
     elif [ ! -d "$TRANSACTION_LOCK" ]; then
         mkdir "$TRANSACTION_LOCK" || fail "cannot create the installer lock at $TRANSACTION_LOCK"
-    else
-        lock_hint="If no Labby installation is running, remove $TRANSACTION_LOCK and retry."
-        if ! lock_is_abandoned "$TRANSACTION_LOCK"; then
-            owner=$(lock_owner "$TRANSACTION_LOCK")
-            [ -n "$owner" ] || fail "another Labby installation is starting. $lock_hint"
-            fail "another Labby installation is running (pid $owner). $lock_hint"
-        fi
+    elif lock_is_abandoned; then
         replace_abandoned_lock || fail "another Labby installation is starting. $lock_hint"
+    else
+        owner=$(lock_owner)
+        [ -n "$owner" ] || fail "another Labby installation is starting. $lock_hint"
+        fail "another Labby installation is running (pid $owner). $lock_hint"
     fi
-    if ! printf '%s\n' "$$" >"$TRANSACTION_LOCK/pid"; then
+    if ! { printf '%s\n' "$$ $(process_started "$$")" >"$TRANSACTION_LOCK/started" &&
+        printf '%s\n' "$$" >"$TRANSACTION_LOCK/pid"; }; then
         rm -rf "$TRANSACTION_LOCK"
         fail "cannot record the installer lock at $TRANSACTION_LOCK"
     fi
+)
+
+acquire_transaction_lock() {
+    mkdir -p "$INSTALL_METADATA_DIR"
+    TRANSACTION_LOCK_HELD=starting
+    take_transaction_lock || { TRANSACTION_LOCK_HELD=0; exit 1; }
     TRANSACTION_LOCK_HELD=1
     durability_barrier
 }

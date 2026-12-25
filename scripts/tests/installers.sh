@@ -210,6 +210,16 @@ test_installers_share_a_process_level_transaction_lock() {
     first=$!
     for _ in $(seq 1 200); do [ -e "$case_root/hold.ready" ] && break; sleep 0.02; done
     [ -e "$case_root/hold.ready" ] || fail "first installer never acquired the transaction lock"
+    # The lock names its owner and when that process started.
+    python3 - "$home/bin/.labby-install/transaction-lock" <<'PYTHON'
+import pathlib, sys
+lock = pathlib.Path(sys.argv[1])
+owner, _, started = (lock / "started").read_text().strip().partition(" ")
+assert owner == (lock / "pid").read_text().strip() and started, "the lock does not say when its owner started"
+stat = pathlib.Path("/proc", owner, "stat")
+if stat.exists():
+    assert started == stat.read_text().rpartition(")")[2].split()[19], f"wrong start time {started}"
+PYTHON
     if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 \
         >"$case_root/second.out" 2>"$case_root/second.err"; then
         fail "concurrent installer entered the shared transaction"
@@ -1780,6 +1790,14 @@ test_abandoned_transaction_lock_is_reclaimed() {
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1 ||
         fail "installer did not reclaim an old lock without an owner"
     [ ! -e "$lock" ] || fail "reclaimed lock was not released"
+    # Anything but a number names no owner.
+    mkdir "$lock"; printf '%s\n' -1 >"$lock/pid"; touch -t 202001010000 "$lock"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim an old lock without a readable owner"
+    # An installer that was killed during a takeover left its guard behind.
+    mkdir "$lock" "$lock.takeover"; touch -t 202001010000 "$lock" "$lock.takeover"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim an old lock and an old takeover guard"
     mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; touch -t 202001010000 "$lock"
     if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>"$case_root/err"; then
         fail "installer reclaimed a lock with a live owner"
@@ -1790,6 +1808,13 @@ test_abandoned_transaction_lock_is_reclaimed() {
     printf '%s\n' 99999999 >"$lock/pid"
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1 ||
         fail "installer did not reclaim the lock of a dead owner"
+    # kill may not signal this process, but it is alive.
+    mkdir "$lock"; printf '1\n' >"$lock/pid"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a lock with a live owner of another user"
+    fi
+    assert_contains "$case_root/err" "running (pid 1)"
+    rm -rf "$lock"
     # Installers that find the same abandoned lock admit one at a time.
     mkdir "$lock"; touch -t 202001010000 "$lock"
     for round in 1 2 3 4; do
@@ -1813,6 +1838,84 @@ test_abandoned_transaction_lock_is_reclaimed() {
     assert_contains "$case_root/err" "cannot create the installer lock"
 }
 
+test_lock_takeover_never_removes_a_new_lock() {
+    local case_root fixtures fake_bin home metadata lock moment
+    prepare_upgraded_home lock-takeover
+    lock="$metadata/transaction-lock"
+    # Another installer gets the lock right after the guard was taken, or right
+    # after the abandoned lock was moved away.
+    cat >"$fake_bin/mkdir" <<'EOF'
+#!/bin/sh
+/bin/mkdir "$@" || exit
+case "$LABBY_TEST_MOMENT:$1" in guarded:*.takeover) lock=${1%.takeover}; echo 1 >"$lock/pid" ;; esac
+EOF
+    cat >"$fake_bin/rm" <<'EOF'
+#!/bin/sh
+/bin/rm "$@"
+case "$LABBY_TEST_MOMENT:$2" in moved:*.stale.*) lock=${2%.stale.*}; /bin/mkdir "$lock"; echo 1 >"$lock/pid" ;; esac
+EOF
+    chmod 755 "$fake_bin/mkdir" "$fake_bin/rm"
+    for moment in guarded moved; do
+        mkdir "$lock"; printf '%s\n' 99999999 >"$lock/pid"
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 LABBY_TEST_MOMENT="$moment" \
+            >"$case_root/out" 2>"$case_root/err"; then
+            fail "installer took a lock that another installer got first ($moment)"
+        fi
+        assert_contains "$case_root/err" "another Labby installation is starting"
+        [ "$(cat "$lock/pid")" = 1 ] || fail "lock takeover removed another installer's lock ($moment)"
+        [ ! -e "$lock.takeover" ] || fail "refused takeover kept its guard ($moment)"
+        rm -rf "$lock"
+    done
+}
+
+test_lock_with_a_reused_pid_is_reclaimed() {
+    local case_root fixtures fake_bin home metadata lock started
+    prepare_upgraded_home reused-pid
+    lock="$metadata/transaction-lock"
+    # The owner started at another time than the live process with its pid.
+    mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; printf '%s 1\n' "$$" >"$lock/started"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim the lock of a reused pid"
+    # Without a usable start time a live pid stays the owner.
+    for started in "$$ " '1 1'; do
+        mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; printf '%s\n' "$started" >"$lock/started"
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+            fail "installer reclaimed a live owner's lock with the start time '$started'"
+        fi
+        assert_contains "$case_root/err" "running (pid $$)"
+        rm -rf "$lock"
+    done
+    # In a container an installer often gets the pid of the one before it.
+    printf '#!/bin/sh\nmkdir "%s"; echo $$ >"%s/pid"\nexec /bin/sh "%s"\n' \
+        "$lock" "$lock" "$repo_root/scripts/install.sh" >"$case_root/same-pid"
+    fixture_installer="$case_root/same-pid" \
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim a lock with its own pid"
+    [ ! -e "$lock" ] || fail "reclaimed lock was not released"
+    # Not while another installer is taking that lock over.
+    mkdir "$lock.takeover"
+    if fixture_installer="$case_root/same-pid" \
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "two installers took over the same lock"
+    fi
+    assert_contains "$case_root/err" "another Labby installation is starting"
+    [ -e "$lock/pid" ] || fail "refused installer removed a lock that it did not hold"
+    rm -rf "$lock" "$lock.takeover"
+    # macOS has no /proc. There ps tells when a process started.
+    sed 's|/proc/|/no-proc/|g' "$repo_root/scripts/install.sh" >"$case_root/no-proc"
+    mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; printf '%s 1\n' "$$" >"$lock/started"
+    fixture_installer="$case_root/no-proc" \
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>&1 ||
+        fail "installer without /proc did not reclaim the lock of a reused pid"
+    printf '#!/bin/sh\nexit 1\n' >"$fake_bin/ps"; chmod 755 "$fake_bin/ps"
+    mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; printf '%s 1\n' "$$" >"$lock/started"
+    if fixture_installer="$case_root/no-proc" \
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a live owner's lock without knowing its start time"
+    fi
+    assert_contains "$case_root/err" "running (pid $$)"
+}
+
 prepare_interrupted_home() {
     prepare_upgraded_home "$1"
     mv "$fake_bin/curl" "$fake_bin/curl-fixture"
@@ -1827,10 +1930,15 @@ case "$*" in
     *"$TMPDIR"/*) echo started >>"$LABBY_TEST_STEPS/cleanup"; sleep 0.2 ;;
     *transaction-lock)
         if [ -e "$LABBY_TEST_STEPS/next-installer" ]; then
+            /bin/rm "$LABBY_TEST_STEPS/next-installer"
             /bin/rm "$@"
             mkdir "$2" "${2%/*}/activation-journal"
             echo 1 >"$2/pid"
+            : >"$LABBY_TEST_STEPS/release"; sleep 0.2
+            exit
         fi
+        # An interrupted removal may already have deleted the owner.
+        /bin/rm "$2/pid"
         : >"$LABBY_TEST_STEPS/release"; sleep 0.2 ;;
 esac
 exec /bin/rm "$@"
@@ -1849,6 +1957,30 @@ test_interrupted_download_leaves_no_files() {
         [ "$(cat "$case_root/steps/cleanup")" = started ] || fail "a second $signal interrupted the cleanup"
         [ -z "$(ls -A "$case_root/tmp")" ] || fail "$signal left downloaded files behind"
         assert_upgraded_home_unchanged "$signal"
+    done
+}
+
+test_interrupted_lock_creation_leaves_no_lock() {
+    local case_root fixtures fake_bin home metadata signal step
+    prepare_interrupted_home interrupted-creation
+    cat >"$fake_bin/mkdir" <<'EOF'
+#!/bin/sh
+/bin/mkdir "$@" || exit
+case "$1" in *transaction-lock*) : >"$LABBY_TEST_STEPS/${1##*/}"; sleep 0.2 ;; esac
+EOF
+    chmod 755 "$fake_bin/mkdir"
+    for signal in HUP INT PIPE TERM; do
+        for step in transaction-lock transaction-lock.takeover; do
+            rm -f "$case_root/steps"/*
+            # Only an abandoned lock needs a takeover.
+            if [ "$step" != transaction-lock ]; then
+                mkdir "$metadata/transaction-lock"; touch -t 202001010000 "$metadata/transaction-lock"
+            fi
+            interrupt_installer "$signal" "$step"
+            [ -z "$(find "$metadata" -name 'transaction-lock*')" ] || fail "$signal during $step left a lock behind"
+            [ ! -e "$case_root/steps/download" ] || fail "$signal during $step did not stop the installation"
+            assert_upgraded_home_unchanged "$signal during $step"
+        done
     done
 }
 
@@ -1891,7 +2023,10 @@ test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
 test_temporary_directory_path_may_contain_spaces
 test_abandoned_transaction_lock_is_reclaimed
+test_lock_takeover_never_removes_a_new_lock
+test_lock_with_a_reused_pid_is_reclaimed
 test_interrupted_download_leaves_no_files
+test_interrupted_lock_creation_leaves_no_lock
 test_interrupted_lock_release_leaves_no_lock
 
 test_installers_share_a_process_level_transaction_lock
