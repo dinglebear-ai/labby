@@ -1,6 +1,7 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import React, { act } from 'react'
+import { toast } from 'sonner'
 import { __setBrowserSessionStateForTests } from '../../lib/auth/session-store.ts'
 import { installTestDom, renderClient } from '../../lib/testing/dom-test-utils.tsx'
 import { LogsPage } from '../orbit/pages/observe/logs-page.tsx'
@@ -68,6 +69,8 @@ for (const [name, Page] of [['the Logs page', () => <LogsPage />], ['the server 
     assert.deepEqual(rows.map((row) => row.getAttribute('aria-expanded')), ['true', 'false', 'false'])
     await page.refresh([line(3), line(2), twin, { ...twin }])
     assert.ok(rows.every((row) => row.isConnected))
+    await page.refresh([line(4), line(3), line(2), twin])
+    assert.deepEqual(rows.map((row) => row.isConnected), [false, true, true], 'the oldest copy is the one that leaves')
   })
 
   test(`${name}: Enter and Space on the copy button are left to the button`, async (t) => {
@@ -85,5 +88,24 @@ for (const [name, Page] of [['the Logs page', () => <LogsPage />], ['the server 
     assert.equal(page.copied.length, 1)
     await page.key(row, ' ')
     assert.equal(row.getAttribute('aria-expanded'), 'true')
+  })
+
+  test(`${name}: a line counts as copied only when the browser copied it`, async (t) => {
+    const page = await open(t, [line(1)])
+    const copy = page.row('line 1').querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]')!
+    const clipboard = (value: unknown) => Object.defineProperty(page.window.navigator, 'clipboard', { configurable: true, value })
+    const press = () => act(async () => { copy.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    for (const missing of [undefined, { writeText: async () => { throw new Error('blocked') } }]) {
+      const before = toast.getHistory().length
+      clipboard(missing)
+      await press()
+      assert.equal(copy.getAttribute('aria-label'), 'Copy log line')
+      assert.deepEqual(toast.getHistory().slice(before).map((each) => 'title' in each && each.title), ['Could not copy the log line. Select its text, or download the view.'])
+    }
+    const before = toast.getHistory().length
+    clipboard({ writeText: async () => {} })
+    await press()
+    assert.equal(copy.getAttribute('aria-label'), 'Log line copied')
+    assert.equal(toast.getHistory().length, before)
   })
 }

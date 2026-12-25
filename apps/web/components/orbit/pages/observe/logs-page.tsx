@@ -8,8 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   fieldValue,
   logDetailFields,
-  logLineText,
   logSource,
+  useLogLineCopy,
   useLogStream,
   type LogLevel,
 } from '@/components/logs/logs-page-content'
@@ -33,7 +33,7 @@ export function LogsPage() {
     sourceFacetLabel, download,
   } = useLogStream({})
   const [expandedLine, setExpandedLine] = useState<string | null>(null)
-  const [copiedLine, setCopiedLine] = useState<string | null>(null)
+  const { copiedLine, copyLine } = useLogLineCopy()
 
   return <>
     <AppHeader breadcrumbs={[{ label: 'Logs' }]} />
@@ -134,10 +134,7 @@ export function LogsPage() {
                     className="observe-log-copy"
                     onClick={(event) => {
                       event.stopPropagation()
-                      void navigator.clipboard?.writeText(logLineText(entry)).then(
-                        () => setCopiedLine(lineKey),
-                        () => setCopiedLine(null),
-                      )
+                      void copyLine(lineKey, entry)
                     }}
                   >
                     {copiedLine === lineKey ? <Check size={12} /> : <Copy size={12} />}

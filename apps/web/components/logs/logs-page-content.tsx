@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Download, Loader2, Pause, Play, Search, Server, TriangleAlert, X } from 'lucide-react'
+import { toast } from 'sonner'
 import { ConsoleHero } from '@/components/console/console-hero'
 import { AppHeader } from '@/components/app-header'
 import { AURORA_PAGE_FRAME, AURORA_PAGE_SHELL } from '@/components/aurora/tokens'
@@ -61,6 +62,22 @@ export function logRowKeys(entries: readonly ServerLogEntry[]): string[] {
     seen.set(line, copy + 1)
     return `${copy}:${line}`
   })
+}
+
+/** Copies a line and tells which row was copied last; says so when the browser refuses. */
+export function useLogLineCopy() {
+  const [copiedLine, setCopiedLine] = useState<string | null>(null)
+  const copyLine = async (lineKey: string, entry: ServerLogEntry) => {
+    try {
+      // Browsers have no clipboard on a page that came over plain HTTP.
+      await navigator.clipboard.writeText(logLineText(entry))
+      setCopiedLine(lineKey)
+    } catch {
+      setCopiedLine(null)
+      toast.error('Could not copy the log line. Select its text, or download the view.')
+    }
+  }
+  return { copiedLine, copyLine }
 }
 
 function formatBytes(bytes: number) {
@@ -221,7 +238,7 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
     sourceFacetLabel, download,
   } = useLogStream({ embedded, upstream })
   const [expandedLine, setExpandedLine] = useState<string | null>(null)
-  const [copiedLine, setCopiedLine] = useState<string | null>(null)
+  const { copiedLine, copyLine } = useLogLineCopy()
 
   return <>
     {!embedded ? <AppHeader breadcrumbs={[{ label: 'Logs' }]} /> : null}
@@ -311,10 +328,7 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
                   className="grid size-[18px] place-items-center rounded-[5px] text-aurora-text-muted opacity-0 transition-opacity hover:bg-aurora-hover-bg hover:text-aurora-accent-strong focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary group-hover:opacity-100"
                   onClick={(event) => {
                     event.stopPropagation()
-                    void navigator.clipboard?.writeText(logLineText(entry)).then(
-                      () => setCopiedLine(lineKey),
-                      () => setCopiedLine(null),
-                    )
+                    void copyLine(lineKey, entry)
                   }}
                 >
                   {copiedLine === lineKey ? <Check className="size-2.5" /> : <Copy className="size-2.5" />}

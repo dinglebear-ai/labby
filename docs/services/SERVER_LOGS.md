@@ -1,7 +1,7 @@
 ---
 title: "Server Logs Service"
 created: "2026-08-18"
-updated: "2026-08-18"
+updated: "2026-12-25"
 ---
 
 # Server Logs Service
@@ -21,6 +21,22 @@ The generated [action catalog](../generated/action-catalog.md) is authoritative 
 Callers should treat the returned structure as the stable product response and should not parse raw journal output themselves.
 
 Every response also lists `oversized_files`: retained daily files at or over 100 MB, whatever the filters. A non-empty list usually means one event is flooding the log. `labby doctor` reports the same check as `logs:daily-size`.
+
+## Web Console
+
+The Logs page, a server page's Logs tab, and the logs drawer show the newest
+250 matching lines (the drawer shows 50 of them) and ask again every 5 seconds.
+The Logs page and the Logs tab have a button that pauses this.
+
+- A line keeps its row for as long as it is among those lines. An open line
+  stays open, keyboard focus stays on it, and a screen reader is told only
+  about lines that are new. When newer lines push it out of the view, its row
+  goes. Pause to keep it.
+- Enter or Space on a line opens or closes its fields. On the line's copy
+  button they copy the line. A browser without a clipboard, such as on a page
+  served over plain HTTP, gets a message that nothing was copied.
+- A poll waits for an answer that is still on its way, for up to 30 seconds.
+  An error stays on screen until lines arrive again.
 
 ## CLI Journal Tail
 
