@@ -58,16 +58,12 @@ mod systemd {
                 .and_then(|()| tokio::net::TcpListener::from_std(kept))
                 .ok()
         } else {
-            // Closed now: `released` below waits for the address to be free.
+            // Closed now: `forget` below waits for the address to be free.
             drop(kept);
             None
         };
         if listener.is_none() {
-            tell(&[
-                sd_notify::NotifyState::FdStoreRemove,
-                sd_notify::NotifyState::FdName(NAME),
-            ]);
-            released(bound).await;
+            forget(bound).await;
         }
         tracing::info!(
             subsystem = "api_server",
@@ -80,9 +76,25 @@ mod systemd {
         listener
     }
 
-    /// Wait until systemd closed its duplicate of the listener on `bound`: the
-    /// new address can be the same port on another interface.
-    async fn released(bound: std::net::SocketAddr) {
+    /// Close the listener the previous process left, for a transport that does
+    /// not serve HTTP on it.
+    pub(crate) async fn release() {
+        let kept = INHERITED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(bound) = kept.and_then(|kept| kept.local_addr().ok()) {
+            forget(bound).await;
+        }
+    }
+
+    /// Have systemd close its duplicate of the listener on `bound`, and wait
+    /// for that: the new address can be the same port on another interface.
+    async fn forget(bound: std::net::SocketAddr) {
+        tell(&[
+            sd_notify::NotifyState::FdStoreRemove,
+            sd_notify::NotifyState::FdName(NAME),
+        ]);
         for _ in 0..40 {
             if tokio::net::TcpListener::bind(bound).await.is_ok() {
                 return;
@@ -142,6 +154,10 @@ mod systemd {
             assert!(take("127.0.0.1:1").await.is_none(), "another address");
             assert!(take(&addr).await.is_none(), "it was closed");
 
+            *INHERITED.lock().expect("lock") = Some(bound.try_clone().expect("clone"));
+            release().await;
+            assert!(take(&addr).await.is_none(), "another transport closed it");
+
             *INHERITED.lock().expect("lock") = Some(bound);
             let taken = take(&addr).await.expect("same address");
             let client = tokio::net::TcpStream::connect(&addr);
@@ -155,7 +171,7 @@ mod systemd {
 #[cfg(all(feature = "systemd", unix))]
 pub use systemd::receive;
 #[cfg(all(feature = "systemd", unix))]
-pub(crate) use systemd::{keep, take};
+pub(crate) use systemd::{keep, release, take};
 
 #[cfg(not(all(feature = "systemd", unix)))]
 pub fn receive() {}
@@ -164,6 +180,9 @@ pub fn receive() {}
 pub(crate) async fn take(_addr: &str) -> Option<tokio::net::TcpListener> {
     None
 }
+
+#[cfg(not(all(feature = "systemd", unix)))]
+pub(crate) async fn release() {}
 
 #[cfg(not(all(feature = "systemd", unix)))]
 pub(crate) fn keep(_listener: &tokio::net::TcpListener) {}

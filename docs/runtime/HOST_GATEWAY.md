@@ -167,7 +167,7 @@ outcome is unknown to the caller.
   with `Address already in use`. After you put such a binary in place by hand,
   use `systemctl stop labby.service` and `systemctl start labby.service`, not
   `restart`.
-- macOS (launchd), and the Unix-socket transport, have no store. There a restart
+- macOS (launchd), and the Unix-socket transport, keep no port. There a restart
   refuses connections until the new process listens.
 
 ## Post-Provision Checklist

@@ -2118,7 +2118,10 @@ async fn preflight_port_available(operation: &str) -> Result<u16, ToolError> {
     {
         return Ok(port);
     }
-    if holder.as_deref().is_some_and(held_only_by_systemd) && stored_descriptors().await? > 0 {
+    if holder.as_deref().is_some_and(held_only_by_systemd)
+        && stored_descriptors().await? > 0
+        && !socket_unit_listens_on(&systemd_sockets().await?, port)
+    {
         return Ok(port);
     }
     preflight_decision(
@@ -2139,6 +2142,29 @@ fn held_only_by_systemd(holder: &str) -> bool {
             .split("pid=")
             .skip(1)
             .all(|rest| rest.split(|c: char| !c.is_ascii_digit()).next() == Some("1"))
+}
+
+/// The listeners of all socket units, one per line with the address first.
+async fn systemd_sockets() -> Result<String, ToolError> {
+    let output = run_systemctl(&[
+        "list-sockets",
+        "--all",
+        "--full",
+        "--no-legend",
+        "--no-pager",
+    ])
+    .await?;
+    Ok(output.stdout)
+}
+
+/// Whether a socket unit has `port`: then systemd holds it for that unit, not
+/// for Labby's descriptor store.
+fn socket_unit_listens_on(sockets: &str, port: u16) -> bool {
+    let end = format!(":{port}");
+    sockets
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .any(|address| address.ends_with(&end))
 }
 
 async fn stored_descriptors() -> Result<u32, ToolError> {
@@ -4176,6 +4202,17 @@ mod tests {
         assert!(!held_only_by_systemd(
             "LISTEN 0 1024 0.0.0.0:8765 0.0.0.0:*"
         ));
+    }
+
+    #[test]
+    fn a_port_of_a_socket_unit_is_not_labbys_kept_listener() {
+        let sockets = "[::]:9090              cockpit.socket cockpit.service\n\
+                       127.0.0.1:631          cups.socket    cups.service\n\
+                       /run/systemd/journal/x x.socket       x.service\n";
+        assert!(socket_unit_listens_on(sockets, 9090));
+        assert!(socket_unit_listens_on(sockets, 631));
+        assert!(!socket_unit_listens_on(sockets, 90));
+        assert!(!socket_unit_listens_on(sockets, 8765));
     }
 
     #[test]

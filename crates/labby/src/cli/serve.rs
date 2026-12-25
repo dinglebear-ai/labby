@@ -1522,6 +1522,7 @@ async fn run_http(
         let host = listener_host(listener.local_addr()?);
         (state.with_listener_host(host), Some(listener))
     } else {
+        crate::restart_listener::release().await;
         (state, None)
     };
 
