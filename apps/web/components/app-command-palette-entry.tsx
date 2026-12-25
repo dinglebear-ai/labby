@@ -71,6 +71,7 @@ export function AppCommandPaletteEntry({ load = loadPalette }: { load?: () => Pr
     function keydown(event: KeyboardEvent) {
       if (isCommandK(event)) {
         event.preventDefault()
+        if (event.repeat) return // A held key is still the first press.
         if (intent.current) cancel()
         else request()
       } else if (event.key === 'Escape' && intent.current) {

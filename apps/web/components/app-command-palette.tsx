@@ -378,6 +378,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     function onKeyDown(event: KeyboardEvent) {
       if (!isCommandK(event)) return
       event.preventDefault()
+      if (event.repeat) return // A held key is still the first press.
       if (open) {
         dismissPalette()
       } else {
