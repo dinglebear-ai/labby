@@ -386,6 +386,16 @@ impl ChatMapper {
         Some(&noted.id)
     }
 
+    /// The agent's ids of the messages it sent, by turn.
+    pub(super) fn messages(&self) -> HashMap<String, Vec<String>> {
+        let mut said = HashMap::<_, Vec<_>>::new();
+        for noted in self.past.messages.iter().filter(|noted| !noted.user) {
+            let turn = said.entry(noted.turn.clone()).or_default();
+            turn.push(noted.id.clone());
+        }
+        said
+    }
+
     /// The chat shows the turn `id`.
     pub(super) fn note_shown(&mut self, id: &str) {
         if let Some(turn) = self.turn.as_mut().filter(|turn| turn.id == id) {

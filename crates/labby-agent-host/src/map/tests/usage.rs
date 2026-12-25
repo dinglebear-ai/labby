@@ -173,3 +173,66 @@ async fn a_notice_and_a_turn_that_never_ran_are_no_turns() {
     let used = r.report(Dimension::Chat).await.totals;
     assert_eq!((used.turns, used.turns_unknown), (0, 0));
 }
+
+/// The agent reads its chat out without what the turns used.
+#[tokio::test]
+async fn old_turns_show_what_they_used_again_after_a_restart() {
+    let mut r = Recorded::new().await;
+    let say = |kind: &str, id: &str| json!({"sessionUpdate": kind, "messageId": id, "content": {"type": "text", "text": id}});
+    // What the chat cost before the first report is not known.
+    for (at, cost) in [(0, 0.5), (1, 0.75)] {
+        r.f.adapter
+            .answer("session/prompt", claude_answer("end_turn", 100, 20));
+        r.f.start_turn(&format!("t{at}")).await;
+        r.f.update(say("agent_message_chunk", &format!("a{at}")))
+            .await;
+        r.f.update(
+            json!({"sessionUpdate": "usage_update", "used": 7, "size": 100,
+            "cost": {"amount": cost, "currency": "USD"}}),
+        )
+        .await;
+        r.f.feed_answer(PROMPT_RESULT_METHOD).await;
+    }
+    // This one's use is not known.
+    r.f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    r.f.start_turn("t2").await;
+    r.f.update(say("agent_message_chunk", "a2")).await;
+    r.f.feed_answer(PROMPT_RESULT_METHOD).await;
+    r.usage.flush().await;
+
+    let mut after = Fixture::build(r.f.store.clone()).await;
+    after.host.set_usage(r.usage.clone());
+    after.watch().await;
+    after
+        .eventually(|f| !f.adapter.calls("start").is_empty())
+        .await;
+    after.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    for (kind, id) in [
+        ("user_message_chunk", "u0"),
+        ("agent_message_chunk", "a0"),
+        ("user_message_chunk", "u1"),
+        ("agent_message_chunk", "a1"),
+        ("user_message_chunk", "u2"),
+        ("agent_message_chunk", "a2"),
+        ("user_message_chunk", "u3"),
+        ("agent_message_chunk", "never-seen"),
+    ] {
+        after.update(say(kind, id)).await;
+    }
+    after.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let turns = after.chat_state().turns;
+    assert_ne!(turns[0].id, "t0");
+    let quarter = json!({"amount": 0.25, "currency": "USD"});
+    for (turn, cost) in [(&turns[0], Value::Null), (&turns[1], quarter)] {
+        let used = serde_json::to_value(&turn.usage).unwrap();
+        assert_eq!(used["inputTokens"], 100, "{used}");
+        assert_eq!(used["outputTokens"], 20);
+        assert_eq!(used["model"], "claude-big");
+        assert_eq!(used["_meta"]["turnCost"], cost);
+    }
+    assert_eq!((&turns[2].usage, &turns[3].usage), (&None, &None));
+    // Showing it is not using it.
+    let total = r.report(Dimension::Chat).await.totals;
+    assert_eq!((total.total_tokens, total.turns), (Some(240), 3));
+}

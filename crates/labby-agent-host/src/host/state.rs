@@ -39,9 +39,10 @@ use super::dispatchable::{
 };
 use super::replay::{DedupeWindow, ReplayRing};
 use super::{GoBack, Job, Limits, Rewind, Unset};
-use crate::usage::{Ending, Place, Usage};
+use crate::usage::{Ending, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
+mod past_use;
 mod replies;
 mod watches;
 #[cfg(unix)]
@@ -146,6 +147,8 @@ pub(super) struct SessionEntry {
     pub(super) rewinding: bool,
     /// The agent's session has history from before that the chat does not show.
     partial: bool,
+    /// What its turns used before this run of its agent.
+    past_use: Vec<UsageRow>,
     /// Its agent is deleting it for a client, so no chat comes or goes.
     deleting: bool,
     /// Where its agent can go back to.
@@ -1060,6 +1063,7 @@ impl Core {
                 agent_title: None,
                 rewinding: false,
                 partial: false,
+                past_use: Vec::new(),
                 deleting: false,
                 cuts: Cuts::default(),
                 lost: BTreeMap::new(),

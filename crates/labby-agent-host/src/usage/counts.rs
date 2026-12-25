@@ -69,7 +69,7 @@ impl Counts {
         self.all().into_iter().fold(None, sum)
     }
 
-    pub(super) fn add(&mut self, other: Self) {
+    pub(crate) fn add(&mut self, other: Self) {
         self.input = sum(self.input, other.input);
         self.cache_read = sum(self.cache_read, other.cache_read);
         self.cache_write = sum(self.cache_write, other.cache_write);
