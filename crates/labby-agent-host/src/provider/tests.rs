@@ -686,6 +686,35 @@ async fn instructions_lead_the_first_prompt_when_the_agent_takes_no_system_promp
     h.runtime.shutdown().await;
 }
 
+/// What a side chat is told goes the same way, once, also where the agent takes
+/// a system prompt of its own.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_side_chats_context_leads_its_first_prompt_only() {
+    let mut h = harness();
+    let mut request = start_request("h1", ProviderKind::Codex, launch("x1", &[]));
+    request.extras.context = Some("Use the lanes.".to_owned());
+    h.runtime.start(request).await.unwrap();
+    assert!(prompt_saw_instructions(&mut h, "h1").await);
+    assert!(!prompt_saw_instructions(&mut h, "h1").await);
+    h.runtime.shutdown().await;
+}
+
+#[test]
+fn a_side_chats_context_comes_before_the_instructions() {
+    let mut request = start_request("h1", ProviderKind::Codex, launch("x1", &[]));
+    request.extras.context = Some("Said.".to_owned());
+    request.extras.system_prompt = Some(json!({
+        "mode": "append", "content": [{ "type": "text", "text": "Use the lanes." }],
+    }));
+    let (params, text) = session_params(&request, &BTreeMap::new(), |_| false).unwrap();
+    assert_eq!(text.as_deref(), Some("Said.\n\nUse the lanes."));
+    assert!(params.get("systemPrompt").is_none());
+    let (params, text) = session_params(&request, &BTreeMap::new(), |_| true).unwrap();
+    assert_eq!(text.as_deref(), Some("Said."));
+    assert!(params.get("systemPrompt").is_some());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn instructions_wait_across_an_idle_close_end_on_dispose_and_reach_a_resumed_session() {

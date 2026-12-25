@@ -481,3 +481,138 @@ async fn a_restart_waits_for_what_the_agent_began_by_itself() {
     own(json!({"type": "chat/turnComplete", "turnId": "a1", "duration": 1}));
     started_times(&provider, "s1", 3).await;
 }
+
+/// Open another chat in S1 and return the host session of its agent.
+async fn another_chat(alice: &mut Client, provider: &Provider, id: &str, more: Value) -> String {
+    let mut params = json!({"channel": S1, "chat": format!("ahp-chat:/{id}")});
+    for (key, value) in more.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    let created = alice.call("createChat", params).await;
+    assert!(created.get("error").is_none(), "{created}");
+    let calls = provider.calls();
+    let start = calls.iter().rfind(|call| call.starts_with("start "));
+    start.unwrap().split(' ').nth(1).unwrap().to_owned()
+}
+
+fn folders_of(host: &TestHost, agent: &str) -> Vec<String> {
+    let state = host.dispatcher().session_state(&agent_uri(agent)).unwrap();
+    state.working_directories.unwrap()
+}
+
+fn agent_uri(agent: &str) -> String {
+    format!("ahp-session:/{agent}")
+}
+
+/// Each chat has an agent of its own, and all but the ones that chose their
+/// folders work in the session's.
+#[tokio::test]
+async fn a_folder_change_reaches_the_agents_of_the_other_chats() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    create(&mut alice, S1, json!({})).await;
+    is_ready(&host, S1).await;
+    let two = another_chat(&mut alice, &provider, "two", json!({})).await;
+    let own = json!({"workingDirectories": ["file:///tmp/work"]});
+    let own = another_chat(&mut alice, &provider, "own", own).await;
+
+    // One that works refuses it for all, and then none has changed.
+    let mut going = turn("t1");
+    going["message"]["text"] = json!("keep going");
+    assert_eq!(act(&mut alice, "ahp-chat:/two", 1, going).await, None);
+    let refused = act(&mut alice, S1, 2, folder("file:///var")).await;
+    assert!(refused.unwrap().contains("which is working"));
+    let stop = json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1});
+    assert_eq!(act(&mut alice, "ahp-chat:/two", 3, stop).await, None);
+    // One that works in folders of its own does not.
+    let mut going = turn("t2");
+    going["message"]["text"] = json!("keep going");
+    assert_eq!(act(&mut alice, "ahp-chat:/own", 4, going).await, None);
+
+    assert_eq!(act(&mut alice, S1, 5, folder("file:///var")).await, None);
+    started_times(&provider, "s1", 2).await;
+    started_times(&provider, &two, 2).await;
+    assert_eq!(folders_of(&host, &two), ["file:///tmp/work", "file:///var"]);
+    // The same folder again changes nothing.
+    assert_eq!(act(&mut alice, S1, 6, folder("file:///var")).await, None);
+    let gone = json!({"type": "session/workingDirectoryRemoved", "directory": "file:///var"});
+    is_settled(&host, &[S1, &agent_uri(&two)]).await;
+    assert_eq!(act(&mut alice, S1, 7, gone).await, None);
+    started_times(&provider, "s1", 3).await;
+    started_times(&provider, &two, 3).await;
+    assert_eq!(folders_of(&host, &two), ["file:///tmp/work"]);
+    assert_eq!(starts(&provider, &own), 1);
+}
+
+/// Wait until no restart is left to do.
+async fn is_settled(host: &TestHost, entries: &[&str]) {
+    let dispatcher = host.dispatcher();
+    let settled = || {
+        let core = dispatcher.lock();
+        entries.iter().all(|uri| core.sessions[*uri].reopening == 0)
+    };
+    for _ in 0..200 {
+        if settled() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(settled());
+}
+
+#[tokio::test]
+async fn a_folder_that_another_chats_agent_cannot_take_is_refused() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    create(&mut alice, S1, json!({})).await;
+    is_ready(&host, S1).await;
+    let codex = json!({"provider": "codex"});
+    another_chat(&mut alice, &provider, "two", codex).await;
+    host.dispatcher()
+        .lock()
+        .takes_directories(ProviderKind::Codex, false);
+    let refused = act(&mut alice, S1, 1, folder("file:///var")).await.unwrap();
+    assert!(refused.contains("codex agent of another chat"), "{refused}");
+    assert_eq!(starts(&provider, "s1"), 1);
+}
+
+/// The person's servers are the whole session's.
+#[tokio::test]
+async fn a_server_is_stopped_and_started_for_every_chat() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    create(&mut alice, S1, json!({"mcpServers": given(&["browser"])})).await;
+    is_ready(&host, S1).await;
+    let two = another_chat(&mut alice, &provider, "two", json!({})).await;
+    let two = agent_uri(&two);
+    lists(&host, &two, &[("browser", "ready")]).await;
+    let stop = server("Stop", "browser");
+    assert_eq!(act(&mut alice, S1, 1, stop).await, None);
+    lists(&host, S1, &[("browser", "stopped")]).await;
+    lists(&host, &two, &[("browser", "stopped")]).await;
+    // Also for a chat opened after that.
+    let three = another_chat(&mut alice, &provider, "three", json!({})).await;
+    lists(&host, &agent_uri(&three), &[("browser", "stopped")]).await;
+
+    // Without the first chat, its agent is not started for the server.
+    let closed = alice.call("disposeChat", json!({"channel": first_chat(&host)}));
+    let closed = closed.await;
+    assert!(closed.get("error").is_none(), "{closed}");
+    is_settled(&host, &[S1, &two]).await;
+    let before = starts(&provider, "s1");
+    let start = server("Start", "browser");
+    assert_eq!(act(&mut alice, S1, 2, start).await, None);
+    for uri in [S1, &two, &agent_uri(&three)] {
+        lists(&host, uri, &[("browser", "ready")]).await;
+    }
+    is_settled(&host, &[S1, &two]).await;
+    assert_eq!(starts(&provider, "s1"), before);
+}
+
+fn first_chat(host: &TestHost) -> String {
+    let state = host.dispatcher().session_state(S1).unwrap();
+    state.default_chat.unwrap()
+}

@@ -225,7 +225,7 @@ async fn a_folder_the_agent_cannot_get_is_refused() {
         (
             &chat,
             json!({"type": "chat/workingDirectorySet", "directory": "file:///tmp"}),
-            "all of the session's folders",
+            "change the session's instead",
         ),
     ] {
         let refused = agent.dispatch(channel, action).await.expect(why);
