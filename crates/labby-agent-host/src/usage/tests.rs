@@ -854,3 +854,117 @@ async fn copies_that_claim_too_much_are_refused_as_a_whole() {
         0
     );
 }
+
+/// A caller that gives up, as a chat that opens does after half a second, must
+/// not take the open store with it.
+#[tokio::test]
+async fn a_read_that_is_given_up_leaves_the_store_open() {
+    let folder = folder();
+    let usage = started(folder.path()).await;
+    let owner = OwnerId::new("alice");
+    let session = SessionId::new("s9");
+    {
+        let read = usage.turns_of(&owner, &session, 10);
+        // As a time limit does: started, and dropped before it is done.
+        tokio::select! {
+            biased;
+            _ = read => panic!("it was done at once"),
+            () = std::future::ready(()) => {}
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let now = Timestamp::now().as_millisecond();
+    let saved = usage
+        .save_copies(
+            "there",
+            &owner,
+            &HashSet::new(),
+            vec![row("t", "alice", now)],
+        )
+        .await;
+    assert_eq!(saved.map_err(|error| error.to_string()), Ok(1));
+}
+
+/// The clock ran ahead, was put right, and Labby started again.
+#[test]
+fn a_clock_set_back_counts_no_cost_twice() {
+    let folder = folder();
+    let mut store = store::open(&folder.path().join("usage.sqlite3")).unwrap();
+    let who = Who::new("alice", ProviderKind::Claude);
+    let usd = |amount: f64| json!({"amount": amount, "currency": "USD"});
+    let now = Timestamp::now().as_millisecond();
+    let mut before = Recorder::new("here".into());
+    let mut spent = 0;
+    before.fresh("s1", now + DAY);
+    before.started(&who.at(Some("t1")), now + DAY);
+    before.cost(&who.at(Some("t1")), &usd(1.0), now + DAY);
+    let batch = before.batch();
+    store::save(&mut store, &batch).unwrap();
+    before.saved(&batch);
+    // Put right.
+    before.started(&who.at(Some("t2")), now);
+    before.cost(&who.at(Some("t2")), &usd(3.0), now);
+    let batch = before.batch();
+    store::save(&mut store, &batch).unwrap();
+    before.saved(&batch);
+    let costs = store::begin(&mut store, "here", &Batch::default(), &HashSet::new()).unwrap();
+    let mut after = Recorder::new("here".into());
+    after.load_costs(costs);
+    after.started(&who.at(Some("t3")), now + 1);
+    after.cost(&who.at(Some("t3")), &usd(4.0), now + 1);
+    store::save(&mut store, &after.batch()).unwrap();
+    store::read(&store, None, 0, i64::MAX, |row| {
+        spent += row.cost_micros.unwrap_or(0)
+    })
+    .unwrap();
+    assert_eq!(spent, 4_000_000, "the chat cost $4 in all");
+}
+
+/// Keeps a login as it is.
+struct Open;
+
+impl crate::accounts::SecretSealer for Open {
+    fn seal(&self, _: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
+        Ok(secret.to_vec())
+    }
+
+    fn open(&self, _: &[u8], sealed: &[u8]) -> Result<crate::SecretValue> {
+        let secret = String::from_utf8_lossy(sealed).into_owned();
+        Ok(crate::SecretValue::new(secret))
+    }
+}
+
+/// The turn does not change again, and it is saved already.
+#[tokio::test]
+async fn a_pool_that_could_not_be_looked_up_is_looked_up_again() {
+    let folder = folder();
+    let file = folder.path().join("accounts.sqlite3");
+    let accounts = Accounts::open(&file, folder.path().join("codex"), Arc::new(Open)).unwrap();
+    let mut who = Who::new("alice", ProviderKind::Claude);
+    let token = crate::SecretValue::new("made-up-login".to_owned());
+    let account = accounts.add_claude(&who.owner, "work", token).await;
+    let account = account.unwrap().id;
+    let pool = accounts.create_pool(&who.owner, "all", vec![account.clone()]);
+    let pool = pool.await.unwrap().id;
+    who.account = Some(account);
+    let break_it = |sql: &str| {
+        let other = Connection::open(&file).unwrap();
+        other.execute_batch(sql).unwrap();
+    };
+    break_it("ALTER TABLE pools RENAME TO away");
+    let usage = Usage::start(folder.path(), "here", Some(Arc::new(accounts))).await;
+    usage.started(&who.at(Some("t1")));
+    usage.answered(&who.at(Some("t1")), &claude(&[("big", 1, 0, 0, 1)]), false);
+    usage.ended(&who.at(Some("t1")), Ending::Complete);
+    usage.flush().await;
+    assert!(lock(&usage.inner.recorder).batch_is_empty(), "it is saved");
+    break_it("ALTER TABLE away RENAME TO pools");
+    for _ in 0..400 {
+        let saved = usage.rows_since(&who.owner, 0, 9).await.unwrap().rows;
+        if saved[0].pool.as_deref() == Some(pool.as_str()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    unreachable!("it was not looked up again");
+}
