@@ -464,7 +464,11 @@ async fn what_is_typed_is_told_to_nobody_else() {
         .dispatch(T1, 1, input("stty -echo; echo re''ady\r"))
         .await;
     shows(&mut alice, T1, "ready").await;
-    alice.dispatch(T1, 2, input("read secret\r")).await;
+    alice
+        .dispatch(T1, 2, input("echo as''k; read secret\r"))
+        .await;
+    // Typed any sooner, a shell that edits its line could take it instead.
+    shows(&mut alice, T1, "ask").await;
     alice.dispatch(T1, 3, input("hunter2\r")).await;
     // The sender hears that it was taken.
     alice
