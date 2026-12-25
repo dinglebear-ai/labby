@@ -112,6 +112,15 @@ fn migrate(connection: &mut Connection) -> Result<()> {
              {SCHEMA_VERSION})"
         )));
     }
+    // Not part of the format: a Labby that does not know it leaves it alone,
+    // and its newer readings then have another time.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS usage_cost_starts (
+             session TEXT PRIMARY KEY NOT NULL,
+             at_ms INTEGER NOT NULL,
+             starts TEXT NOT NULL
+         ) WITHOUT ROWID;",
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -146,12 +155,19 @@ pub(super) fn begin(
     }
     let costs = {
         let mut query = tx.prepare(
-            "SELECT session, micros, at_ms FROM usage_costs ORDER BY at_ms DESC LIMIT ?1",
+            "SELECT c.session, c.micros, c.at_ms, s.starts FROM usage_costs AS c
+             LEFT JOIN usage_cost_starts AS s ON s.session = c.session AND s.at_ms = c.at_ms
+             ORDER BY c.at_ms DESC LIMIT ?1",
         )?;
         let rows = query.query_map([COSTS_READ], |row| {
+            let starts: Option<String> = row.get(3)?;
             let reading = CostReading {
                 micros: row.get(1)?,
                 at_ms: row.get(2)?,
+                // Not known is fine, and shows as such.
+                starts: starts
+                    .and_then(|starts| serde_json::from_str(&starts).ok())
+                    .unwrap_or_default(),
             };
             Ok((row.get(0)?, reading))
         })?;
@@ -185,6 +201,16 @@ fn save_in(tx: &Transaction<'_>, batch: &Batch) -> Result<()> {
              WHERE excluded.at_ms >= usage_costs.at_ms",
         )?
         .execute(params![session, reading.micros, reading.at_ms])?;
+        tx.prepare_cached(
+            "INSERT INTO usage_cost_starts (session, at_ms, starts) VALUES (?1, ?2, ?3)
+             ON CONFLICT (session) DO UPDATE SET at_ms = excluded.at_ms, starts = excluded.starts
+             WHERE excluded.at_ms >= usage_cost_starts.at_ms",
+        )?
+        .execute(params![
+            session,
+            reading.at_ms,
+            serde_json::to_string(&reading.starts)?
+        ])?;
     }
     for lost in &batch.lost {
         tx.prepare_cached(
@@ -327,6 +353,21 @@ pub(super) fn of_session(
     ))?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut rows = query.query(params![session, machine, owner.as_str(), limit])?;
+    let mut found = Vec::new();
+    collect(&mut rows, |row| found.push(row), |_| Ok(()))?;
+    Ok(found)
+}
+
+/// The newest of Claude's turns whose cost is known, oldest first.
+pub(super) fn priced(connection: &Connection) -> Result<Vec<UsageRow>> {
+    let mut query = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM
+             (SELECT * FROM usage_turns WHERE provider = 'claude' AND cost_micros > 0
+              ORDER BY seq DESC LIMIT 200) AS t
+         JOIN usage_models AS m ON m.machine = t.machine AND m.id = t.id
+         ORDER BY t.seq, m.model"
+    ))?;
+    let mut rows = query.query([])?;
     let mut found = Vec::new();
     collect(&mut rows, |row| found.push(row), |_| Ok(()))?;
     Ok(found)

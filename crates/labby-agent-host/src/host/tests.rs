@@ -8,7 +8,7 @@ use ahp_types::actions::StateAction;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Connection, Host, Limits, MapContext, Mapper};
+use super::{Connection, Dispatcher, Host, Limits, MapContext, Mapper};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountLaunch, AccountResolver, McpEndpoint, OwnerId, ProviderEvent, ProviderKind,
@@ -2955,6 +2955,14 @@ async fn each_start_gets_a_labby_mcp_endpoint_revoked_when_the_session_ends() {
     );
 }
 
+/// Whether the host approves the calls to Labby's own server, which only its
+/// own name gets.
+fn approves_own(dispatcher: &Dispatcher, uri: &str) -> bool {
+    assert!(!dispatcher.approves_mcp_server(uri, "labby"), "{uri}");
+    let own = dispatcher.own_server(uri);
+    own.is_some_and(|own| dispatcher.approves_mcp_server(uri, &own))
+}
+
 #[tokio::test]
 async fn only_labbys_own_server_can_be_approved() {
     let (host, _, _, _) = host(Limits::default());
@@ -2996,17 +3004,18 @@ async fn only_labbys_own_server_can_be_approved() {
     if let Some(entry) = dispatcher.lock().sessions.get_mut("ahp-session:/s1") {
         entry.extras.approve_mcp_servers = Some(vec!["labby".into(), "browser".into()]);
     }
-    assert!(dispatcher.approves_mcp_server("ahp-session:/s1", "labby"));
+    assert!(approves_own(&dispatcher, "ahp-session:/s1"));
+    let first = dispatcher.own_server("ahp-session:/s1");
     assert!(!dispatcher.approves_mcp_server("ahp-session:/s1", "browser"));
     // A copy takes the approval over, unless it says otherwise. A server that a
-    // client brings under Labby's name is not Labby's.
+    // client brings as `labby` is not Labby's, and takes nothing from it.
     for (id, more, labby) in [
         ("s2", json!({}), true),
         ("s3", json!({"approveMcpServers": []}), false),
         (
             "s4",
             json!({"mcpServers": [{"name": "labby", "command": "other", "args": [], "env": []}]}),
-            false,
+            true,
         ),
     ] {
         let mut acp = more;
@@ -3020,7 +3029,8 @@ async fn only_labbys_own_server_can_be_approved() {
             .await;
         assert!(forked.get("error").is_none(), "{forked}");
         started(uri.clone()).await;
-        assert_eq!(dispatcher.approves_mcp_server(&uri, "labby"), labby, "{id}");
+        assert_eq!(approves_own(&dispatcher, &uri), labby, "{id}");
+        assert_ne!(dispatcher.own_server(&uri), first, "{id}");
         assert!(!dispatcher.approves_mcp_server(&uri, "browser"), "{id}");
     }
 }
@@ -3068,11 +3078,7 @@ async fn a_labby_server_the_host_did_not_give_is_not_approved() {
         // A client can't know whether this Labby gives its server.
         assert!(created.get("error").is_none(), "{created}");
         provider_saw(&provider, "extras s1 0 servers, prompt false").await;
-        assert!(
-            !host
-                .dispatcher()
-                .approves_mcp_server("ahp-session:/s1", "labby")
-        );
+        assert!(!approves_own(&host.dispatcher(), "ahp-session:/s1"));
     }
 }
 

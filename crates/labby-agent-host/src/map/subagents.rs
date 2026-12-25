@@ -430,8 +430,8 @@ impl AcpMapper {
             Some((child.chat.clone(), turn, mapper.is_counted(), message))
         });
         let used = ended.and_then(|(chat, turn, counted, message)| {
+            let stopped = text(state, "stopReason") != Some("end_turn");
             if field(state, "usage").is_object() {
-                let stopped = text(state, "stopReason") != Some("end_turn");
                 dispatcher.record_usage(&chat, Some(&turn), |record, at| {
                     record.answered(at, state, stopped);
                     if let Some(message) = &message {
@@ -439,7 +439,7 @@ impl AcpMapper {
                     }
                 });
             }
-            let usage = prompt_usage(dispatcher, Some(&chat), &turn, state, counted)?;
+            let usage = prompt_usage(dispatcher, Some(&chat), &turn, state, counted, stopped)?;
             Some((turn, usage))
         });
         let actions = self.with(session, |live| {
