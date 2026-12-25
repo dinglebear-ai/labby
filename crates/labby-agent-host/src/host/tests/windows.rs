@@ -311,7 +311,7 @@ async fn a_subscription_changes_its_window_and_goes_back_to_ordinary() {
     // A framed action the client began before it knew is still taken.
     let action = json!({"jsonrpc": "2.0", "method": "dispatchAction", "params": {
         "channel": chat, "clientSeq": 9,
-        "action": {"type": "chat/delta", "turnId": "long", "partId": "p", "content": "no"}}});
+        "action": {"type": "chat/delta", "turnId": "long", "partId": "p", "content": "n".repeat(200_000)}}});
     let action = action.to_string();
     let frame = |data: &str, last: bool| {
         json!({"jsonrpc": "2.0", "method": "channel/frame",
@@ -320,7 +320,14 @@ async fn a_subscription_changes_its_window_and_goes_back_to_ordinary() {
     alice.send(frame(&action[..40], false)).await;
     let answer = alice.call("subscribe", json!({"channel": chat})).await;
     assert_eq!(answer["result"]["snapshot"]["resource"], *chat);
-    alice.send(frame(&action[40..], true)).await;
+    // Enough of it that a window would get credit.
+    let (rest, last) = action[40..].split_at(180_000);
+    for part in rest.as_bytes().chunks(45_000) {
+        alice
+            .send(frame(std::str::from_utf8(part).unwrap(), false))
+            .await;
+    }
+    alice.send(frame(last, true)).await;
     let echo = alice
         .wait(|m| m["params"]["origin"]["clientSeq"] == 9)
         .await;
@@ -333,6 +340,24 @@ async fn a_subscription_changes_its_window_and_goes_back_to_ordinary() {
         .wait(|m| m["params"]["origin"]["clientSeq"] == 10)
         .await;
     assert!(!alice.seen.iter().any(|m| m["method"] == "channel/credit"));
+    // A later window counts from zero.
+    let params = json!({"channel": chat, "flowControl": offer((1 << 20, 1024))});
+    alice.call("subscribe", params).await;
+    let mut sent = 0;
+    for seq in 11..14 {
+        let mut action = turn("t9");
+        action["message"]["text"] = json!("z".repeat(50_000));
+        let message = json!({"jsonrpc": "2.0", "method": "dispatchAction",
+            "params": {"channel": chat, "clientSeq": seq, "action": action}});
+        sent += size(&message.to_string());
+        alice.send(message).await;
+    }
+    let credit = alice.wait(|m| m["method"] == "channel/credit").await;
+    assert_eq!(credit["params"]["consumedBytes"], sent);
+    alice.call("ping", json!({"channel": "ahp-root://"})).await;
+    // Everything on the window has to be out to end it again.
+    while !after_credit(&mut alice, &chat).await.is_empty() {}
+    alice.call("subscribe", json!({"channel": chat})).await;
     host.dispatcher()
         .dispatch(&chat, delta("long", &"y".repeat(5000)))
         .unwrap();
@@ -340,6 +365,18 @@ async fn a_subscription_changes_its_window_and_goes_back_to_ordinary() {
     let message: Value = serde_json::from_str(&text).unwrap();
     assert!(action_of(&message, "chat/delta"), "{message}");
     assert!(size(&text) > wider.1, "it needs no frames now");
+    // The host cannot tell whether the client saw the window's end, so a
+    // reconnect starts over.
+    drop(alice);
+    let mut again = Client::new(&host, "alice");
+    let answer = again
+        .call(
+            "reconnect",
+            json!({"channel": "ahp-root://", "clientId": "c1",
+                "lastSeenServerSeq": message["params"]["serverSeq"], "subscriptions": [chat]}),
+        )
+        .await;
+    assert_eq!(answer["result"]["type"], "snapshot", "{answer}");
 }
 
 #[tokio::test]
