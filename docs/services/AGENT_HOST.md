@@ -1814,7 +1814,8 @@ with `flowControl`.
   `_meta` field or extension method without a typed AHP mapping goes to clients verbatim as
   `session/metaChanged` under `_meta.acp`. Provider events travel on a bounded
   channel that applies backpressure rather than discarding. Adapter stderr and
-  other non-protocol lines are redacted and cut to 2,048 characters. Lines no
+  other non-protocol lines are redacted, read up to 64 KiB and cut to 2,048
+  characters; `truncated` says so. Lines no
   single owner's session may see (written before a session exists, or by a
   Claude or custom adapter that several owners share, or that is opening
   another owner's session) are logged, not forwarded: with their text until the
@@ -1883,7 +1884,8 @@ with `flowControl`.
   logging it. It masks, anywhere in a line: values of secret keys and headers
   (`token=…`, `"apiKey": "…"`, `Authorization: Bearer …`), values of options
   such as `--token …`, the `value` beside a `name` like `GITHUB_TOKEN`, a URL's
-  sign-in and its secret query fields, PEM private keys, and words with the
+  sign-in and its secret query fields, PEM private keys (also over several
+  lines), and words with the
   prefix of a known token (Claude and OpenAI, GitHub, GitLab, Slack, AWS,
   Google, npm, Hugging Face, Stripe and Tailscale keys, and JWTs). IPv4
   addresses and home folders are masked too; other text, paths and ids stay.

@@ -102,8 +102,38 @@ fn hide_in(value: &mut Value, secrets: &[String], tool_data: bool) {
     }
 }
 
+/// Redacts the lines of one stream, where a private key spans several.
+pub(super) struct Lines<'a> {
+    secrets: &'a [String],
+    in_key: bool,
+}
+
+impl<'a> Lines<'a> {
+    pub(super) fn new(secrets: &'a [String]) -> Self {
+        Self {
+            secrets,
+            in_key: false,
+        }
+    }
+
+    /// `redact_line`, with the body of a key that an earlier line started
+    /// masked too. The first line that is no part of a key ends it.
+    pub(super) fn redact(&mut self, line: &str) -> (String, bool) {
+        let body = if self.in_key {
+            scan::key_body(line)
+        } else {
+            None
+        };
+        self.in_key = body.is_some() || scan::leaves_key_open(line);
+        match body.filter(|body| !body.is_empty()) {
+            Some(body) => redact_line(&format!("{}{MASK}", &line[..body.start]), self.secrets),
+            None => redact_line(line, self.secrets),
+        }
+    }
+}
+
 /// Redact one stderr line and cap its length. The flag says whether it was cut.
-pub(super) fn redact_line(line: &str, secrets: &[String]) -> (String, bool) {
+fn redact_line(line: &str, secrets: &[String]) -> (String, bool) {
     let mut cut = false;
     // A JSON diagnostic line is redacted field by field, by its key names.
     let redacted = match serde_json::from_str::<Value>(line) {
@@ -169,6 +199,10 @@ pub(super) fn redact_value(value: &mut Value, secrets: &[String]) {
                 && let Some(value) = object.get_mut("value")
             {
                 *value = Value::String(MASK.to_owned());
+            }
+            if object.keys().any(|key| scan::holds_token(key)) {
+                let fields = std::mem::take(object).into_iter();
+                object.extend(fields.map(|(key, field)| (scan::mask(&key), field)));
             }
             for (key, field) in object.iter_mut() {
                 let list = matches!(field, Value::Array(_)) && scan::names_secret(key);
@@ -246,6 +280,7 @@ fn redact_word(word: &str) -> String {
         && !value.is_empty()
         && !value.starts_with('/')
         && is_secret_key(key)
+        && !is_place(key, value)
     {
         return masked(value, MASK);
     }
@@ -272,6 +307,18 @@ fn redact_word(word: &str) -> String {
         }
     }
     word.to_owned()
+}
+
+/// `src/token.rs:12:4`: a line of a file, and maybe its column.
+fn is_place(file: &str, at: &str) -> bool {
+    let extension = file.rsplit_once('.').map_or("", |(_, end)| end);
+    (1..=4).contains(&extension.len())
+        && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+        && file.contains('/')
+        && at
+            .trim_end_matches(':')
+            .split(':')
+            .all(|part| part.len() <= 6 && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_secret_key(key: &str) -> bool {
@@ -410,6 +457,8 @@ mod tests {
         assert_masks(&[
             "run with `sk-ant-oat01-NOTREAL1`",
             "run with `sk-NOTREAL1`",
+            "log:sk-NOTREALNOTREALNOTREAL1",
+            r#"{"tokens":{"sk-ant-oat01-NOTREAL1":"ok"}}"#,
             "(see=<sk-ant-api03-NOTREAL1>)",
             "https://h.example/v1/sk-ant-oat01-NOTREAL1/models",
             "line\\nghp_NOTREAL1",
@@ -462,6 +511,10 @@ mod tests {
     fn url_sign_ins_and_query_tokens_are_masked() {
         assert_masks(&[
             "clone https://user:NOTREAL1@git.example/x",
+            "clone https://u:NOTREAL@h/x",
+            "clone https://NOTREAL@git.example/x",
+            "clone https://u:NOTREAL/a/1@git.example/x",
+            "clone https://u:12NOTREAL/1@git.example/x",
             "clone https://NOTREALNOTREAL123@git.example/x",
             "db postgres://u:NOTREAL#@1@db.example/x",
             "get https://h.example/cb?a=1&access_token=NOTREAL1&page=2",
@@ -471,6 +524,37 @@ mod tests {
             redact_text("get https://u:p@h.example/cb?access_token=abc&page=2"),
             "get https://[redacted]@h.example/cb?access_token=[redacted]&page=2"
         );
+        assert_eq!(
+            redact_text("get https://u:p/w@h.example/@scope/pkg"),
+            "get https://[redacted]@h.example/@scope/pkg"
+        );
+    }
+
+    #[test]
+    fn a_private_key_over_several_lines_is_masked() {
+        let long = "NOTREAL+/".repeat(7);
+        let mut lines = Lines::new(&[]);
+        let mut redact = |line: &str| lines.redact(line).0;
+        assert_eq!(redact("NOTREAL"), "NOTREAL");
+        let begin = concat!("bad key -----BEGIN RSA PRIVATE", " KEY-----");
+        assert_eq!(redact(begin), "bad key [redacted]");
+        let header = "Proc-Type: 4,ENCRYPTED";
+        assert_eq!(redact(header), header);
+        assert_eq!(redact(&long), MASK);
+        assert_eq!(redact(&format!("  [err] {long}\r")), "  [err] [redacted]");
+        assert_eq!(redact("NOTREAL=="), MASK);
+        redact(concat!("-----END RSA PRIVATE", " KEY-----"));
+        assert_eq!(redact("NOTREAL"), "NOTREAL");
+        // A key that never ends hides no more than what looks like it.
+        redact(begin);
+        assert_eq!(redact("could not start: é"), "could not start: é");
+        assert_eq!(redact("NOTREAL"), "NOTREAL");
+        // Whole on one line, it leaves nothing open.
+        redact(&format!(
+            "{begin}x{}",
+            concat!("-----END PRIVATE", " KEY-----")
+        ));
+        assert_eq!(redact("NOTREAL"), "NOTREAL");
     }
 
     #[test]
@@ -496,7 +580,11 @@ mod tests {
             "session 018f3c5e-7b1a-7c3d-9e2f-0a1b2c3d4e5f toolu_01AbCdEfGhIjKl done",
             "open /usr/lib/node_modules/@scope/pkg/dist/index.js:12:34",
             "get https://registry.example:443/@scope/pkg?page=2&sort=name",
+            "at parse (/usr/lib/auth/token.js:1:2), src/key.rs:12:4: error",
             "clone ssh://git@git.example/x.git",
+            "get http://localhost:3000/@vite/client and http://h:80/x?to=a@b.example",
+            "get http://[::1]:3000/@vite/client",
+            "get file:///srv/a:b/@scope/x",
             "Error: option '--token <value>' argument missing",
             "use --token to sign in, --max-tokens 4096 --sort-key name",
             "Unexpected token < in JSON at position 0",

@@ -22,7 +22,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use super::client_tools::{ClientTools, MESSAGE_METHOD, Taken};
-use super::redact::{hide, redact_line, redact_value};
+use super::redact::{Lines, hide, redact_value};
 use super::rpc::{self, Incoming};
 use super::v2::{self, Asked, Translator};
 use super::writers;
@@ -1059,6 +1059,7 @@ async fn read_stdout(
     let _stops = StopAtEnd(Arc::clone(&process));
     let provider = process.provider.as_str();
     let mut stdout = BufReader::new(stdout);
+    let mut lines = Lines::new(&process.secrets);
     loop {
         let line = match read_line(&mut stdout, MAX_FRAME_BYTES, Overflow::Stop).await {
             Ok(Some((_, true))) => {
@@ -1336,7 +1337,7 @@ async fn read_stdout(
                 deliver(&process, &events, method, params).await;
             }
             Incoming::Invalid(text) => {
-                let (line, truncated) = redact_line(&text, &process.secrets);
+                let (line, truncated) = lines.redact(&text);
                 broadcast(
                     &process,
                     &events,
@@ -1453,6 +1454,7 @@ async fn read_stderr(
     events: ProviderEventSink,
 ) {
     let mut stderr = BufReader::new(stderr);
+    let mut lines = Lines::new(&process.secrets);
     while let Ok(Some((text, cut))) =
         read_line(&mut stderr, MAX_STDERR_BYTES, Overflow::Drain).await
     {
@@ -1460,7 +1462,7 @@ async fn read_stderr(
         if text.trim().is_empty() {
             continue;
         }
-        let (line, truncated) = redact_line(&text, &process.secrets);
+        let (line, truncated) = lines.redact(&text);
         {
             let mut routing = lock(&process.routing);
             if !routing.had_session {

@@ -18,6 +18,7 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
         r"(?x)(?:\b|_|\\[nrt]|%[0-9A-Fa-f]{2}|\x1b\[[0-9;]*m)(
             sk-(?:ant|proj|or|svcacct|admin)-[A-Za-z0-9_-]{4,}
+            |sk-[A-Za-z0-9]{20,}
             |[srp]k_(?:live|test)_[A-Za-z0-9]{6,}
             |gh[opusr]_[A-Za-z0-9]{6,}
             |github_pat_[A-Za-z0-9_]{6,}
@@ -40,9 +41,17 @@ static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"(?s)(-----BEGIN[A-Z ]*PRIVATE KEY-----.*?(?:-----END[A-Z ]*PRIVATE KEY-----|\z))")
 });
 
-/// The sign-in of a URL: `user:password`, or one long word.
-static URL_SIGN_IN: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"://([^\s/?#:@"'`<>]{16,}|[^\s/?#:@"'`<>]*:[^\s/"'`<>]*)@"#));
+/// The sign-in of a URL: `user:password`, one long word, or any one word of a
+/// web address (`ssh://git@host` names a user). A password with a bare `/` in
+/// it ends at the first `@`; `host:3000/…@…` is a port and a path.
+static URL_SIGN_IN: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r#"(?x)
+        ://([^\s/?\#:@"'`<>]{16,}|[^\s/?\#:@"'`<>]*:[^\s/"'`<>]*)@
+        |(?i:https?)://([^\s/?\#:@"'`<>]+)@
+        |://([^\s/?\#:@"'`<>\[]*:(?:[0-9]*[^\s/?\#@"'`<>0-9][^\s/@"'`<>]*/[^\s@"'`<>]*))@"#,
+    )
+});
 
 /// A key and what parts it from its value: dashes, name, closing quote, then
 /// a sign, a comma (an argument list) or a space (a command line).
@@ -67,7 +76,8 @@ fn pattern(text: &str) -> Regex {
 pub(super) fn mask(text: &str) -> String {
     let mut found = keyed(text);
     for shape in [&*SHAPE, &*PRIVATE_KEY, &*URL_SIGN_IN] {
-        let secrets = shape.captures_iter(text).filter_map(|it| it.get(1));
+        let secrets = shape.captures_iter(text);
+        let secrets = secrets.filter_map(|it| it.iter().skip(1).flatten().next());
         found.extend(secrets.map(|it| it.range()));
     }
     found.sort_by_key(|range| range.start);
@@ -82,6 +92,37 @@ pub(super) fn mask(text: &str) -> String {
     }
     out.push_str(&text[done..]);
     out
+}
+
+/// The text holds a word with the form of a known token.
+pub(super) fn holds_token(text: &str) -> bool {
+    SHAPE.is_match(text)
+}
+
+/// The text starts a private key and does not end it: the lines after it are
+/// its body.
+pub(super) fn leaves_key_open(text: &str) -> bool {
+    text.rfind("PRIVATE KEY-----").is_some_and(|at| {
+        let start = text[..at].rfind("-----BEGIN");
+        start.is_some() && start > text[..at].rfind("-----END")
+    })
+}
+
+/// The part of a private key that a line after its first one holds: the whole
+/// line, or a long last word behind a log's prefix. Empty for the headers of
+/// an encrypted key, `None` where the line is no part of a key.
+pub(super) fn key_body(line: &str) -> Option<Range<usize>> {
+    /// Shortest usual line of a key.
+    const LINE: usize = 40;
+    let line = line.trim_end();
+    let start = line.trim_start();
+    if start.starts_with("Proc-Type:") || start.starts_with("DEK-Info:") {
+        return Some(0..0);
+    }
+    let word = line.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let base64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
+    let body = word.bytes().all(base64) && (word == start || word.len() >= LINE);
+    body.then(|| line.len() - word.len()..line.len())
 }
 
 /// An option such as `--api-key` whose value is the next argument.
