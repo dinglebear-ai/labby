@@ -3290,6 +3290,7 @@ dependencies = [
  "cap-std",
  "globset",
  "jiff 0.2.24",
+ "labby-runtime",
  "notify 9.0.1",
  "pty-process",
  "rusqlite",
@@ -3300,6 +3301,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "vt100",
 ]

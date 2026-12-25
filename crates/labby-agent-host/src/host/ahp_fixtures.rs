@@ -28,8 +28,6 @@ const AHP_REPO: &str = "https://github.com/microsoft/agent-host-protocol.git";
 /// changes have no state to change; how many fixtures each has, and what the
 /// host says to them. Whoever adds a channel takes its line out.
 const UNSERVED: &[(&str, usize, &str)] = &[
-    ("automation", 7, "unknown channel"),
-    ("automationRun", 2, "unknown channel"),
     ("canvas", 3, "unknown channel"),
     ("resourceWatch", 2, "watches have no fixtures"),
 ];
@@ -124,9 +122,9 @@ fn run(fixture: &Value) -> Result<(), String> {
         "root" => ahp_types::common::ROOT_RESOURCE_URI,
         "session" => "ahp-session:/fixture",
         "chat" => "ahp-chat:/fixture",
-        "annotations" => "ahp-annotations:/fixture",
-        "automation" => "ahp-automations://",
+        "automation" => return run_catalogue(fixture),
         "automationRun" => "ahp-automation-run:/fixture",
+        "annotations" => "ahp-annotations:/fixture",
         "canvas" => "ahp-canvas:/fixture",
         "changeset" => "ahp-changeset:/fixture",
         "resourceWatch" => "ahp-resource-watch:/fixture",
@@ -164,6 +162,7 @@ fn run(fixture: &Value) -> Result<(), String> {
         "root" => serde_json::to_value(core.root_state()),
         "session" => serde_json::to_value(core.session_state(channel)),
         "chat" => serde_json::to_value(core.chat_state(channel)),
+        "automationRun" => serde_json::to_value(core.run(channel).map(|run| run.state)),
         "annotations" => {
             Ok(serde_json::json!({"annotations": core.annotations("ahp-session:/fixture")}))
         }
@@ -172,6 +171,24 @@ fn run(fixture: &Value) -> Result<(), String> {
         other => return Err(format!("{other} state is not compared yet")),
     }
     .map_err(|e| e.to_string())?;
+    compare(actual, fixture)
+}
+
+/// The catalogue is an owner's, so its actions go in by owner.
+fn run_catalogue(fixture: &Value) -> Result<(), String> {
+    let mut core = Core::new(Limits::default(), Vec::new());
+    let owner = crate::OwnerId::new("fixture");
+    core.seed_for_test("ahp-automations://", fixture["initial"].clone())?;
+    for raw in fixture["actions"].as_array().into_iter().flatten() {
+        let action: StateAction =
+            serde_json::from_value(raw.clone()).map_err(|e| format!("action decodes: {e}"))?;
+        core.commit_catalogue(&owner, &action, None);
+    }
+    let actual = serde_json::to_value(core.catalogue_for_test("fixture"));
+    compare(actual.map_err(|e| e.to_string())?, fixture)
+}
+
+fn compare(actual: Value, fixture: &Value) -> Result<(), String> {
     let expected = fixture["expected"].clone();
     let (actual, expected) = (strip_nulls(actual), strip_nulls(expected));
     if actual == expected {

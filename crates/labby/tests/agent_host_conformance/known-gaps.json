@@ -1,8 +1,4 @@
 {
-  "action/automation/createRequested/ok": "the host offers no automations",
-  "action/automation/removed/ok": "the host offers no automations",
-  "action/automation/updateRequested/ok": "the host offers no automations",
-  "action/automationRun/cancelRequested/ok": "the host offers no automations",
   "action/chat/inputAnswerChanged/refused-invalid": "\"chat/inputAnswerChanged\" was accepted",
   "action/chat/toolCallComplete/ok": "the agent was never offered the client's tool",
   "action/chat/toolCallContentChanged/ok": "the agent was never offered the client's tool",
@@ -14,16 +10,8 @@
   "action/session/activeClientSet/ok": "\"session/activeClientSet\" was rejected: this host cannot give a client's tools to the agent; offer them as an MCP server in createSession's _meta.acp.mcpServers",
   "action/session/customizationToggled/ok": "the session does not list the client's plugin",
   "action/session/mcpServerBackgroundRequested/ok": "\"session/mcpServerBackgroundRequested\" was rejected: no MCP server holds up this session's messages",
-  "channel/automation-run": "nothing ran",
-  "channel/automations": "the host offers no automations",
   "channel/canvas": "the chat offers no canvas",
   "channel/session/tells-an-early-client-its-settings": "early holds another ahp-session:/rewinder-",
   "notification/auth/required": "the agent wants a sign-in and the client was not told",
-  "request/authenticate/ok": "no agent says what it needs a sign-in for",
-  "request/fetchAutomationRuns/ok": "fetchAutomationRuns: -32601 method not supported: fetchAutomationRuns",
-  "request/fetchAutomationRuns/refused": "fetchAutomationRuns: -32601 method not supported: fetchAutomationRuns",
-  "request/listAutomationTriggerDefinitions/ok": "listAutomationTriggerDefinitions: -32601 method not supported: listAutomationTriggerDefinitions",
-  "request/listAutomationTriggerDefinitions/refused": "listAutomationTriggerDefinitions: -32601 method not supported: listAutomationTriggerDefinitions",
-  "request/runAutomation/ok": "runAutomation: -32601 method not supported: runAutomation",
-  "request/runAutomation/refused": "runAutomation: -32601 method not supported: runAutomation"
+  "request/authenticate/ok": "no agent says what it needs a sign-in for"
 }

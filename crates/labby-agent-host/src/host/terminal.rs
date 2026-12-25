@@ -241,6 +241,7 @@ mod unix {
                 .kill_on_drop(true)
                 .spawn(inside)
                 .map_err(failed)?;
+            crate::stop_before_labby(child.id());
             let leader = child
                 .id()
                 .and_then(|id| i32::try_from(id).ok())

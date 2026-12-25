@@ -291,7 +291,10 @@ async fn oauth_findings(config: &crate::config::LabConfig, surface: &'static str
             findings.push(finding(
                 "proxy:oauth-daemon",
                 Severity::Fail,
-                format!("configured live Labby daemon failed: {error}"),
+                format!(
+                    "configured live Labby daemon failed: {}",
+                    crate::oauth::cli_session::failure::in_words(&error.into())
+                ),
             ));
             for check in [
                 "proxy:oauth-lease-create",

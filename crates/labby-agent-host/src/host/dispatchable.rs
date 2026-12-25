@@ -22,6 +22,11 @@ use serde_json::Value;
 
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
+const AUTOMATION_PREFIX: &str = "ahp-automation:/";
+const AUTOMATION_RUN_PREFIX: &str = "ahp-automation-run:/";
+
+/// The channel of an owner's automations.
+pub(super) const AUTOMATIONS_URI: &str = "ahp-automations://";
 const ANNOTATIONS_PREFIX: &str = "ahp-annotations:/";
 const WATCH_PREFIX: &str = "ahp-resource-watch:/";
 const TERMINAL_PREFIX: &str = "ahp-terminal:/";
@@ -62,6 +67,10 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "chat/inputAnswerChanged",
     "chat/inputCompleted",
     "chat/truncated",
+    "automation/createRequested",
+    "automation/updateRequested",
+    "automation/removed",
+    "automationRun/cancelRequested",
     "annotations/set",
     "annotations/updated",
     "annotations/removed",
@@ -81,6 +90,8 @@ pub(super) enum Kind {
     Root,
     Session,
     Chat,
+    Automations,
+    AutomationRun,
     /// The comments on files in a session.
     Annotations,
     /// OpenTelemetry data about the owner's sessions.
@@ -97,6 +108,8 @@ impl Kind {
             Self::Root => "root",
             Self::Session => "session",
             Self::Chat => "chat",
+            Self::Automations => "automation",
+            Self::AutomationRun => "automation run",
             Self::Annotations => "annotations",
             Self::Telemetry => "telemetry",
             Self::Watch => "resource watch",
@@ -114,6 +127,13 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if uri.strip_prefix(CHAT_PREFIX).is_some_and(valid_id) {
         Some(Kind::Chat)
+    } else if uri == AUTOMATIONS_URI {
+        Some(Kind::Automations)
+    } else if uri
+        .strip_prefix(AUTOMATION_RUN_PREFIX)
+        .is_some_and(valid_id)
+    {
+        Some(Kind::AutomationRun)
     } else if uri.strip_prefix(ANNOTATIONS_PREFIX).is_some_and(valid_id) {
         Some(Kind::Annotations)
     } else if super::state::is_telemetry(uri) {
@@ -127,6 +147,17 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
     } else {
         None
     }
+}
+
+/// The identifier part of an automation's URI, which is not a channel.
+pub(super) fn automation_id_of(uri: &str) -> Option<&str> {
+    uri.strip_prefix(AUTOMATION_PREFIX)
+        .filter(|id| valid_id(id))
+}
+
+/// A fresh automation run URI.
+pub(super) fn new_run_uri() -> String {
+    format!("{AUTOMATION_RUN_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
 /// The annotations channel of a session.
@@ -244,6 +275,10 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Session)
     } else if action_type.starts_with("chat/") {
         Some(Kind::Chat)
+    } else if action_type.starts_with("automation/") {
+        Some(Kind::Automations)
+    } else if action_type.starts_with("automationRun/") {
+        Some(Kind::AutomationRun)
     } else if action_type.starts_with("annotations/") {
         Some(Kind::Annotations)
     } else if action_type.starts_with("terminal/") {
@@ -285,9 +320,8 @@ pub(crate) fn takes(cursor: &Value, method: &str) -> bool {
     cursor["capabilities"][method].is_object()
 }
 
-/// `None` when the host should accept the action, otherwise the reason it
-/// rejects it.
-pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Option<String> {
+/// Why a client cannot send this action to this kind of channel at all.
+pub(super) fn misplaced(kind: Kind, action: &StateAction) -> Option<String> {
     if matches!(action, StateAction::Unknown(_)) {
         return Some("unknown action type".to_owned());
     }
@@ -301,12 +335,23 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
             kind.as_str()
         ));
     }
+    None
+}
+
+/// `None` when the host should accept the action, otherwise the reason it
+/// rejects it.
+pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Option<String> {
+    if let Some(reason) = misplaced(kind, action) {
+        return Some(reason);
+    }
     match kind {
         Kind::Root => validate_root(env, action),
         Kind::Session => env
             .session
             .and_then(|session| validate_session(env, session, action)),
         Kind::Chat => env.chat.and_then(|chat| validate_chat(env, chat, action)),
+        // `server/automations.rs` checks these.
+        Kind::Automations | Kind::AutomationRun => None,
         // `Core` has them.
         Kind::Annotations => None,
         // No action applies to it.

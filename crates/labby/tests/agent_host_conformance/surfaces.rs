@@ -1,9 +1,5 @@
 //! Files, terminals, automations, forwarding, delivery and the other parts of
 //! the protocol beside sessions and chats.
-//!
-//! Labby serves only the files and terminals yet, so no other case here has
-//! passed. Each still asks for what the protocol says, for whoever adds the
-//! part to pass or to correct.
 
 use std::process::Command;
 

@@ -106,9 +106,9 @@ export function AgentPoolsCard({ accounts, providerNames }: { accounts: AgentAcc
           description={`${providerNames[pool.provider]} · ${pool.accounts.length ? pool.accounts.map(nameOf).join(', ') : 'no accounts left'}${pool.switch_at_limit ? ' · moves chats at a limit' : ''}`}
           control={
             <>
-              {pool.active ? (
-                <Select value={pool.active} disabled={busy} onValueChange={(active) => void run(() => updateAgentPool(pool.id, { active }))}>
-                  <SelectTrigger aria-label={`Active account of ${named(pool)}`} className="w-[180px]" style={SETTINGS_CONTROL_STYLE}><SelectValue>{nameOf(pool.active)}</SelectValue></SelectTrigger>
+              {pool.accounts.length ? (
+                <Select value={pool.active ?? ''} disabled={busy} onValueChange={(active) => void run(() => updateAgentPool(pool.id, { active }))}>
+                  <SelectTrigger aria-label={`Active account of ${named(pool)}`} className="w-[180px]" style={SETTINGS_CONTROL_STYLE}><SelectValue>{pool.active ? nameOf(pool.active) : 'Pick one'}</SelectValue></SelectTrigger>
                   <SelectContent>
                     {pool.accounts.map((id) => <SelectItem key={id} value={id}>{nameOf(id)}</SelectItem>)}
                   </SelectContent>

@@ -19,6 +19,7 @@
 //! retired in July 2026.
 
 mod authenticate;
+pub(crate) mod automations;
 mod dispatchable;
 mod owners;
 mod replay;
@@ -37,6 +38,7 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
 use ahp_types::state::Turn;
 
+pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 pub use window::Outbound;
@@ -161,15 +163,20 @@ const HELD_ELSEWHERE: &str = "heldElsewhere";
 /// Why a session's agent did not start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NotStarted {
+    /// For clients.
     message: String,
+    /// For the log, without the details that an agent's error can have.
+    logged: String,
     /// Another process has the agent's session open.
     held_elsewhere: bool,
 }
 
 impl<T: Into<String>> From<T> for NotStarted {
     fn from(message: T) -> Self {
+        let message = message.into();
         Self {
-            message: message.into(),
+            logged: message.clone(),
+            message,
             held_elsewhere: false,
         }
     }
@@ -179,7 +186,8 @@ impl From<crate::AgentHostError> for NotStarted {
     fn from(error: crate::AgentHostError) -> Self {
         Self {
             held_elsewhere: matches!(error, crate::AgentHostError::HeldElsewhere),
-            message: error.to_string(),
+            message: error.with_advice(),
+            logged: error.to_string(),
         }
     }
 }

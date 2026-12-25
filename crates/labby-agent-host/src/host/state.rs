@@ -11,28 +11,30 @@
 mod chats;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use ahp::reducers::{
-    ReduceOutcome, apply_action_to_changeset, apply_action_to_chat, apply_action_to_root,
-    apply_action_to_session, apply_action_to_terminal,
+    ReduceOutcome, apply_action_to_automation_run, apply_action_to_changeset, apply_action_to_chat,
+    apply_action_to_root, apply_action_to_session, apply_action_to_terminal,
 };
 use ahp_types::actions::StateAction;
 use ahp_types::commands::ChannelDeliveryResumeOptions;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, ChatInteractivity, ChatState, MessageKind, ResponsePart, RootState,
-    SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
+    AgentInfo, AutomationRunState, ChatInteractivity, ChatState, MessageKind, ResponsePart,
+    RootState, SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 
+mod automations;
 mod changesets;
 #[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminals;
 
+pub(super) use automations::{RunEnd, Signal};
 use changesets::ChangesetEntry;
 use terminals::TerminalEntry;
 
@@ -55,6 +57,7 @@ mod windows;
 pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
 pub(super) use telemetry::is_telemetry;
+pub(super) use windows::AutomationAction;
 use windows::resume_offers;
 
 mod watches;
@@ -103,6 +106,8 @@ struct ConnEntry {
     /// `None` once the host stopped sending to it; the connection's task
     /// then ends it with the usual cleanup.
     tx: Option<mpsc::Sender<Out>>,
+    /// Why the host ended it, for its transport to say.
+    dropped: Arc<OnceLock<String>>,
     /// What waits to go out on its windowed subscriptions.
     windows: Arc<Windows>,
     /// What came in on each windowed subscription.
@@ -195,7 +200,17 @@ pub(super) struct SessionEntry {
     held: Option<String>,
     /// The setting the last start got no answer for, until the agent gives one.
     unanswered: Option<String>,
+    pub(super) unsaved: Unsaved,
     jobs: mpsc::UnboundedSender<Job>,
+}
+
+/// What the store did not take, to be tried again.
+#[derive(Default)]
+pub(super) struct Unsaved {
+    record: bool,
+    extras: bool,
+    /// How many tries in a row left something out.
+    failures: u32,
 }
 
 /// A setting a restarted agent could not go back to.
@@ -315,7 +330,10 @@ pub(super) struct Core {
     root_subs: HashSet<ConnId>,
     telemetry_subs: HashMap<String, HashSet<ConnId>>,
     pub(super) sessions: HashMap<String, SessionEntry>,
+    /// Whose stored sessions could not be read, so some may be missing here.
+    pub(super) index_unread: HashSet<OwnerId>,
     chats: HashMap<String, ChatEntry>,
+    automations: automations::Automations,
     watches: HashMap<String, watches::Watch>,
     changesets: HashMap<String, ChangesetEntry>,
     terminals: HashMap<String, TerminalEntry>,
@@ -396,7 +414,9 @@ impl Core {
             root_subs: HashSet::new(),
             telemetry_subs: HashMap::new(),
             sessions: HashMap::new(),
+            index_unread: HashSet::new(),
             chats: HashMap::new(),
+            automations: automations::Automations::default(),
             watches: HashMap::new(),
             changesets: HashMap::new(),
             terminals: HashMap::new(),
@@ -425,6 +445,7 @@ impl Core {
         owner: OwnerId,
         tx: mpsc::Sender<Out>,
         windows: Arc<Windows>,
+        dropped: Arc<OnceLock<String>>,
     ) -> ConnId {
         let id = self.next_conn;
         self.next_conn += 1;
@@ -435,6 +456,7 @@ impl Core {
                 client_id: None,
                 subs: HashSet::new(),
                 tx: Some(tx),
+                dropped,
                 windows,
                 incoming: HashMap::new(),
                 tunnels: HashMap::new(),
@@ -475,8 +497,61 @@ impl Core {
         self.root.agents.clone()
     }
 
+    /// Whether the host holds this, if it is a session or a chat.
+    pub(super) fn knows(&self, uri: &str) -> bool {
+        match kind_of(uri) {
+            Some(Kind::Session) => self.sessions.contains_key(uri),
+            Some(Kind::Chat) => self.chats.contains_key(uri),
+            _ => true,
+        }
+    }
+
+    /// Whether a request's params name a session or chat that the host does not
+    /// hold.
+    pub(super) fn names_unknown(&self, params: &Value) -> bool {
+        match params {
+            Value::String(uri) => !self.knows(uri),
+            Value::Array(items) => items.iter().any(|item| self.names_unknown(item)),
+            Value::Object(fields) => fields.values().any(|field| self.names_unknown(field)),
+            _ => false,
+        }
+    }
+
+    pub(super) fn index_is_unread(&self, conn: ConnId) -> bool {
+        self.conns
+            .get(&conn)
+            .is_some_and(|c| self.index_unread.contains(&c.owner))
+    }
+
+    pub(super) fn provider_of(&self, uri: &str) -> Option<ProviderKind> {
+        self.sessions.get(uri).map(|entry| entry.provider)
+    }
+
     pub(super) fn owner_of(&self, conn: ConnId) -> Option<OwnerId> {
         self.conns.get(&conn).map(|c| c.owner.clone())
+    }
+
+    /// End the connection of a client that breaks a limit, telling it why.
+    pub(super) fn drop_client(&mut self, conn: ConnId, why: &str) {
+        tracing::warn!(
+            surface = "agent_host",
+            action = "connection.overflow",
+            client = self
+                .conns
+                .get(&conn)
+                .and_then(|entry| entry.client_id.as_deref()),
+            why,
+            "dropping an AHP client; it can connect again"
+        );
+        if let Some(entry) = self.conns.get(&conn) {
+            // The first reason stays.
+            drop(
+                entry
+                    .dropped
+                    .set(format!("this client {why}; connect again")),
+            );
+        }
+        self.close(conn);
     }
 
     /// Send a message to a connection. A connection whose queue is full has
@@ -499,12 +574,7 @@ impl Core {
     }
 
     fn fell_behind(&mut self, conn: ConnId) {
-        tracing::warn!(
-            surface = "agent_host",
-            action = "connection.overflow",
-            "dropping an AHP client that fell too far behind"
-        );
-        self.close(conn);
+        self.drop_client(conn, "fell too far behind");
     }
 
     /// Forget a connection. Returns the client record key and generation for
@@ -544,6 +614,8 @@ impl Core {
             Kind::Root => Some(&mut self.root_subs),
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
+            Kind::Automations => Some(self.catalogue_subs()),
+            Kind::AutomationRun => self.run_subs(uri),
             Kind::Annotations => self.annotated_mut(uri).map(|s| &mut s.annotation_subs),
             Kind::Telemetry => Some(self.telemetry_subs_mut(uri)),
             Kind::Watch => self.watches.get_mut(uri).map(|w| &mut w.subs),
@@ -565,6 +637,7 @@ impl Core {
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
                 .unwrap_or_default(),
+            Some(Kind::AutomationRun) => self.run_subscribers(uri),
             Some(Kind::Annotations) => self
                 .annotated(uri)
                 .map(|s| s.annotation_subs.iter().copied().collect())
@@ -584,14 +657,16 @@ impl Core {
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
                 .unwrap_or_default(),
-            Some(Kind::Telemetry) | None => Vec::new(),
+            // `commit_catalogue` picks the owner's.
+            Some(Kind::Automations | Kind::Telemetry) | None => Vec::new(),
         }
     }
 
     /// The owner of the session a channel belongs to; `None` for root.
     fn channel_owner(&self, uri: &str) -> Option<&OwnerId> {
         match kind_of(uri)? {
-            Kind::Root | Kind::Telemetry => None,
+            Kind::Root | Kind::Automations | Kind::Telemetry => None,
+            Kind::AutomationRun => self.run_entry(uri).map(|(owner, _, _)| owner),
             Kind::Session => self.sessions.get(uri).map(|s| &s.owner),
             Kind::Chat => {
                 let chat = self.chats.get(uri)?;
@@ -620,6 +695,11 @@ impl Core {
                 (self.channel_owner(uri) == Some(owner) && self.chat_is_open(uri))
                     .then_some(chat.inc)
             }
+            Kind::Automations => self.runs_automations().then_some(1),
+            Kind::AutomationRun => self
+                .run_entry(uri)
+                .filter(|(whose, _, _)| *whose == owner)
+                .map(|(_, inc, _)| inc),
             Kind::Annotations => self
                 .annotated(uri)
                 .filter(|s| &s.owner == owner)
@@ -722,7 +802,7 @@ impl Core {
             .into_iter()
             .filter_map(|uri| self.subscribe(conn, &uri, None))
             .collect();
-        Ok(json!({
+        let mut result = json!({
             "protocolVersion": version,
             "serverSeq": self.seq,
             "serverInfo": {"name": "labby-agent-host", "version": env!("CARGO_PKG_VERSION")},
@@ -731,7 +811,16 @@ impl Core {
             "tcpConnections": {},
             "telemetry": telemetry::capabilities(),
             "multipleChatProviders": {},
-        }))
+        });
+        if self.runs_automations() {
+            result["automations"] = json!({
+                "create": {},
+                "schedules": {},
+                "runCancellation": {},
+                "runHistoryLimit": super::automations::RUN_HISTORY_LIMIT,
+            });
+        }
+        Ok(result)
     }
 
     pub(super) fn reconnect(
@@ -767,6 +856,7 @@ impl Core {
         // after each channel's floor.
         let mut replay = known && last <= self.seq;
         let mut floors = HashMap::new();
+        let mut replayed = Vec::new();
         let mut missing = Vec::new();
         let mut live = Vec::new();
         let old = self
@@ -801,7 +891,8 @@ impl Core {
                         && self.ring.covers(floor)
                         && !self.missed_terminals(&key.0, uri, floor)
                         && !self.missed_changeset(uri, floor);
-                    floors.insert(uri.clone(), floor);
+                    floors.insert(automations::ring_key(&key.0, uri), floor);
+                    replayed.push(uri.clone());
                 }
                 _ => replay = false,
             }
@@ -813,7 +904,7 @@ impl Core {
             for uri in live {
                 self.subscribe(conn, uri, None);
             }
-            for uri in floors.keys() {
+            for uri in &replayed {
                 self.add_subscriber(conn, uri);
                 self.read_unread(uri);
                 if let (Some(record), Some(info)) = (self.clients.get_mut(&key), old.get(uri)) {
@@ -928,6 +1019,11 @@ impl Core {
                     }
                 }
             }
+            Kind::Automations => {
+                let owner = self.owner_of(conn)?;
+                to_value(self.catalogue(&owner))
+            }
+            Kind::AutomationRun => to_value(self.run_entry(uri)?.2),
             Kind::Annotations => annotations::snapshot(self.annotated(uri)?),
             Kind::Watch => {
                 // Its actions are not kept for replay, so the client's record
@@ -1206,6 +1302,7 @@ impl Core {
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
+                unsaved: Unsaved::default(),
                 jobs,
             },
         );
@@ -1267,9 +1364,36 @@ impl Core {
                 *holder == owner,
             ));
         }
+        if let Some(key) = resuming {
+            self.resumed.insert(key, (uri.to_owned(), owner.clone()));
+        }
+        Ok(self.open_session(
+            owner,
+            uri,
+            provider,
+            working_directories,
+            active_client,
+            extras,
+            job,
+        ))
+    }
+
+    /// Add a new session and have its agent started. The caller runs the
+    /// returned job queue.
+    #[allow(clippy::too_many_arguments)]
+    fn open_session(
+        &mut self,
+        owner: OwnerId,
+        uri: &str,
+        provider: ProviderKind,
+        working_directories: Vec<String>,
+        active_client: Option<Value>,
+        extras: SessionExtras,
+        job: Job,
+    ) -> mpsc::UnboundedReceiver<Job> {
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
-        let state = session_state(
+        let mut state = session_state(
             provider,
             SessionLifecycle::Creating,
             working_directories,
@@ -1277,10 +1401,8 @@ impl Core {
             chat_uri,
             &created_at,
         );
+        state.origin = session_origin(&extras);
         let modified_at = created_at.clone();
-        if let Some(key) = resuming {
-            self.resumed.insert(key, (uri.to_owned(), owner.clone()));
-        }
         let receiver = self.insert_session(
             uri,
             owner.clone(),
@@ -1294,7 +1416,7 @@ impl Core {
         self.publish_session_count(&owner);
         self.sync_changesets(uri, false);
         self.enqueue(uri, job);
-        Ok(receiver)
+        receiver
     }
 
     /// Add sessions from the index that this process does not hold yet, ready
@@ -1342,6 +1464,7 @@ impl Core {
                 &modified_at,
             );
             state.title = record.title.clone().unwrap_or_default();
+            state.origin = session_origin(&extras);
             if extras.first_closed {
                 state.chats.clear();
                 state.default_chat = None;
@@ -1436,20 +1559,27 @@ impl Core {
                 self.sync_changesets(uri, true);
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
             }
-            Err(failed) => self.commit_internal(
-                uri,
-                action(json!({
-                    "type": "session/creationFailed",
-                    "error": {
-                        "errorType": if failed.held_elsewhere {
-                            super::HELD_ELSEWHERE
-                        } else {
-                            "creationFailed"
+            Err(failed) => {
+                self.commit_internal(
+                    uri,
+                    action(json!({
+                        "type": "session/creationFailed",
+                        "error": {
+                            "errorType": if failed.held_elsewhere {
+                                super::HELD_ELSEWHERE
+                            } else {
+                                "creationFailed"
+                            },
+                            "message": failed.message,
                         },
-                        "message": failed.message,
-                    },
-                })),
-            ),
+                    })),
+                );
+                if self.is_for_run(uri) {
+                    // The run says why. Without a person to delete them, the
+                    // sessions of one that keeps failing would pile up.
+                    drop(self.dispose(uri));
+                }
+            }
         }
     }
 
@@ -1858,6 +1988,10 @@ impl Core {
             }));
             self.commit_internal(uri, cancel);
         }
+        if self.default_chat(&session).as_deref() == Some(uri) {
+            // The message of a run that was yet to start goes with it.
+            self.run_ended(&session, RunEnd::Cancelled);
+        }
         self.close_first(&session);
         Ok(())
     }
@@ -1936,19 +2070,31 @@ impl Core {
         client_seq: i64,
         raw: &Value,
     ) {
-        let Some(client_id) = self.conns.get(&conn).and_then(|c| c.client_id.clone()) else {
+        let Some(client_id) = self.client_id(conn) else {
             return;
         };
-        let Some(kind) = kind_of(channel) else {
+        let Some(opened) = self.open_action(conn, channel, client_seq, raw) else {
             return;
         };
-        if self.visible_inc(conn, channel).is_none() {
-            return;
-        }
+        let outcome = self.apply_client(conn, channel, &client_id, &opened);
+        self.close_action(conn, channel, client_seq, opened, outcome);
+    }
+
+    /// Read a client's action. `None` when it goes nowhere, or was rejected
+    /// for what it is or for being sent before.
+    pub(super) fn open_action(
+        &mut self,
+        conn: ConnId,
+        channel: &str,
+        client_seq: i64,
+        raw: &Value,
+    ) -> Option<Opened> {
+        let client_id = self.client_id(conn)?;
+        self.visible_inc(conn, channel)?;
         let origin = json!({"clientId": client_id, "clientSeq": client_seq});
         let Ok(parsed) = serde_json::from_value::<StateAction>(raw.clone()) else {
             self.reject(conn, channel, raw.clone(), &origin, "malformed action");
-            return;
+            return None;
         };
         let canon = to_value(&parsed);
         let dedupe_key = format!("{channel}\u{0}{canon}");
@@ -1960,8 +2106,48 @@ impl Core {
         {
             let reason = format!("duplicate of the action accepted at serverSeq {seq}");
             self.reject(conn, channel, canon, &origin, &reason);
-            return;
+            return None;
         }
+        Some(Opened {
+            parsed,
+            canon,
+            origin,
+            dedupe_key,
+        })
+    }
+
+    /// Answer a client's action: `outcome` is the serverSeq it was accepted at,
+    /// or why it is rejected.
+    pub(super) fn close_action(
+        &mut self,
+        conn: ConnId,
+        channel: &str,
+        client_seq: i64,
+        opened: Opened,
+        outcome: Result<u64, String>,
+    ) {
+        match outcome {
+            Ok(seq) => {
+                if let Some(key) = self.client_key(conn)
+                    && let Some(record) = self.clients.get_mut(&key)
+                {
+                    record.dedupe.add(client_seq, &opened.dedupe_key, seq);
+                }
+            }
+            Err(reason) => self.reject(conn, channel, opened.canon, &opened.origin, &reason),
+        }
+    }
+
+    /// Check a client's action against the state it is for, and apply it.
+    fn apply_client(
+        &mut self,
+        conn: ConnId,
+        channel: &str,
+        client_id: &str,
+        opened: &Opened,
+    ) -> Result<u64, String> {
+        let parsed = &opened.parsed;
+        let kind = kind_of(channel).ok_or("unknown channel")?;
         let reason = {
             let agent = self.session_of(channel);
             let agent = agent.and_then(|uri| self.sessions.get(&uri));
@@ -1971,7 +2157,9 @@ impl Core {
                 | Kind::Telemetry
                 | Kind::Watch
                 | Kind::Terminal
-                | Kind::Changeset => (None, None),
+                | Kind::Changeset
+                | Kind::Automations
+                | Kind::AutomationRun => (None, None),
                 Kind::Session => (agent.map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1982,7 +2170,7 @@ impl Core {
                 }
             };
             let env = Env {
-                client_id: &client_id,
+                client_id,
                 root: &self.root,
                 session,
                 agent: agent.map(|entry| &entry.state),
@@ -1991,9 +2179,9 @@ impl Core {
                 rewinding: agent.is_some_and(|entry| entry.rewinding || entry.deleting),
                 partial: agent.is_some_and(|entry| entry.partial),
                 cuts: agent.map(|entry| &entry.cuts),
-                reopen_refusal: self.reopen_refusal(channel, &parsed),
+                reopen_refusal: self.reopen_refusal(channel, parsed),
             };
-            dispatchable::validate(kind, &env, &parsed)
+            dispatchable::validate(kind, &env, parsed)
                 .or_else(|| {
                     let uri = self.session_of(channel)?;
                     let entry = self.sessions.get(&uri)?;
@@ -2001,60 +2189,59 @@ impl Core {
                         .then(|| {
                             let chat_of =
                                 |chat: &str| Some(self.shown_in(&self.chats.get(chat)?.session));
-                            annotations::refusal(&uri, entry, &parsed, chat_of)
+                            annotations::refusal(&uri, entry, parsed, chat_of)
                         })
                         .flatten()
                 })
-                .or_else(|| self.folder_refusal(channel, &parsed))
-                .or_else(|| self.terminal_refusal(&client_id, channel, &parsed))
+                .or_else(|| self.folder_refusal(channel, parsed))
+                .or_else(|| self.terminal_refusal(client_id, channel, parsed))
         };
         if let Some(reason) = reason {
-            self.reject(conn, channel, canon, &origin, &reason);
-            return;
+            return Err(reason);
         }
-        let rewind = self.rewind_of(channel, &parsed);
-        let reopen = self.reopen_of(channel, &parsed);
+        let rewind = self.rewind_of(channel, parsed);
+        let reopen = self.reopen_of(channel, parsed);
         // Folders reach the other chats with their own copy of the action.
         let others: Vec<_> = (reopen.iter())
             .filter(|reopen| reopen.server.is_some())
             .flat_map(|_| self.children(channel))
-            .filter_map(|child| Some((self.reopen_of(&child, &parsed)?, child)))
+            .filter_map(|child| Some((self.reopen_of(&child, parsed)?, child)))
             .collect();
-        match self.commit(
+        let seq = self.commit(
             channel,
-            parsed,
+            parsed.clone(),
             Source::Client,
-            Some(origin.clone()),
+            Some(opened.origin.clone()),
             Some(conn),
-        ) {
-            Ok(seq) => {
-                // The agent may still have to act on it, so it is not idle.
-                if let Some(uri) = self.session_of(channel)
-                    && let Some(entry) = self.sessions.get_mut(&uri)
-                {
-                    entry.last_activity = Instant::now();
-                }
-                if let Some(key) = self.client_key(conn)
-                    && let Some(record) = self.clients.get_mut(&key)
-                {
-                    record.dedupe.add(client_seq, &dedupe_key, seq);
-                }
-                if let Some(rewind) = rewind
-                    && let Some(uri) = self.session_of(channel)
-                    && let Some(entry) = self.sessions.get_mut(&uri)
-                {
-                    entry.rewinding = true;
-                    self.enqueue(&uri, Job::Rewind(rewind));
-                }
-                if let Some(reopen) = reopen {
-                    self.reopen(channel, reopen);
-                }
-                for (reopen, child) in others {
-                    self.reopen(&child, reopen);
-                }
+        )?;
+        // The agent may still have to act on it, so it is not idle.
+        if let Some(uri) = self.session_of(channel)
+            && let Some(entry) = self.sessions.get_mut(&uri)
+        {
+            entry.last_activity = Instant::now();
+            if let Some(rewind) = rewind {
+                entry.rewinding = true;
+                self.enqueue(&uri, Job::Rewind(rewind));
             }
-            Err(reason) => self.reject(conn, channel, canon, &origin, &reason),
         }
+        if let Some(reopen) = reopen {
+            self.reopen(channel, reopen);
+        }
+        for (reopen, child) in others {
+            self.reopen(&child, reopen);
+        }
+        Ok(seq)
+    }
+
+    /// Confirm that a client asked for a run to stop.
+    pub(super) fn accept_cancel(
+        &mut self,
+        run: &str,
+        action: StateAction,
+        origin: Value,
+        conn: ConnId,
+    ) -> Result<u64, String> {
+        self.commit(run, action, Source::Client, Some(origin), Some(conn))
     }
 
     /// Whether an entry's agent does nothing, not even in the background.
@@ -2453,6 +2640,11 @@ impl Core {
                 &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
                 &action,
             ),
+            Kind::AutomationRun => apply_action_to_automation_run(
+                self.run_state_mut(channel).ok_or("unknown channel")?,
+                &action,
+            ),
+            Kind::Automations => return Err("a catalogue belongs to an owner".to_owned()),
             Kind::Telemetry => ReduceOutcome::OutOfScope,
             Kind::Annotations => annotations::apply(
                 self.annotated_mut(channel).ok_or("unknown channel")?,
@@ -2484,16 +2676,20 @@ impl Core {
             ReduceOutcome::OutOfScope => return Err(format!("{action_type} is out of scope")),
             ReduceOutcome::Invalid(error) => return Err(error.to_string()),
         }
-        self.seq += 1;
+        if action_type == "chat/error" {
+            let error = &raw["part"]["error"];
+            tracing::warn!(
+                surface = "agent_host",
+                action = "turn",
+                session = self.chats.get(channel).map(|chat| chat.session.as_str()),
+                turn = raw["turnId"].as_str(),
+                kind = error["errorType"].as_str(),
+                "a turn failed"
+            );
+        }
+        let envelope = self.stamp(channel, channel, raw, origin);
         let seq = self.seq;
-        let mut envelope = json!({"channel": channel, "action": raw, "serverSeq": seq});
-        if let Some(origin) = origin {
-            envelope["origin"] = origin;
-        }
         let message = notification("action", envelope.clone());
-        if !matches!(kind, Kind::Terminal | Kind::Changeset) {
-            self.ring.push(seq, channel, envelope.to_string());
-        }
         // What is typed can be a password, so only its sender hears of it.
         let subscribers = match &action {
             StateAction::TerminalInput(_) => Vec::new(),
@@ -2547,6 +2743,20 @@ impl Core {
         Ok(seq)
     }
 
+    /// Give an applied action its serverSeq, and keep it for replay under `key`.
+    fn stamp(&mut self, key: &str, channel: &str, action: Value, origin: Option<Value>) -> Value {
+        self.seq += 1;
+        let seq = self.seq;
+        let mut envelope = json!({"channel": channel, "action": action, "serverSeq": seq});
+        if let Some(origin) = origin {
+            envelope["origin"] = origin;
+        }
+        if !matches!(kind_of(channel), Some(Kind::Terminal | Kind::Changeset)) {
+            self.ring.push(seq, key, envelope.to_string());
+        }
+        envelope
+    }
+
     fn after_commit(&mut self, channel: &str, kind: Kind, action: &StateAction, source: Source) {
         let notify_mapper = source == Source::Client
             || (source == Source::Host
@@ -2572,9 +2782,16 @@ impl Core {
                 },
             );
         }
+        self.notice_run_end(channel, action, source);
         self.observe(channel, kind, action);
         match kind {
-            Kind::Root | Kind::Watch | Kind::Terminal | Kind::Changeset | Kind::Telemetry => {}
+            Kind::Root
+            | Kind::Watch
+            | Kind::Terminal
+            | Kind::Changeset
+            | Kind::Automations
+            | Kind::AutomationRun
+            | Kind::Telemetry => {}
             Kind::Annotations => {
                 if let Some(session) = self.session_of(channel) {
                     self.enqueue(&session, Job::PersistExtras(None));
@@ -2682,15 +2899,7 @@ impl Core {
                 {
                     chat.held = held;
                 }
-                // A mapper ends a turn early when steering splits it while the
-                // agent's prompt still runs; that completion marks itself.
-                let steered = |meta: Option<&Map<String, Value>>| {
-                    meta.and_then(|meta| meta.get("labby"))
-                        .and_then(|labby| labby.get("steered"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-                };
-                let consume = matches!(action, StateAction::ChatTurnComplete(done) if !steered(done.meta.as_ref()))
+                let consume = matches!(action, StateAction::ChatTurnComplete(done) if !is_steered(done.meta.as_ref()))
                     // A steering message starts its own turn when idle.
                     || (source == Source::Client
                         && matches!(action, StateAction::ChatPendingMessageSet(set)
@@ -2720,7 +2929,13 @@ impl Core {
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
         match kind_of(channel)? {
-            Kind::Root | Kind::Telemetry | Kind::Watch | Kind::Terminal | Kind::Changeset => None,
+            Kind::Root
+            | Kind::Watch
+            | Kind::Terminal
+            | Kind::Changeset
+            | Kind::Automations
+            | Kind::AutomationRun
+            | Kind::Telemetry => None,
             Kind::Session => self
                 .sessions
                 .contains_key(channel)
@@ -2736,6 +2951,45 @@ impl Core {
         self.visible_inc(conn, channel)?;
         let uri = self.session_of(channel)?;
         session_id_of(&uri).map(SessionId::new)
+    }
+
+    /// Note whether the store took a session's record, or its extras. Returns
+    /// how long to wait until [`Self::save_again`], for the first of a try's
+    /// failures.
+    pub(super) fn saved(&mut self, uri: &str, extras: bool, taken: bool) -> Option<Duration> {
+        let unsaved = &mut self.sessions.get_mut(uri)?.unsaved;
+        let waiting = unsaved.record || unsaved.extras;
+        if taken {
+            if !waiting {
+                unsaved.failures = 0;
+            }
+            return None;
+        }
+        if extras {
+            unsaved.extras = true;
+        } else {
+            unsaved.record = true;
+        }
+        if waiting {
+            return None;
+        }
+        unsaved.failures += 1;
+        Some(crate::retry_delay(unsaved.failures))
+    }
+
+    /// Save what [`Self::saved`] noted as refused, as it is now.
+    pub(super) fn save_again(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        let record = std::mem::take(&mut entry.unsaved.record);
+        let extras = std::mem::take(&mut entry.unsaved.extras);
+        if record {
+            self.enqueue(uri, Job::Persist);
+        }
+        if extras {
+            self.enqueue(uri, Job::PersistExtras(None));
+        }
     }
 
     pub(super) fn enqueue(&mut self, session: &str, job: Job) {
@@ -2914,6 +3168,9 @@ impl Core {
         if let Some(chat) = &state.default_chat {
             summary["defaultChat"] = json!(chat);
         }
+        if let Some(origin) = &state.origin {
+            summary["origin"] = to_value(origin);
+        }
         // Validate the shape against the protocol type.
         serde_json::from_value::<SessionSummary>(summary.clone()).map_or(summary, |s| to_value(&s))
     }
@@ -3068,7 +3325,7 @@ impl Core {
     /// there was an adapter to stop.
     pub(super) fn begin_detach(&mut self, uri: &str) -> bool {
         // The decision was made earlier; abandon it if the session is in use now.
-        let idle = self.is_idle(uri, self.limits.idle_timeout);
+        let idle = self.is_idle(uri, self.idle_timeout_of(uri));
         let Some(entry) = self.sessions.get_mut(uri) else {
             return false;
         };
@@ -3141,6 +3398,8 @@ impl Core {
     /// The disposed session's index row is gone; restore may see the id again.
     pub(super) fn finish_dispose(&mut self, uri: &str) {
         self.disposing.remove(uri);
+        // Who read the index before this can still have its row.
+        self.disposals += 1;
         self.resumed.retain(|_, (held, _)| held != uri);
     }
 
@@ -3324,7 +3583,7 @@ impl Core {
         };
         for action in edit(&entry.state) {
             if let Err(error) = self.dispatch_server(chat, action) {
-                tracing::warn!(surface = "agent_host", error, "chat edit skipped");
+                tracing::warn!(surface = "agent_host", chat, error, "chat edit skipped");
             }
         }
     }
@@ -3702,12 +3961,13 @@ impl Core {
     /// caller closes their adapters.
     /// Attached, unwatched, with no active turn, quiet past `timeout`, and
     /// run by an agent that can open the session again.
-    fn is_idle(&self, uri: &str, timeout: std::time::Duration) -> bool {
+    fn is_idle(&self, uri: &str, timeout: Duration) -> bool {
         let Some(s) = self.sessions.get(uri) else {
             return false;
         };
         s.attached
-            && s.reopens
+            // A run's work is done, and nobody may ever come to close it.
+            && (s.reopens || s.extras.automation.is_some())
             && s.subs.is_empty()
             && s.last_activity.elapsed() >= timeout
             && self.is_quiet(uri)
@@ -3717,21 +3977,25 @@ impl Core {
             })
     }
 
-    pub(super) fn take_idle(&mut self) -> Vec<String> {
-        let timeout = self.limits.idle_timeout;
+    pub(super) fn take_idle(&mut self) {
         let idle: Vec<String> = self
             .sessions
             .iter()
-            .filter(|(uri, s)| !s.detaching && self.is_idle(uri, timeout))
+            .filter(|(uri, s)| !s.detaching && self.is_idle(uri, self.idle_timeout_of(uri)))
             .map(|(uri, _)| uri.clone())
             .collect();
         for uri in &idle {
+            tracing::info!(
+                surface = "agent_host",
+                action = "idle_reap",
+                session = uri,
+                "stopping idle agent"
+            );
             if let Some(entry) = self.sessions.get_mut(uri) {
                 entry.detaching = true;
             }
             self.enqueue(uri, Job::Detach);
         }
-        idle
     }
 
     /// Copies of state, for the mapper.
@@ -3804,6 +4068,8 @@ impl Core {
         let at = now();
         match kind_of(channel).ok_or("unknown channel")? {
             Kind::Root => self.root = from_fixture(state)?,
+            Kind::Automations => *self.catalogue(&owner) = from_fixture(state)?,
+            Kind::AutomationRun => self.seed_run_for_test(channel, owner, from_fixture(state)?),
             Kind::Telemetry => return Err("it has no state".to_owned()),
             Kind::Session => drop(self.insert_session(
                 channel,
@@ -3874,6 +4140,30 @@ impl Core {
 #[cfg(test)]
 fn from_fixture<T: serde::de::DeserializeOwned>(state: Value) -> Result<T, String> {
     serde_json::from_value(state).map_err(|error| error.to_string())
+}
+
+/// A client's action that was read and is yet to be answered.
+pub(super) struct Opened {
+    pub(super) parsed: StateAction,
+    /// As the host's types write it.
+    canon: Value,
+    pub(super) origin: Value,
+    dedupe_key: String,
+}
+
+/// The session's `origin`, for one started for an automation's run.
+fn session_origin(extras: &SessionExtras) -> Option<ahp_types::state::SessionOrigin> {
+    let origin = extras.automation.clone()?;
+    Some(ahp_types::state::SessionOrigin::Automation(origin))
+}
+
+/// A mapper ends a turn early when steering splits it while the agent's prompt
+/// still runs; that completion marks itself.
+fn is_steered(meta: Option<&Map<String, Value>>) -> bool {
+    meta.and_then(|meta| meta.get("labby"))
+        .and_then(|labby| labby.get("steered"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 /// The record key of a client, opaque outside this module.
