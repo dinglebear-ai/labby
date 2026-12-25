@@ -31,15 +31,18 @@ use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
 use labby_agent_host::host::Connection;
 
-use labby_auth::VerifiedIdentity;
+use labby_auth::auth_context::VerifiedOAuthGrant;
+use labby_auth::{AuthLayer, VerifiedIdentity};
 
 use crate::access::AccessRuntime;
 use crate::api::ActionRequest;
 use crate::api::error::ApiError;
 use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
+use crate::api::router::platform_admin_elevation::elevate_request;
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::state::AppState;
+use crate::dispatch::agent_events::{EventAuthorityDecision, EventAuthorizer, recheck_authority};
 use crate::dispatch::agent_host::peers::Links;
 use crate::dispatch::agent_host::usage::{self, UsageCaller};
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
@@ -109,9 +112,13 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
     ]
 }
 
+fn is_admin(auth: &AuthContext) -> bool {
+    auth.scopes.iter().any(|scope| scope == "lab:admin")
+}
+
 fn require_admin(auth: Option<Extension<AuthContext>>) -> Result<AuthContext, ApiError> {
     auth.map(|Extension(auth)| auth)
-        .filter(|auth| auth.scopes.iter().any(|scope| scope == "lab:admin"))
+        .filter(is_admin)
         .ok_or_else(|| {
             ApiError::new(ToolError::Forbidden {
                 message: "the agent host requires `lab:admin` scope".to_string(),
@@ -176,7 +183,6 @@ async fn handle_action(
     identity: Option<Extension<VerifiedIdentity>>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let is_admin = |auth: &AuthContext| auth.scopes.iter().any(|scope| scope == "lab:admin");
     let auth = match auth {
         // Anyone who is signed in may see what they used themselves.
         Some(Extension(auth)) if request.action == usage::REPORT => auth,
@@ -234,15 +240,108 @@ fn same_origin(headers: &HeaderMap) -> bool {
     matches!((origin_host, host), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
 }
 
+/// How often an open socket checks that its caller may still have it.
+const SIGNED_IN_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+/// The most a client is waited for to take its close.
+const CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+const SIGNED_OUT: (u16, &str) = (
+    close_code::POLICY,
+    "you signed out, or are no administrator here any more",
+);
+
+/// The sign-in a socket was opened with, asked again while it is open.
+struct SignedIn {
+    state: AppState,
+    layer: AuthLayer,
+    /// The cookie or token of the request that opened it.
+    headers: HeaderMap,
+    subject: String,
+    /// Set for an OAuth client, whose access token ends long before its grant.
+    grant: Option<VerifiedOAuthGrant>,
+}
+
+impl SignedIn {
+    async fn new(
+        state: &AppState,
+        layer: AuthLayer,
+        headers: &HeaderMap,
+        auth: &AuthContext,
+        grant: Option<Extension<VerifiedOAuthGrant>>,
+    ) -> Self {
+        use axum::http::header::{AUTHORIZATION, COOKIE};
+        let mut kept = headers.clone();
+        let others: Vec<_> = (headers.keys())
+            .filter(|name| **name != AUTHORIZATION && **name != COOKIE)
+            .collect();
+        for name in others {
+            kept.remove(name);
+        }
+        // Some tokens come without a grant that lasts; those are asked again.
+        let grant = match grant {
+            Some(Extension(grant)) if matches!(grant.is_current().await, Ok(true)) => Some(grant),
+            _ => None,
+        };
+        Self {
+            state: state.clone(),
+            layer,
+            headers: kept,
+            subject: auth.sub.clone(),
+            grant,
+        }
+    }
+
+    /// Wait until the caller signed out or is no administrator any more.
+    async fn ended(&self) {
+        let mut misses = 0;
+        loop {
+            tokio::time::sleep(SIGNED_IN_CHECK).await;
+            if recheck_authority(self, &mut misses).await.is_some() {
+                return;
+            }
+        }
+    }
+}
+
+impl EventAuthorizer for SignedIn {
+    fn check(&self) -> futures::future::BoxFuture<'_, EventAuthorityDecision> {
+        use EventAuthorityDecision::{Current, RefreshRequired, Revoked};
+        Box::pin(async {
+            if let Some(grant) = &self.grant {
+                return match grant.is_current().await {
+                    Ok(true) => Current,
+                    Ok(false) => Revoked,
+                    Err(_) => RefreshRequired,
+                };
+            }
+            let mut request = axum::extract::Request::default();
+            *request.headers_mut() = self.headers.clone();
+            // A lookup that fails is refused like a sign-out, so one refusal
+            // does not settle it.
+            let Ok(mut request) = self.layer.authenticate(request).await else {
+                return RefreshRequired;
+            };
+            elevate_request(&self.state, &mut request).await;
+            match request.extensions().get::<AuthContext>() {
+                Some(auth) if is_admin(auth) && auth.sub == self.subject => Current,
+                _ => RefreshRequired,
+            }
+        })
+    }
+}
+
 async fn upgrade(
     State(state): State<AppState>,
+    Extension(layer): Extension<AuthLayer>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
     identity: Option<Extension<VerifiedIdentity>>,
     client: Option<Extension<labby_auth::auth_context::AuthorizedClientId>>,
+    grant: Option<Extension<VerifiedOAuthGrant>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let auth = require_admin(auth)?;
+    let signed_in = SignedIn::new(&state, layer, &headers, &auth, grant).await;
     if !same_origin(&headers) {
         return Err(ApiError::new(ToolError::Forbidden {
             message: "the agent host accepts browser connections only from this host's origin"
@@ -270,7 +369,9 @@ async fn upgrade(
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| pump(socket, connection)))
+        .on_upgrade(move |socket| async move {
+            pump(socket, connection, signed_in.ended()).await;
+        }))
 }
 
 /// A linked Labby's agent host, relayed as the caller (`peers.rs`). The
@@ -278,9 +379,11 @@ async fn upgrade(
 async fn peer_upgrade(
     State(state): State<AppState>,
     Path(upstream): Path<String>,
+    Extension(layer): Extension<AuthLayer>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
     identity: Option<Extension<VerifiedIdentity>>,
+    grant: Option<Extension<VerifiedOAuthGrant>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let auth = require_admin(auth)?;
@@ -291,6 +394,7 @@ async fn peer_upgrade(
             required_scopes: Vec::new(),
         }));
     }
+    let signed_in = SignedIn::new(&state, layer, &headers, &auth, grant).await;
     let upgrade = upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES);
@@ -323,7 +427,13 @@ async fn peer_upgrade(
             .map_err(ApiError::new)?;
         return Ok(upgrade.on_upgrade(move |socket| async move {
             let opened = std::time::Instant::now();
-            let ended_by = peers::relay(socket, device.socket, device.gone.cancelled()).await;
+            let ended = async {
+                tokio::select! {
+                    () = device.gone.cancelled() => {}
+                    () = signed_in.ended() => {}
+                }
+            };
+            let ended_by = peers::relay(socket, device.socket, ended).await;
             tracing::info!(
                 surface = "api",
                 service = accounts::SERVICE,
@@ -343,9 +453,15 @@ async fn peer_upgrade(
         .map_err(ApiError::new)?;
     Ok(upgrade.on_upgrade(move |socket| async move {
         let signed_out = async {
-            match &sign_in {
-                Some(sign_in) => sign_in.ended().await,
-                None => std::future::pending().await,
+            let there = async {
+                match &sign_in {
+                    Some(sign_in) => sign_in.ended().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = there => {}
+                () = signed_in.ended() => {}
             }
         };
         let opened = std::time::Instant::now();
@@ -394,22 +510,21 @@ async fn device_action(
 }
 
 /// Copy text frames both ways until either side closes.
-async fn pump(socket: WebSocket, connection: Connection) {
+async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future<Output = ()>) {
     let Connection {
         inbound,
         mut outbound,
         dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
-    let writer = async move {
+    let writer = async {
         while let Some(message) = outbound.recv().await {
             if sink.send(Message::Text(message.into())).await.is_err() {
                 break;
             }
         }
-        end(sink, dropped.get()).await;
     };
-    let reader = async move {
+    let reader = async {
         while let Some(Ok(message)) = source.next().await {
             match message {
                 Message::Text(text) => {
@@ -422,18 +537,27 @@ async fn pump(socket: WebSocket, connection: Connection) {
             }
         }
     };
-    tokio::select! {
-        () = writer => {}
-        () = reader => {}
-    }
+    let why = tokio::select! {
+        () = writer => dropped.get().map(|why| (close_code::AGAIN, why.as_str())),
+        () = reader => None,
+        () = signed_out => {
+            tracing::info!(
+                surface = "api",
+                service = accounts::SERVICE,
+                "closed an agent host connection whose sign-in ended"
+            );
+            Some(SIGNED_OUT)
+        }
+    };
+    drop(tokio::time::timeout(CLOSE_LIMIT, end(sink, why)).await);
 }
 
-/// Close a client's socket, with why the host dropped the client if it did.
-async fn end(mut sink: SplitSink<WebSocket, Message>, dropped: Option<&String>) {
-    if let Some(why) = dropped {
+/// Close a client's socket, saying WHY if there is a reason to give.
+async fn end(mut sink: SplitSink<WebSocket, Message>, why: Option<(u16, &str)>) {
+    if let Some((code, reason)) = why {
         let frame = CloseFrame {
-            code: close_code::AGAIN,
-            reason: why.as_str().into(),
+            code,
+            reason: reason.into(),
         };
         drop(sink.send(Message::Close(Some(frame))).await);
     }
@@ -443,6 +567,7 @@ async fn end(mut sink: SplitSink<WebSocket, Message>, dropped: Option<&String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use labby_auth::static_session::StaticBrowserSessionState;
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
@@ -479,6 +604,7 @@ mod tests {
         let (state, auth) = unreadable();
         let router = axum::Router::new()
             .route("/", get(upgrade))
+            .layer(Extension(AuthLayer::new()))
             .layer(Extension(auth))
             .layer(Extension(crate::access::test_support::browser(
                 "owner-subject",
@@ -495,6 +621,71 @@ mod tests {
         assert_eq!(response.status(), 503);
         let body = String::from_utf8(response.into_body().unwrap()).unwrap();
         assert!(body.contains("service_unavailable"), "{body}");
+    }
+
+    /// A socket lasts as long as its sign-in and its administrator's rights.
+    #[tokio::test]
+    async fn an_open_socket_ends_with_its_sign_in() {
+        let sessions = Arc::new(StaticBrowserSessionState::new(false));
+        let session = sessions.create().unwrap();
+        let layer = |scope: &str| {
+            AuthLayer::new()
+                .with_static_token(Some(Arc::from("made-up")))
+                .with_static_token_scopes(vec![scope.to_owned()])
+                .with_allow_session_cookie(true)
+                .with_static_browser_session_state(Some(Arc::clone(&sessions)))
+        };
+        let cookie = format!("{}={}", sessions.cookie_name(), session.session_id);
+        let (state, mut auth) = unreadable();
+        auth.sub = "static-bearer".into();
+        let signed_in = async |scope: &str, headers: &HeaderMap| {
+            SignedIn::new(&state, layer(scope), headers, &auth, None).await
+        };
+        let browser = headers(&[("cookie", &cookie), ("upgrade", "websocket")]);
+        let program = headers(&[("authorization", "Bearer made-up")]);
+
+        let here = signed_in("lab:admin", &browser).await;
+        assert_eq!(here.headers.len(), 1);
+        assert_eq!(here.check().await, EventAuthorityDecision::Current);
+        let program = signed_in("lab:admin", &program).await;
+        assert_eq!(program.check().await, EventAuthorityDecision::Current);
+        let no_admin = signed_in("lab", &browser).await;
+        assert_ne!(no_admin.check().await, EventAuthorityDecision::Current);
+        let mut other = signed_in("lab:admin", &browser).await;
+        other.subject = "somebody-else".into();
+        assert_ne!(other.check().await, EventAuthorityDecision::Current);
+        sessions.revoke(&session.session_id);
+        assert_ne!(here.check().await, EventAuthorityDecision::Current);
+
+        // One refusal can be a lookup that failed.
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        here.ended().await;
+        assert!(started.elapsed() >= SIGNED_IN_CHECK * 3);
+    }
+
+    #[tokio::test]
+    async fn a_client_that_signed_out_is_told_so() {
+        use tokio_tungstenite::tungstenite::Message;
+
+        let route = get(|upgrade: WebSocketUpgrade| async move {
+            upgrade.on_upgrade(|socket| async move {
+                let (sink, _source) = socket.split();
+                end(sink, Some(SIGNED_OUT)).await;
+            })
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = axum::Router::new().route("/", route);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}/"))
+            .await
+            .unwrap();
+        let Some(Ok(Message::Close(Some(said)))) = client.next().await else {
+            panic!("closed without a reason");
+        };
+        server.abort();
+        assert_eq!(u16::from(said.code), 1008);
     }
 
     /// The identity has to reach the lookup: without it a moved person would

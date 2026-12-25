@@ -563,9 +563,11 @@ accept an SSH key of the OS user this Labby runs as. The
   it again, or 1008 when the device was removed; a close by the device's own
   Labby is passed on as it is. Labby's log has each change, each connection and each step of a
   setup.
-- **Open connections.** Removing a device closes them. Signing out here, or
-  losing `lab:admin`, does not: as with this host's own socket, an open one
-  lasts until it is closed.
+- **Open connections.** Removing a device closes them. So does signing out
+  here or losing `lab:admin`, within about 20 seconds, as for this host's own
+  socket and linked Labbys: the client gets code 1008. Chats that run go on. An
+  OAuth client keeps its connection when it renews its token, and loses it when
+  its grant is revoked.
 - **Removing it** closes its connections and removes the programs and the
   service. Chats, accounts, settings and the token in `~/.labby-device` stay,
   and so do systemd's linger setting and the confirmed host key here. If

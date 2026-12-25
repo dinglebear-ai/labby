@@ -80,7 +80,7 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
         end = down => end,
         () = ended => ("revoked", close(
             close_code::POLICY,
-            "the device was removed or the sign-in to that Labby ended",
+            "the device was removed or a sign-in ended",
         )),
     };
     let closing = async {

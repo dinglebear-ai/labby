@@ -5,7 +5,7 @@
 mod domain_viewer;
 
 #[path = "platform_admin_elevation.rs"]
-mod platform_admin_elevation;
+pub(in crate::api) mod platform_admin_elevation;
 
 #[path = "server_card.rs"]
 mod server_card;
@@ -942,6 +942,8 @@ pub(crate) fn build_router_with_external_auth(
                     platform_admin_elevation::elevate,
                 ))
                 .route_layer(make_auth_layer(true))
+                // The agent host's sockets ask it again while they are open.
+                .route_layer(axum::Extension(make_auth_layer(true)))
         })
     } else {
         v1_group

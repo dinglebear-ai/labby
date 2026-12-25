@@ -342,6 +342,14 @@ impl AuthLayer {
     }
 }
 
+impl AuthLayer {
+    /// Authenticate REQUEST as the layer does, for what outlives the request
+    /// that opened it, such as a WebSocket. `Err` is the refusal.
+    pub async fn authenticate(&self, request: Request<Body>) -> Result<Request<Body>, Response> {
+        authenticate(&self.inner, request).await
+    }
+}
+
 impl Default for AuthLayer {
     fn default() -> Self {
         Self::new()
