@@ -311,6 +311,11 @@ export class PhoenixAgentHost {
     return this.mirror.getSession(sessionId)?.provider
   }
 
+  /** The name the host has for a watched session, empty when it has none. */
+  titleOf(sessionId: string): string | undefined {
+    return this.mirror.getSession(sessionId)?.title
+  }
+
   /** What a watched session can change now. The same object until it differs. */
   settings(sessionId: string): PhoenixSettings | undefined {
     const config = this.mirror.getSession(sessionId)?.config
@@ -677,7 +682,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
 
 let shared: { identity: string; host: PhoenixAgentHost } | undefined
 let testHost: PhoenixHost | undefined

@@ -58,6 +58,9 @@ export function PhoenixAvailability() {
   const [newThreadOnSend, setNewThreadOnSend] = useState(false)
   const [title, setTitle] = useState('Phoenix')
   const [editingTitle, setEditingTitle] = useState(false)
+  const titleRef = useRef(title)
+  // The title to go back to while it is edited.
+  const titleBeforeEditRef = useRef<string | undefined>(undefined)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [threadMenuOpen, setThreadMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -214,6 +217,8 @@ export function PhoenixAvailability() {
   useEffect(() => { openRef.current = open }, [open])
   useEffect(() => { sessionIdRef.current = sessionId }, [sessionId])
   useEffect(() => { modelRef.current = model }, [model])
+  useEffect(() => { titleRef.current = title }, [title])
+  useEffect(() => { if (!editingTitle) titleBeforeEditRef.current = undefined }, [editingTitle])
   // A read or start that a newer navigation superseded still subscribed on the host; let it go.
   const abandon = (id: string) => { if (id !== sessionIdRef.current) void agentHost.release(id) }
 
@@ -272,6 +277,26 @@ export function PhoenixAvailability() {
     redraw()
     return () => { stop(); window.clearTimeout(timer) }
   }, [agentHost, follow, open, sending, sessionId])
+
+  // The open chat takes the name the host has for it, whoever gave it. Only a
+  // name that is new counts, so one given here stays until the host has it.
+  useEffect(() => {
+    if (!open || !sessionId) return
+    let known: string | undefined
+    const take = () => {
+      const name = agentHost.titleOf(sessionId)
+      if (name === known) return
+      known = name
+      if (!name) return
+      const before = titleBeforeEditRef.current
+      // A title that is being typed is left alone.
+      setTitle((current) => before === undefined || current === before ? name : current)
+      if (before !== undefined) titleBeforeEditRef.current = name
+      setThreadHistory((current) => current.map((thread) => thread.session_id === sessionId ? { ...thread, title: name } : thread))
+    }
+    take()
+    return agentHost.onChange(take)
+  }, [agentHost, open, sessionId])
 
   // A running turn is also read, which opens a dropped connection again.
   useEffect(() => {
@@ -332,10 +357,19 @@ export function PhoenixAvailability() {
         // What a subagent of the chat before asks stays with that chat.
         setListed([])
         setInputs([])
-        if (sessionId) setTitle('Phoenix')
+        // The name given to a chat that had not started; one still being typed is saved when it is done.
+        const name = sessionId ? 'Phoenix' : titleBeforeEditRef.current ?? titleRef.current
+        if (sessionId) {
+          setTitle('Phoenix')
+          setEditingTitle(false)
+        }
         // Another agent can be picked while this one starts.
         setNewThreadOnSend(modelRef.current !== model)
-        setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: displayText.slice(0, 54), preview: displayText, model: model || null, message_count: 1, turn_status: 'in_progress' }, ...current])
+        setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: name === 'Phoenix' ? displayText.slice(0, 54) : name, preview: displayText, model: model || null, message_count: 1, turn_status: 'in_progress' }, ...current])
+        // Ahead of the message, so that a name the agent makes up from it does not come first.
+        if (name !== 'Phoenix') await agentHost.rename(activeSessionId, name).catch((reason: unknown) => {
+          if (requestGeneration === requestGenerationRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not rename that thread')
+        })
       }
       Object.assign(pending, { sessionId: activeSessionId, starting: false })
       const updated = await agentHost.send(activeSessionId, text, outgoingAttachments)
@@ -588,7 +622,6 @@ export function PhoenixAvailability() {
     setThreadMenuOpen(false)
   }
 
-  const titleBeforeEditRef = useRef(title)
   const editTitle = () => {
     titleBeforeEditRef.current = title
     setEditingTitle(true)
@@ -599,10 +632,11 @@ export function PhoenixAvailability() {
     const activeSessionId = sessionId
     const isCurrent = () => requestGeneration === requestGenerationRef.current
     const nextTitle = title.trim() || 'Phoenix'
+    const before = titleBeforeEditRef.current
     const priorTitle = threadHistory.find((thread) => thread.session_id === sessionId)?.title || 'Phoenix'
     setTitle(nextTitle)
     setEditingTitle(false)
-    if (!activeSessionId || nextTitle === titleBeforeEditRef.current) return
+    if (!activeSessionId || nextTitle === before) return
     try {
       const renamed = await agentHost.rename(activeSessionId, nextTitle)
       if (!isCurrent()) return
@@ -632,7 +666,7 @@ export function PhoenixAvailability() {
   return <aside ref={panelRef} tabIndex={-1} data-phoenix-panel aria-label="Phoenix session" className="orbit-glass phoenix-panel outline-none" onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && !isComposing(event)) { event.preventDefault(); if (threadMenuOpen || settingsOpen || modelMenuOpen) { setThreadMenuOpen(false); setSettingsOpen(false); setModelMenuOpen(false) } else void closePanel() } }}>
     <header className="phoenix-head">
       <span className="orbit-icon-box phoenix-icon-box"><MessageSquareText aria-hidden/><span aria-label={available ? 'Phoenix available' : 'Phoenix unavailable'} data-available={available} className="phoenix-status-dot"/></span>
-      <div className="min-w-0 flex-1">{editingTitle ? <input autoFocus aria-label="Conversation title" value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => void commitTitle()} onKeyDown={(event) => { if (isComposing(event)) return; if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.preventDefault(); setTitle(titleBeforeEditRef.current); setEditingTitle(false) } }} className="phoenix-title-input"/> : <h2 onClick={editTitle} title="Click to rename" className="phoenix-title">{title}</h2>}</div>
+      <div className="min-w-0 flex-1">{editingTitle ? <input autoFocus aria-label="Conversation title" value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => void commitTitle()} onKeyDown={(event) => { if (isComposing(event)) return; if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.preventDefault(); setTitle(titleBeforeEditRef.current ?? title); setEditingTitle(false) } }} className="phoenix-title-input"/> : <h2 onClick={editTitle} title="Click to rename" className="phoenix-title">{title}</h2>}</div>
       {contextUsage !== undefined ? <span aria-label={contextLabel} title={contextLabel} className="phoenix-meta phoenix-ctx-meter"><span className="phoenix-ctx"><span style={{ width: `${contextUsage}%` }}/></span>{contextUsage}%</span> : null}
       <div className="phoenix-head-actions">
         <button type="button" aria-expanded={threadMenuOpen} aria-label="Switch Phoenix thread" title="Threads" onClick={() => { setThreadMenuOpen(!threadMenuOpen); setSettingsOpen(false) }} className="orbit-icon-btn"><MessagesSquare size={15}/></button>

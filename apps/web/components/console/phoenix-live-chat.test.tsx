@@ -734,3 +734,137 @@ test('a session whose first chat is closed says so when it is opened', async (t)
   await chat.settle()
   assert.match(chat.alert() ?? '', /closed somewhere else/)
 })
+
+const heading = () => document.querySelector<HTMLElement>('.phoenix-title')?.textContent
+const titleInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Conversation title"]')
+const draftTitle = async (text?: string) => {
+  await act(async () => document.querySelector<HTMLElement>('.phoenix-title')!.click())
+  if (text === undefined) return
+  await act(async () => {
+    const input = titleInput()!
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+    input.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: text }) as unknown as Event)
+  })
+}
+const titleKey = (key: string) => act(async () => { titleInput()!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }) as unknown as Event) })
+const nameChat = async (text: string) => { await draftTitle(text); await titleKey('Enter') }
+const threads = () => [...document.querySelectorAll('[aria-label="Phoenix threads"] button[aria-label^="Close "]')].map((entry) => entry.getAttribute('aria-label')!.slice('Close '.length))
+const newChat = async (chat: Awaited<ReturnType<typeof openChat>>) => {
+  await chat.press('Switch Phoenix thread')
+  await chat.press('+New')
+}
+
+for (const when of ['before its first message', 'while it starts'] as const) {
+  test(`a name given to a new chat ${when} is saved ahead of the message`, async (t) => {
+    const chat = await openChat(t)
+    await newChat(chat)
+    if (when === 'before its first message') await nameChat('  Release plan ')
+    await chat.write('Plan it')
+    await chat.submit()
+    await chat.settle(50)
+    if (when === 'while it starts') await nameChat('Release plan')
+    chat.finishCreate()
+    await chat.settle()
+    const [named, sent] = chat.dispatched
+    assert.deepEqual(named.action, { type: 'session/titleChanged', title: 'Release plan' })
+    assert.equal(sent.action.type, 'chat/turnStarted')
+    assert.equal(sent.channel, named.channel.replace('session', 'chat'))
+    assert.equal(chat.dispatched.length, 2)
+    assert.equal(heading(), 'Release plan')
+    await chat.press('Switch Phoenix thread')
+    assert.ok(threads().includes('Release plan'), threads().join())
+  })
+}
+
+test('a new chat without a name of its own is not given one, nor the name of the chat it leaves', async (t) => {
+  const chat = await openChat(t)
+  await chat.press('Edit message')
+  await chat.submit()
+  await chat.settle(50)
+  chat.finishCreate()
+  await chat.settle()
+  assert.deepEqual(chat.dispatched.map(({ action }) => action.type), ['chat/turnStarted'])
+  assert.equal(heading(), 'Phoenix')
+})
+
+test('a name another client gives the open chat shows in its title and in the threads', async (t) => {
+  const chat = await openChat(t)
+  assert.equal(heading(), 'Shared chat')
+  chat.tellSession({ type: 'session/titleChanged', title: 'Theirs' })
+  await chat.settle()
+  assert.equal(heading(), 'Theirs')
+  await chat.press('Switch Phoenix thread')
+  assert.deepEqual(threads(), ['Theirs', 'Second chat'])
+})
+
+test('a name given here stays while the host has yet to take it, whatever else the host tells', async (t) => {
+  const chat = await openChat(t)
+  chat.tellSession({ type: 'session/titleChanged', title: 'Before' })
+  await chat.settle()
+  await nameChat('Mine')
+  chat.tell(chat.begin('t1', 'Theirs'))
+  await chat.settle()
+  assert.equal(heading(), 'Mine')
+  assert.deepEqual(chat.dispatched.map(({ action }) => action), [{ type: 'session/titleChanged', title: 'Mine' }])
+})
+
+test('a name that comes while the title is edited leaves the draft, and is what Escape goes back to', async (t) => {
+  const chat = await openChat(t)
+  await draftTitle('My draft')
+  chat.tellSession({ type: 'session/titleChanged', title: 'Theirs' })
+  await chat.settle()
+  assert.equal(titleInput()?.value, 'My draft')
+  await titleKey('Escape')
+  assert.equal(heading(), 'Theirs')
+  assert.deepEqual(chat.dispatched, [])
+})
+
+test('a title that is opened for editing and left as it is does not undo a name that came meanwhile', async (t) => {
+  const chat = await openChat(t)
+  await draftTitle()
+  chat.tellSession({ type: 'session/titleChanged', title: 'Theirs' })
+  await chat.settle()
+  assert.equal(titleInput()?.value, 'Theirs')
+  await titleKey('Enter')
+  await chat.settle(20)
+  assert.equal(heading(), 'Theirs')
+  assert.deepEqual(chat.dispatched, [])
+})
+
+test('a name given while the connection was down shows once it is open again', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Theirs'))
+  await chat.settle()
+  chat.known.title = 'Named meanwhile'
+  chat.drop()
+  await chat.settle(900)
+  assert.equal(heading(), 'Named meanwhile')
+})
+
+test('a title half typed for the chat that is left does not name the new one', async (t) => {
+  const chat = await openChat(t)
+  await chat.press('Edit message')
+  await chat.submit()
+  await chat.settle(50)
+  await draftTitle('For the old chat')
+  chat.finishCreate()
+  await chat.settle()
+  assert.equal(titleInput(), null)
+  assert.equal(heading(), 'Phoenix')
+  assert.deepEqual(chat.dispatched.map(({ action }) => action.type), ['chat/turnStarted'])
+})
+
+test('a title still being typed when the new chat starts is saved once it is done', async (t) => {
+  const chat = await openChat(t)
+  await newChat(chat)
+  await chat.write('Plan it')
+  await chat.submit()
+  await chat.settle(50)
+  await draftTitle('Release plan')
+  chat.finishCreate()
+  await chat.settle()
+  assert.deepEqual(chat.dispatched.map(({ action }) => action.type), ['chat/turnStarted'])
+  await titleKey('Enter')
+  await chat.settle(20)
+  assert.deepEqual(chat.dispatched[1].action, { type: 'session/titleChanged', title: 'Release plan' })
+})
