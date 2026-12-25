@@ -324,6 +324,15 @@ so the `oauth_needs_reauth` refinement below is preserved.
 MCP and CLI retain the same serialized error envelope even when HTTP assigns a
 status code.
 
+`permission_denied` and `result_too_large` are shared by several producers, and
+the status is the same for each. `permission_denied` also comes from the Code
+Mode `state` and `git` providers when they refuse a path (a symlink, a
+credential-like name, Labby's own metadata) and from an upstream that names it
+for its own tool; like `forbidden`, it is a terminal refusal, so it is 403 and
+not a server fault. `result_too_large` also comes from a Code Mode call whose
+result exceeds the per-call limit; like `response_too_large`, it is 413, and the
+operation may already have completed.
+
 The match in `crates/labby/src/api/error.rs` is authoritative: classification in
 the shared recovery vocabulary does not automatically add an HTTP mapping.
 For example, unmapped `auth_required`, `call_budget_exceeded`, and

@@ -142,8 +142,9 @@ form values, or callbacks for persistence.
 `server_busy`, `tool_timeout`, `cancelled`, and `stale_document`, plus validation
 and internal failures. A failure that the extension reports for a page call
 becomes `BrowserError::PageTool` with a fixed `PageToolFailure`; an unrecognized
-kind becomes `tool_failed`, and the reported text is not kept. Storage/JSON failures remain internal errors rather than
-appearing as a disconnected browser. Preserve these distinctions and avoid
+kind becomes `tool_failed`, and the reported text is not kept. Storage/JSON
+failures remain internal errors rather than appearing as a disconnected browser.
+Preserve these distinctions and avoid
 retrying a page mutation merely because its result was lost.
 
 ## Verification
