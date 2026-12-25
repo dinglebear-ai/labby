@@ -102,8 +102,14 @@ fn read_secret_from_dotenv(path: &Path) -> Result<Option<String>> {
         return Ok(None);
     }
 
-    for item in dotenvy::from_path_iter(path).with_context(|| format!("read {}", path.display()))? {
-        let (key, value) = item.with_context(|| format!("parse {}", path.display()))?;
+    let describe = |error| {
+        anyhow::anyhow!(
+            "read {}",
+            labby_runtime::dotenv::describe_file_error(path, &error)
+        )
+    };
+    for item in dotenvy::from_path_iter(path).map_err(describe)? {
+        let (key, value) = item.map_err(describe)?;
         if key == ACTOR_KEY_SECRET_ENV && !value.is_empty() {
             return Ok(Some(value));
         }

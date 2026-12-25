@@ -2256,8 +2256,8 @@ fn env_file_value_at(path: &Path, key: &str) -> Result<Option<String>, ToolError
         Err(error) => {
             return Err(ToolError::InvalidParam {
                 message: format!(
-                    "authoritative service environment `{}` is unreadable: {error}",
-                    path.display()
+                    "authoritative service environment is unreadable: {}",
+                    labby_runtime::dotenv::describe_file_error(path, &error)
                 ),
                 param: "LABBY_MCP_HTTP_PORT".into(),
             });
@@ -2266,8 +2266,8 @@ fn env_file_value_at(path: &Path, key: &str) -> Result<Option<String>, ToolError
     for entry in entries {
         let (name, value) = entry.map_err(|error| ToolError::InvalidParam {
             message: format!(
-                "authoritative service environment `{}` is malformed: {error}",
-                path.display()
+                "authoritative service environment is malformed: {}",
+                labby_runtime::dotenv::describe_file_error(path, &error)
             ),
             param: "LABBY_MCP_HTTP_PORT".into(),
         })?;

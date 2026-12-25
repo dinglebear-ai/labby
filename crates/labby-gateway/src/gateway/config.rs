@@ -25,9 +25,16 @@ pub fn load_gateway_config(path: &Path) -> Result<GatewayConfig, ToolError> {
 
 /// Parse, normalize, and validate gateway config text already read from `path`.
 pub(crate) fn parse_gateway_config(raw: &str, path: &Path) -> Result<GatewayConfig, ToolError> {
-    let mut cfg = toml::from_str::<GatewayConfig>(raw).map_err(|e| ToolError::Sdk {
+    // The detail names the key and line but never the value: the file can hold
+    // secrets, and this message reaches API answers and logs.
+    let mut cfg = toml::from_str::<GatewayConfig>(raw).map_err(|_| ToolError::Sdk {
         sdk_kind: "internal_error".to_string(),
-        message: format!("failed to parse {}: {e}", path.display()),
+        message: format!(
+            "failed to parse {}: {}",
+            path.display(),
+            labby_runtime::gateway_config::describe_config_parse_error::<GatewayConfig>(raw)
+                .unwrap_or_else(|| "invalid configuration type or syntax".to_string())
+        ),
     })?;
     cfg.normalize_protected_mcp_routes()
         .map_err(|e| ToolError::Sdk {

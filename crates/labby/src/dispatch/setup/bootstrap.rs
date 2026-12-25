@@ -33,8 +33,8 @@ pub fn ensure_oauth_encryption_key_at(env: &Path) -> Result<OAuthEncryptionKeyOu
     let entries = dotenvy::from_path_iter(env).map_err(|error| ToolError::Sdk {
         sdk_kind: "oauth_encryption_preflight_failed".into(),
         message: format!(
-            "could not inspect OAuth environment {}: {error}",
-            env.display()
+            "could not inspect OAuth environment {}",
+            labby_runtime::dotenv::describe_file_error(env, &error)
         ),
     })?;
     let mut oauth = false;
@@ -43,8 +43,8 @@ pub fn ensure_oauth_encryption_key_at(env: &Path) -> Result<OAuthEncryptionKeyOu
         let (key, value) = entry.map_err(|error| ToolError::Sdk {
             sdk_kind: "oauth_encryption_preflight_failed".into(),
             message: format!(
-                "could not inspect OAuth environment {}: {error}",
-                env.display()
+                "could not inspect OAuth environment {}",
+                labby_runtime::dotenv::describe_file_error(env, &error)
             ),
         })?;
         if key == "LABBY_AUTH_MODE" {

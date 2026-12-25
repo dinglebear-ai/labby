@@ -108,8 +108,7 @@ impl SharedServiceClients {
                 }
                 Err(error) => {
                     tracing::warn!(
-                        path = %path.display(),
-                        error = %error,
+                        error = %labby_runtime::dotenv::describe_file_error(path, &error),
                         "malformed .env on hot-reload; keeping existing service clients"
                     );
                     return Ok(());

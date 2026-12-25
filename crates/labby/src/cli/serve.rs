@@ -779,6 +779,7 @@ async fn run_server(
             Ok(crate::dispatch::setup::BootstrapOutcome::Created { env_path, token }) => {
                 bearer_token = Some(token.clone());
                 if let Err(error) = dotenvy::from_path(&env_path) {
+                    let error = labby_runtime::dotenv::describe_file_error(&env_path, &error);
                     capability_health.record_degraded(
                         crate::runtime_health::BOOTSTRAP_ENV_RELOAD_DEGRADED,
                         format!("generated environment file could not be reloaded: {error}"),

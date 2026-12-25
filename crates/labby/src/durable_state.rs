@@ -552,8 +552,11 @@ fn recover_interrupted_restore(paths: &InstallationPaths) -> Result<()> {
 fn configured_external_files(paths: &InstallationPaths) -> Result<Vec<PathBuf>> {
     let mut values = std::collections::HashMap::new();
     if paths.dotenv().is_file() {
-        for item in dotenvy::from_path_iter(paths.dotenv())? {
-            let (key, value) = item?;
+        let dotenv = paths.dotenv();
+        let describe =
+            |error| anyhow::anyhow!(labby_runtime::dotenv::describe_file_error(&dotenv, &error));
+        for item in dotenvy::from_path_iter(&dotenv).map_err(describe)? {
+            let (key, value) = item.map_err(describe)?;
             if matches!(
                 key.as_str(),
                 "LABBY_AUTH_SQLITE_PATH" | "LABBY_AUTH_KEY_PATH"
