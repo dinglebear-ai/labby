@@ -1325,6 +1325,13 @@ impl Core {
                 "session is not ready",
             ));
         }
+        if entry.deleting {
+            // One that fails must not say that the other has ended.
+            return Err(rpc_error(
+                ahp_codes::CONFLICT,
+                "the session is already being deleted",
+            ));
+        }
         if entry.rewinding {
             // It may go on in another session of its agent.
             return Err(rpc_error(
