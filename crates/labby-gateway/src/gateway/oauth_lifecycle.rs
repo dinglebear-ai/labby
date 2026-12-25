@@ -719,17 +719,28 @@ impl GatewayManager {
         let shared = manager.credential_source_label() == "google_provider";
         let callback_manager = manager.clone();
         let callback_state = state.to_owned();
+        // A sign-out while the code is exchanged must not be undone by the save.
+        let started_epoch = self
+            .oauth_client_cache
+            .as_ref()
+            .map(|cache| cache.lifecycle_epoch_for(upstream, subject));
         let fence: labby_auth::upstream::manager::CredentialSaveFence = Arc::new(move |validate| {
             let lifecycle = lifecycle.clone();
             let target = target.clone();
             let owner = owner.clone();
             let callback_manager = callback_manager.clone();
             let callback_state = callback_state.clone();
+            let started_epoch = started_epoch.clone();
             Box::pin(async move {
                 let guard = match &lifecycle.oauth_client_cache {
                     Some(cache) => Some(cache.invalidation_barrier().write_owned().await),
                     None => None,
                 };
+                if started_epoch.is_some_and(|epoch| !epoch.is_current()) {
+                    return Err(rmcp::transport::auth::AuthError::InternalError(
+                        "this sign-in was ended or replaced before it completed".into(),
+                    ));
+                }
                 // Identity is already validated. Recheck credential epoch and
                 // generation under the lifecycle writer before retiring routes,
                 // retaining its provider lock through credential publication.

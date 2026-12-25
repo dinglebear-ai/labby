@@ -244,9 +244,13 @@ code:
   (the scheme is not compared). A reverse proxy that rewrites `Host` must pass
   the original one through.
 - **`agent_host_peer_refused` (HTTP 401, 403 or 404)**: the linked Labby has no
-  agent host, or the link token lacks `lab:admin` there. The relay sends the
-  bearer token from `bearer_token_env` and the link's `headers` and
+  agent host, or your sign-in there lacks `lab:admin`: you must be an
+  administrator there. The relay also sends the link's `headers` and
   `headers_env`; it does not check the link's `enabled` setting.
+- **`oauth_needs_reauth` from a linked Labby**: you have not signed in to it, or
+  that sign-in ended; see [Linked Labbys](#linked-labbys).
+- **`reaches that Labby with one credential for everybody`**: change the link to
+  OAuth sign-in, as shown there.
 - **`the path ... does not say where the linked Labby's agent host is`**: set
   `agent_host_url` on that upstream; see [Linked Labbys](#linked-labbys).
 
@@ -290,8 +294,50 @@ followed, and commands are not detected (`terminal/commandExecuted`).
 
 Labbys link to each other as ordinary MCP upstreams. `GET /v1/agent-host/peers/{name}`
 (a WebSocket, `lab:admin`) reaches a linked Labby's agent host through this one: Labby
-opens that Labby's `/v1/agent-host` with the link's own bearer token and copies text
-frames both ways, unchanged. A link URL ending in `/mcp` keeps what
+opens that Labby's `/v1/agent-host` as you and copies text frames both ways, unchanged.
+You see the same sessions and accounts as when you connect to that Labby directly, and
+nobody else's.
+
+For that, the link signs people in with OAuth at the other Labby's `/mcp`:
+
+```toml
+[[upstream]]
+name = "den"
+url = "https://den.example/mcp"
+
+[upstream.oauth]
+mode = "authorization_code_pkce"
+scopes = ["lab"]
+
+[upstream.oauth.registration]
+strategy = "dynamic"
+```
+
+Each person signs in to it once, with two more actions of `POST /v1/agent-host`:
+
+| Action | Params | Does |
+| --- | --- | --- |
+| `agent_host.peers.sign_in` | `upstream`: the link's name | returns `authorization_url`; open it in a browser that is signed in to this Labby as you |
+| `agent_host.peers.sign_out` | `upstream` | forgets your sign-in here and, within a few seconds, closes connections that use it; your sessions there stay |
+
+This sign-in always asks for `lab:admin`, which the agent host needs, and is only for your
+sessions: no tool call uses it, so an agent working for you here does not get it. `scopes`
+is for the link's tools, which such an agent does call with your own tool sign-in, so leave
+`lab:admin` out unless it should have that there. Without `scopes`, Labby asks for all the
+other Labby offers, `lab:admin` included. The operator's shared sign-in (`gateway.oauth.start`),
+which administrators use for the linked Labby's tools, never opens anybody's sessions, so
+an administrator who wants both signs in twice. The other Labby must allow this one's
+callback, `https://<this labby>/auth/upstream/callback`, in
+`LABBY_AUTH_ALLOWED_REDIRECT_URIS`. Sign in to the link again if you move to another login
+here, or if the link's `url` changes: a sign-in is never sent to another address. Removing
+somebody's access here (`auth.allowed_user.remove`) also forgets their sign-ins.
+
+A link with one credential for everybody (`bearer_token_env`, a machine grant or the
+central Google login) opens no person's sessions. Only a caller that uses this Labby's
+static token can relay over a `bearer_token_env` link: it names nobody, and gets the
+sessions of the link's token.
+
+A link URL ending in `/mcp` keeps what
 comes before it, so `https://proxy/labby-a/mcp` relays to
 `wss://proxy/labby-a/v1/agent-host`. A path under `/mcp/` is taken as a protected route,
 so `https://labby/mcp/team-skills` relays to `wss://labby/v1/agent-host`; if your proxy
@@ -304,20 +350,20 @@ on that upstream:
 agent_host_url = "wss://proxy/labby-b/v1/agent-host"
 ```
 
-It replaces the worked-out address. Because the relay sends the link token there, it must
+It replaces the worked-out address. Because the relay sends a token there, it must
 have the same host, port and security as `url`, and a path of `PREFIX/v1/agent-host` where
 `url` is `PREFIX` or under `PREFIX/`. Set it in `config.toml`, in `gateway.add`'s `spec`, or with
 `gateway.update`'s `patch.agent_host_url` (`null` removes it). When `gateway.update` moves
 `url`, the address stays only if the new `url` is `PREFIX/mcp` or under `PREFIX/mcp/`;
 otherwise it is removed, and you set it again.
 
-The peer checks its own scopes, owners and limits, so the
-link token needs `lab:admin` there. The peer sees only the link token, so every caller
-relayed through one link is the same owner there: they share that owner's sessions and
-accounts on the peer. Only an upstream that named itself `labby` when the
-gateway connected, reached over HTTP with `bearer_token_env`, is relayed; an OAuth
-link's token is never handed out this way. Clients find linked Labbys in
-`gateway.status`, whose `server_name` is `labby` for each.
+A sign-in is for the link's own address, and the agent host takes only one for `/mcp`. So a
+link that signs people in must be at the other Labby's `/mcp`, not at a protected route.
+
+The peer checks its own scopes, owners and limits. Only an upstream reached over HTTP is
+relayed, and none that named itself anything but `labby` when the gateway connected.
+Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` for each
+one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
 
 ## Why this is not the retired ACP service
 
@@ -460,9 +506,10 @@ Labby on Windows.
 A client that reconnects and missed a change gets a snapshot. There are no
 changesets for one chat, one turn or a whole branch.
 
-On a [linked Labby](#linked-labbys), the peer applies these rules to the link
-token's one identity: everyone who comes through one link reaches the files of
-all sessions started through it.
+Through a [linked Labby](#linked-labbys) you are the same owner as when you connect
+directly, so these rules hold there too: two people on one link do not reach each
+other's files, changesets, watches or terminals. Callers with this Labby's static token share the
+link token's one identity, and the files of all sessions started with it.
 
 ## Mapping
 
@@ -1071,8 +1118,7 @@ with `flowControl`.
   config folder share one `claude-agent-acp` process, all sessions of a custom
   agent share one process of it, and an agent can read
   any file that user can, including other owners' Codex logins and session
-  transcripts. Through the linked-Labby relay, every caller acts on the peer
-  as the link token's one identity there. Give `lab:admin` only to principals
+  transcripts and sign-ins to linked Labbys. Give `lab:admin` only to principals
   you would trust with a shell as Labby's OS user.
 - **Credentials.** A Claude token is sealed in
   `<root>/agent-host/accounts.sqlite3` with `account-encryption.key` from the
