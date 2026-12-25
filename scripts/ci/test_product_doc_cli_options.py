@@ -1,6 +1,8 @@
 """Regression coverage for CLI examples checked against generated Clap help."""
 
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -44,15 +46,18 @@ class ShippedCliOptionsTests(unittest.TestCase):
 class DocumentedCliCommandsTests(unittest.TestCase):
     HELP = (
         "## `labby`\n\n```text\nOptions:\n      --context <CONTEXT>\n  -h, --help\n```\n"
-        "## `labby logs`\n\n```text\nOptions:\n  -n, --lines <LINES>\n      --json\n```\n"
+        "## `labby logs`\n\n```text\nOptions:\n  -n, --lines <LINES>\n  -v, --verbose...\n      --json\n```\n"
         "## `labby logs journal`\n\n```text\nOptions:\n  -f, --follow\n```\n"
         "## `labby server`\n\n```text\nOptions:\n  -h, --help\n```\n"
         "## `labby server get`\n\n```text\nArguments:\n  <NAME>\n```\n"
         "## `labby server list`\n\n```text\nOptions:\n      --json\n```\n"
         "## `labby server set`\n\n```text\nArguments:\n  <NAME>\n\n"
         "Options:\n      --arg <ARGS>\n      --env <NAME>\n```\n"
+        "## `labby proxy`\n\n```text\nArguments:\n  [COMMAND]...\n\nOptions:\n      --port <PORT>\n```\n"
     )
-    GROUPS = "## Resource groups\n\n| Group | Use |\n| --- | --- |\n| `logs`, `server` | Both. |\n"
+    GROUPS = (
+        "## Resource groups\n\n| Group | Use |\n| --- | --- |\n| `logs`, `proxy`, `server` | All. |\n"
+    )
 
     def failures(self, cli: str, upstream: str = "") -> list[str]:
         with tempfile.TemporaryDirectory() as directory:
@@ -75,21 +80,22 @@ class DocumentedCliCommandsTests(unittest.TestCase):
             "```bash\nlabby --help\nlabby logs -n 5 --json # recent\nlabby logs journal --follow\n"
             "labby --context home server get docs\n"
             "printf '%s\\n' \"$TOKEN\" | labby server set docs --arg=-y --arg --stdio \\\n"
-            "  --env TOKEN < ./input\nlabby server list && labby server get -- --odd\n```\n"
+            "  --env TOKEN < ./input\nlabby server list && labby server get -- --odd\n"
+            "labby logs -vv -n5 2>/dev/null\nlabby logs -n a:b\nlabby server get -\nlabby proxy --port 1 child --child-flag\n```\n"
         )
         prose = (
             "`labby RESOURCE ACTION [NAME]`, `labby server get|list`, `labby server get <NAME>`\n"
-            "```text\nlabby is described here\n```\n"
+            "```text\nlabby plugin was once `labby plugin`\n```\n"
         )
         self.assertEqual(self.failures(self.GROUPS + fence, prose), [])
 
     def test_commands_absent_from_the_generated_help_are_reported(self):
         cli = (
-            self.GROUPS.replace("`logs`, `server`", "`logs`, `plugin`")
+            self.GROUPS.replace("`logs`, `proxy`, `server`", "`logs`, `plugin`")
             + "```bash\nlabby logs journal --container labby --follow\nlabby logs --lines 5 extra\n"
             "printf x | labby plugin list\n```\n"
         )
-        upstream = "First line.\n`labby server show|list` and\n`labby server\nget docs --json`\n"
+        upstream = "First line.\n`labby server list|show` and\n`labby server\nget docs --json`\n"
         self.assertEqual(
             self.failures(cli, upstream),
             [
@@ -99,15 +105,63 @@ class DocumentedCliCommandsTests(unittest.TestCase):
                 "docs/surfaces/CLI.md:8: extra is not a command or operand of labby logs",
                 "docs/surfaces/CLI.md:9: plugin is not a command or operand of labby",
                 "docs/surfaces/CLI.md: resource groups list unknown command plugin",
+                "docs/surfaces/CLI.md: resource groups omit labby proxy",
                 "docs/surfaces/CLI.md: resource groups omit labby server",
             ],
         )
+
+    def test_commands_behind_a_prefix_or_a_fragment_are_checked(self):
+        cli = (
+            self.GROUPS
+            + "```sh\nLEVEL=debug sudo labby plugin\nID=$(labby plugin)\nlabby server get a#b --bogus\n"
+            "labby logs -xn 5 # don't\nlabby proxy --bogus child\n```\n"
+        )
+        upstream = "`LEVEL=debug sudo labby plugin`, `labby\nplugin` and `labby\nRESOURCE ACTION`\n"
+        self.assertEqual(
+            self.failures(cli, upstream),
+            [
+                "docs/services/UPSTREAM.md:1: plugin is not a command or operand of labby",
+                "docs/services/UPSTREAM.md:1: plugin is not a command or operand of labby",
+                "docs/surfaces/CLI.md:7: plugin is not a command or operand of labby",
+                "docs/surfaces/CLI.md:8: plugin is not a command or operand of labby",
+                "docs/surfaces/CLI.md:9: --bogus is not accepted by labby server get",
+                "docs/surfaces/CLI.md:10: -x is not accepted by labby logs",
+                "docs/surfaces/CLI.md:11: --bogus is not accepted by labby proxy",
+            ],
+        )
+
+    def test_every_shell_fence_and_command_spelling_is_checked(self):
+        cli = (
+            self.GROUPS
+            + "```shell\n$ labby logs -n5 \\\n  --one\nlabby logs --json --two 'open\n```\n"
+            "```console\n$ labby server get -- --odd; labby logs --three\n```\n"
+            "`labby server get <NAME> --four`\n"
+        )
+        self.assertEqual(
+            self.failures(cli),
+            [
+                "docs/surfaces/CLI.md:7: --one is not accepted by labby logs",
+                "docs/surfaces/CLI.md:9: --two is not accepted by labby logs",
+                "docs/surfaces/CLI.md:12: --three is not accepted by labby logs",
+                "docs/surfaces/CLI.md:14: --four is not accepted by labby server get",
+            ],
+        )
+
+    def test_the_command_line_check_reports_documented_commands(self):
+        errors = io.StringIO()
+        with (
+            patch.object(PRODUCT_DOCS, "cli_argument_error", return_value="no such command"),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(PRODUCT_DOCS.main(), 1)
+        self.assertRegex(errors.getvalue(), r"docs/surfaces/CLI\.md:\d+: no such command")
 
     def test_missing_resource_group_table_is_reported(self):
         self.assertEqual(
             self.failures(""),
             [
                 "docs/surfaces/CLI.md: resource groups omit labby logs",
+                "docs/surfaces/CLI.md: resource groups omit labby proxy",
                 "docs/surfaces/CLI.md: resource groups omit labby server",
             ],
         )

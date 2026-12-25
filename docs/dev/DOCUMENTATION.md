@@ -255,8 +255,10 @@ rule describing its intended behavior.
 The full `just docs-check` recipe also checks code-generated freshness and
 shipped skill CLI examples. In the [CLI](../surfaces/CLI.md) and
 [upstream](../services/UPSTREAM.md) references it compares every `labby ...`
-command in a shell fence or inline code with the generated CLI help, and the CLI
-resource-group table must name exactly the public top-level commands. Finish with
+command in a shell fence or inline code with the generated CLI help: command words
+and options must exist, while operand values, operand counts, and missing arguments
+are not judged. The CLI resource-group table must name exactly the public top-level
+commands. Finish with
 `git diff --check` and confirm the protected trees were not changed. A passing
 link checker proves link integrity, not that every product claim is correct;
 manual source comparison remains required.

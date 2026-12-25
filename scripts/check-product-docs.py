@@ -384,14 +384,17 @@ def cli_argument_error(arguments: list[str], commands: dict[tuple[str, ...], str
     for argument in arguments:
         if expects_value:
             expects_value = False
-        elif argument == "--":
-            return None
+        elif argument == "--" or (operand_seen and command == ("labby", "proxy")):
+            return None  # The rest belongs to another program.
         elif argument.startswith("-") and argument != "-":
-            spelling, has_value, _ = argument.partition("=")
+            if argument.startswith("--"):
+                spelling, has_value, _ = argument.partition("=")
+            else:  # `-n5` carries its value and `-vv` repeats a flag.
+                spelling, has_value = argument[:2], argument[2:]
             options = {
                 name: bool(value)
                 for *names, value in re.findall(
-                    r"(?m)^[ \t]+(?:(-\w), )?(--[a-z0-9][a-z0-9-]*)(?:\.\.\.)?( <)?", commands[command]
+                    r"(?m)^[ \t]+(?:(-\w), )?(--[a-z0-9][a-z0-9-]*)( <)?", commands[command]
                 )
                 for name in names
                 if name
@@ -399,7 +402,7 @@ def cli_argument_error(arguments: list[str], commands: dict[tuple[str, ...], str
             if spelling not in options:
                 return f"{spelling} is not accepted by {' '.join(command)}"
             expects_value = options[spelling] and not has_value
-        elif not operand_seen and (*command, argument) in commands:
+        elif (*command, argument) in commands:
             command = (*command, argument)
         elif re.search(r"(?m)^Arguments:$", commands[command]):
             operand_seen = True
@@ -411,8 +414,12 @@ def cli_argument_error(arguments: list[str], commands: dict[tuple[str, ...], str
 def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
     """Collect `labby ...` arguments from shell fences and inline code, by line."""
     found: list[tuple[int, list[str]]] = []
+    prefix = r"(?:\w+=\S*|sudo)"  # `NAME=value labby ...` and `sudo labby ...`
 
     def collect(line: int, source: str) -> None:
+        # Drop the descriptor of `2>&1` and keep `a#b` from starting a comment.
+        source = re.sub(r"(?<!\S)\d+(?=[<>])", "", source)
+        source = re.sub(r"(?<=\w)#", r"\#", source)
         lexer = shlex.shlex(source, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         try:
@@ -422,7 +429,9 @@ def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
         start = 0
         for index, token in enumerate(tokens):
             if token and set(token) <= set("();<>|&"):
-                if tokens[start:index][:1] == ["labby"]:
+                while re.fullmatch(prefix, tokens[start]):
+                    start += 1
+                if tokens[start] == "labby":
                     found.append((line, tokens[start + 1 : index]))
                 start = index + 1
 
@@ -438,9 +447,9 @@ def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
             collect(line, command.replace("\\\n", " ").strip().removeprefix("$ "))
             line += command.count("\n")
     prose = fence.sub(blank, text)
-    for match in re.finditer(r"`(labby [^`]+)`", prose):
+    for match in re.finditer(rf"`((?:{prefix}\s+)*labby\s[^`]+)`", prose):
         source = re.sub(r"<[^<>]+>", "VALUE", match[1])
-        if re.match(r"labby [A-Z]", source):  # `labby RESOURCE ACTION` describes the grammar.
+        if re.match(r"labby\s+[A-Z]", source):  # `labby RESOURCE ACTION` describes the grammar.
             continue
         choice = re.search(r"\S+(?:\|\S+)+", source)
         for word in choice[0].split("|") if choice else [""]:
