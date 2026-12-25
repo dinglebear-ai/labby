@@ -102,6 +102,15 @@ run `labby doctor system --json`, preserve the newest
 older verified copies. Restore by stopping Labby, copying the selected backup
 over `config.toml` with mode `0600`, and restarting before running doctor again.
 
+A Settings page in the web UI can hold both `config.toml` and `.env` settings.
+**Save changes** writes every edited one with one press: `config.toml` first,
+then `.env`, because a variable saved in `.env` locks the `config.toml` setting
+it overrides. The two files are written separately. If the first write fails,
+`.env` is not written. If the second fails, the page names the settings that
+were saved and those that were not, and keeps the unsaved edits so that
+**Save changes** retries only those. When the server gives no clear answer, the
+page says that the write is not confirmed; reload it to see the stored values.
+
 ## Live reload
 
 `labby serve` and `labby mcp` watch `config.toml` and the `.env` beside it.
