@@ -248,8 +248,9 @@ impl Links {
                 if config.oauth.is_some() {
                     return Err(signs_people_in(name));
                 }
+                let request = peer_request_with_link_token(&config)?;
                 self.check_labby(name, false).await?;
-                Ok((peer_request_with_link_token(&config)?, None))
+                Ok((request, None))
             }
         }
     }
@@ -343,14 +344,20 @@ impl Links {
             oauth_subject: Some(SHARED_GATEWAY_OAUTH_SUBJECT.to_string()),
             ..GatewayEnrichmentScope::default()
         };
-        let status = self.manager.status_scoped(Some(name), &scope).await?;
+        let mut status = self.manager.status_scoped(Some(name), &scope).await?;
+        let unknown = status.first().is_none_or(|view| view.server_name.is_none());
+        if unknown && !unknown_is_fine {
+            // The gateway connects a link on first use, which this may be.
+            self.manager
+                .ensure_upstream_call_ready(name, None, None)
+                .await?;
+            status = self.manager.status_scoped(Some(name), &scope).await?;
+        }
         let message = match status.first().and_then(|view| view.server_name.as_deref()) {
             Some(LABBY_SERVER_NAME) => return Ok(()),
             None if unknown_is_fine => return Ok(()),
             Some(other) => format!("upstream `{name}` is {other}, not a Labby"),
-            None => {
-                format!("upstream `{name}` has not said what it is yet: connect it, then try again")
-            }
+            None => format!("upstream `{name}` does not say what it is, so not that it is a Labby"),
         };
         Err(ToolError::InvalidParam {
             message,
@@ -582,6 +589,50 @@ mod tests {
         let ben = fixture.person("ben").request("den").await.unwrap();
         assert_eq!(token(&ana), "Bearer anas-token");
         assert_eq!(token(&ben), "Bearer bens-token");
+    }
+
+    /// After a restart nothing has used the link yet, so nothing has
+    /// connected it: opening the relay does.
+    #[tokio::test]
+    async fn a_shared_token_link_connects_when_the_relay_is_the_first_to_use_it() {
+        for (server, opens) in [("labby", true), ("somebody-else", false)] {
+            let fixture = Fixture::new().await;
+            Mock::given(method("POST"))
+                .respond_with(move |request: &wiremock::Request| {
+                    let call: Value = request.body_json().unwrap();
+                    let info = json!({"name": server, "version": "1"});
+                    let result = match call["method"].as_str().unwrap() {
+                        "server/discover" => json!({
+                            "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                            "capabilities": {"tools": {}}, "serverInfo": info,
+                            "ttlMs": 0, "cacheScope": "private"
+                        }),
+                        "initialize" => json!({
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"tools": {}}, "serverInfo": info
+                        }),
+                        "tools/list" => json!({
+                            "resultType": "complete", "tools": [],
+                            "ttlMs": 0, "cacheScope": "private"
+                        }),
+                        _ => return ResponseTemplate::new(202),
+                    };
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0", "id": call["id"], "result": result
+                    }))
+                })
+                .mount(&fixture._peer)
+                .await;
+            fixture
+                .relink(|link| {
+                    link.oauth = None;
+                    // Any variable that is set will do.
+                    link.bearer_token_env = Some("CARGO_PKG_NAME".into());
+                })
+                .await;
+            let opened = fixture.static_token().request("den").await;
+            assert_eq!(opened.is_ok(), opens, "{:?}", opened.err());
+        }
     }
 
     /// The operator's shared sign-in is somebody's too.

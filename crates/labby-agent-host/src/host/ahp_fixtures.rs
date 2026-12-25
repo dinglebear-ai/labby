@@ -2,7 +2,7 @@
 //! commit path.
 //!
 //! Every AHP SDK runs `types/test-cases/reducers/*.json` against its own
-//! reducers. This runs the root, session, chat and terminal ones against `Core`
+//! reducers. This runs the root, session, chat, terminal and changeset ones against `Core`
 //! instead: each fixture's initial state is put on a channel, its actions go
 //! in as the mapper's (`dispatch_server`), and the host must accept each one
 //! (or find it has no effect, or refuse an action type it does not know) and
@@ -115,6 +115,7 @@ fn run(fixture: &Value) -> Result<(), String> {
         "session" => "ahp-session:/fixture",
         "chat" => "ahp-chat:/fixture",
         "terminal" => "ahp-terminal:/fixture",
+        "changeset" => "ahp-changeset:/fixture",
         other => return Err(format!("{other} channels are not served")),
     };
     let mut core = Core::new(Limits::default(), Vec::new());
@@ -148,6 +149,7 @@ fn run(fixture: &Value) -> Result<(), String> {
         "root" => serde_json::to_value(core.root_state()),
         "session" => serde_json::to_value(core.session_state(channel)),
         "terminal" => Ok(core.terminal_state(channel).unwrap_or_default()),
+        "changeset" => Ok(core.changeset_state(channel).unwrap_or_default()),
         _ => serde_json::to_value(core.chat_state(channel)),
     }
     .map_err(|e| e.to_string())?;
@@ -179,7 +181,7 @@ fn shared_reducer_fixtures_hold_on_the_host() {
         .filter(|(_, fixture)| {
             matches!(
                 fixture["reducer"].as_str(),
-                Some("root" | "session" | "chat" | "terminal")
+                Some("root" | "session" | "chat" | "terminal" | "changeset")
             )
         })
         .collect();

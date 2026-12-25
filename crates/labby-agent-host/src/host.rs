@@ -1,7 +1,7 @@
 //! AHP host core: connections, channels, per-session sequence numbers,
 //! subscriptions and replay after reconnect.
 //!
-//! The host serves AHP 1.1's root, session, chat and terminal channels to any
+//! The host serves AHP 1.1's root, session, chat, terminal and changeset channels to any
 //! number of connections and keeps their state with the `ahp` crate's reducers. It
 //! is generic over the crate's seams: it starts, resumes and stops adapters
 //! through a [`ProviderRuntime`](crate::ProviderRuntime), picks their account
@@ -18,12 +18,14 @@
 //! ownership, caps, the idle reaper and restore follow Labby's ACP registry
 //! retired in July 2026.
 
+mod authenticate;
 mod dispatchable;
 mod owners;
 mod replay;
 #[cfg(unix)]
 mod resources;
 mod server;
+mod settings_search;
 mod state;
 #[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminal;
@@ -37,7 +39,7 @@ use ahp_types::state::Turn;
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 
-pub(crate) use dispatchable::{file_uri, new_chat_uri};
+pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
 pub(crate) use state::WorkerChat;
 
 use crate::{AccountId, ForkPoint, ProviderEvent, SessionId};
@@ -53,13 +55,15 @@ enum Job {
         resume: Option<String>,
         fork: Option<ForkPoint>,
         config: serde_json::Map<String, serde_json::Value>,
+        /// Set when it is for a `createChat`.
+        chat: Option<OpenChat>,
     },
     /// Stop the adapter and forget the session. `attached` says whether it
     /// held a running slot, which stays taken until the adapter has stopped.
     /// `closed` hears how that went.
     Dispose {
         attached: bool,
-        closed: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+        closed: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     /// An accepted action the mapper should see.
     Action {
@@ -79,12 +83,31 @@ enum Job {
     ReadHistory(Option<tokio::sync::OwnedSemaphorePermit>),
     /// Write the session's title and working directories to the index.
     Persist,
-    /// Write the session's extras beside the index.
-    PersistExtras,
+    /// Write the session's extras beside the index. Who waits hears whether
+    /// that worked.
+    PersistExtras(Option<tokio::sync::oneshot::Sender<bool>>),
     /// Tell the agent whether the session is archived, if it is stopped.
     Archive,
     /// Tell the agent the title a client gave the session.
     Rename,
+}
+
+/// What is left of a `createChat` once the chat's agent runs, or does not.
+#[derive(Debug)]
+struct OpenChat {
+    opened: tokio::sync::oneshot::Sender<Result<(), String>>,
+    message: Option<serde_json::Value>,
+}
+
+/// How a session's agent goes back to an earlier point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoBack {
+    /// `session/rewind`: the agent cuts its own session.
+    Rewind,
+    /// `session/fork`: the session goes on in a copy that ends there.
+    Fork,
+    /// `session/new`: nothing is left, so the session goes on in an empty one.
+    New,
 }
 
 /// A client's `chat/truncated`, already applied to the chat.
@@ -92,7 +115,10 @@ enum Job {
 pub struct Rewind {
     /// The chat's URI.
     pub chat: String,
-    /// The agent's cursor for the point it goes back to.
+    /// How the agent goes back.
+    pub how: GoBack,
+    /// The agent's cursor for the point it goes back to; empty for
+    /// [`GoBack::New`], which needs none.
     pub cursor_id: String,
     /// Where the agent said that point is. A restarted agent can have another
     /// cursor there.
@@ -206,6 +232,15 @@ pub trait Mapper<P>: Send + Sync + 'static {
         _session: &SessionId,
     ) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()
+    }
+
+    /// The host keeps these settings for the agent's next start. They are newer
+    /// than what [`Self::session_detached`] returned.
+    fn settings_kept(
+        &self,
+        _session: &SessionId,
+        _settings: &serde_json::Map<String, serde_json::Value>,
+    ) {
     }
 
     /// The host ended a turn itself, before its prompt went out.

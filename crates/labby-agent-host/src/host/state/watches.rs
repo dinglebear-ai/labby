@@ -65,7 +65,9 @@ impl Core {
             return Vec::new();
         };
         let mut grants = Vec::new();
-        for (uri, entry) in self.sessions.iter().filter(|(_, s)| s.owner == owner) {
+        // What a session's other chats use is the session's.
+        let shown = |entry: &&super::SessionEntry| entry.owner == owner && entry.parent.is_none();
+        for (uri, entry) in self.sessions.iter().filter(|(_, s)| shown(s)) {
             let listed = entry.state.working_directories.as_deref();
             let listed = listed.unwrap_or_default();
             for directory in listed {
@@ -91,6 +93,18 @@ impl Core {
             }
         }
         grants
+    }
+
+    /// One working directory of a session, while the session lists it.
+    pub(super) fn directory_grant(&self, session: &str, directory: &str) -> Option<Grant> {
+        let entry = self.sessions.get(session)?;
+        let listed = entry.state.working_directories.as_deref()?;
+        let listed = listed.iter().find(|listed| *listed == directory)?;
+        Some(Grant {
+            session: session.to_owned(),
+            listed: Some(listed.clone()),
+            folder: dispatchable::uri_path(listed)?,
+        })
     }
 
     fn still_grants(&self, owner: &OwnerId, grant: &Grant) -> bool {
