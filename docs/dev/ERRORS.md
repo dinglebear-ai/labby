@@ -126,6 +126,11 @@ Supported code may emit additional stable kinds, including:
   `relay_input_responses_invalid` (answer every pending key; the question
   stays pending); see
   [Legacy upstreams that ask the client](../surfaces/MCP.md#legacy-upstreams-that-ask-the-client);
+- CLI to daemon: `daemon_unavailable` (no Labby daemon answered at any address
+  that the CLI tries by itself) and `service_unavailable` from the probe of a
+  server that was named (the message gives the cause, such as a refused
+  connection). Both come before the action is sent, so they carry
+  `side_effects: none_expected` and say how to start Labby (`labby serve`);
 - relay/bridge: `bridge_transport_error` (the stdio bridge could not reach the
   canonical daemon), `relay_invalid_target`, `relay_forwarder_init_failed`;
 - validation/security: `validation_failed`, `invalid_hint`, `ssrf_blocked`,

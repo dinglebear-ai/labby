@@ -485,7 +485,8 @@ pub fn side_effects_for_kind(kind: &str) -> AgentSideEffectRisk {
     // Budget origin alone does not establish pre-execution rejection.
     // `authority_changed` is a policy outcome observed mid-execution: the run
     // may already have reached its provider before the fence closed.
-    if kind == "upstream_connect_error" {
+    // `daemon_unavailable` means that no daemon was found to send the action to.
+    if matches!(kind, "upstream_connect_error" | "daemon_unavailable") {
         return AgentSideEffectRisk::NoneExpected;
     }
     if matches!(
@@ -733,6 +734,12 @@ pub fn recovery_for_kind(
             action: AgentRecoveryAction::DoNotRetry,
             same_arguments: AgentSameArgumentsRetry::Never,
             guidance: "The caller lacks permission for this operation. Use an authorized route or ask the user or operator to grant access.".to_string(),
+            retry_after_ms: None,
+        },
+        "daemon_unavailable" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::StartDependency,
+            same_arguments: AgentSameArgumentsRetry::Conditional,
+            guidance: "Nothing was sent. Start Labby with `labby serve`, or name the server to use with `--server URL`, then run this again.".to_string(),
             retry_after_ms: None,
         },
         "bridge_transport_error" => AgentRecoveryAdvice {
@@ -1066,6 +1073,18 @@ mod tests {
         ] {
             assert!(value.recovery.guidance.contains(phrase), "{phrase}");
         }
+    }
+
+    #[test]
+    fn a_missing_daemon_got_no_request_and_has_to_be_started() {
+        let value = metadata_for_kind("daemon_unavailable", None);
+        assert_eq!(value.side_effects, AgentSideEffectRisk::NoneExpected);
+        assert_eq!(value.recovery.action, AgentRecoveryAction::StartDependency);
+        assert_eq!(
+            value.recovery.same_arguments,
+            AgentSameArgumentsRetry::Conditional
+        );
+        assert!(value.recovery.guidance.contains("`labby serve`"));
     }
 
     #[test]
