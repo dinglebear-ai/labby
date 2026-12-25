@@ -153,6 +153,8 @@ identifiers were removed. Commit links remain the authoritative historical recor
 - **code-mode:** upstreams, tools, and snippet input defaults that use a name
   JavaScript objects already know, such as `__proto__`, stay ordinary
   properties of the generated `codemode` helpers and catalog.
+- **code-mode:** an upstream named `sandbox` no longer hides the built-in
+  `codemode.sandbox.run()`; its helpers are listed under `codemode.sandbox_`.
 - **code-mode:** reconcile failed Microsandbox cleanup records against the live
   labeled guest inventory before opening the creation circuit permanently, and
   repair active-runner accounting when a previously failed cleanup is proven
