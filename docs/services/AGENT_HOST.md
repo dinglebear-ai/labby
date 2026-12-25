@@ -1347,7 +1347,7 @@ the release commit of the `ahp` crates the host uses (`AHP_RELEASE` in
 tests fail if the download fails. Two tests run them on the host rather than
 on the SDK:
 
-- `host::ahp_fixtures` puts each root, session, chat, terminal, changeset and automation reducer fixture's
+- `host::ahp_fixtures` puts each reducer fixture's
   initial state on a channel, applies its actions through the host's commit
   path, and checks that the host accepts each one (an unknown action type is
   refused, which leaves the state alone), adds no action of its own, and ends
@@ -1362,7 +1362,11 @@ its types and reducers.
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures for the channel
-kinds the host does not serve (canvases) are left out.
+kinds the host does not serve (canvases) are known gaps, listed in `UNSERVED`.
+So are those of file watches, whose changes do not go through the commit path.
+
+The official client also runs against a whole Labby: see
+[Agent host conformance](../dev/TESTING.md#agent-host-conformance).
 
 Pools of lent logins and sharing with linked Labbys are later phases and are not
 part of this contract yet.
