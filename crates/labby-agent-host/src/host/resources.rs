@@ -121,7 +121,7 @@ pub(super) fn serve(files: Files, conn: ConnId) -> mpsc::Sender<Call> {
                     tracing::error!(
                         surface = "agent_host",
                         action = name,
-                        %error,
+                        panicked = error.is_panic(),
                         "a file request ended in a bug"
                     );
                     Err(rpc_error(
@@ -129,6 +129,13 @@ pub(super) fn serve(files: Files, conn: ConnId) -> mpsc::Sender<Call> {
                         format!("{name} failed because of a bug in Labby; Labby's log says where"),
                     ))
                 });
+            let mut outcome = outcome;
+            if let Err(error) = &mut outcome
+                && error.code == ahp_codes::PERMISSION_DENIED
+                && files.dispatcher.lock().index_is_unread(conn)
+            {
+                error.message += "; Labby could not read its list of sessions, so it may miss some of your folders: list the sessions to try again";
+            }
             tracing::info!(
                 surface = "agent_host",
                 action = name,

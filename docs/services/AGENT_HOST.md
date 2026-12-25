@@ -178,7 +178,7 @@ a message again by itself, because the agent may already have acted on it.
 | --- | --- |
 | An agent exits or hangs | the reply ends with the reason; the next message starts the agent again |
 | The disk is full, or the session database refuses a change | sessions go on; Labby tries again after about 1 second, then waits longer each time, up to a minute. A restart before that loses the change |
-| The session index cannot be read | listing fails with the reason instead of showing no sessions; running sessions go on, and the next request reads it again |
+| The session index cannot be read | listing fails with the reason instead of showing no sessions, and so does `reconnect` for a session Labby does not hold (use `initialize`); running sessions go on, and the next listing reads it again |
 | A client does not keep up | its connection closes with WebSocket code 1013 and the reason; it can connect again |
 | One session's row is damaged | that session is left out, and the log names it |
 | The machine runs out of memory | Linux stops an agent before Labby, and Labby's service goes on |
@@ -186,8 +186,8 @@ a message again by itself, because the agent may already have acted on it.
 Each of these is a line in Labby's log, as are an agent's start, exit and failed
 turns. The lines have `surface="agent_host"` and most have the session's id, so
 `journalctl -u labby | grep 'session=<id>'` shows what happened to one session.
-Tokens, messages and replies are not logged. An agent's own error text is, cut to
-300 characters.
+Tokens, messages and replies are not logged. An agent's own error message is, cut
+to 300 characters, but not the details it adds: only clients see those.
 
 ## Terminals
 
@@ -806,7 +806,9 @@ agents' own history.
   other non-protocol lines are redacted and cut to 2,048 characters. Lines no
   single owner's session may see (written before a session exists, or by a
   Claude or custom adapter that several owners share, or that is opening
-  another owner's session) are logged, not forwarded. An agent that gives a new
+  another owner's session) are logged, not forwarded: with their text until the
+  agent is first asked for a session, then only with their size, because they can
+  hold parts of a chat. An agent that gives a new
   session an id one of its open sessions has is refused that session. A
   stdout frame over 16 MiB stops the adapter (see
   [Files and limits](#files-and-limits)).

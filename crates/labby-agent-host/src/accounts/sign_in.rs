@@ -451,7 +451,10 @@ async fn run(
             }
             Ok(Err(error)) => Phase::Failed(error.to_string()),
             Err(error) => {
-                tracing::error!(%error, "storing a finished agent sign-in ended in a bug");
+                tracing::error!(
+                    panicked = error.is_panic(),
+                    "storing a finished agent sign-in ended in a bug"
+                );
                 Phase::Failed(
                     "the account could not be stored because of a bug in Labby; Labby's log says where"
                         .into(),

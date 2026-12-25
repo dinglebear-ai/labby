@@ -480,7 +480,14 @@ fn valid_label(label: &str) -> Result<String> {
 }
 
 fn join_error(error: tokio::task::JoinError) -> AgentHostError {
-    AgentHostError::Io(std::io::Error::other(error))
+    // Without what a bug says of itself: that can quote a value.
+    tracing::error!(
+        panicked = error.is_panic(),
+        "work on the accounts broke off"
+    );
+    AgentHostError::Io(std::io::Error::other(
+        "Labby broke off the work on the accounts",
+    ))
 }
 
 #[cfg(test)]

@@ -256,7 +256,7 @@ impl ProviderRuntime for Adapter {
             std::future::pending::<()>().await;
         }
         match self.answers.lock().unwrap().get("respond") {
-            Some(refused) => Err(AgentHostError::Provider(refused.to_string())),
+            Some(refused) => Err(crate::AgentHostError::Provider(refused.to_string())),
             None => Ok(()),
         }
     }

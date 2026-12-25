@@ -426,11 +426,22 @@ impl Core {
         self.root.agents.clone()
     }
 
-    /// Whether this is a session or chat that the host does not hold.
-    pub(super) fn misses(&self, uri: &str) -> bool {
+    /// Whether the host holds this, if it is a session or a chat.
+    pub(super) fn knows(&self, uri: &str) -> bool {
         match kind_of(uri) {
-            Some(Kind::Session) => !self.sessions.contains_key(uri),
-            Some(Kind::Chat) => !self.chats.contains_key(uri),
+            Some(Kind::Session) => self.sessions.contains_key(uri),
+            Some(Kind::Chat) => self.chats.contains_key(uri),
+            _ => true,
+        }
+    }
+
+    /// Whether a request's params name a session or chat that the host does not
+    /// hold.
+    pub(super) fn names_unknown(&self, params: &Value) -> bool {
+        match params {
+            Value::String(uri) => !self.knows(uri),
+            Value::Array(items) => items.iter().any(|item| self.names_unknown(item)),
+            Value::Object(fields) => fields.values().any(|field| self.names_unknown(field)),
             _ => false,
         }
     }
@@ -2047,21 +2058,13 @@ impl Core {
             ReduceOutcome::Invalid(error) => return Err(error.to_string()),
         }
         if action_type == "chat/error" {
-            // Its text is the agent's or the host's own, not the chat's.
             let error = &raw["part"]["error"];
-            let message: String = error["message"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(300)
-                .collect();
             tracing::warn!(
                 surface = "agent_host",
                 action = "turn",
                 session = self.chats.get(channel).map(|chat| chat.session.as_str()),
                 turn = raw["turnId"].as_str(),
                 kind = error["errorType"].as_str(),
-                message,
                 "a turn failed"
             );
         }
@@ -2700,6 +2703,8 @@ impl Core {
     /// The disposed session's index row is gone; restore may see the id again.
     pub(super) fn finish_dispose(&mut self, uri: &str) {
         self.disposing.remove(uri);
+        // Who read the index before this can still have its row.
+        self.disposals += 1;
         self.resumed.retain(|_, (held, _)| held != uri);
     }
 

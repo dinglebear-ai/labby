@@ -44,11 +44,17 @@ pub(crate) fn retry_delay(failures: u32) -> std::time::Duration {
 }
 
 /// Have the kernel stop a program, and what it starts from now on, before Labby
-/// when memory runs out: then only its own session ends.
+/// when memory runs out: then only the sessions it runs end. Labby itself can
+/// run with a score already, as in some containers.
 pub(crate) fn stop_before_labby(pid: Option<u32>) {
-    if let Some(pid) = pid.filter(|_| cfg!(target_os = "linux"))
-        && let Err(error) = std::fs::write(format!("/proc/{pid}/oom_score_adj"), "500")
-    {
+    let Some(pid) = pid.filter(|_| cfg!(target_os = "linux")) else {
+        return;
+    };
+    let score = |of: &str| format!("/proc/{of}/oom_score_adj");
+    let own = std::fs::read_to_string(score("self")).unwrap_or_default();
+    let own: i32 = own.trim().parse().unwrap_or_default();
+    let more = (own + 500).min(1000).to_string();
+    if let Err(error) = std::fs::write(score(&pid.to_string()), more) {
         tracing::debug!(%error, "could not have a program stopped before Labby");
     }
 }

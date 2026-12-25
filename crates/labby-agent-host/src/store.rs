@@ -90,7 +90,7 @@ impl SqliteSessionStore {
             work(&connection)
         })
         .await
-        .map_err(|error| std::io::Error::other(format!("session store worker failed: {error}")))?
+        .map_err(|_| std::io::Error::other("session store worker failed"))?
     }
 }
 
@@ -248,7 +248,14 @@ impl SessionStore for SqliteSessionStore {
             return Ok(SessionExtras::default());
         };
         let plain = sealer.open(aad.as_bytes(), &sealed)?;
-        Ok(serde_json::from_str(plain.expose())?)
+        serde_json::from_str(plain.expose()).map_err(|error| {
+            // Its own text quotes the value, which can be a secret.
+            AgentHostError::Io(std::io::Error::other(format!(
+                "what Labby kept for the session cannot be read: {:?} error at column {}",
+                error.classify(),
+                error.column()
+            )))
+        })
     }
 }
 

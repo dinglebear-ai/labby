@@ -26,7 +26,7 @@ pub enum AgentHostError {
     )]
     HeldElsewhere,
     /// The adapter answered with an error or broke the protocol.
-    #[error("agent provider failed: {}", readable(.0))]
+    #[error("agent provider failed: {}", said(.0))]
     Provider(String),
     /// The adapter process exited.
     #[error("agent provider process exited: {0}")]
@@ -42,18 +42,28 @@ pub enum AgentHostError {
     Json(#[from] serde_json::Error),
 }
 
-/// What a JSON-RPC error says, without the JSON around it.
-fn readable(error: &str) -> std::borrow::Cow<'_, str> {
+/// What a JSON-RPC error says, at most 300 characters. Not its `data`: that can
+/// repeat what the agent was sent, and this text goes to the log.
+fn said(error: &str) -> String {
     let parsed = serde_json::from_str::<serde_json::Value>(error).unwrap_or_default();
-    let Some(message) = parsed["message"].as_str() else {
-        return error.into();
+    let said = match (parsed["message"].as_str(), parsed.get("code")) {
+        (Some(message), _) => message.to_owned(),
+        (None, Some(code)) => format!("error {code}"),
+        (None, None) => error.to_owned(),
     };
-    let data = &parsed["data"];
+    said.chars().take(300).collect()
+}
+
+/// The details an agent's error has in its `data`, unless it says them already.
+fn details(error: &str) -> Option<String> {
+    let error = serde_json::from_str::<serde_json::Value>(error).ok()?;
+    let data = &error["data"];
     let more = [data, &data["message"], &data["details"]];
-    match more.iter().find_map(|more| more.as_str()) {
-        Some(more) if !message.contains(more) => format!("{message}: {more}").into(),
-        _ => message.to_owned().into(),
-    }
+    let more = more.iter().find_map(|more| more.as_str())?;
+    let known = error["message"]
+        .as_str()
+        .is_some_and(|said| said.contains(more));
+    (!known).then(|| more.to_owned())
 }
 
 impl AgentHostError {
@@ -71,7 +81,8 @@ impl AgentHostError {
         }
     }
 
-    /// The error, and what a person can do about it where that is known.
+    /// The error for a client: with the agent's own details, and what a person
+    /// can do about it where that is known. The log gets the plain error.
     #[must_use]
     pub fn with_advice(&self) -> String {
         use std::io::ErrorKind;
@@ -82,6 +93,10 @@ impl AgentHostError {
         const ACCESS: &str = "check that Labby may write in its data folder";
         const DISK: &str = "check the disk that holds Labby's data";
         let advice = match self {
+            Self::Provider(error) => match details(error) {
+                Some(details) => return format!("{self}: {details}"),
+                None => return self.to_string(),
+            },
             Self::Io(error) => match error.kind() {
                 ErrorKind::StorageFull | ErrorKind::QuotaExceeded => FULL,
                 ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => ACCESS,
@@ -114,22 +129,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_agents_error_reads_as_text() {
-        for (error, said) in [
-            ("no such session", "no such session"),
+    fn an_agents_error_reads_as_text_and_only_clients_get_its_data() {
+        let sign_in = r#"{"code":-32000,"message":"Sign in","data":{"details":"run /login"}}"#;
+        for (error, logged, shown) in [
+            ("no such session", "no such session", "no such session"),
             (
-                r#"{"code":-32603,"message":"Internal error"}"#,
-                "Internal error",
+                r#"{"code":-3,"message":"Internal"}"#,
+                "Internal",
+                "Internal",
             ),
-            (
-                r#"{"code":-32000,"message":"Authentication required","data":{"details":"run /login"}}"#,
-                "Authentication required: run /login",
-            ),
-            (r#"{"code":1,"message":"a: b","data":"b"}"#, "a: b"),
-            (r#"{"code":1}"#, r#"{"code":1}"#),
+            (sign_in, "Sign in", "Sign in: run /login"),
+            (r#"{"code":1,"message":"a: b","data":"b"}"#, "a: b", "a: b"),
+            (r#"{"code":1,"data":"mine"}"#, "error 1", "error 1: mine"),
         ] {
-            let error = AgentHostError::Provider(error.into()).to_string();
-            assert_eq!(error, format!("agent provider failed: {said}"));
+            let error = AgentHostError::Provider(error.into());
+            assert_eq!(
+                error.to_string(),
+                format!("agent provider failed: {logged}")
+            );
+            assert_eq!(
+                error.with_advice(),
+                format!("agent provider failed: {shown}")
+            );
         }
     }
 

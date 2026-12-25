@@ -1793,7 +1793,8 @@ async fn an_agent_is_stopped_before_labby_when_memory_runs_out() {
         score.trim().parse().unwrap()
     };
     let agent = score(pid_of(&h.runtime, "h1").to_string());
-    assert!(agent > score("self".into()), "{agent}");
+    let own = score("self".into());
+    assert_eq!(agent, (own + 500).min(1000));
 }
 
 /// An agent that does not start, and notes each try in the file it returns.

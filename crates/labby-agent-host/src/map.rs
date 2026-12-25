@@ -798,7 +798,18 @@ impl AcpMapper {
                     if matches!(error, crate::AgentHostError::Provider(_)) {
                         tag["refused"] = json!(true);
                     }
-                    tag["error"] = json!(error.to_string());
+                    // The host logs an exit.
+                    if !matches!(error, crate::AgentHostError::ProviderExited(_)) {
+                        tracing::warn!(
+                            surface = "agent_host",
+                            %session,
+                            method,
+                            kind = error.kind(),
+                            %error,
+                            "the agent refused a request"
+                        );
+                    }
+                    tag["error"] = json!(error.with_advice());
                 }
             }
             let answer = ProviderEvent::Notification {

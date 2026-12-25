@@ -1817,12 +1817,7 @@ async fn a_failed_turn_is_in_the_log() {
     f.adapter.answer("session/prompt", json!({"refuse": why}));
     f.dispatch(turn("t1")).await;
     f.eventually(|f| f.chat_state().turns.len() == 1).await;
-    log.line(&[
-        "WARN",
-        "a turn failed",
-        "s1",
-        "turn=\"t1\"",
-        "hit your limit",
-    ]);
+    log.line(&["WARN", "a turn failed", "s1", "turn=\"t1\""]);
+    log.line(&["WARN", "session/prompt", "session=s1", "hit your limit"]);
     assert!(!log.text().contains("secret plan"), "{}", log.text());
 }

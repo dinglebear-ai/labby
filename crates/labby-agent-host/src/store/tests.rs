@@ -422,3 +422,25 @@ async fn one_damaged_row_does_not_hide_the_other_sessions() {
     assert_eq!(ids, ["good"]);
     log.line(&["WARN", "session=bad", "damaged"]);
 }
+
+/// serde_json's own text quotes the value, and these are secrets.
+#[tokio::test]
+async fn extras_of_another_shape_are_not_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let store = SqliteSessionStore::open_at(&path)
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let id = SessionId::new("s1");
+    store.put_extras(&id, &extras()).await.unwrap();
+    let odd = br#"{"archived":"made-up-secret"}"#;
+    let aad = format!("{EXTRAS_AAD}s1");
+    let sealed = TagSealer.seal(aad.as_bytes(), odd).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE agent_session_extras SET sealed = ?1", [sealed])
+        .unwrap();
+    let error = store.get_extras(&id).await.unwrap_err().to_string();
+    assert!(error.contains("cannot be read"), "{error}");
+    assert!(!error.contains("made-up-secret"), "{error}");
+}

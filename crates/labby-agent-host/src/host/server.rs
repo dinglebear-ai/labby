@@ -275,9 +275,9 @@ struct Inner<S, P, A, M> {
     starting: AtomicUsize,
     /// Permits to run an agent only to read a session's history.
     readers: Arc<Semaphore>,
-    mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
-    workspaces: std::sync::OnceLock<PathBuf>,
-    private: std::sync::OnceLock<PathBuf>,
+    mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
+    workspaces: OnceLock<PathBuf>,
+    private: OnceLock<PathBuf>,
     /// For each owner, held by a file request that looks at a file and then
     /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
@@ -375,9 +375,9 @@ where
                 storm: StormBreaker::default(),
                 starting: AtomicUsize::new(0),
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
-                mcp_tokens: std::sync::OnceLock::new(),
-                workspaces: std::sync::OnceLock::new(),
-                private: std::sync::OnceLock::new(),
+                mcp_tokens: OnceLock::new(),
+                workspaces: OnceLock::new(),
+                private: OnceLock::new(),
                 #[cfg(unix)]
                 file_writes: Mutex::default(),
             }),
@@ -682,7 +682,8 @@ where
 }
 
 /// Answer a request. While the owner's index could not be read, it is read
-/// again first, and a session that is not known is not said to be gone.
+/// again first for a request that needs it, and a session that is not known is
+/// not said to be gone.
 async fn command<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -695,8 +696,10 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let unread = !matches!(method, "initialize" | "reconnect" | "ping")
-        && inner.dispatcher.lock().index_is_unread(conn);
+    let unread = !matches!(method, "initialize" | "reconnect") && {
+        let core = inner.dispatcher.lock();
+        core.index_is_unread(conn) && (method == "listSessions" || core.names_unknown(raw))
+    };
     let read = if unread {
         restore(inner, conn).await
     } else {
@@ -740,9 +743,9 @@ where
                     )
                 })?
                 .to_owned();
-            let read = restore(inner, conn).await;
+            // It works without: what is not known is only left out.
+            drop(restore(inner, conn).await);
             let initial = p.initial_subscriptions.unwrap_or_default();
-            known_or(inner, &initial, read)?;
             inner
                 .dispatcher
                 .lock()
@@ -751,7 +754,15 @@ where
         "reconnect" => {
             let p: ReconnectParams = params(raw)?;
             let read = restore(inner, conn).await;
-            known_or(inner, &p.subscriptions, read)?;
+            // Its answer says which are gone, and these can still be there. The
+            // client can go on with `initialize`.
+            if !p
+                .subscriptions
+                .iter()
+                .all(|uri| inner.dispatcher.lock().knows(uri))
+            {
+                read?;
+            }
             inner.dispatcher.lock().reconnect(
                 conn,
                 &p.client_id,
@@ -1461,7 +1472,10 @@ where
             .map_err(|error| {
                 rpc_error(
                     rpc_codes::INTERNAL_ERROR,
-                    format!("could not read the session index: {}", error.kind()),
+                    format!(
+                        "Labby could not read its list of sessions: {}",
+                        error.with_advice()
+                    ),
                 )
             })?;
         let Some(record) = held else {
@@ -1523,7 +1537,10 @@ where
         )),
         Err(error) => Err(rpc_error(
             rpc_codes::INTERNAL_ERROR,
-            format!("could not read the session index: {}", error.kind()),
+            format!(
+                "Labby could not read its list of sessions: {}",
+                error.with_advice()
+            ),
         )),
     }
 }
@@ -1627,20 +1644,6 @@ where
     });
 }
 
-/// Refuse, with why the index could not be read, when one of `channels` is a
-/// session or chat that this process does not hold: it may well be there.
-fn known_or<S, P, A, M>(
-    inner: &Arc<Inner<S, P, A, M>>,
-    channels: &[String],
-    read: Result<(), RpcError>,
-) -> Result<(), RpcError> {
-    let core = inner.dispatcher.lock();
-    if channels.iter().any(|channel| core.misses(channel)) {
-        return read;
-    }
-    Ok(())
-}
-
 /// Add the owner's stored sessions that this process does not hold yet. The
 /// error is for a client, and the owner's index counts as unread until this
 /// works.
@@ -1655,21 +1658,23 @@ where
         return Ok(());
     };
     // A disposal during the read makes the listing stale: read it again.
-    let mut queues = Vec::new();
+    let mut queues = None;
     let mut unreadable = Vec::new();
     for _ in 0..3 {
         let before = inner.dispatcher.lock().disposals;
         let records = match inner.store.list_sessions(&owner).await {
             Ok(records) => records,
             Err(error) => {
-                tracing::warn!(
-                    surface = "agent_host",
-                    action = "restore",
-                    kind = error.kind(),
-                    %error,
-                    "could not read the session index"
-                );
-                inner.dispatcher.lock().index_unread.insert(owner);
+                // Once: it is read again at each request that needs it.
+                if inner.dispatcher.lock().index_unread.insert(owner) {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        action = "restore",
+                        kind = error.kind(),
+                        %error,
+                        "could not read the session index"
+                    );
+                }
                 return Err(rpc_error(
                     rpc_codes::INTERNAL_ERROR,
                     format!(
@@ -1716,15 +1721,23 @@ where
         let mut core = inner.dispatcher.lock();
         if core.disposals == before {
             core.index_unread.remove(&owner);
-            queues = core.hydrate(restored);
-            for (uri, _) in &queues {
+            let added = core.hydrate(restored);
+            for (uri, _) in &added {
                 if let Some(entry) = core.sessions.get_mut(uri) {
                     entry.extras_unread = unreadable.contains(&entry.id);
                 }
             }
+            queues = Some(added);
             break;
         }
     }
+    let Some(queues) = queues else {
+        inner.dispatcher.lock().index_unread.insert(owner);
+        return Err(rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            "sessions were removed each time Labby read its list of them; try again",
+        ));
+    };
     // Never silently drop what a client added: say so on the session.
     for session in &unreadable {
         if queues
@@ -1860,7 +1873,7 @@ async fn run_session<S, P, A, M>(
                             %error,
                             "a disposed session may still run in its agent"
                         );
-                        Err(error.to_string())
+                        Err(error.with_advice())
                     }
                 };
                 // No client may wait for it.
@@ -2190,7 +2203,7 @@ async fn rename<S, P, A, M>(
                     crate::map::pass_through(
                         &inner.dispatcher,
                         &record.id,
-                        json!({"method": "session/titleChanged", "title": title, "error": error.to_string()}),
+                        json!({"method": "session/titleChanged", "title": title, "error": error.with_advice()}),
                     );
                 }
             }
@@ -2374,7 +2387,7 @@ where
         crate::map::pass_through(
             &inner.dispatcher,
             &record.id,
-            json!({"method": "session/isArchivedChanged", "archived": archived, "error": error.to_string()}),
+            json!({"method": "session/isArchivedChanged", "archived": archived, "error": error.with_advice()}),
         );
     }
 }
@@ -2474,6 +2487,7 @@ where
             Err(NotStarted {
                 message,
                 held_elsewhere,
+                ..
             }) => {
                 // The start may have taken it out of the agent's archive.
                 inner.dispatcher.lock().settle_archive(uri);
@@ -2636,7 +2650,7 @@ where
     }
     let started = if rewind.how == GoBack::New {
         let stored = inner.store.put_session(&record).await;
-        stored.map_err(|error| error.to_string())
+        stored.map_err(|error| error.with_advice())
     } else {
         let fork = ForkPoint {
             provider_session_id,
@@ -2851,7 +2865,7 @@ where
             resumed,
             forked,
             elapsed_ms,
-            reason = why.message,
+            reason = why.logged,
             "agent did not start"
         ),
     }

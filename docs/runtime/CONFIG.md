@@ -198,8 +198,8 @@ environment is an external override and stays authoritative until restart.
   1,000 in the stock unit. A Claude session takes about 200 to 350 MB, so 4 GiB
   fills up at about 10 of them, while Codex sessions with the same account and
   options share a process. Raise the unit's limits or lower
-  `max_running_sessions` to fit the machine: when memory runs out, the largest
-  agent is stopped. Read at the same time.
+  `max_running_sessions` to fit the machine: when memory runs out, Linux
+  stops a large program of an agent or a terminal before Labby. Read at the same time.
 
 Top-level gateway timeouts, import mode, tombstones, and pending imports are
 serialized alongside those sections.

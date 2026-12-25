@@ -187,7 +187,8 @@ struct Routing {
     inbound: HashMap<String, InboundRequest>,
     /// The last line it wrote to stderr before that, for why it did not start.
     last_words: Option<String>,
-    /// It has had a session, so what it says can hold parts of a chat.
+    /// It was asked for a session, with its MCP servers and instructions, so what
+    /// it says can hold those and parts of a chat.
     had_session: bool,
 }
 
@@ -431,6 +432,9 @@ impl AdapterProcess {
         params: Value,
         follow: Follow,
     ) -> Result<(Result<Value>, Turnstile)> {
+        if method.starts_with("session/") {
+            lock(&self.routing).had_session = true;
+        }
         let stdio = self.advertises("/mcpCapabilities/stdio");
         let (method, params, asked) = match lock(&self.v2).as_mut() {
             Some(v2) => v2.request(method, params, stdio)?,
@@ -624,7 +628,6 @@ impl AdapterProcess {
         if routing.routes.contains_key(provider_session_id) {
             return false;
         }
-        routing.had_session = true;
         routing
             .routes
             .insert(provider_session_id.to_owned(), Route { session_id, owner });

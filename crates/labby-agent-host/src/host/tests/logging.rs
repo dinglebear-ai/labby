@@ -81,7 +81,87 @@ async fn an_index_that_cannot_be_read_is_not_an_empty_list() {
     );
 }
 
-/// What runs already goes on without the index.
+/// Who read the index just before the row went must not bring it back.
+#[tokio::test]
+async fn a_session_removed_during_a_read_of_the_index_stays_gone() {
+    let (host, store, _provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, SESSION).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *store.4.lock().unwrap() = Some(Arc::clone(&gate));
+    let gone = alice
+        .call("disposeSession", json!({"channel": SESSION}))
+        .await;
+    assert!(gone.get("error").is_none(), "{gone}");
+    pause().await;
+    let host = host.clone();
+    let other = tokio::spawn(async move {
+        let mut other = Client::new(&host, "alice");
+        other.initialize("c2").await;
+        other
+            .call("listSessions", json!({"channel": "ahp-root://"}))
+            .await
+    });
+    pause().await;
+    // The removal waited first, so it goes on first.
+    gate.add_permits(1);
+    pause().await;
+    gate.add_permits(100);
+    let listed = other.await.unwrap();
+    assert_eq!(listed["result"]["items"], json!([]), "{listed}");
+}
+
+async fn pause() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// Other people's removals can make every read stale.
+#[tokio::test]
+async fn an_index_that_was_never_read_in_peace_is_read_again() {
+    let (first, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&first, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, SESSION).await;
+    let mut bob = Client::new(&first, "bob");
+    bob.initialize("c2").await;
+    let theirs = ["ahp-session:/b1", "ahp-session:/b2", "ahp-session:/b3"];
+    for session in theirs {
+        ready_session(&mut bob, session).await;
+    }
+
+    let host = restarted(&store, &provider);
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c3").await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *store.4.lock().unwrap() = Some(Arc::clone(&gate));
+    let opening = host.clone();
+    let alice = tokio::spawn(async move {
+        let mut alice = Client::new(&opening, "alice");
+        alice.initialize("c4").await;
+        alice
+    });
+    for session in theirs {
+        pause().await;
+        bob.call("disposeSession", json!({"channel": session}))
+            .await;
+        pause().await;
+        gate.add_permits(2);
+    }
+    gate.add_permits(100);
+    let listed = alice
+        .await
+        .unwrap()
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    assert_eq!(
+        listed["result"]["items"][0]["resource"], SESSION,
+        "{listed}"
+    );
+}
+
+/// What runs already goes on without the index, also for a client that asks for
+/// a chat that is gone along with it.
 #[tokio::test]
 async fn a_running_session_is_reached_while_the_index_cannot_be_read() {
     let (host, store, _provider, _) = host(Limits::default());
@@ -90,7 +170,17 @@ async fn a_running_session_is_reached_while_the_index_cannot_be_read() {
     ready_session(&mut alice, SESSION).await;
     store.3.store(true, Ordering::SeqCst);
     let mut other = Client::new(&host, "alice");
-    other.initialize("c2").await;
+    let hello = other
+        .call(
+            "initialize",
+            json!({"channel": "ahp-root://", "protocolVersions": ["1.1.0"], "clientId": "c2",
+                "initialSubscriptions": [SESSION, "ahp-chat:/gone"]}),
+        )
+        .await;
+    assert_eq!(
+        hello["result"]["snapshots"][0]["resource"], SESSION,
+        "{hello}"
+    );
     let answer = other.call("subscribe", json!({"channel": SESSION})).await;
     assert_eq!(
         answer["result"]["snapshot"]["resource"], SESSION,
