@@ -82,10 +82,8 @@ this crate does not discover an ambient product configuration.
    origin, revision, and fingerprint. Reusing a peer fingerprint cannot preserve
    consent after changing a schema or document.
 
-Use the bridge's approval, enablement, and revocation methods when a live hub exists: they
+Use the bridge's approval/revocation methods when a live hub exists: they
 coordinate durable identity with current connections and pending calls.
-`set_session_enabled` turns one document on or off; turning it off also cancels
-that document's pending calls, even if the requester stops waiting.
 `revoke_browser` closes/disables durable sessions and ends live work. Re-pairing
 a credential evicts its superseded identity. A stale socket cannot disconnect
 its replacement or complete calls admitted under another generation.
@@ -107,7 +105,7 @@ a compatibility check does not establish the behavior of an installed extension.
 The hub admits at most 100 pending calls and uses a bounded event channel per
 connection. It validates the exact enabled catalog before admission and again
 before dispatch after audit I/O. Observation changes, document closure,
-disabling the document, disconnect, and replacement invalidate the affected pending calls. Late or
+disconnect, and replacement invalidate the affected pending calls. Late or
 wrong-generation completions return no accepted result.
 
 `call` defaults its reply-wait timeout to 15 seconds and accepts an explicit

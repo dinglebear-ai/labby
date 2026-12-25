@@ -128,6 +128,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 })?;
             to_json(
                 bridge
+                    .store()
                     .set_session_enabled(&id, enabled, &require_str(&params, "catalog_digest")?)
                     .await
                     .map_err(map_error)?,
