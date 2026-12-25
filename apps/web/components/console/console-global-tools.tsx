@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
-import { agentHostWorkingFolder, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
+import { AGENT_HOST_LOST, agentHostWorkingFolder, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
 import type { PhoenixAnswers, PhoenixApprovalOption, PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
@@ -260,20 +260,40 @@ export function PhoenixAvailability() {
   useEffect(() => {
     if (!open || !sessionId) return
     let timer: number | undefined
+    let live = true
+    let waiting = false
     const redraw = () => {
       timer = undefined
       const current = sessionId === sessionIdRef.current ? agentHost.watched(sessionId) : undefined
       const shown = shownRef.current
-      if (!current) return
-      // A transcript cut for an edit stays until the chat itself changes, also when a subagent asks.
-      follow(sessionId, current, current === shown ? 'nothing' : current.messages === shown?.messages ? 'waiting' : 'all')
+      if (!current) return false
+      setError((known) => known === AGENT_HOST_LOST ? undefined : known)
+      // A transcript cut for an edit stays until the chat itself changes, also when a subagent asks or a new connection brings the same chat again.
+      const same = current.messages === shown?.messages || (!current.running && !shown?.running && JSON.stringify([current.messages, current.events]) === JSON.stringify([shown?.messages, shown?.events]))
+      follow(sessionId, current, current === shown ? 'nothing' : same ? 'waiting' : 'all')
+      return true
     }
-    const stop = agentHost.onChange(() => { timer ??= window.setTimeout(redraw, REDRAW_MS) })
+    // Nothing to show is a dropped connection, which the host opens again by itself. When that fails, the panel says why.
+    const catchUp = async () => {
+      if (redraw() || waiting || sessionId !== sessionIdRef.current) return
+      waiting = true
+      try {
+        await agentHost.read(sessionId, true)
+        if (!openRef.current || sessionId !== sessionIdRef.current) void agentHost.release(sessionId)
+        else if (live) redraw()
+      } catch (reason) {
+        // A reason that is shown already says more.
+        if (live) setError((known) => known ?? (reason instanceof Error ? reason.message : 'Phoenix could not read this chat again'))
+      } finally {
+        waiting = false
+      }
+    }
+    const stop = agentHost.onChange(() => { timer ??= window.setTimeout(() => void catchUp(), REDRAW_MS) })
     redraw()
-    return () => { stop(); window.clearTimeout(timer) }
+    return () => { live = false; stop(); window.clearTimeout(timer) }
   }, [agentHost, follow, open, sending, sessionId])
 
-  // A running turn is also read, which opens a dropped connection again.
+  // A running turn is also read, which watches the chat of a closed panel's own turn again.
   useEffect(() => {
     if (!sending || !sessionId) return
     // A closed panel only waits for a turn of its own.
@@ -284,7 +304,7 @@ export function PhoenixAvailability() {
       if (reading) return
       reading = true
       try {
-        const current = await agentHost.read(sessionId)
+        const current = await agentHost.read(sessionId, true)
         const left = sessionId !== sessionIdRef.current
         if (controller.signal.aborted || left) {
           if (!openRef.current || left) void agentHost.release(sessionId)
@@ -499,7 +519,7 @@ export function PhoenixAvailability() {
     try {
       // The question stays, with what was typed, until the agent host has the answer.
       await agentHost.answerInput(sessionId, request.requestId, response, answers, request.asker)
-      // A dropped connection stops following the turn, which goes on with the answer.
+      // The turn goes on with the answer.
       if (requestGeneration === requestGenerationRef.current) setSending(true)
     } catch (reason) {
       if (requestGeneration === requestGenerationRef.current) setUnanswered({ id: askId(sessionId, request), reason: reason instanceof Error ? reason.message : 'Phoenix could not answer that question' })

@@ -16,6 +16,15 @@ const ROOT = 'ahp-root://'
 // SessionStatus is a bit set; this is its in-progress bit.
 const IN_PROGRESS = 8
 const CLOSED = 'This chat was closed somewhere else'
+/** What a chat that is followed says once its connection stays down. */
+export const AGENT_HOST_LOST = 'Phoenix lost its connection to the agent host and could not open it again, so this chat may be out of date. Close Phoenix and open it to try again.'
+// How long each try to open a dropped connection waits, about a minute in all.
+const RETRY_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
+// A connection that lasts this long ends a row of tries.
+const STEADY_MS = 20_000
+
+/** The connection ended by itself, so what was on its way may or may not have arrived. */
+class Dropped extends Error {}
 
 /** What the agent host connection needs from Microsoft's client; tests pass a stand-in. */
 export type AgentHostClient = Pick<AhpClient, 'initialize' | 'attachSubscription' | 'subscribe' | 'unsubscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
@@ -127,6 +136,13 @@ export class PhoenixAgentHost {
   private readonly chats = new Map<string, ChatState>()
   private readonly subscribed = new Set<string>()
   private readonly subscribing = new Map<string, Promise<void>>()
+  /** The sessions that were read and not let go, which every new connection subscribes again. */
+  private readonly watching = new Set<string>()
+  /** Under way while a dropped connection is opened again without being asked. */
+  private recovering?: Promise<void>
+  /** Tries since a connection last held. */
+  private tries = 0
+  private openedAt = 0
   /** Bumped by every connect, so a replaced socket's late events are ignored. */
   private generation = 0
   /** Bumped by every shutdown, so a connection still being made then is closed as well. */
@@ -150,7 +166,7 @@ export class PhoenixAgentHost {
   private providers?: Promise<string[]>
   private accountsFailure?: Error
 
-  constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders) {}
+  constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders, private readonly retries = RETRY_MS) {}
 
   /**
    * The host's agents this caller can run, in the host's order: Claude and
@@ -184,12 +200,36 @@ export class PhoenixAgentHost {
 
   private async connection(): Promise<AgentHostClient> {
     if (this.client?.connectionState.status === 'connected') return this.client
-    this.opening ??= this.connect().finally(() => { this.opening = undefined })
+    this.opening ??= this.connect().finally(() => { this.opening = undefined; this.changed() })
     return this.opening
   }
 
-  // A dropped socket is replaced on the next call, and every channel Phoenix
-  // had open is subscribed again; the fresh snapshots replace the old state.
+  /** Connected, with what is watched subscribed again. */
+  private get connected(): boolean {
+    return !this.opening && this.client?.connectionState.status === 'connected'
+  }
+
+  /** Opens a dropped connection again while a chat is watched. */
+  private recover() {
+    this.recovering ??= this.retry().finally(() => { this.recovering = undefined; this.changed() })
+  }
+
+  // Each try waits longer than the one before, and a row of them ends, also
+  // when the host takes every connection and drops it again.
+  private async retry(): Promise<void> {
+    while (!this.connected && this.watching.size > 0) {
+      if (this.tries >= this.retries.length) {
+        this.tries = 0
+        return
+      }
+      const wait = this.retries[this.tries++]
+      await new Promise((resolve) => setTimeout(resolve, wait))
+      if (this.watching.size > 0) await (this.opening ?? this.connection()).catch(() => undefined)
+    }
+  }
+
+  // A dropped socket is replaced on the next call or by `recover`, and every
+  // chat Phoenix watches is subscribed again; the fresh snapshots replace the old state.
   private async connect(): Promise<AgentHostClient> {
     const shutdowns = this.shutdowns
     const client = await this.open()
@@ -209,7 +249,6 @@ export class PhoenixAgentHost {
     this.generation += 1
     this.mirror = new AhpStateMirror()
     this.chats.clear()
-    const channels = [ROOT, ...[...this.subscribed].filter((uri) => uri !== ROOT)]
     this.subscribed.clear()
     // Sequence numbers start over when the host does.
     this.configSeq.clear()
@@ -224,8 +263,17 @@ export class PhoenixAgentHost {
     for (const snapshot of result.snapshots ?? []) this.applySnapshot(snapshot)
     this.subscribed.add(ROOT)
     this.client = client
+    this.openedAt = Date.now()
     // A channel that fails here stays unsubscribed, so the next read of it subscribes again.
-    for (const uri of channels.slice(1)) await this.subscribeOnce(client, uri).catch(() => undefined)
+    for (const sessionId of [...this.watching]) await this.restore(client, sessionId).catch(() => undefined)
+  }
+
+  private async restore(client: AgentHostClient, sessionId: string): Promise<void> {
+    if (this.watching.has(sessionId)) await this.subscribeOnce(client, sessionId)
+    const chat = this.mirror.getSession(sessionId)?.defaultChat
+    if (chat && this.watching.has(sessionId)) await this.subscribeOnce(client, chat)
+    // Let go meanwhile, when there was no subscription to end yet.
+    if (!this.watching.has(sessionId)) await this.release(sessionId)
   }
 
   private applySnapshot(snapshot: Snapshot) {
@@ -348,7 +396,12 @@ export class PhoenixAgentHost {
     if (generation !== this.generation) return
     // A dropped socket ends its subscriptions without an error; an unsubscribe ends one too, on a live socket.
     if (failure === undefined && client.connectionState.status === 'connected') return
-    this.failure = failure instanceof Error ? failure : new Error('The agent host connection closed')
+    this.failure = new Dropped(failure instanceof Error ? failure.message : 'The agent host connection closed')
+    // One that never got through its handshake is the business of whoever opened it.
+    if (client === this.client) {
+      if (Date.now() - this.openedAt >= STEADY_MS) this.tries = 0
+      this.recover()
+    }
     this.changed()
   }
 
@@ -392,10 +445,17 @@ export class PhoenixAgentHost {
 
   /** Resolves once `ready` holds, or rejects when the connection drops. */
   private waitFor<T>(ready: () => T | undefined): Promise<T> {
+    return this.until(() => {
+      if (this.failure) throw this.failure
+      return ready()
+    })
+  }
+
+  /** Resolves once `ready` holds, over any number of connections. */
+  private until<T>(ready: () => T | undefined): Promise<T> {
     return new Promise((resolve, reject) => {
       const check = () => {
         try {
-          if (this.failure) throw this.failure
           const value = ready()
           if (value !== undefined) { stop(); resolve(value) }
         } catch (error) {
@@ -421,6 +481,7 @@ export class PhoenixAgentHost {
       return state?.defaultChat
     })
     await this.subscribe(chat)
+    this.watching.add(sessionId)
     return chat
   }
 
@@ -528,25 +589,56 @@ export class PhoenixAgentHost {
     }
   }
 
-  async read(sessionId: string): Promise<PhoenixSession> {
+  /**
+   * With `following`, a dropped connection is waited for and not opened from
+   * here, so that a chat that is read over and over adds no tries. Rejects with
+   * `AGENT_HOST_LOST` once the tries ended.
+   */
+  async read(sessionId: string, following = false): Promise<PhoenixSession> {
+    if (following) {
+      await this.until(() => {
+        if (this.connected) return true
+        if (!this.opening && !this.recovering) throw new Error(AGENT_HOST_LOST)
+      })
+    }
     return this.session(sessionId, await this.chatOf(sessionId))
   }
 
-  /** Starts a turn and resolves when it ends. */
+  /**
+   * Starts a turn and resolves when it ends. The host goes on with a turn whose
+   * connection drops, so the wait goes on too, over the next connection, and
+   * ends without the turn only when the host does not have it.
+   */
   async send(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixSession> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
     const turnId = uuid()
+    const { generation, shutdowns } = this
     client.dispatch(chat, { type: 'chat/turnStarted', turnId, startedAt: new Date().toISOString(), message: userMessage(input, attachments) } as unknown as StateAction)
-    await this.waitFor(() => {
+    const ended = () => {
       const reason = this.rejected.get(turnId)
       if (reason) { this.rejected.delete(turnId); throw new Error(`The agent host refused the turn: ${reason}`) }
       this.checkOpen(sessionId)
       // Steering completes the turn and starts a successor that carries on,
       // so the send ends only once no turn is running.
       const state = this.chats.get(chat)
-      return state && !state.activeTurn && state.turns.some((turn) => turn.id === turnId) ? true : undefined
-    })
+      const known = state?.turns.some((turn) => turn.id === turnId)
+      if (state && !known && state.activeTurn?.id !== turnId && generation !== this.generation) throw new Error('The connection dropped before the agent host had this message. Send it again.')
+      return known && !state?.activeTurn ? true : undefined
+    }
+    for (let done = false; !done;) {
+      try {
+        done = await this.waitFor(ended)
+      } catch (reason) {
+        if (!(reason instanceof Dropped)) throw reason
+        await this.until(() => {
+          if (shutdowns !== this.shutdowns) throw reason
+          return this.connected || undefined
+        })
+        // A chat that was let go meanwhile is not subscribed again from here.
+        if (this.watching.has(sessionId)) await this.chatOf(sessionId).catch((unread: unknown) => { if (this.connected) throw unread })
+      }
+    }
     const view = this.view(chat)
     if (view.error) throw new Error(view.error)
     return this.session(sessionId, chat)
@@ -588,6 +680,7 @@ export class PhoenixAgentHost {
     const client = await this.connection()
     await client.request('disposeSession', { channel: sessionId })
     this.subscribed.delete(sessionId)
+    this.watching.delete(sessionId)
     this.forgetSettings(sessionId)
     return { session_id: sessionId, status: 'closed' }
   }
@@ -599,6 +692,7 @@ export class PhoenixAgentHost {
   async release(sessionId: string): Promise<void> {
     const chat = this.mirror.getSession(sessionId)?.defaultChat
     const client = this.client
+    this.watching.delete(sessionId)
     for (const uri of [chat, sessionId]) {
       if (!uri || !this.subscribed.has(uri)) continue
       this.forgetSettings(uri)
@@ -658,6 +752,9 @@ export class PhoenixAgentHost {
 
   async shutdown(): Promise<void> {
     this.shutdowns += 1
+    // The end of the connection is no drop to recover from.
+    this.generation += 1
+    this.watching.clear()
     const client = this.client
     this.client = undefined
     this.subscribed.clear()

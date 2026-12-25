@@ -298,7 +298,7 @@ test('a session the host fails to start reports its error and is released', asyn
  * Microsoft's real client over an in-memory socket, against a scripted host
  * that answers the handshake and subscriptions for one ready session.
  */
-async function scriptedHost(config?: () => Record<string, unknown>) {
+async function scriptedHost(config?: () => Record<string, unknown>, turns: unknown[] = []) {
   const { AhpClient, InMemoryTransport } = await import('@microsoft/agent-host-protocol/client')
   const [near, far] = InMemoryTransport.pair()
   const session = 'ahp-session:/s1'
@@ -309,7 +309,9 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
   let seq = 0
   const snapshot = (uri: string) => uri.startsWith('ahp-session:')
     ? { resource: uri, fromSeq: seq, state: { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: chat, ...config?.() } }
-    : { resource: uri, fromSeq: seq, state: { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: [] } }
+    : { resource: uri, fromSeq: seq, state: { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: [...turns] } }
+  /** Channels that a subscribe does not find. */
+  const refuse = new Set<string>()
   void (async () => {
     for (let frame = await far.recv(); frame; frame = await far.recv()) {
       if (frame.kind !== 'text') continue
@@ -320,6 +322,10 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
       if (message.method === 'initialize') result = { protocolVersion: '1.1.0', serverSeq: seq, snapshots: [] }
       if (message.method === 'resolveSessionConfig') result = { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } }
       if (message.method === 'createSession') created.push(message.params)
+      if (refuse.has(message.params.channel)) {
+        far.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32001, message: 'no such session' } }))
+        continue
+      }
       if (message.method === 'subscribe') {
         subscribes.push(message.params.channel)
         // Answer on a later tick, as a real socket does.
@@ -339,7 +345,7 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
     return client as unknown as AgentHostClient
   }
   const notify = (method: string, params: Record<string, unknown>) => far.send(JSON.stringify({ jsonrpc: '2.0', method, params }))
-  return { open, session, chat, subscribes, dispatched, created, action, notify, close: () => far.close() }
+  return { open, session, chat, refuse, subscribes, dispatched, created, action, notify, close: () => far.close() }
 }
 
 const modeSchema = (choices: string[]) => ({ type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: choices, sessionMutable: true } } })
@@ -360,19 +366,78 @@ test('two reads of one session at once subscribe once and apply each action once
   assert.deepEqual(host.subscribes.filter((uri) => uri === host.chat), [host.chat])
 })
 
-test('a send in flight fails when the agent host connection drops', async () => {
+/** Opens each scripted host in turn; a missing one refuses. */
+const oneByOne = (hosts: Array<Awaited<ReturnType<typeof scriptedHost>> | undefined>) => {
+  const opener = { opened: 0, open: async () => { const next = hosts[opener.opened++]; if (!next) throw new Error('refused'); return next.open() } }
+  return opener
+}
+
+test('a send whose connection drops ends on the next one, by what the host then has of it', async () => {
+  const turn = (id: unknown) => ({ id, startedAt, duration: 1, state: 'complete', message: { text: 'hi', origin: { kind: 'user' } }, responseParts: [{ kind: 'markdown', id: 'm', content: 'Hello' }] })
+  const outcome = async (has: boolean) => {
+    const first = await scriptedHost()
+    const turns: unknown[] = []
+    const second = await scriptedHost(undefined, turns)
+    const opener = oneByOne([first, undefined, second])
+    const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5, 5, 5])
+    const sending = phoenix.send(first.session, 'hi').then((session) => session.messages.map((message) => message.text), (reason: Error) => reason.message)
+    await settle()
+    if (has) turns.push(turn(first.dispatched[0].turnId))
+    first.close()
+    const result = await sending
+    assert.deepEqual([opener.opened, second.dispatched.length], [3, 0], 'the message is not sent again')
+    await phoenix.shutdown()
+    return result
+  }
+  assert.deepEqual(await outcome(true), ['hi', 'Hello'])
+  assert.match(String(await outcome(false)), /before the agent host had this message/)
+})
+
+test('a dropped connection is tried again a set number of times, and not at all for a chat that was let go', async () => {
   const host = await scriptedHost()
-  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  const opener = oneByOne([host])
+  const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5, 5, 5])
   await phoenix.read(host.session)
-  const sending = phoenix.send(host.session, 'hi')
-  await settle()
-  assert.equal(host.dispatched[0]?.type, 'chat/turnStarted')
   host.close()
-  const outcome = await Promise.race([
-    sending.then(() => 'resolved', () => 'rejected'),
-    new Promise((resolve) => setTimeout(() => resolve('still waiting'), 1_000)),
-  ])
-  assert.equal(outcome, 'rejected')
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(opener.opened, 4)
+  await assert.rejects(phoenix.read(host.session, true), /lost its connection/)
+  assert.equal(opener.opened, 4, 'reading a followed chat opens nothing')
+
+  const other = await scriptedHost()
+  const left = oneByOne([other])
+  const second = new PhoenixAgentHost(left.open, async () => ['claude'], [5, 5, 5])
+  await second.read(other.session)
+  await second.release(other.session)
+  other.close()
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal(left.opened, 1)
+})
+
+test('a send that waits for its connection ends when Phoenix lets the host go', async () => {
+  const host = await scriptedHost()
+  const opener = oneByOne([host])
+  const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [20, 20])
+  const sending = assert.rejects(phoenix.send(host.session, 'hi'), /connection closed/)
+  await settle()
+  host.close()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await phoenix.shutdown()
+  await sending
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal(opener.opened, 1)
+})
+
+test('a chat that is gone after a drop ends the send with the reason of the host', async () => {
+  const first = await scriptedHost()
+  const second = await scriptedHost()
+  second.refuse.add(second.session)
+  const phoenix = new PhoenixAgentHost(oneByOne([first, second]).open, async () => ['claude'], [5])
+  const sending = assert.rejects(phoenix.send(first.session, 'hi'), /no such session/)
+  await settle()
+  first.close()
+  await sending
+  await phoenix.shutdown()
 })
 
 test('after the socket is replaced, the session is subscribed again on the new one and its actions apply', async () => {
