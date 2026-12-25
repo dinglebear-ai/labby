@@ -1356,10 +1356,12 @@ async fn restarted(f: &Fixture) -> Fixture {
 /// The conversation as the agent has it: each message, and what answers it.
 async fn replay(f: &Fixture, messages: &[(&str, &str)]) {
     f.notify(HISTORY_STARTED_METHOD, json!({})).await;
-    for (question, answer) in messages {
-        f.update(text_chunk("user_message_chunk", question)).await;
+    for (at, (question, answer)) in messages.iter().enumerate() {
+        let id = format!("m{at}");
+        f.update(said("user_message_chunk", &id, question)).await;
         if !answer.is_empty() {
-            f.update(text_chunk("agent_message_chunk", answer)).await;
+            let id = format!("a{at}");
+            f.update(said("agent_message_chunk", &id, answer)).await;
         }
     }
     f.notify(HISTORY_LOADED_METHOD, json!({})).await;
@@ -1466,7 +1468,9 @@ async fn a_reply_a_killed_labby_cut_off_says_its_words_are_lost() {
     let id = f.chat_state().turns[0].id.clone();
     f.eventually(|f| marked(f).is_some_and(|kept| kept.turn_id == id))
         .await;
-    let kept = marked(&f).unwrap();
+    let mut kept = marked(&f).unwrap();
+    // The next one asks the same.
+    kept.later = 1;
     f.adapter
         .answer("session/prompt", json!({"stopReason": "end_turn"}));
     f.start_turn("t2").await;
@@ -1608,20 +1612,18 @@ async fn a_reply_the_person_stopped_comes_back_with_its_words() {
         .await;
     f.eventually(|f| marked(f).is_some_and(|kept| kept.stopped))
         .await;
-    let told = ["hi", "hi", "hi"];
+    let mut f = restarted(&f).await;
+    replay(&f, &[("hi", "hello"), ("hi", "")]).await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.start_turn("t2").await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| marked(f).is_some_and(|kept| kept.stopped && kept.later == 1))
+        .await;
 
     for has in ["", "", "once upon a time"] {
         let f = restarted(&f).await;
-        f.notify(HISTORY_STARTED_METHOD, json!({})).await;
-        for (at, (question, answer)) in told.iter().zip(["hello", has, "bye"]).enumerate() {
-            let id = format!("m{at}");
-            f.update(said("user_message_chunk", &id, question)).await;
-            if !answer.is_empty() {
-                let id = format!("a{at}");
-                f.update(said("agent_message_chunk", &id, answer)).await;
-            }
-        }
-        f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+        replay(&f, &[("hi", "hello"), ("hi", has), ("hi", "bye")]).await;
         let shown: Vec<_> = f
             .chat_state()
             .turns
@@ -1680,7 +1682,8 @@ async fn resume(f: &mut Fixture) -> String {
     let id = f.chat_state().turns.pop().unwrap().id;
     f.dispatch(json!({"type": "chat/turnResume", "turnId": id}))
         .await;
-    let noted = |f: &Fixture| marked(f).is_some_and(|kept| kept.resumed && kept.turn_id == id);
+    let noted =
+        |f: &Fixture| marked(f).is_some_and(|kept| kept.duration.is_none() && kept.turn_id == id);
     f.eventually(noted).await;
     id
 }
@@ -1754,4 +1757,158 @@ async fn a_closed_chat_leaves_no_words() {
     let gone = f.call("disposeChat", json!({"channel": f.chat})).await;
     assert!(gone.get("error").is_none(), "{gone}");
     f.eventually(|f| marked(f).is_none()).await;
+}
+
+/// Which of two equal messages is gone cannot be told, so no reply gets words
+/// that may be of the other.
+#[tokio::test]
+async fn words_go_when_the_agent_dropped_one_of_two_equal_messages() {
+    let f = telling().await;
+    f.host.dispatcher().end_sessions().await;
+    let mut f = restarted(&f).await;
+    replay(&f, &[("hi", "")]).await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.start_turn("t2").await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let both =
+        |f: &Fixture| marked(f).is_some_and(|kept| kept.later == 1 && !kept.words.is_empty());
+    f.eventually(both).await;
+    let f = restarted(&f).await;
+    replay(&f, &[("hi", ""), ("hi", "")]).await;
+    let turns = f.chat_state().turns;
+    assert_eq!(texts(&turns[0].response_parts), ["once upon"]);
+    assert_eq!(turns[1].state, TurnState::Complete);
+    let f = restarted(&f).await;
+    replay(&f, &[("hi", "")]).await;
+    assert_eq!(last_turn(&f), (vec![], None));
+    f.eventually(|f| marked(f).is_none()).await;
+}
+
+/// The same message is sent again after the agent could not be started,
+/// so the agent has it once and the chat twice.
+#[tokio::test]
+async fn a_message_the_agent_never_got_does_not_lose_the_next_ones_words() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t0").await;
+    let failed = json!({"type": "chat/error", "turnId": "t0", "duration": 1, "part": {
+        "kind": "error", "resumable": true,
+        "error": {"errorType": "providerUnavailable", "message": "not signed in"}}});
+    f.host
+        .dispatcher()
+        .dispatch(&f.chat, serde_json::from_value(failed).unwrap())
+        .unwrap();
+    f.start_turn("t1").await;
+    f.eventually(|f| marked(f).is_some_and(|mark| mark.turn_id == "t1"))
+        .await;
+    f.update(text_chunk("agent_message_chunk", "once upon"))
+        .await;
+    f.host.dispatcher().end_sessions().await;
+    let f = restarted(&f).await;
+    replay(&f, &[("hi", "")]).await;
+    assert_eq!(last_turn(&f).0, ["once upon"]);
+}
+
+async fn cut_after(updates: Vec<Value>, has: &str) -> (Vec<String>, Option<String>) {
+    let f = telling().await;
+    for update in updates {
+        f.update(update).await;
+    }
+    f.host.dispatcher().end_sessions().await;
+    let f = restarted(&f).await;
+    replay(&f, &[("hi", has)]).await;
+    let shown = last_turn(&f);
+    shown
+}
+
+/// A tool ran when Labby stopped, and the agent has the text above it
+/// but not the call.
+#[tokio::test]
+async fn a_reply_cut_off_in_a_tool_call_shows_that() {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Build",
+        "kind": "execute", "status": "in_progress"});
+    assert!(cut_after(vec![call], "once upon").await.1.is_some());
+}
+
+/// The agent's replay leaves out its thoughts.
+#[tokio::test]
+async fn words_below_a_thought_come_back() {
+    let more = vec![
+        text_chunk("agent_thought_chunk", "hmm"),
+        text_chunk("agent_message_chunk", "a time"),
+    ];
+    assert_eq!(
+        cut_after(more, "once upon").await.0,
+        ["once upon", "a time"]
+    );
+}
+
+/// An earlier message had a file whose text holds this one's words.
+#[tokio::test]
+async fn a_file_in_an_earlier_message_does_not_move_the_mark() {
+    let f = Fixture::restored().await;
+    let mut f = restarted(&f).await;
+    // As the chat showed it while it ran: the text, without the file's.
+    replay(&f, &[("look at this", "done")]).await;
+    f.adapter.hold_prompts();
+    let mut second = turn("t1");
+    second["message"]["text"] = json!("fix");
+    second["message"]["attachments"] = json!([{"type": "embeddedResource", "label": "a.md", "contentType": "text/plain", "data": "eA=="}]);
+    f.dispatch(second).await;
+    f.eventually(|f| marked(f).is_some()).await;
+    assert!(marked(&f).unwrap().attached);
+    // Killed.
+    let f = restarted(&f).await;
+    replay(
+        &f,
+        &[
+            ("look at this File a.md: please fix it", "done"),
+            ("fix File b.md: x", ""),
+        ],
+    )
+    .await;
+    let states: Vec<_> = f.chat_state().turns.iter().map(|t| t.state).collect();
+    assert_eq!(states, [TurnState::Complete, TurnState::Error]);
+}
+
+/// The write at a reply's end failed, as on a full disk.
+#[tokio::test]
+async fn a_finished_reply_whose_end_was_not_stored() {
+    let mut f = Fixture::new().await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.start_turn("t1").await;
+    f.update(text_chunk("agent_message_chunk", "All done."))
+        .await;
+    f.eventually(|f| marked(f).is_some()).await;
+    let old = f.store.1.lock().unwrap().clone();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.eventually(|f| marked(f).is_none()).await;
+    *f.store.1.lock().unwrap() = old;
+    let f = restarted(&f).await;
+    replay(&f, &[("hi", "All done.")]).await;
+    assert_eq!(last_turn(&f).1, None);
+}
+
+/// As on a full disk. The end of a reply is written once that is possible.
+#[tokio::test]
+async fn a_write_that_fails_is_told_once_and_done_later() {
+    let mut f = telling().await;
+    let full = f.store.2.clone();
+    full.store(true, std::sync::atomic::Ordering::Relaxed);
+    let told = |f: &Fixture| f.acp_meta()["error"].is_string();
+    let dispatcher = f.host.dispatcher();
+    fail(&f, "t1");
+    f.eventually(told).await;
+    crate::map::pass_through(&dispatcher, &f.session, json!({"method": "other"}));
+    f.dispatch(turn("t2")).await;
+    f.eventually(|f| f.chat_state().active_turn.is_some()).await;
+    fail(&f, "t2");
+    dispatcher.end_sessions().await;
+    assert!(!told(&f));
+    assert!(marked(&f).is_some());
+    full.store(false, std::sync::atomic::Ordering::Relaxed);
+    dispatcher.end_sessions().await;
+    assert!(marked(&f).is_none());
 }
