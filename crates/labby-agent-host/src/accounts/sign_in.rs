@@ -435,7 +435,7 @@ impl Accounts {
             found.then(|| running.remove(owner)).flatten()
         });
         if let Some(one) = stopped.as_ref().filter(|one| !one.task.is_finished()) {
-            one.trace.step("stopped before it was finished");
+            one.trace.step("told to stop");
         }
         drop(stopped);
     }
@@ -537,7 +537,7 @@ async fn run(
     let followed = tokio::time::timeout(SIGN_IN_LIMIT, follow(&mut flow, &tell, &mut codes));
     let ended = match followed.await {
         // A task of its own, so that a cancel cannot stop it half way.
-        Ok(Ok(token)) => match tokio::spawn(keep(flow, token)).await {
+        Ok(Ok(token)) => match tokio::spawn(keep_and_log(flow, token, trace.clone())).await {
             Ok(Ok(account)) => Ok(account),
             Ok(Err(error @ (AgentHostError::Io(_) | AgentHostError::Store(_)))) => {
                 tracing::warn!(
@@ -586,10 +586,7 @@ async fn run(
         )),
     };
     let ended = match ended {
-        Ok(account) => {
-            trace.step("finished; the account is signed in");
-            Phase::Done(account)
-        }
+        Ok(account) => Phase::Done(account),
         Err(Failure { why, told }) => {
             trace.failed(why);
             Phase::Failed(told)
@@ -691,6 +688,15 @@ async fn follow(
             }
         }
     }
+}
+
+/// [`keep`], logged where a cancel cannot stop it either.
+async fn keep_and_log(flow: Flow, token: Option<SecretValue>, trace: Trace) -> Result<Account> {
+    let kept = keep(flow, token).await;
+    if kept.is_ok() {
+        trace.step("finished; the account is signed in");
+    }
+    kept
 }
 
 /// Store what the login yielded.

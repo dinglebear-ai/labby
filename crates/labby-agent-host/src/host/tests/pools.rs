@@ -24,8 +24,8 @@ impl AccountResolver for Pool {
         Accounts.resolve(owner, provider, account.as_ref()).await
     }
 
-    async fn login_refused(&self, _: &OwnerId, account: &AccountId) -> Option<String> {
-        Some(format!("sign in to {account} again"))
+    async fn login_refused(&self, _: &OwnerId, account: &AccountId, why: &str) -> Option<String> {
+        Some(format!("{why}: sign in to {account} again"))
     }
 
     async fn after_limit(
@@ -249,13 +249,18 @@ async fn a_refused_login_is_named_in_the_chat_and_the_next_message_starts_the_ag
     let v1 = "agent provider failed: Authentication required";
     events
         .send(answer(
-            json!({"turnId": "t0", "error": v1, "loginRefused": true}),
+            json!({"turnId": "t0", "error": v1, "loginRefused": "revoked"}),
         ))
         .await
         .unwrap();
     provider_saw(&provider, "close s1").await;
     settle().await;
-    assert!(last().contains("sign in to work again"), "{}", last());
+    assert!(
+        last().contains("revoked: sign in to work again"),
+        "{}",
+        last()
+    );
+    assert!(provider.calls().contains(&"retire s1".to_owned()));
     assert!(!last().contains("Authentication required"), "{}", last());
 
     let snapshot = alice

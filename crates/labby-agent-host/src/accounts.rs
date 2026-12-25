@@ -402,7 +402,8 @@ impl Accounts {
                     true,
                     "token stored; Claude validates it at session start".into(),
                 ),
-                Err(error) => (false, error.to_string()),
+                Err(AgentHostError::Conflict(why)) => (false, why),
+                Err(error) => return Err(error),
             },
             ProviderKind::Codex => {
                 codex::status(
@@ -414,14 +415,14 @@ impl Accounts {
             // The store holds no accounts for custom agents.
             ProviderKind::Custom(_) => (false, "custom agents bring their own login".into()),
         };
-        // `message` can name the account's folder, never its login.
+        // It can name the account's folder, never its login.
         tracing::info!(
             surface = "agent_host",
             provider = provider.as_str(),
             account = %account,
             label = record.account.label,
             ready,
-            message,
+            result = message,
             "checked an agent account"
         );
         Ok(AccountHealth {
@@ -656,7 +657,12 @@ impl AccountResolver for Accounts {
             .map_err(join_error)?
     }
 
-    async fn login_refused(&self, owner: &OwnerId, account: &AccountId) -> Option<String> {
+    async fn login_refused(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+        why: &str,
+    ) -> Option<String> {
         let account = self.owned(owner, account).await.ok()?.account;
         tracing::warn!(
             surface = "agent_host",
@@ -665,7 +671,7 @@ impl AccountResolver for Accounts {
             label = account.label,
             "the provider did not accept an account's login"
         );
-        Some(login::refused(&account))
+        Some(login::refused(&account, why))
     }
 
     fn note_update(&self, account: &AccountId, began: Instant, params: &serde_json::Value) {
@@ -782,6 +788,12 @@ fn valid_label(label: &str) -> Result<String> {
         return Err(AgentHostError::InvalidRequest(format!(
             "label must be 1 to {MAX_LABEL_CHARS} printable characters"
         )));
+    }
+    // It is shown and logged as it is.
+    if label.starts_with("sk-ant-") {
+        return Err(AgentHostError::InvalidRequest(
+            "that is a token, not a name; give the account a name".into(),
+        ));
     }
     Ok(label.to_owned())
 }

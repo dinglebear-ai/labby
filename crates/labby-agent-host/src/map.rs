@@ -66,7 +66,7 @@ use turns::{ChatMapper, Shown, field, now_ms, text};
 /// through the provider event channel.
 pub const PROMPT_RESULT_METHOD: &str = "_labby/prompt_result";
 /// Set in a [`PROMPT_RESULT_METHOD`] whose error says that the provider does not
-/// take the account's login.
+/// take the account's login: the agent's reason, or an empty text.
 pub(crate) const LOGIN_REFUSED: &str = "loginRefused";
 /// The answer to a steering request the mapper sent, delivered the same way.
 pub const STEER_RESULT_METHOD: &str = "_labby/steer_result";
@@ -808,10 +808,10 @@ impl AcpMapper {
                     // Asked here, because the text for people leaves out the
                     // code that says so.
                     if answer_method == PROMPT_RESULT_METHOD
-                        && matches!(&error, crate::AgentHostError::Provider(said)
-                            if crate::accounts::login_refused(said))
+                        && let crate::AgentHostError::Provider(said) = &error
+                        && let Some(why) = crate::accounts::login_refused(said)
                     {
-                        tag[LOGIN_REFUSED] = json!(true);
+                        tag[LOGIN_REFUSED] = json!(why);
                     }
                     // The host logs an exit.
                     if !matches!(error, crate::AgentHostError::ProviderExited(_)) {
@@ -3275,6 +3275,13 @@ where
         self.lock()
             .get_mut(session)
             .is_some_and(|live| live.deferred.is_some() || live.mapper().active_turn_id().is_some())
+    }
+
+    fn is_on_turn(&self, session: &SessionId, turn: &str) -> bool {
+        self.lock().get_mut(session).is_some_and(|live| {
+            live.cancelled.as_deref() != Some(turn)
+                && live.mapper().active_origin_id() == Some(turn)
+        })
     }
 
     fn confirmed(&self, session: &SessionId) -> Map<String, Value> {

@@ -3885,12 +3885,19 @@ async fn a_prompt_refused_for_its_login_is_marked() {
             r#"{"code":-32603,"message":"Internal error","data":{"codex_error_info":"unauthorized","message":"no"}}"#,
             true,
         ),
+        (
+            r#"{"code":-32000,"message":"Authentication required"}"#,
+            true,
+        ),
         (r#"{"code":-32000,"message":"not now"}"#, false),
     ] {
         let mut f = Fixture::new().await;
         f.adapter.answer("session/prompt", json!({"refuse": error}));
         f.start_turn("t1").await;
+        assert!(f.mapper.is_on_turn(&f.session, "t1"));
+        assert!(!f.mapper.is_on_turn(&f.session, "t0"));
         let answer = f.feed_answer(PROMPT_RESULT_METHOD).await;
+        assert!(!f.mapper.is_on_turn(&f.session, "t1"));
         assert_eq!(answer.get(LOGIN_REFUSED).is_some(), marked, "{answer}");
     }
 }

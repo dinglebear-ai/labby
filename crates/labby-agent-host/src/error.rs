@@ -106,6 +106,8 @@ impl AgentHostError {
         const ACCESS: &str = "check that Labby may write in its data folder";
         const DISK: &str = "check the disk that holds Labby's data";
         let advice = match self {
+            // Whole sentences for the person already.
+            Self::InvalidRequest(why) | Self::Conflict(why) => return why.clone(),
             Self::Provider(error) => {
                 let said = said(error);
                 return match self.details() {

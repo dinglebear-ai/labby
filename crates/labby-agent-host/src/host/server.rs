@@ -2719,20 +2719,33 @@ async fn name_refused_login<S, P, A, M>(
     mut event: ProviderEvent,
 ) -> ProviderEvent
 where
+    P: ProviderRuntime,
     A: AccountResolver,
+    M: Mapper<P>,
 {
-    let ProviderEvent::Notification { method, params, .. } = &mut event else {
+    let ProviderEvent::Notification {
+        session_id,
+        method,
+        params,
+    } = &mut event
+    else {
         return event;
     };
     if method != crate::map::PROMPT_RESULT_METHOD {
         return event;
     }
     // ACP v2 has the reason in an answer that is no error itself.
-    let refused = params.get(crate::map::LOGIN_REFUSED).is_some()
-        || params
+    let why = match params[crate::map::LOGIN_REFUSED].as_str() {
+        Some(why) => Some(why.to_owned()),
+        None => params
             .pointer("/result/error")
-            .is_some_and(|error| crate::accounts::login_refused(&error.to_string()));
-    if !refused {
+            .and_then(|error| crate::accounts::login_refused(&error.to_string())),
+    };
+    let Some(why) = why else {
+        return event;
+    };
+    let turn = params["turnId"].as_str().unwrap_or_default();
+    if !inner.mapper.is_on_turn(session_id, turn) {
         return event;
     }
     let running = {
@@ -2746,7 +2759,7 @@ where
     let Some((owner, (account, began))) = running else {
         return event;
     };
-    let Some(told) = inner.accounts.login_refused(&owner, &account).await else {
+    let Some(told) = inner.accounts.login_refused(&owner, &account, &why).await else {
         return event;
     };
     tracing::warn!(
@@ -2766,7 +2779,8 @@ where
 }
 
 /// Stop the agent of a session whose login the provider refused: it read that
-/// login when it started, so signing in again would not reach it.
+/// login when it started, so signing in again would not reach it. Other chats
+/// of the account go on until they are refused too.
 async fn drop_login<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
@@ -2794,6 +2808,7 @@ async fn drop_login<S, P, A, M>(
     let Some(chat) = chat else {
         return;
     };
+    inner.provider.retire_login(session);
     let why = "the chat's account has to be signed in to again";
     // It logs a failure itself. The next refusal tries again.
     drop(let_go(inner, uri, &chat, PROVIDER_UNAVAILABLE, why).await);
@@ -3739,8 +3754,8 @@ where
         Err(error) => {
             inner.revoke_mcp(id);
             if let crate::AgentHostError::Provider(said) = &error
-                && crate::accounts::login_refused(said)
-                && let Some(told) = inner.accounts.login_refused(owner, &account_id).await
+                && let Some(why) = crate::accounts::login_refused(said)
+                && let Some(told) = inner.accounts.login_refused(owner, &account_id, &why).await
             {
                 return Err(told.into());
             }

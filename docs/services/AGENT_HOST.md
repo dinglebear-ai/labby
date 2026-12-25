@@ -161,6 +161,8 @@ machine's own login, on that machine. Labby also stops that chat's agent, which
 read the old login when it started. So once you have signed in again, send the
 message again: it starts the agent with the new login, and the chat goes on
 where it was.
+Other chats that already run on the account keep the old login until they are
+refused too, and then do the same.
 
 A sign-in that fails says what failed and what to do next, on the page and in
 the terminal. Labby's log has each step of a sign-in (started, link shown, code

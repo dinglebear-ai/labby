@@ -300,6 +300,12 @@ pub trait Mapper<P>: Send + Sync + 'static {
         false
     }
 
+    /// Whether the agent's answer to the prompt of `turn` still ends a turn: not
+    /// when that was cancelled, or is over.
+    fn is_on_turn(&self, _session: &SessionId, _turn: &str) -> bool {
+        true
+    }
+
     /// The session config values the agent last confirmed, without a client's
     /// change that is still on its way.
     fn confirmed(&self, session: &SessionId) -> serde_json::Map<String, serde_json::Value>;
