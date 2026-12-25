@@ -1,7 +1,7 @@
 ---
 title: "Labby Plugins"
 created: "2026-07-30"
-updated: "2026-11-26"
+updated: "2026-12-25"
 ---
 
 # Labby Plugins
@@ -37,7 +37,11 @@ credentials, connectivity, repair) is owned by `labby setup`.
 
 The `install-labby` plugin owns the installer skill and MCP configuration; the `labby` plugin owns the usage skills. The installer plugin `.mcp.json` connects over HTTP to a
 running `labby serve` (`${user_config.server_url}/mcp`), so machines that
-install the plugin remotely never need a local binary at all. The plugin ships
+install the plugin remotely never need a local binary at all. The suggested
+`server_url` is `http://localhost:8765`, the default address of a fresh local
+setup. `scripts/ci/test_native_plugin_generation.py`, part of `just docs-check`,
+keeps that address equal to the setup default and every plugin manifest's
+license equal to the workspace license. The plugin ships
 **no Claude Code hooks**. The former SessionStart / ConfigChange setup shims,
 server-environment synchronization, and per-service Claude plugin lifecycle are
 retired. Plugin configuration is client-only and never mutates the Labby host.

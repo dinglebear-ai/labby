@@ -310,12 +310,17 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             starts(p, "docs/")
             and not starts(p, "docs/archive/", "docs/sessions/", "docs/superpowers/")
         )
-        or (starts(p, "plugins/labby/", "plugins/install-labby/") and p.endswith(".md"))
+        # The license and default address of plugin manifests are checked there.
+        or (
+            starts(p, "plugins/labby/", "plugins/install-labby/")
+            and p.endswith((".md", "/plugin.json", "/apm.yml"))
+        )
         or starts(p, "plugins/labby/.apm/skills/implement-in-microsandbox/")
         or p
         in {
             ".config/.env.example",
             ".config/config.example.toml",
+            "apm.yml",
             "README.md",
             "CLAUDE.md",
             "AGENTS.md",
