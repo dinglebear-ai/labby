@@ -66,15 +66,13 @@ RECEIPT_PATH="$INSTALL_METADATA_DIR/receipt"
 PREVIOUS_RECEIPT_PATH="$INSTALL_METADATA_DIR/previous-receipt"
 ACTIVATION_JOURNAL="$INSTALL_METADATA_DIR/activation-journal"
 CHANNEL_PATH="$INSTALL_DIR/.labby-update-channel"
-TMP_DIRS=""
+TMP_ROOT=""
 CREATED_TMP_DIR=""
 UNCOMMITTED_ARTIFACT_DIR=""
 TRANSACTION_LOCK_HELD=0
 
 cleanup() {
-    for dir in $TMP_DIRS; do
-        rm -rf "$dir" || :
-    done
+    [ -z "$TMP_ROOT" ] || rm -rf "$TMP_ROOT" || :
     if [ "$TRANSACTION_LOCK_HELD" = 1 ]; then
         # Staging that never reached the prepared state changed nothing live.
         [ -e "$ACTIVATION_JOURNAL/state" ] || rm -rf "$ACTIVATION_JOURNAL" || :
@@ -82,11 +80,21 @@ cleanup() {
     fi
     release_transaction_lock || :
 }
+# Some shells (dash) skip the EXIT trap when a signal ends them.
+stop_on_signal() {
+    trap - EXIT "$1"
+    cleanup
+    kill -s "$1" "$$"
+}
 trap cleanup EXIT
+trap 'stop_on_signal HUP' HUP
+trap 'stop_on_signal INT' INT
+trap 'stop_on_signal TERM' TERM
 
 make_tmp_dir() {
-    CREATED_TMP_DIR=$(mktemp -d) || fail "cannot create a private temporary directory"
-    TMP_DIRS="${TMP_DIRS} ${CREATED_TMP_DIR}"
+    # Every directory lives under one root, so cleanup never splits a path.
+    [ -n "$TMP_ROOT" ] || TMP_ROOT=$(mktemp -d) || fail "cannot create a private temporary directory"
+    CREATED_TMP_DIR=$(mktemp -d "$TMP_ROOT/XXXXXX") || fail "cannot create a private temporary directory"
 }
 
 say() { printf '%s\n' "$*" >&2; }
