@@ -288,7 +288,12 @@ name exactly the public top-level commands.
 In canonical documentation, every `README.md`, and the rest of `docs/`
 except plans and protected or archived trees, each `just NAME` command in a shell
 fence or inline code must name a recipe or alias of the [Justfile](../../Justfile);
-recipe arguments and calls that begin with an option are not judged. Finish with
+recipe arguments and calls that begin with an option are not judged.
+In the root README, the [Code Mode](./CODE_MODE.md) guide, and the
+[snippet guide](../snippets/README.md), a snippet named in a `labby snippet`
+command or a `codemode.run` call must be built in or created earlier on the page.
+The snippet guide's upstream table must match what each built-in declares.
+Finish with
 `git diff --check` and confirm the protected trees were not changed. A passing
 link checker proves link integrity, not that every product claim is correct;
 manual source comparison remains required.

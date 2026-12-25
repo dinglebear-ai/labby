@@ -545,6 +545,58 @@ def validate_documented_cli_commands(failures: list[str]) -> None:
         failures.append(f"{cli_reference}: resource groups omit labby {group}")
 
 
+def validate_snippet_examples(failures: list[str]) -> None:
+    """Require introductory examples to use a built-in or a snippet the page created earlier.
+
+    The snippet guide must also list the upstreams that each built-in declares.
+    """
+    guide = "docs/snippets/README.md"
+    builtins: dict[str, set[str]] = {}
+    for path in sorted((ROOT / guide).parent.iterdir()):
+        if path.suffix not in {".md", ".js"} or path.name == "README.md":
+            continue
+        # `tools:` is a YAML list, inline or one entry per line, that ends at the next key.
+        tools = re.search(r"(?ms)^tools:(.*?)^(?=\w|---)", path.read_text(encoding="utf-8"))
+        builtins[path.stem] = set(re.findall(r"([\w.-]+)::", tools[1] if tools else ""))
+
+    section = (ROOT / guide).read_text(encoding="utf-8")
+    section = section.partition("\n## Built-in Snippet Upstreams\n")[2].partition("\n## ")[0]
+    listed = {
+        row[1]: set(re.findall(r"`([^`]+)`", row[2]))
+        for row in re.finditer(r"(?m)^\| \[([^]]+)\]\([^)]*\) \|(.*)$", section)
+    }
+    for snippet in sorted(builtins.keys() | listed.keys()):
+        if listed.get(snippet) != builtins.get(snippet):
+            failures.append(
+                f"{guide}: upstream table lists {sorted(listed.get(snippet, []))} for {snippet!r}, "
+                f"which declares {sorted(builtins.get(snippet, []))}"
+            )
+
+    literal = r"[a-z0-9][a-z0-9_-]*"  # A placeholder such as `<name>` does not match.
+    for name in ("README.md", "docs/dev/CODE_MODE.md", guide):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        created: dict[str, int] = {}
+        uses: list[tuple[int, str]] = []
+        for line, arguments in documented_cli_invocations(text):
+            words = [word for word in arguments if not word.startswith("-")]
+            snippet = next((word for word in words[2:] if re.fullmatch(literal, word)), None)
+            if words[:1] != ["snippet"] or snippet is None:
+                continue
+            if words[1] == "add":
+                created.setdefault(snippet, line)
+            elif words[1] != "validate" or not any(
+                re.match(r"--(?:file|code)\b", argument) for argument in arguments
+            ):  # `validate NAME --file PATH` checks a body that is not saved yet.
+                uses.append((line, snippet))
+        for match in re.finditer(rf"""\bcodemode\.run\(\s*\\?["'`]({literal})\\?["'`]""", text):
+            uses.append((text.count("\n", 0, match.start()) + 1, match[1]))
+        for line, snippet in sorted(uses):
+            if snippet not in builtins and created.get(snippet, line) >= line:
+                failures.append(
+                    f"{name}:{line}: snippet {snippet!r} is neither built in nor created earlier on the page"
+                )
+
+
 def validate_documented_just_recipes(failures: list[str]) -> None:
     """Require every `just NAME` in current documentation to be a Justfile recipe or alias.
 
@@ -614,6 +666,7 @@ def main() -> int:
     validate_provisioning_guide(failures)
     validate_shipped_skill_cli_examples(failures)
     validate_documented_cli_commands(failures)
+    validate_snippet_examples(failures)
     validate_documented_just_recipes(failures)
 
     if failures:
