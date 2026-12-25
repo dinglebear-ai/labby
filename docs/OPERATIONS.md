@@ -1,7 +1,7 @@
 ---
 title: "Operations"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Operations
@@ -177,7 +177,16 @@ commands are `labby doctor system`, `labby doctor auth`, `labby doctor proxy`,
 and `labby doctor relay`. Use `--json` for machine output, `auth --live` for
 provider discovery/JWKS probes, and `relay --probe-targets` for target sockets.
 The CLI has no generic single-service selector or quick-mode flag. Exit codes
-are 0 for success, 1 for warnings, and 2 for failures.
+are 0 for success, 1 for warnings, and 2 for failures. Settings that the
+installation does not use (OAuth credentials in bearer mode, the callback relay,
+`cargo`) are reported as ok.
+
+The full audit asks the running gateway for the state of its upstreams and for
+anything it runs without. When none answers on the configured address,
+`gateway` / `daemon` is a warning; when a gateway was selected with `--server`, a
+context or `LABBY_SERVER_URL` and cannot be used, it is a failure. Run doctor as
+the user that runs Labby: another user, root included, cannot judge its private
+files.
 
 ### `labby gateway status`
 

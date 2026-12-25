@@ -34,6 +34,9 @@ use crate::dispatch::gateway::manager::{
 };
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::types::CatalogChangeNotifier;
+use crate::http_connections::{
+    BoundedListener, ConnectionLimits, LoggedTcpListener, bounded_service,
+};
 use crate::mcp::peers::PeerNotifier;
 use crate::mcp::server::LabMcpServer;
 use crate::output::theme::{CliTheme, ColorPolicy, RenderContext, RenderEnv};
@@ -495,8 +498,24 @@ async fn run_server(
     let installation_paths = crate::installation::InstallationPaths::resolve()
         .context("resolve canonical Labby installation root")?;
     let _installation_lifecycle =
-        crate::installation::InstallationLifecycleLock::acquire_daemon(&installation_paths)
-            .context("acquire Labby daemon lifecycle lock")?;
+        crate::installation::InstallationLifecycleLock::acquire_daemon_as(
+            &installation_paths,
+            if stdio_mode { "labby mcp" } else { "labby serve" },
+        )
+        .map_err(|error| {
+            let held = matches!(
+                error,
+                crate::installation::InstallationError::Locked { .. }
+            );
+            let error = anyhow::Error::new(error).context("acquire Labby daemon lifecycle lock");
+            if held {
+                error.context(
+                    "another Labby process uses this installation; stop it first. A `labby mcp` that found no daemon keeps the installation until its MCP client closes; with LABBY_SERVER_URL set, that client only uses the daemon",
+                )
+            } else {
+                error
+            }
+        })?;
     // Only the owner of the installation may write to it.
     remember_last_good_config(&config_path);
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
@@ -505,8 +524,21 @@ async fn run_server(
     // Reconcile first: an existing journal with a missing identity must remain
     // a recovery error, not cause a new identity to be invented before refusal.
     let installation_id = crate::installation::identity::installation_id(&installation_paths)
-        .context("load durable Labby installation identity")?;
+        .with_context(|| {
+            format!(
+                "load durable Labby installation identity from {}",
+                crate::installation::identity::installation_id_path(&installation_paths).display()
+            )
+        })?;
     let capability_health = crate::runtime_health::SubsystemHealth::process();
+    let mut state_directories = vec![installation_paths.root().to_path_buf()];
+    if registry.service("stash").is_some() {
+        state_directories.extend(crate::config::file_stash_root_path(config).ok());
+    }
+    tokio::spawn(crate::storage_health::watch(
+        state_directories,
+        Arc::clone(&capability_health),
+    ));
     for problem in crate::composition::config_check::runtime_guard_problems(config, Some(&host)) {
         if !problem.fatal {
             capability_health.record_degraded(problem.code, problem.message.clone());
@@ -890,7 +922,12 @@ async fn run_server(
                     .expect("OAuth mode initializes a resource registry"),
             )
             .await
-            .context("initialize labby-auth OAuth state")?,
+            .with_context(|| {
+                format!(
+                    "initialize labby-auth OAuth state with the auth store {}",
+                    auth_config.sqlite_path.display()
+                )
+            })?,
         )
     } else {
         None
@@ -909,18 +946,39 @@ async fn run_server(
         }
     }
     let project_session_state = if let Some(oauth_state) = oauth_state.as_ref() {
-        labby_auth::project_session::ProjectSessionState::from_store(
-            oauth_state.store.clone(),
-            "__Host-labby-session",
+        Some(
+            labby_auth::project_session::ProjectSessionState::from_store(
+                oauth_state.store.clone(),
+                "__Host-labby-session",
+            )
+            .expect("the fixed project session cookie name has a __Host- prefix"),
         )
-        .expect("the fixed project session cookie name has a __Host- prefix")
     } else {
-        labby_auth::project_session::ProjectSessionState::open(
+        // Without OAuth this store only holds project browser sessions, so the
+        // gateway serves its other clients without it.
+        match labby_auth::project_session::ProjectSessionState::open(
             auth_config.sqlite_path.clone(),
             "__Host-labby-session",
         )
         .await
-        .context("initialize project session store")?
+        {
+            Ok(sessions) => Some(sessions),
+            Err(error) => {
+                let detail = format!(
+                    "project browser sessions are off because the auth store {} cannot be used: {error}",
+                    auth_config.sqlite_path.display()
+                );
+                tracing::error!(
+                    subsystem = "startup",
+                    phase = "project_sessions.unavailable",
+                    kind = error.kind(),
+                    "{detail}"
+                );
+                capability_health
+                    .record_degraded(crate::runtime_health::BROWSER_SESSIONS_UNAVAILABLE, detail);
+                None
+            }
+        }
     };
 
     let web_assets_dir = resolve_web_assets_dir(&config.web);
@@ -956,6 +1014,15 @@ async fn run_server(
                         subsystem = "agent_notifications",
                         kind = error.kind(),
                         "durable agent inbox unavailable; notification operations disabled, no memory fallback"
+                    );
+                    capability_health.record_degraded(
+                        crate::runtime_health::AGENT_NOTIFICATIONS_UNAVAILABLE,
+                        format!(
+                            "agent notifications are off because the durable inbox {} cannot be opened: {}",
+                            crate::dispatch::codemode_notices::inbox_path(installation_paths.root())
+                                .display(),
+                            error.kind()
+                        ),
                     );
                     crate::dispatch::codemode_notices::NoticeStore::disabled()
                 }
@@ -1010,7 +1077,9 @@ async fn run_server(
             .with_access_credential_adapter(access_credential_adapter)
             .with_access_bootstrap_proof(access_bootstrap_proof);
     }
-    state = state.with_project_session_state(project_session_state);
+    if let Some(project_session_state) = project_session_state {
+        state = state.with_project_session_state(project_session_state);
+    }
     #[cfg(feature = "skills")]
     if let Some(skill_library_runtime) = skill_library_runtime {
         state = state
@@ -2128,7 +2197,9 @@ async fn serve_tcp_listener(
         "labby serve ready"
     );
 
-    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let listener =
+        BoundedListener::new(LoggedTcpListener(listener), ConnectionLimits::for_process());
+    let service = bounded_service(router);
     #[cfg(unix)]
     {
         use std::future::IntoFuture;
@@ -2234,7 +2305,8 @@ async fn serve_unix_listener(
         "labby serve ready"
     );
 
-    let service = router.into_make_service_with_connect_info::<unix_listener::UnixConnectInfo>();
+    let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
+    let service = bounded_service(router);
     use std::future::IntoFuture;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, service)
@@ -2295,7 +2367,8 @@ async fn log_mcp_request(
             })
     }
 
-    let method = req.method().to_string();
+    let method =
+        crate::api::route_observability::loggable_client_value(req.method().as_str()).into_owned();
     // Query and credential values remain opaque. Transport observability keeps
     // non-secret protocol/correlation evidence, fingerprints session ids, and
     // records header names so client behavior is debuggable without logging
@@ -2330,7 +2403,7 @@ async fn log_mcp_request(
     let header_count = headers.len();
     let mut header_names = headers
         .keys()
-        .map(|name| name.as_str().to_string())
+        .map(|name| name.as_str().chars().take(64).collect::<String>())
         .collect::<Vec<_>>();
     header_names.sort_unstable();
     header_names.dedup();

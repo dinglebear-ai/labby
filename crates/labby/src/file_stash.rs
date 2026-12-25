@@ -10,6 +10,8 @@ pub(crate) use blob::{BlobStore, OpenedBlob, UploadAdmission};
 #[allow(unused_imports)]
 pub(crate) use runtime::{FileStashBlockedReason, FileStashRuntime, FileStashStatus};
 #[allow(unused_imports)]
+pub(crate) use schema::SCHEMA_VERSION;
+#[allow(unused_imports)]
 pub(crate) use store::{
     FileStashStore, FileStashStoreError, MetadataMutation, MetadataReceipt, StashCursor, StashFile,
     StashGrant, StashUsage, UploadReservation,
