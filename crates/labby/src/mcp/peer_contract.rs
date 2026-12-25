@@ -510,17 +510,32 @@ impl PeerContract {
         }
     }
 
-    /// Resolve the finite non-OAuth upstream set named by a protected route
-    /// before building that route's raw tool contract.
+    /// Make upstream tools known before building a raw tool contract. Callers
+    /// skip this when Code Mode hides raw tools: the synthetic tool must stay
+    /// available while upstreams are cold.
     ///
-    /// Root peers intentionally remain cache-only: their unbounded upstream set
-    /// can contain slow or unhealthy servers, and Code Mode must stay available
-    /// while those servers are cold. A protected subset is different: its
+    /// Root peers have an unbounded upstream set that can contain slow or
+    /// unhealthy servers, so they wait only for upstreams not contacted before
+    /// and only within the MCP warm-up budget.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn ensure_raw_tools_ready(&self) {
+        if self.route_scope.allowed_upstreams().is_some() {
+            self.ensure_protected_subset_tools().await;
+        } else if self.route_scope.exposes_tools()
+            && let Some(manager) = &self.gateway_manager
+            && let Some(pool) = manager.current_pool().await
+        {
+            manager.ensure_tool_upstreams_ready(&pool).await;
+        }
+    }
+
+    /// Resolve the finite non-OAuth upstream set named by a protected route
+    /// before building that route's raw tool contract. A protected subset's
     /// allowlist is the complete advertised product surface, so returning an
     /// empty first catalog would make the route unusable until some unrelated
     /// operation happened to warm the same upstream.
     #[cfg(feature = "gateway")]
-    pub(crate) async fn ensure_protected_subset_tools(&self) {
+    async fn ensure_protected_subset_tools(&self) {
         let Some(allowed_upstreams) = self.route_scope.allowed_upstreams() else {
             return;
         };
