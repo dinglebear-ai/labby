@@ -710,7 +710,12 @@ impl Core {
         };
         let news = action(json!({"type": "session/configChanged", "config": change}));
         if let Err(error) = self.commit(&uri, news, Source::Client, None, None) {
-            tracing::warn!(surface = "agent_host", error, "chat settings not passed on");
+            tracing::warn!(
+                surface = "agent_host",
+                chat,
+                error,
+                "chat settings not passed on"
+            );
         }
     }
 

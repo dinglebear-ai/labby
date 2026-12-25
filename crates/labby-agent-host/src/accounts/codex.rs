@@ -53,7 +53,7 @@ impl CodexLogin {
 }
 
 /// Where Codex keeps its login in a `CODEX_HOME`.
-pub(super) const LOGIN_FILE: &str = "auth.json";
+pub(crate) const LOGIN_FILE: &str = "auth.json";
 /// Homes of sign-ins that are not finished, beside the accounts' own.
 const SIGN_IN_PREFIX: &str = ".sign-in-";
 /// Far longer than a sign-in lasts, so a home this old belongs to none.

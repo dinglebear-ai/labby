@@ -161,15 +161,20 @@ const HELD_ELSEWHERE: &str = "heldElsewhere";
 /// Why a session's agent did not start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NotStarted {
+    /// For clients.
     message: String,
+    /// For the log, without the details that an agent's error can have.
+    logged: String,
     /// Another process has the agent's session open.
     held_elsewhere: bool,
 }
 
 impl<T: Into<String>> From<T> for NotStarted {
     fn from(message: T) -> Self {
+        let message = message.into();
         Self {
-            message: message.into(),
+            logged: message.clone(),
+            message,
             held_elsewhere: false,
         }
     }
@@ -179,7 +184,8 @@ impl From<crate::AgentHostError> for NotStarted {
     fn from(error: crate::AgentHostError) -> Self {
         Self {
             held_elsewhere: matches!(error, crate::AgentHostError::HeldElsewhere),
-            message: error.to_string(),
+            message: error.with_advice(),
+            logged: error.to_string(),
         }
     }
 }

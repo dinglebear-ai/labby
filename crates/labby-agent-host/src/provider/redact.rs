@@ -64,6 +64,13 @@ pub(super) fn redact_value(value: &mut Value) {
         Value::String(text) => *text = redact_text(text),
         Value::Array(items) => items.iter_mut().for_each(redact_value),
         Value::Object(object) => {
+            // ACP's form of a header or variable: `{"name": …, "value": …}`.
+            let secret = object.get("name").and_then(Value::as_str);
+            if secret.is_some_and(is_secret_key)
+                && let Some(value) = object.get_mut("value")
+            {
+                *value = Value::String("[redacted]".to_owned());
+            }
             for (key, field) in object.iter_mut() {
                 if is_secret_key(key) && matches!(field, Value::String(_) | Value::Number(_)) {
                     *field = Value::String("[redacted]".to_owned());
@@ -83,14 +90,18 @@ fn flush_word(out: &mut String, word: &mut String, after_bearer: &mut bool) {
     if std::mem::take(after_bearer) {
         out.push_str("[redacted]");
         // `Authorization: Bearer <token>`: the token follows the scheme.
-        *after_bearer = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic");
+        *after_bearer = is_scheme(word);
     } else {
         out.push_str(&redact_word(word));
-        *after_bearer = word.eq_ignore_ascii_case("bearer")
-            || word.eq_ignore_ascii_case("bearer:")
-            || names_secret_without_value(word);
+        *after_bearer = is_scheme(word) || names_secret_without_value(word);
     }
     word.clear();
+}
+
+/// `Bearer`, `'Basic` and the like: the token is the next word.
+fn is_scheme(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic")
 }
 
 /// A word such as `"password":` or `token=` whose value is the next word.
@@ -201,6 +212,15 @@ mod tests {
             !text.contains("hunter22") && !text.contains("abc123"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn headers_are_masked_in_every_form() {
+        let line = redact_text("{ name: 'Authorization', value: 'Bearer abc123' }");
+        assert!(!line.contains("abc123"), "{line}");
+        let (line, _) = redact_line(r#"{"headers":[{"name":"X-Api-Key","value":"abc123"}]}"#);
+        assert!(!line.contains("abc123"), "{line}");
+        assert!(line.contains("X-Api-Key"), "{line}");
     }
 
     #[test]

@@ -231,6 +231,9 @@ code:
 | Slow changeset client | 8 messages, then 30 seconds | the changeset waits for the client; one still behind after that is disconnected |
 | Index of a repository | 128 MiB | the changeset shows an error |
 | File that a changeset puts back or shows as it was | 64 MiB | the operation or read is refused |
+| Opening a session | 5 minutes in all, with its history | the start fails and says so; an agent that nothing else uses is stopped |
+| Ending a stopped turn | 30 seconds | an agent that has not ended it hangs: its session is closed as if the agent had exited, and the next message starts it again |
+| Agent that does not start | 3 tries in a row for one agent and account | it is left alone for about 1 second, then longer after each failed try, up to about a minute; until then a message fails at once, with the last reason |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
@@ -253,6 +256,26 @@ code:
   OAuth sign-in, as shown there.
 - **`the path ... does not say where the linked Labby's agent host is`**: set
   `agent_host_url` on that upstream; see [Linked Labbys](#linked-labbys).
+
+### Failures and the log
+
+One failing part does not take the other sessions with it, and Labby never sends
+a message again by itself, because the agent may already have acted on it.
+
+| What fails | What happens |
+| --- | --- |
+| An agent exits or hangs | the reply ends with the reason; the next message starts the agent again |
+| The disk is full, or the session database refuses a change | running sessions go on, but no agent starts or starts again; Labby saves again after about 1 second, then waits longer each time, up to about a minute. A restart before that loses the change |
+| The session index cannot be read | listing fails with the reason instead of showing no sessions, and so does `reconnect` for a session Labby does not hold (use `initialize`); running sessions go on, and the next listing reads it again |
+| A client does not keep up | its connection closes with WebSocket code 1013 and the reason; it can connect again |
+| One session's row is damaged | that session is left out, and the log names it |
+| The machine runs out of memory | Linux stops an agent before Labby, and Labby's service goes on |
+
+Each of these is a line in Labby's log, as are an agent's start, exit and failed
+turns. The lines have `surface="agent_host"` and most have the session's id, so
+`journalctl -u labby | grep 'session=<id>'` shows what happened to one session.
+Tokens, messages and replies are not logged. An agent's own error message is, cut
+to 300 characters, but not the details it adds: only clients see those.
 
 ## Terminals
 
@@ -1074,7 +1097,9 @@ with `flowControl`.
   other non-protocol lines are redacted and cut to 2,048 characters. Lines no
   single owner's session may see (written before a session exists, or by a
   Claude or custom adapter that several owners share, or that is opening
-  another owner's session) are logged, not forwarded. An agent that gives a new
+  another owner's session) are logged, not forwarded: with their text until the
+  agent is first asked for a session, then only with their size, because they can
+  hold parts of a chat. An agent that gives a new
   session an id one of its open sessions has is refused that session. A
   stdout frame over 16 MiB stops the adapter (see
   [Files and limits](#files-and-limits)).

@@ -12,7 +12,7 @@
 //! Codex accounts, pick defaults, and group them in pools) and the caller's own
 //! sign-in to a linked Labby, bound to the caller as owner.
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Path, State};
@@ -22,6 +22,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use futures::stream::SplitSink;
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
 use labby_agent_host::host::Connection;
@@ -242,6 +243,7 @@ async fn pump(socket: WebSocket, connection: Connection) {
     let Connection {
         inbound,
         mut outbound,
+        dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
     let writer = async move {
@@ -250,7 +252,7 @@ async fn pump(socket: WebSocket, connection: Connection) {
                 break;
             }
         }
-        drop(sink.close().await);
+        end(sink, dropped.get()).await;
     };
     let reader = async move {
         while let Some(Ok(message)) = source.next().await {
@@ -269,6 +271,18 @@ async fn pump(socket: WebSocket, connection: Connection) {
         () = writer => {}
         () = reader => {}
     }
+}
+
+/// Close a client's socket, with why the host dropped the client if it did.
+async fn end(mut sink: SplitSink<WebSocket, Message>, dropped: Option<&String>) {
+    if let Some(why) = dropped {
+        let frame = CloseFrame {
+            code: close_code::AGAIN,
+            reason: why.as_str().into(),
+        };
+        drop(sink.send(Message::Close(Some(frame))).await);
+    }
+    drop(sink.close().await);
 }
 
 #[cfg(test)]
@@ -429,5 +443,72 @@ mod tests {
             ("origin", "https://evil.example"),
         ])));
         assert!(!same_origin(&headers(&[("origin", "https://labby.local")])));
+    }
+
+    /// A client that only sees its socket close cannot tell what to change.
+    #[tokio::test]
+    async fn a_dropped_client_is_told_why() {
+        let router = axum::Router::new().route(
+            "/",
+            get(|upgrade: WebSocketUpgrade| async {
+                upgrade.on_upgrade(|socket| async {
+                    let why = "this client fell behind".to_owned();
+                    end(socket.split().0, Some(&why)).await;
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/"))
+            .await
+            .unwrap();
+        let ended = socket.next().await.unwrap().unwrap();
+        server.abort();
+        let tokio_tungstenite::tungstenite::Message::Close(Some(frame)) = ended else {
+            panic!("no reason: {ended:?}");
+        };
+        assert_eq!(u16::from(frame.code), close_code::AGAIN);
+        assert_eq!(frame.reason.as_str(), "this client fell behind");
+    }
+
+    /// The other Labby's reason is the only one there is.
+    #[tokio::test]
+    async fn a_client_dropped_by_a_linked_labby_is_told_why() {
+        async fn serve(router: axum::Router) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            format!("ws://{address}/")
+        }
+        let linked = axum::Router::new().route(
+            "/",
+            get(|upgrade: WebSocketUpgrade| async {
+                upgrade.on_upgrade(|mut socket| async move {
+                    let frame = CloseFrame {
+                        code: close_code::AGAIN,
+                        reason: "this client fell behind".into(),
+                    };
+                    drop(socket.send(Message::Close(Some(frame))).await);
+                })
+            }),
+        );
+        let linked = serve(linked).await;
+        let relay = axum::Router::new().route(
+            "/",
+            get(move |upgrade: WebSocketUpgrade| async move {
+                let (peer, _) = tokio_tungstenite::connect_async(linked).await.unwrap();
+                upgrade.on_upgrade(|socket| peers::relay(socket, peer, None))
+            }),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(serve(relay).await)
+            .await
+            .unwrap();
+        let ended = socket.next().await.unwrap().unwrap();
+        let tokio_tungstenite::tungstenite::Message::Close(Some(frame)) = ended else {
+            panic!("no reason: {ended:?}");
+        };
+        assert_eq!(u16::from(frame.code), close_code::AGAIN);
+        assert_eq!(frame.reason.as_str(), "this client fell behind");
     }
 }
