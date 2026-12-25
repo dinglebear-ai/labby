@@ -25,6 +25,16 @@ Relative or insecure state roots fail closed. Keep the database and its
 `-wal`/`-shm` sidecars together under a service-owned directory; there is no
 separate access-database path override.
 
+The root may live wherever the host keeps persistent data, including `/root`,
+`/var/lib`, `/opt`, `/srv`, `/data`, `/config`, and `/mnt`. It must belong to
+the user that runs Labby and must not be writable by group or others, and the
+root itself must not be a symbolic link. System directories (`/etc`, `/usr`,
+`/bin`, `/sbin`, `/lib`, `/lib64`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`)
+are refused after links are resolved: `labby serve` exits with an error that
+names the path and the reason, and `labby setup check` reports the same reason
+under `lab_home`. This choice applies only to Labby's own state. Artifact
+exports still refuse the shared roots above as destinations.
+
 Runtime precedence is:
 
 1. CLI flags

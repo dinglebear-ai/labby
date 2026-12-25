@@ -490,3 +490,33 @@ fn serve_removes_only_its_own_abandoned_temporary_files() {
         "a file of unknown origin must be kept"
     );
 }
+
+/// `/dev/shm` stands in for a system directory: it is refused for state, and an
+/// unprivileged test can create a home there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_home_is_named_with_its_reason_by_serve_and_setup_check() {
+    let home = tempfile::tempdir_in("/dev/shm").expect("home below /dev");
+    let store = home.path().join("artifacts");
+
+    let serve = labby(
+        home.path(),
+        &["serve", "--host", "127.0.0.1", "--port", "0"],
+    )
+    .output()
+    .expect("run serve");
+    let check = labby(home.path(), &["--json", "setup", "check"])
+        .output()
+        .expect("run setup check");
+
+    for output in [&serve, &check] {
+        let text = output_text(output);
+        assert!(!output.status.success(), "{text}");
+        assert!(text.contains(store.to_str().unwrap()), "{text}");
+        assert!(
+            text.contains("inside the system directory `/dev`"),
+            "{text}"
+        );
+    }
+    assert!(!store.exists());
+}

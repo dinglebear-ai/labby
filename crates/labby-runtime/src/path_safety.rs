@@ -124,14 +124,29 @@ pub fn resolve_store_root(path: &Path) -> Result<PathBuf, ToolError> {
     {
         return Err(refuse("the path must be absolute and without `..`".into()));
     }
+    // Step up only over names that do not exist. A dangling link, a component
+    // that is not a directory, and an unreadable parent do exist or cannot be
+    // judged, so they are refused instead of being taken for a missing name.
     let mut existing = path;
-    while !existing.exists() {
-        existing = existing
-            .parent()
-            .ok_or_else(|| refuse("no parent directory exists".into()))?;
-    }
-    let mut resolved = std::fs::canonicalize(existing)
-        .map_err(|error| refuse(format!("it could not be resolved: {error}")))?;
+    let mut resolved = loop {
+        match std::fs::canonicalize(existing) {
+            Ok(resolved) => break resolved,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(existing).is_err() =>
+            {
+                existing = existing
+                    .parent()
+                    .ok_or_else(|| refuse("no parent directory exists".into()))?;
+            }
+            Err(error) => {
+                return Err(refuse(format!(
+                    "`{}` cannot be resolved: {error}",
+                    existing.display()
+                )));
+            }
+        }
+    };
     if let Ok(missing) = path.strip_prefix(existing)
         && !missing.as_os_str().is_empty()
     {
@@ -631,6 +646,46 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn store_root_resolves_links_and_redundant_separators() {
+        let dir = tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let actual = base.join("actual");
+        std::fs::create_dir(&actual).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&actual, &link).unwrap();
+        for (root, expected) in [
+            (format!("{}/", actual.display()), actual.clone()),
+            (format!("{}//./new/", actual.display()), actual.join("new")),
+            (
+                format!("{}/new/artifacts", link.display()),
+                actual.join("new/artifacts"),
+            ),
+        ] {
+            assert_eq!(resolve_store_root(Path::new(&root)).unwrap(), expected);
+        }
+    }
+
+    /// The policy for Labby's own store never loosens the one for paths that
+    /// callers name.
+    #[cfg(unix)]
+    #[test]
+    fn exports_refuse_the_shared_roots_a_store_may_live_below() {
+        for root in ["/root", "/mnt", "/var", "/opt", "/srv", "/data", "/config"] {
+            assert!(resolve_store_root(&Path::new(root).join("labby/artifacts")).is_ok());
+            assert!(
+                reject_path_against_denylist(
+                    &Path::new(root).join("labby/artifacts"),
+                    Path::new(root),
+                    SENSITIVE_WRITE_PATH_DENYLIST,
+                )
+                .is_err(),
+                "{root}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn store_root_refuses_system_and_shared_directories() {
         for root in [
             "/",
@@ -648,6 +703,7 @@ mod tests {
             "/mnt",
             "/opt",
             "/data",
+            ".",
             "relative/labby",
             "/var/lib/../../etc/labby",
             "/labby-missing/../etc/labby",
@@ -663,6 +719,20 @@ mod tests {
         std::os::unix::fs::symlink("/etc", &link).unwrap();
         assert!(resolve_store_root(&link).is_err());
         assert!(resolve_store_root(&link.join("labby/artifacts")).is_err());
+
+        // What cannot be resolved is refused, never taken for a missing name.
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink("/etc/labby-missing", &dangling).unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        for root in [
+            &dangling,
+            &dangling.join("artifacts"),
+            &file.join("artifacts"),
+        ] {
+            let error = resolve_store_root(root).unwrap_err().to_string();
+            assert!(error.contains("cannot be resolved"), "{error}");
+        }
     }
 
     #[cfg(unix)]

@@ -20,6 +20,8 @@ values from `$LABBY_HOME/.env`, and the access-control database from the fixed
 path `$LABBY_HOME/access.db`. Without it, the durable state root defaults to
 `~/.labby`. Do not use a relative working-directory path for daemon or stdio
 launches.
+See [Files and precedence](CONFIG.md#files-and-precedence) for the
+directories Labby accepts as its root.
 
 An explicit `LABBY_HOME` is exclusive: Labby does not consult a conflicting
 current-directory `config.toml` or `.env`, and gateway credential writes use

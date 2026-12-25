@@ -38,11 +38,29 @@ pub(crate) fn snapshot_local_path(source: &Path) -> Result<Vec<SnapshotFile>, Ar
     snapshot_local_path_portable(source)
 }
 
+/// Snapshot a directory inside the store's own root. The store chose and
+/// resolved that root, so the policy for import sources does not apply.
+pub(crate) fn snapshot_store_path(source: &Path) -> Result<Vec<SnapshotFile>, ArtifactError> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return snapshot_local_path_descriptor_relative(source, |_| {});
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        reject_symlink(source).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
+        snapshot_canonical_root(std::fs::canonicalize(source)?)
+    }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn snapshot_local_path_portable(source: &Path) -> Result<Vec<SnapshotFile>, ArtifactError> {
     reject_symlink(source).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
     let root = canonicalize_and_reject_read_path(source)
         .map_err(|_| ArtifactError::UnsafePath("source_root"))?;
+    snapshot_canonical_root(root)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn snapshot_canonical_root(root: PathBuf) -> Result<Vec<SnapshotFile>, ArtifactError> {
     // Treat the validated, non-symlink source directory as the ownership
     // boundary. Canonicalizing first normalizes platform-managed ancestor
     // aliases such as macOS `/var` -> `/private/var`; all traversal below the

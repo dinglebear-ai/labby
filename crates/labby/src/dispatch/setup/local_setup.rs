@@ -253,6 +253,19 @@ fn check_lab_home(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCh
             "path exists but is not a directory",
         ));
     }
+    // serve does not start on a root that its Artifact store may not live in:
+    // report that here with the same reason, and never create such a root.
+    if let Err(error) = labby_runtime::path_safety::resolve_store_root(&path.join("artifacts")) {
+        return Ok(failed_check(
+            "lab_home",
+            path,
+            SetupSeverity::Blocking,
+            error.user_message(),
+        ));
+    }
+    if path.is_dir() {
+        return Ok(ok_check("lab_home", path, None));
+    }
     if mode == Mode::Repair {
         create_lab_home(path).map_err(|error| io_error("lab_home", path, error))?;
         *changed = true;
@@ -391,6 +404,38 @@ mod tests {
         assert_eq!(report.advisory_failures, ["env_file", "access_store"]);
         assert!(!home.exists());
         assert!(!env.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_serve_refuses_is_reported_and_never_created() {
+        let home = PathBuf::from("/dev/labby-setup-check");
+        for mode in [Mode::Check, Mode::Repair] {
+            let mut changed = false;
+            let check = check_lab_home(mode, &home, &mut changed).expect("lab_home check");
+            assert!(!check.ok);
+            assert_eq!(check.severity, SetupSeverity::Blocking);
+            let message = check.message.expect("reason");
+            assert!(
+                message.contains("/dev/labby-setup-check/artifacts")
+                    && message.contains("system directory `/dev`"),
+                "{message}"
+            );
+            assert!(!changed);
+            assert!(!home.exists());
+        }
+    }
+
+    #[test]
+    fn a_file_in_place_of_the_root_keeps_its_own_message() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("lab-home");
+        fs::write(&home, "").expect("file");
+        let check = check_lab_home(Mode::Repair, &home, &mut false).expect("lab_home check");
+        assert_eq!(
+            check.message.as_deref(),
+            Some("path exists but is not a directory")
+        );
     }
 
     #[test]
