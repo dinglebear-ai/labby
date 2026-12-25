@@ -46,6 +46,12 @@ class DevReleaseWorkflow(unittest.TestCase):
         self.assertNotIn('gh release', coordinate['run'])
         self.assertNotIn('gh pr merge', coordinate['run'])
 
+    def test_only_green_push_ci_starts_release_please(self):
+        jobs = yaml.safe_load((ROOT / '.github/workflows/release-please.yml').read_text())['jobs']
+        for name in ('stabilize-release-pr', 'release-please'):
+            self.assertIn("github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' "
+                          "&& github.event.workflow_run.conclusion == 'success')", jobs[name]['if'])
+
 
 if __name__ == '__main__':
     unittest.main()
