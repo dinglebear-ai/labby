@@ -74,6 +74,8 @@ pub(super) struct CostReading {
 struct NewAgent {
     /// Its newest total.
     micros: i64,
+    /// The last total of the one before.
+    last: i64,
     /// Likeliest first.
     bases: Vec<i64>,
 }
@@ -315,6 +317,7 @@ impl Recorder {
         let new_agent = self.restarted.remove(at.session)
             && at.provider == ProviderKind::Claude
             && before.is_some_and(|before| before.micros > 0);
+        let last = before.map_or(0, |before| before.micros);
         if before.is_some_and(|before| before.micros == micros) {
             if micros > 0 && !new_agent {
                 return;
@@ -330,10 +333,12 @@ impl Recorder {
         }
         let id = self.segment(at, now);
         let bases = new_agent.then(|| {
-            let last = before.map(|before| before.micros);
             // That of the one before, in case it was killed.
             let earlier = self.bases.get(at.session).copied();
-            let mut bases: Vec<_> = [last, earlier, Some(0)].into_iter().flatten().collect();
+            let mut bases: Vec<_> = [Some(last), earlier, Some(0)]
+                .into_iter()
+                .flatten()
+                .collect();
             bases.retain(|base| *base < micros);
             bases.dedup();
             bases
@@ -345,7 +350,13 @@ impl Recorder {
                 segment.row.cost_micros = None;
             }
             _ if segment.cost_unknown => {}
-            _ if let Some(bases) = bases => segment.new_agent = Some(NewAgent { micros, bases }),
+            _ if let Some(bases) = bases => {
+                segment.new_agent = Some(NewAgent {
+                    micros,
+                    last,
+                    bases,
+                })
+            }
             _ if let Some(new_agent) = &mut segment.new_agent => new_agent.micros = micros,
             Some(CostReading { micros: before, .. }) => {
                 // Below the last one, the agent counts from zero again.
@@ -372,25 +383,32 @@ impl Recorder {
         };
         let row = &mut segment.row;
         let before = row.cost_micros.unwrap_or(0);
-        let expected = weigh(row).and_then(|(model, weight)| {
-            let price = self.prices.get(&model)?;
-            #[allow(clippy::cast_precision_loss)]
-            Some(price * weight - before as f64)
-        });
+        let models = row.models.iter().filter(|one| one.counts.weight() > 0.0);
+        let expected: Option<f64> = models
+            .map(|one| Some(self.prices.get(&one.model)? * one.counts.weight()))
+            .sum();
+        #[allow(clippy::cast_precision_loss)]
+        let expected = expected.map(|expected| expected - before as f64);
         let spent = |base: &i64| new_agent.micros - base;
         #[allow(clippy::cast_precision_loss)]
         let off = |base: &i64| match expected {
             Some(expected) if expected > 0.0 => (spent(base) as f64 / expected).ln().abs(),
             _ => f64::INFINITY,
         };
-        let goes_on = new_agent.bases.first();
-        let base = goes_on
-            .filter(|base| off(base) <= PRICE_NOISE.ln())
-            .or_else(|| {
+        let first = new_agent.bases.first();
+        let base = if expected.is_some() {
+            let nearest = || {
                 let bases = new_agent.bases.iter();
                 bases.min_by(|a, b| off(a).total_cmp(&off(b)))
-            })
-            .filter(|base| off(base) <= PRICE_SPREAD.ln());
+            };
+            first
+                .filter(|base| off(base) <= PRICE_NOISE.ln())
+                .or_else(nearest)
+                .filter(|base| off(base) <= PRICE_SPREAD.ln())
+        } else {
+            // A model never used before. Nearly every agent goes on.
+            first.filter(|base| **base == new_agent.last || **base == 0)
+        };
         let Some(base) = base else {
             segment.cost_unknown = true;
             row.cost_micros = None;
@@ -405,6 +423,9 @@ impl Recorder {
         let cost = before.saturating_add(spent(base));
         row.cost_micros = Some(cost.min(MAX_MICROS));
         self.bases.insert(row.session.clone(), *base);
+        if expected.is_none() {
+            self.learn_price(id);
+        }
     }
 
     fn learn_price(&mut self, id: &str) {
@@ -739,24 +760,16 @@ fn segment_turn(segments: &HashMap<String, Segment>, id: &str) -> bool {
         .is_some_and(|segment| segment.row.turn.is_some())
 }
 
-/// The model that most of a row's cost is for, and what its tokens weigh.
-fn weigh(row: &UsageRow) -> Option<(Option<String>, f64)> {
-    let weight = |one: &ModelUse| one.counts.weight();
-    let most = row
-        .models
-        .iter()
-        .max_by(|a, b| weight(a).total_cmp(&weight(b)))?;
-    let all: f64 = row.models.iter().map(weight).sum();
-    (all > 0.0).then(|| (most.model.clone(), all))
-}
-
+/// Learn what a model's tokens cost from a turn that used hardly any other.
 #[allow(clippy::cast_precision_loss)]
 fn learn(prices: &mut HashMap<Option<String>, f64>, row: &UsageRow) {
+    let weight = |one: &ModelUse| one.counts.weight();
+    let all: f64 = row.models.iter().map(weight).sum();
     if row.provider == ProviderKind::Claude.as_str()
         && let Some(cost) = row.cost_micros.filter(|cost| *cost > 0)
-        && let Some((model, weight)) = weigh(row)
+        && let Some(most) = row.models.iter().find(|one| weight(one) > all * 0.9)
     {
-        prices.insert(model, cost as f64 / weight);
+        prices.insert(most.model.clone(), cost as f64 / all);
     }
 }
 
