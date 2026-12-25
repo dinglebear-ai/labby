@@ -32,6 +32,7 @@ use super::{
     GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Reopen, Rewind,
 };
 use crate::mcp_token::McpTokens;
+use crate::usage::{Place, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
@@ -94,6 +95,17 @@ impl Dispatcher {
     /// Whether the host still has a session.
     pub(crate) fn has_session(&self, uri: &str) -> bool {
         self.lock().sessions.contains_key(uri)
+    }
+
+    /// Let `record` note what an agent said it used in a turn of `chat`, if
+    /// use is recorded. Not to be called under the mapper's lock.
+    pub(crate) fn record_usage(
+        &self,
+        chat: &str,
+        turn: Option<&str>,
+        record: impl FnOnce(&Usage, &Place<'_>),
+    ) {
+        self.lock().record_usage(chat, turn, record);
     }
 
     /// Whether a client had the host approve the calls to an MCP server that
@@ -206,6 +218,23 @@ impl Dispatcher {
                 drop(written.await);
             }
         }
+    }
+
+    /// Give a session's replayed turns what they used. `said` has the agent's
+    /// ids of the messages it sent in each.
+    pub(crate) fn restore_use(
+        &self,
+        uri: &str,
+        turns: &mut [ahp_types::state::Turn],
+        said: &HashMap<String, Vec<String>>,
+    ) {
+        self.lock().restore_use(uri, turns, said);
+    }
+
+    /// The session's turns are on screen, so what they used is not looked up
+    /// again.
+    pub(crate) fn forget_use(&self, uri: &str) {
+        self.lock().set_past_use(uri, Vec::new());
     }
 
     /// Give a session's replayed turns the words that its agent does not have.
@@ -448,6 +477,11 @@ where
         #[cfg(unix)]
         super::resources::changesets::git::clear_left_behind(&folder);
         drop(self.inner.private.set(folder));
+    }
+
+    /// Record what every turn from now on uses in `usage`.
+    pub fn set_usage(&self, usage: Usage) {
+        self.inner.dispatcher.lock().usage = Some(usage);
     }
 
     /// Dispatches server actions on this host.
@@ -1908,6 +1942,7 @@ async fn run_session<S, P, A, M>(
                 chat,
             } => {
                 let copied = fork.is_some();
+                let fresh = !copied && resume.is_none();
                 let whole = fork.as_ref().is_some_and(|fork| fork.cursor_id.is_none());
                 if resume.is_some() || fork.is_some() {
                     inner.dispatcher.lock().set_partial(&uri, true);
@@ -1941,6 +1976,9 @@ async fn run_session<S, P, A, M>(
                 }
                 let failed = outcome.as_ref().err().map(|why| why.message.clone());
                 let mut core = inner.dispatcher.lock();
+                if let Some(usage) = core.usage.as_ref().filter(|_| fresh && failed.is_none()) {
+                    usage.fresh(session.as_str());
+                }
                 core.finish_create(&uri, outcome);
                 if let Some(OpenChat { opened, message }) = chat {
                     let answer = match failed {
@@ -3424,6 +3462,9 @@ where
     if created_at.is_some() && resume.is_none() {
         inner.dispatcher.lock().title_again(uri);
     }
+    if resume.is_some() {
+        read_past_use(&inner.dispatcher, uri, &owner, &id).await;
+    }
     let began = Instant::now();
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
@@ -3513,6 +3554,37 @@ where
         entry.extras.unprompted = true;
     }
     Ok((record, asked))
+}
+
+/// Most turns of a chat whose use is shown again.
+const MAX_PAST_TURNS: usize = 2_000;
+/// Longest that a chat waits for that.
+const PAST_USE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Look up what the session's turns used, for when the agent reads them out.
+/// A chat opens without it when that fails.
+async fn read_past_use(dispatcher: &Dispatcher, uri: &str, owner: &OwnerId, id: &SessionId) {
+    let usage = {
+        let core = dispatcher.lock();
+        // One whose turns are on screen has no use for it.
+        let unread = core.sessions.get(uri).is_some_and(|entry| entry.unread);
+        core.usage.clone().filter(|_| unread)
+    };
+    let Some(usage) = usage else {
+        return;
+    };
+    let read = usage.turns_of(owner, id, MAX_PAST_TURNS);
+    let why = match tokio::time::timeout(PAST_USE_TIMEOUT, read).await {
+        Ok(Ok(rows)) => return dispatcher.lock().set_past_use(uri, rows),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "it took too long".to_owned(),
+    };
+    tracing::warn!(
+        surface = "agent_host",
+        session = id.as_str(),
+        reason = %why,
+        "what a chat's earlier turns used could not be read, so they show without it; the chat opens as always"
+    );
 }
 
 /// Make the started adapter the session's, unless one exited since the start

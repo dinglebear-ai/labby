@@ -151,7 +151,7 @@ so a command they run there can still reach `~/.claude` and `~/.codex`. Give
 ### Account actions
 
 The page and the commands use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
-`lab:admin`, and acts only on the caller's own accounts:
+`lab:admin` (but for a person's own token use), and acts only on the caller's own accounts:
 
 | Action | Params | Does |
 | --- | --- | --- |
@@ -169,6 +169,7 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
 | `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
+| `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). The one action here that needs no `lab:admin`, except for `everyone` |
 
 `help` and `schema` describe these actions. A token is never returned.
 
@@ -250,6 +251,44 @@ subagents stay behind. Codex can refuse to go on with a
 session of another login; the turn then fails with what it says, and a new
 session is the way on.
 
+### Token use
+
+Workspace, Agent usage, and `labby auth account tokens` show how many tokens
+agent chats used, over time and split by person, machine, account, pool, agent,
+model or chat. This is not [plan usage](#plan-usage): it counts what ran through
+Labby, and a plan's limits count more than that.
+
+A person sees their own use. `--everyone` adds the others' and needs
+`lab:admin`. An administrator then sees which person used what, but not how
+another person named an account, a pool or a chat.
+
+- **What is counted.** New input, input read from and written to the provider's
+  cache, and output with its reasoning, as the agent reports them. A
+  subagent's use counts for the chat that started it. Codex reports each model
+  call and gives no cost. Claude reports each prompt with its subagents, by
+  model, and an estimate of the cost at API prices, which a plan does not
+  charge.
+- **What is not known is not zero.** A turn whose agent did not say what it used
+  is counted as a turn, and its tokens are `null` in the API and `unknown`
+  elsewhere. `turns_unknown`, `turns_partial`, `turns_without_cost` and
+  `turns_lost` say how much a total leaves out. Codex does not always name its
+  model; the chat's setting stands in where there is one.
+- **Each turn counts once,** also after a restart, when an agent reads a chat's
+  history out again, and when rows are saved a second time. A chat that moves to
+  another account in a turn gets a row for each.
+- **Old turns keep their numbers.** A chat opened after a restart shows again
+  what each turn used and cost. The chat waits at most half a second for that,
+  and opens without it when the record cannot be read. A
+  [fork](#starting-a-session)'s older turns show none: they ran in another chat.
+- **What is stored.** Counts, times and ids, with the agent's own id of the
+  turn's last message. No prompt, reply, title or path.
+- **When saving fails,** chats go on. Labby keeps the rows in memory and in
+  `usage-waiting.json`, tries again after 1 second and then after up to a minute,
+  and saves them once. Reports count the rows that wait, and say that saving
+  fails, why, and what to do. The log has one warning for each new cause and one
+  line when saving works again. After 10,000 waiting rows the oldest are
+  given up and counted as lost.
+
 ## Files and limits
 
 Everything lives under `<root>/agent-host/`:
@@ -258,6 +297,8 @@ Everything lives under `<root>/agent-host/`:
 | --- | --- |
 | `sessions.sqlite3` | the session index, and the [automations](#automations) and their runs |
 | `accounts.sqlite3` | accounts, pools and the sealed Claude tokens |
+| `usage.sqlite3` | what each turn used, see [Token use](#token-use) |
+| `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
@@ -303,6 +344,11 @@ code:
 
 ### Troubleshooting
 
+- **Token use shows as unknown**: the log has a warning for each such turn,
+  `a turn's token use is not known`, with the chat's id and why. A turn stopped
+  before the agent answered, or an agent that reports no use, are the usual ones.
+- **`Labby cannot save token use right now`**: the message names the cause, such as
+  a full disk. Nothing has to be repeated afterwards; Labby catches up.
 - **404 on `/v1/agent-host`**: the route is not mounted; see
   [Availability](#availability).
 - **`the agent host accepts browser connections only from this host's origin`**:
@@ -617,7 +663,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
 | `session/metaChanged` `_meta.acpContext` | `{"used", "size"}` of a `usage_update` with no turn open, as the agents send after a replay. Newer than any turn's `_meta.context`; it goes when a turn reports its own |
-| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. When no `token_usage` names its model, as with codex-acp, the model comes with the turn's end, from the answer's `_meta.quota.model_usage` if that lists one model. A turn that a client cancelled, and the parts of a turn before a steering message, have no model then. Agents do not repeat usage when they replay a session, so replayed turns have none |
+| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. When no `token_usage` names its model, as with codex-acp, the model comes with the turn's end, from the answer's `_meta.quota.model_usage` if that lists one model. A turn that a client cancelled, and the parts of a turn before a steering message, have no model then. An agent that reads its history out after a restart leaves out what each turn used, so those turns get it from the [record of token use](#token-use), with the turn's own cost as `_meta.turnCost` (`amount`, `currency`). A turn that the record does not have, or not all of, comes without |
 | `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes (of up to 1,024 that the host keeps), each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat |
 | `chat/truncated` from a client | `session/rewind`, `session/fork` or `session/new`: see [Going back](#going-back) |
 | `chat/truncated` from the host | `session_rewound`, when the agent goes back by itself, as after its own undo command |

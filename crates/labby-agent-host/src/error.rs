@@ -31,6 +31,9 @@ pub enum AgentHostError {
     /// The adapter process exited.
     #[error("agent provider process exited: {0}")]
     ProviderExited(String),
+    /// Something the host needs does not work now. The text says what to do.
+    #[error("{0}")]
+    Unavailable(String),
     /// Spawning or talking to a process or file failed.
     #[error("agent host I/O failed: {0}")]
     Io(#[from] std::io::Error),
@@ -74,6 +77,7 @@ impl AgentHostError {
             Self::Conflict(_) | Self::HeldElsewhere => "conflict",
             Self::Provider(_) => "upstream_error",
             Self::ProviderExited(_) => "not_connected",
+            Self::Unavailable(_) => "service_unavailable",
             Self::Io(_) | Self::Store(_) => "internal_error",
         }
     }

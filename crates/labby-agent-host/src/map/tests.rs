@@ -4171,6 +4171,7 @@ mod approvals;
 /// Orderings that once left a question unseen or a turn open.
 mod edges;
 mod reports;
+mod usage;
 
 fn exited(f: &Fixture) -> ProviderEvent {
     ProviderEvent::Exited {

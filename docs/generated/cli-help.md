@@ -1535,6 +1535,7 @@ Commands:
   default  Use an account for its provider's sessions that name none
   check    Check whether a session can start under an account
   usage    Show how much of its plan an account has used and when each limit resets
+  tokens   Show who used how many tokens in agent chats, by model, account, chat and more
   pool     Group accounts of one provider, and pick the one new sessions run under
 
 Options:
@@ -1902,6 +1903,70 @@ Options:
 
       --context <CONTEXT>
           Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account tokens`
+
+```text
+Show who used how many tokens in agent chats, by model, account, chat and more.
+
+Counts are what the agents report. A turn whose agent did not say is listed as unknown and not as zero.
+
+Usage: labby auth account tokens [OPTIONS]
+
+Options:
+      --by <BY>
+          What to split the tokens by
+
+          [default: model]
+          [possible values: person, machine, account, pool, agent, model, chat]
+
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --since <TIME>
+          Count turns that started since this time or day, such as 2026-12-25; the last 7 days when left out
+
+      --until <TIME>
+          Count turns that started before this time or day; now when left out
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --everyone
+          Show everyone's use, not only yours. Needs an administrator
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --only <WHAT=VALUE>
+          Count only turns with this value, such as agent=codex or account=work; "none" is a turn without one. Repeat for more
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --limit <LIMIT>
+          How many lines to list, the largest first
+
+          [default: 50]
 
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination

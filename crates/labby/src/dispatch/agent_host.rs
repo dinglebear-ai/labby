@@ -22,6 +22,7 @@ use labby_agent_host::host::{Connector, Dispatcher, Host};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
+use labby_agent_host::usage::Usage;
 use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue};
 use labby_auth::upstream::encryption::{EncryptionKey, open_with_aad, seal_with_aad};
 use labby_primitives::action::{ActionSpec, ParamSpec};
@@ -37,6 +38,7 @@ use crate::dispatch::helpers::{
 pub mod automations;
 pub mod mcp_tokens;
 pub mod peers;
+pub mod usage;
 
 /// Service name.
 pub const SERVICE: &str = "agent_host";
@@ -334,6 +336,58 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "{ signed_out }",
         output_schema: None,
     },
+    ActionSpec {
+        name: usage::REPORT,
+        description: "Show how many tokens agent chats used: input, cached input and output, with the cost where the agent gives one, in total, over time and split by person, machine, account, pool, agent, model or chat. A count nobody knows is null, and never zero",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "since",
+                ty: "string",
+                required: false,
+                description: "Turns that started at or after this time or day; 7 days before `until` when left out",
+            },
+            ParamSpec {
+                name: "until",
+                ty: "string",
+                required: false,
+                description: "Turns that started before this time or day; now when left out",
+            },
+            ParamSpec {
+                name: "by",
+                ty: "string",
+                required: false,
+                description: "What to split it by: `person`, `machine`, `account`, `pool`, `agent`, `model` (when left out) or `chat`",
+            },
+            ParamSpec {
+                name: "only",
+                ty: "object",
+                required: false,
+                description: "Count only turns with these values, such as {\"agent\": \"codex\", \"pool\": null}; the keys are those of `by`, the values are a group's `key`",
+            },
+            ParamSpec {
+                name: "everyone",
+                ty: "boolean",
+                required: false,
+                description: "Everyone's use and not only yours; needs an administrator",
+            },
+            ParamSpec {
+                name: "time_zone",
+                ty: "string",
+                required: false,
+                description: "Where days begin, such as `America/New_York`; UTC when left out",
+            },
+            ParamSpec {
+                name: "limit",
+                ty: "integer",
+                required: false,
+                description: "How many groups to list, the largest first; 50 when left out",
+            },
+        ],
+        returns: "UsageReport",
+        output_schema: None,
+    },
 ];
 
 /// What a bound surface supplies: the verified owner, the account store and
@@ -346,6 +400,8 @@ pub struct AgentHostDispatchContext {
     pub accounts: Arc<Accounts>,
     /// The caller's way to linked Labbys.
     pub links: Result<peers::Links, ToolError>,
+    /// What the caller may see of token use.
+    pub caller: usage::UsageCaller,
 }
 
 /// Dispatch an account action for a bound owner.
@@ -499,6 +555,7 @@ pub async fn dispatch(
             let name = require_str(&params, "upstream")?;
             context.links.clone()?.sign_out(name).await
         }
+        usage::REPORT => usage::report(context, &params).await,
         unknown => Err(unknown_action(unknown)),
     }
 }
@@ -584,6 +641,64 @@ pub async fn installation_accounts(
         .cloned()
 }
 
+/// The installation's session index, opened once.
+async fn installation_sessions() -> Result<SqliteSessionStore, ToolError> {
+    static SESSIONS: OnceCell<SqliteSessionStore> = OnceCell::const_new();
+    SESSIONS
+        .get_or_try_init(|| async {
+            let sealer = installation_sealer().await?;
+            tokio::task::spawn_blocking(|| {
+                let paths = crate::installation::InstallationPaths::resolve()
+                    .map_err(host_failed)?;
+                let database = paths.root().join("agent-host").join("sessions.sqlite3");
+                #[cfg(unix)]
+                crate::dispatch::helpers::create_db_file_0600(&database);
+                SqliteSessionStore::open_at(&database)
+                    .map(|store| store.with_sealer(sealer))
+                    .map_err(|error| host_failed(error.with_advice()))
+            })
+            .await
+            .map_err(|_| host_failed("the work broke off"))?
+        })
+        .await
+        .cloned()
+}
+
+static USAGE: OnceCell<Usage> = OnceCell::const_new();
+
+/// The record of token use, started once. It goes on when its file fails.
+async fn installation_usage(preferences: &AgentHostPreferences) -> Result<Usage, ToolError> {
+    USAGE
+        .get_or_try_init(|| async {
+            let accounts = installation_accounts(preferences).await?;
+            let (folder, machine) = tokio::task::spawn_blocking(|| {
+                let paths =
+                    crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
+                let machine = crate::dispatch::setup::access_bootstrap::installation_id(&paths)
+                    .map_err(open_failed)?;
+                Ok::<_, ToolError>((paths.root().join("agent-host"), machine))
+            })
+            .await
+            .map_err(open_failed)??;
+            Ok(Usage::start(&folder, &machine, Some(accounts)).await)
+        })
+        .await
+        .cloned()
+}
+
+/// Call `open` until it works, waiting twice as long after each failure.
+async fn keep_trying<T, F: Future<Output = Result<T, ToolError>>>(open: impl Fn() -> F) -> T {
+    let mut wait = std::time::Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(wait).await;
+        match open().await {
+            Ok(opened) => return opened,
+            Err(error) => tracing::debug!(service = SERVICE, kind = error.kind(), "still failing"),
+        }
+        wait = (wait * 2).min(std::time::Duration::from_mins(10));
+    }
+}
+
 /// Provider events the host has not read yet; adapters wait when it is full.
 const PROVIDER_EVENT_BUFFER: usize = 256;
 /// How long a shutdown waits for the replies it cuts off to be written down.
@@ -611,18 +726,7 @@ pub async fn installation_host(
 ) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
         let accounts = installation_accounts(preferences).await?;
-        let sealer = installation_sealer().await?;
-        let store = tokio::task::spawn_blocking(|| {
-            let paths = crate::installation::InstallationPaths::resolve().map_err(host_failed)?;
-            let database = paths.root().join("agent-host").join("sessions.sqlite3");
-            #[cfg(unix)]
-            crate::dispatch::helpers::create_db_file_0600(&database);
-            SqliteSessionStore::open_at(&database)
-                .map(|store| store.with_sealer(sealer))
-                .map_err(|error| host_failed(error.with_advice()))
-        })
-        .await
-        .map_err(|_| host_failed("the work broke off"))??;
+        let store = installation_sessions().await?;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
         let mut custom = std::collections::BTreeMap::new();
@@ -659,6 +763,7 @@ pub async fn installation_host(
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
         let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
+        let usage = installation_usage(preferences).await;
         let host = Host::with_agents(
             preferences.limits(),
             agents,
@@ -667,6 +772,24 @@ pub async fn installation_host(
             accounts,
             AcpMapper::new(events),
         );
+        match usage {
+            Ok(usage) => host.set_usage(usage),
+            // Chats do not wait for it.
+            Err(error) => {
+                tracing::error!(
+                    service = SERVICE,
+                    kind = error.kind(),
+                    %error,
+                    "token use is not recorded, because its record could not be opened; Labby keeps trying"
+                );
+                let host = host.clone();
+                let preferences = preferences.clone();
+                drop(tokio::spawn(async move {
+                    host.set_usage(keep_trying(|| installation_usage(&preferences)).await);
+                    tracing::info!(service = SERVICE, "token use is recorded again");
+                }));
+            }
+        }
         // Agents get Labby's tools only where Labby signs its own tokens.
         let tokens = oauth.map(mcp_tokens::installation);
         if let Some(tokens) = &tokens {
@@ -726,6 +849,9 @@ pub async fn shutdown_installation_host() {
                 "stopped before every reply that was cut off was written down"
             );
         }
+    }
+    if let Some(usage) = USAGE.get() {
+        usage.flush().await;
     }
 }
 
@@ -923,7 +1049,20 @@ mod tests {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
             links: peers::Links::new(None, "user-test", None),
+            caller: usage::UsageCaller::default(),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_record_that_cannot_be_opened_is_tried_again() {
+        let tries = std::cell::Cell::new(0);
+        let opened = keep_trying(|| {
+            tries.set(tries.get() + 1);
+            let works = tries.get() == 4;
+            async move { works.then_some("opened").ok_or_else(|| host_failed("closed")) }
+        });
+        assert_eq!(opened.await, "opened");
+        assert_eq!(tries.get(), 4);
     }
 
     #[tokio::test]
@@ -1143,6 +1282,7 @@ mod tests {
             owner: OwnerId::new("user-other"),
             accounts: Arc::clone(&context.accounts),
             links: context.links.clone(),
+            caller: usage::UsageCaller::default(),
         };
         let error = dispatch(
             &other,
@@ -1171,11 +1311,11 @@ mod tests {
     }
 
     #[test]
-    fn every_account_action_requires_admin() {
+    fn every_action_but_a_persons_own_usage_requires_admin() {
         for spec in ACTIONS {
             assert_eq!(
                 spec.requires_admin,
-                !matches!(spec.name, "help" | "schema"),
+                !matches!(spec.name, "help" | "schema" | usage::REPORT),
                 "{}",
                 spec.name
             );
