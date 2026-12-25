@@ -105,10 +105,13 @@ shard to pass.
 Independent policy, repository-contract, protected-docs and unconditional
 verification workflows also run.
 That classifier maps the changed file list into stable routing categories:
-`all`, `docs`, `docs_check`, `workflow`, `rust_compile`, `rust_test`, `web`,
-`browser_extension`, `npm`, `security`,
-`javascript_advisories`, `release`, `unraid`, and `verification`. Scheduled and manual runs enable every category so periodic/manual
-validation stays broad.
+`all`, `docs`, `docs_check`, `native_plugins`, `workflow`, `rust_compile`,
+`rust_test`, `web`, `browser_extension`, `npm`, `security`,
+`javascript_advisories`, `release`, `unraid`, `verification`, `rust_api`,
+`rust_features`, `codemode`, `mcp_conformance`, `lifecycle_conformance`,
+`installer`, and `extended`. Scheduled and manual runs enable every category so
+periodic/manual validation stays broad. So does a run whose changed-file list
+cannot be read or is empty.
 
 The list holds every path the change adds, edits, or removes, spelled exactly as
 Git stores it. A moved file counts under both its old and its new path, so moving
@@ -155,9 +158,10 @@ missing components, still fail. The job runs the adapter regression suite
 before validation, and the `Repository Contract` aggregate still requires the
 contract job to succeed.
 
-That window: `ci.yml` always comes from the merge ref, so a pull request that
-adds a routing key gates on a key the trusted classifier cannot emit, and every
-already-open pull request against an older base hits it too.
+Pinning the classifier to the base commit leaves a window: `ci.yml` always comes
+from the merge ref, so a pull request that adds a routing key gates on a key the
+trusted classifier cannot emit, and every already-open pull request against an
+older base hits it too.
 
 That window must fail **open**. An unknown output evaluates to the empty
 string, and `'' == 'true'` is false — so without reconciliation the gated job

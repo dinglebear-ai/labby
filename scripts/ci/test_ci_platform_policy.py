@@ -337,8 +337,9 @@ class ChangedPathResolutionTests(unittest.TestCase):
             "quote": 'crates/labby/src/a"b.rs',
             "tab": "crates/labby/src/a\tb.rs",
             "line separator": "crates/labby/src/a\u2028b.rs",
-            "not UTF-8": os.fsdecode(b"crates/labby/src/caf\xe8.rs"),
         }
+        if sys.platform != "darwin":  # APFS refuses to create a name that is not UTF-8.
+            names["not UTF-8"] = os.fsdecode(b"crates/labby/src/caf\xe8.rs")
         for label, name in names.items():
             with self.subTest(label):
                 self.git("reset", "-q", "--hard", self.base)
@@ -347,6 +348,32 @@ class ChangedPathResolutionTests(unittest.TestCase):
                 self.assertEqual([name], paths)
                 for key in ("rust_compile", "rust_test", "rust_api"):
                     self.assertEqual("true", routed[key], key)
+
+    def test_the_changed_file_list_returns_the_names_it_was_given(self) -> None:
+        from scripts.ci.changed_paths import read_paths, write_paths
+        listing = self.temp / "round-trip.txt"
+        names = [" leading", "trailing ", "a\tb", "a\rb", "a\x0cb", "a\u2028b", os.fsdecode(b"caf\xe8")]
+        write_paths(listing, names)
+        self.assertEqual(names, read_paths(listing))
+        write_paths(listing, [])
+        self.assertEqual([], read_paths(listing))
+
+    def test_the_list_ends_at_the_pull_request_head(self) -> None:
+        # CI checks out the merge commit, which is not the pull request's head.
+        self.write("crates/labby/src/new.rs")
+        head = self.commit()
+        self.write("apps/web/lib/later.ts")
+        listing = self.temp / "changed-files.txt"
+        env = {"PR_BASE_SHA": self.base, "PR_HEAD_SHA": head, "HEAD_SHA": self.commit()}
+        self.run_classifier("--event", "pull_request", "--write-changed-files", str(listing), **env)
+        self.assertEqual("crates/labby/src/new.rs\n", listing.read_text())
+
+    def test_an_unlistable_diff_routes_everything(self) -> None:
+        listing = self.temp / "changed-files.txt"
+        env = {"PR_BASE_SHA": self.base, "PR_HEAD_SHA": "f" * 40}
+        routed = self.run_classifier("--event", "pull_request", "--write-changed-files", str(listing), **env)
+        self.assertEqual("", listing.read_text())
+        self.assertEqual({"true"}, set(routed.values()))
 
     def test_a_moved_document_stays_out_of_the_product_lanes(self) -> None:
         self.move("docs/guide.md", "docs/dev/guide.md")
