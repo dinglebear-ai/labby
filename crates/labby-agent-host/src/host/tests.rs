@@ -160,6 +160,8 @@ struct StartControl {
     fail_once: Mutex<std::collections::HashSet<String>>,
     /// Agent sessions that a process outside the host has open.
     held: Mutex<std::collections::HashSet<String>>,
+    /// Sessions whose agent does not answer a close.
+    stuck: Mutex<Vec<SessionId>>,
     /// The next start fails.
     fail_start: std::sync::atomic::AtomicBool,
     /// This provider's agents take no fork.
@@ -294,7 +296,8 @@ impl ProviderRuntime for Provider {
             tokio::time::sleep(Duration::from_millis(300)).await;
             self.0.lock().unwrap().push(format!("closed {session_id}"));
         }
-        if session_id.as_str().starts_with("stuck") {
+        let stuck = self.1.stuck.lock().unwrap().contains(session_id);
+        if stuck || session_id.as_str().starts_with("stuck") {
             return Err(crate::AgentHostError::Provider("no answer".into()));
         }
         Ok(())

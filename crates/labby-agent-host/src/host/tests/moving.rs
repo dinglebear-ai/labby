@@ -1392,3 +1392,159 @@ async fn a_refused_session_leaves_no_folders_behind() {
     let made = std::fs::read_dir(mac.root.path().join("state/workspaces"));
     assert_eq!(made.map_or(0, Iterator::count), 0);
 }
+
+/// Change a held entry behind the host's back.
+fn change(machine: &Machine, uri: &str, with: impl FnOnce(&mut SessionRecord)) {
+    let dispatcher = machine.host.dispatcher();
+    let mut core = dispatcher.lock();
+    let entry = core.sessions.get_mut(uri).unwrap();
+    with(entry.record.as_mut().unwrap());
+}
+
+#[tokio::test]
+async fn a_history_taken_halfway_is_given_back_when_the_move_is_asked_about() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _) = den.session().await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id).await.unwrap();
+    // As after a commit that could neither end nor be undone.
+    let note = den.root.path().join("state/moved/6d31.json");
+    let mut left: Value = serde_json::from_slice(&std::fs::read(&note).unwrap()).unwrap();
+    left["taken"] = json!(false);
+    std::fs::write(&note, left.to_string()).unwrap();
+    step(&mut here, "offer", json!({})).await.unwrap_err();
+    assert!(den.has_agent_session() && !note.exists());
+}
+
+#[tokio::test]
+async fn chats_that_clash_are_not_received() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, two, _) = several(&den).await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    // Two chats with one id.
+    let mut twice = offer.clone();
+    twice["manifest"]["chats"][2]["session"] = twice["manifest"]["chats"][1]["session"].clone();
+    let why = receive(&mut there, &twice, &mac.uri_of()).await;
+    assert!(why.unwrap_err().contains("not the chats of one session"));
+    // One that is here, and that the index does not have yet.
+    let create = json!({
+        "channel": two, "provider": "claude", "workingDirectories": [mac.uri_of()],
+    });
+    let created = there.call("createSession", create).await;
+    assert!(created.get("error").is_none(), "{created}");
+    mac.store.0.lock().unwrap().clear();
+    let why = receive(&mut there, &offer, &mac.uri_of()).await;
+    assert!(why.unwrap_err().contains("already has the session"));
+    assert_eq!(waiting(&mac), 0);
+}
+
+#[tokio::test]
+async fn a_named_account_is_for_the_sessions_own_agent() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, _, three) = several(&den).await;
+    let mut there = mac.client().await;
+    let mut offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let chats = offer["manifest"]["chats"].as_array_mut().unwrap();
+    let is_three = |chat: &Value| chat["session"] == json!(id_of(&three));
+    let other = chats.iter().position(is_three).unwrap();
+    chats[other]["provider"] = json!("codex");
+    let params = json!({
+        "manifest": offer["manifest"], "extras": offer["extras"],
+        "workingDirectories": [mac.uri_of()], "account": "work",
+    });
+    step(&mut there, "receive", params).await.unwrap();
+    let note = mac.root.path().join("state/incoming/6d31/session.json");
+    let note: Value = serde_json::from_slice(&std::fs::read(note).unwrap()).unwrap();
+    for (at, record) in note["records"].as_array().unwrap().iter().enumerate() {
+        let account = if at == other { "default" } else { "work" };
+        assert_eq!(record["account"], account, "{at}");
+    }
+}
+
+#[tokio::test]
+async fn a_chat_that_another_session_took_meanwhile_is_not_put_in_place() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, two, _) = several(&den).await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    // The agent session of the second chat, not of the first.
+    let taken = json!({
+        "channel": "ahp-session:/other", "provider": "claude",
+        "workingDirectories": [mac.uri_of()],
+        "_meta": {"acp": {"sessionId": id_of(&two)}},
+    });
+    let created = there.call("createSession", taken).await;
+    assert!(created.get("error").is_none(), "{created}");
+    until(|| {
+        let rows = mac.store.0.lock().unwrap();
+        let other = rows.get(&SessionId::new("other"));
+        other.is_some_and(|row| row.provider_session_id.is_some())
+    })
+    .await;
+    step(&mut there, "finish", id).await.unwrap_err();
+    assert!(!mac.has_agent_session() && !has_history(&mac, &two));
+    assert_eq!(waiting(&mac), 1, "it can still be finished");
+}
+
+#[tokio::test]
+async fn a_session_without_its_history_stays() {
+    let den = Machine::new();
+    let (mut here, two, _) = several(&den).await;
+    std::fs::remove_file(den.transcript_of(&two)).unwrap();
+    let why = step(&mut here, "offer", json!({})).await.unwrap_err();
+    assert!(why.contains("has no history of this session"), "{why}");
+    // None of its chats had a message.
+    std::fs::remove_file(den.transcript()).unwrap();
+    for uri in [URI, two.as_str()] {
+        let dispatcher = den.host.dispatcher();
+        let mut core = dispatcher.lock();
+        core.sessions.get_mut(uri).unwrap().extras.unprompted = true;
+    }
+    let why = step(&mut here, "offer", json!({})).await.unwrap_err();
+    assert!(why.contains("has no message yet"), "{why}");
+}
+
+#[tokio::test]
+async fn a_chats_own_folder_is_kept_when_it_leaves() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, two, _) = several(&den).await;
+    let mut there = mac.client().await;
+    // One that works in a folder that Labby made for it alone.
+    let hex: String = (id_of(&two).as_str().bytes())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let own = den.root.path().join("state/workspaces").join(&hex);
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("work"), "x").unwrap();
+    change(&den, &two, |record| record.working_directories.clear());
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id).await.unwrap();
+    let kept = den.root.path().join("state/moved").join(hex + ".files");
+    assert!(kept.join("work").is_file() && !own.exists());
+}
+
+#[tokio::test]
+async fn an_offer_too_long_to_send_is_refused() {
+    let den = Machine::new();
+    let (mut here, _) = den.session().await;
+    let long = "x".repeat(3 * 1024 * 1024);
+    {
+        let dispatcher = den.host.dispatcher();
+        let mut core = dispatcher.lock();
+        core.sessions.get_mut(URI).unwrap().extras.system_prompt = Some(long.into());
+    }
+    let why = step(&mut here, "offer", json!({})).await.unwrap_err();
+    assert!(why.contains("too long to send"), "{why}");
+}
+
+#[tokio::test]
+async fn a_chat_whose_agent_does_not_let_go_keeps_the_session() {
+    let den = Machine::new();
+    let (mut here, two, _) = several(&den).await;
+    den.provider.1.stuck.lock().unwrap().push(id_of(&two));
+    let why = step(&mut here, "offer", json!({})).await.unwrap_err();
+    assert!(why.contains("did not say that it closed"), "{why}");
+}
