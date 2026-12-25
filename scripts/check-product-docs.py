@@ -411,8 +411,8 @@ def cli_argument_error(arguments: list[str], commands: dict[tuple[str, ...], str
     return None
 
 
-def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
-    """Collect `labby ...` arguments from shell fences and inline code, by line."""
+def documented_cli_invocations(text: str, program: str = "labby") -> list[tuple[int, list[str]]]:
+    """Collect `labby ...` (or other program) arguments from shell fences and inline code, by line."""
     found: list[tuple[int, list[str]]] = []
     prefix = r"(?:\w+=\S*|sudo)"  # `NAME=value labby ...` and `sudo labby ...`
 
@@ -431,7 +431,7 @@ def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
             if token and set(token) <= set("();<>|&"):
                 while re.fullmatch(prefix, tokens[start]):
                     start += 1
-                if tokens[start] == "labby":
+                if tokens[start] == program:
                     found.append((line, tokens[start + 1 : index]))
                 start = index + 1
 
@@ -447,9 +447,9 @@ def documented_cli_invocations(text: str) -> list[tuple[int, list[str]]]:
             collect(line, command.replace("\\\n", " ").strip().removeprefix("$ "))
             line += command.count("\n")
     prose = fence.sub(blank, text)
-    for match in re.finditer(rf"`((?:{prefix}\s+)*labby\s[^`]+)`", prose):
+    for match in re.finditer(rf"`((?:{prefix}\s+)*{program}\s[^`]+)`", prose):
         source = re.sub(r"<[^<>]+>", "VALUE", match[1])
-        if re.match(r"labby\s+[A-Z]", source):  # `labby RESOURCE ACTION` describes the grammar.
+        if re.match(rf"{program}\s+[A-Z]", source):  # `labby RESOURCE ACTION` describes the grammar.
             continue
         choice = re.search(r"\S+(?:\|\S+)+", source)
         for word in choice[0].split("|") if choice else [""]:
@@ -475,6 +475,19 @@ def validate_documented_cli_commands(failures: list[str]) -> None:
         failures.append(f"{cli_reference}: resource groups list unknown command {group}")
     for group in sorted(public - groups):
         failures.append(f"{cli_reference}: resource groups omit labby {group}")
+
+
+def validate_documented_just_recipes(paths: list[Path], failures: list[str]) -> None:
+    """Reject `just NAME` commands whose recipe or alias the root Justfile does not define."""
+    justfile = (ROOT / "Justfile").read_text(encoding="utf-8")
+    recipes = set(re.findall(r"(?m)^@?([A-Za-z_][\w-]*)(?:[ \t][^\n:]*)?:(?!=)", justfile))
+    recipes.update(re.findall(r"(?m)^alias[ \t]+([A-Za-z_][\w-]*)[ \t]*:=", justfile))
+    for path in paths:
+        for line, arguments in documented_cli_invocations(path.read_text(encoding="utf-8"), "just"):
+            words = [word for word in arguments if not re.match(r"[\w-]+=", word)]
+            # `just --list` and the ellipsis in `just ...` name no recipe.
+            if words and re.match(r"[A-Za-z_]", words[0]) and words[0] not in recipes:
+                failures.append(f"{rel(path)}:{line}: {words[0]} is not a recipe in the Justfile")
 
 
 def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
@@ -546,6 +559,7 @@ def main() -> int:
     validate_install_config_deployment_contracts(failures)
     validate_shipped_skill_cli_examples(failures)
     validate_documented_cli_commands(failures)
+    validate_documented_just_recipes(paths, failures)
 
     if failures:
         print(f"product docs check failed ({len(failures)} issue(s)):", file=sys.stderr)

@@ -1,7 +1,7 @@
 ---
 title: "Reverse Proxy Deployment"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Reverse Proxy Deployment
@@ -219,8 +219,7 @@ labby doctor proxy \
 The repository also ships `plugins/scripts/protected-mcp-smoke` as a thin
 compatibility wrapper around the same command. Use `LABBY_BIN=/path/to/labby`
 or `--labby-bin /path/to/labby` with that wrapper when testing a specific
-binary. There is no `just protected-mcp-smoke` target and no
-`scripts/protected-mcp-smoke` path in the current repository.
+binary.
 
 The check verifies app health, route-specific protected-resource metadata, and
 the expected unauthenticated OAuth bearer challenge on the protected route.

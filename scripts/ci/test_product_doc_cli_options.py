@@ -167,5 +167,64 @@ class DocumentedCliCommandsTests(unittest.TestCase):
         )
 
 
+class DocumentedJustRecipesTests(unittest.TestCase):
+    JUSTFILE = (
+        'set shell := ["bash", "-c"]\nprofile := "release"\nalias t := test\n\n'
+        "@check:\n    cargo check\ntest: check\n    echo inner: done\n"
+        'view item="base:one":\n    true\n_private *ARGS: test\n    true\n'
+    )
+
+    def failures(self, text: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Justfile").write_text(self.JUSTFILE, encoding="utf-8")
+            page = root / "guide.md"
+            page.write_text(text, encoding="utf-8")
+            found: list[str] = []
+            with patch.object(PRODUCT_DOCS, "ROOT", root):
+                PRODUCT_DOCS.validate_documented_just_recipes([page], found)
+            return found
+
+    def test_recipes_aliases_and_plain_prose_are_accepted(self):
+        text = (
+            "```bash\njust\njust --list\njust check && just t # both\nCI=1 just profile=dev view button\n"
+            "just _private --flag\n```\n`just <recipe>`, `just check|test`, `just ...`; just to be clear.\n"
+            "```text\njust gone\n```\n"
+        )
+        self.assertEqual(self.failures(text), [])
+
+    def test_names_that_are_not_recipes_are_reported(self):
+        text = (
+            "- `just smoke -- --app-url https://lab.example.com --mcp-url\n  https://mcp.example.com`\n"
+            "```sh\n$ just check; just gone\njust profile\njust echo\njust set\njust chec\n```\n"
+        )
+        self.assertEqual(
+            self.failures(text),
+            [
+                "guide.md:4: gone is not a recipe in the Justfile",
+                "guide.md:5: profile is not a recipe in the Justfile",
+                "guide.md:6: echo is not a recipe in the Justfile",
+                "guide.md:7: set is not a recipe in the Justfile",
+                "guide.md:8: chec is not a recipe in the Justfile",
+                "guide.md:1: smoke is not a recipe in the Justfile",
+            ],
+        )
+
+    def test_the_command_line_check_reports_documented_recipes(self):
+        errors = io.StringIO()
+        original = Path.read_text
+
+        def without_docs_check(path, *args, **kwargs):
+            text = original(path, *args, **kwargs)
+            return text.replace("\ndocs-check:", "\nother:") if path.name == "Justfile" else text
+
+        with (
+            patch.object(Path, "read_text", without_docs_check),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(PRODUCT_DOCS.main(), 1)
+        self.assertRegex(errors.getvalue(), r"AGENTS\.md:\d+: docs-check is not a recipe in the Justfile")
+
+
 if __name__ == "__main__":
     unittest.main()

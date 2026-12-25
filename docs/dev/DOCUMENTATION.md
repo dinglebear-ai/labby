@@ -1,7 +1,7 @@
 ---
 title: "Documentation Maintenance"
 created: "2026-09-27"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Documentation Maintenance
@@ -258,7 +258,9 @@ shipped skill CLI examples. In the [CLI](../surfaces/CLI.md) and
 command in a shell fence or inline code with the generated CLI help: command words
 and options must exist, while operand values, operand counts, and missing arguments
 are not judged. The CLI resource-group table must name exactly the public top-level
-commands. Finish with
+commands. In every canonical product doc and `AGENTS.md`, the first recipe of a
+`just ...` command must be a recipe or alias in the root `Justfile`; further
+words are not judged. Finish with
 `git diff --check` and confirm the protected trees were not changed. A passing
 link checker proves link integrity, not that every product claim is correct;
 manual source comparison remains required.
