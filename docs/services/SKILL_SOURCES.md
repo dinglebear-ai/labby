@@ -17,7 +17,7 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 
 | Action | Effect |
 | --- | --- |
-| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), and every skill in the commit with its description, `skill://` URI, and whether it is served, shadowed by an earlier source, or invalid |
+| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), and every skill in the commit with its description, `skill://` URI, and whether it is served, shadowed by an earlier source, or invalid (not served, with the reason) |
 | `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
 | `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it |
@@ -43,11 +43,17 @@ What a refused source serves depends on what no longer fits:
   with no previous commit serves nothing.
 - **The commit in use no longer fits**, because the directory, an Artifact, or
   an earlier source grew. The source serves nothing. It comes back at the next
-  rescan that has room for it, without a new commit.
+  rescan or sync that has room for it, without a new commit.
 
 `skill_sources.list` gives the reason in the source's last error, with the limit
 and the size needed, and marks the skills it leaves out as invalid. Labby also
 logs a warning.
+
+When the Skills in `$LABBY_HOME/skills` themselves break a limit, nothing new is
+published, from the directory or from any source: what was live stays live, and
+after a start only bundled Skills and active Artifact Skills are served. A skill
+that is not served for this reason is marked invalid and its source's last error
+says so. The next rescan or sync after the directory fits again publishes it.
 
 An Artifact activation that would exceed a limit is still refused; it does not
 displace a source that is being served.

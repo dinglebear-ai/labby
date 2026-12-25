@@ -59,17 +59,16 @@ fn event_roots(home: &Path, root: &Path) -> Vec<PathBuf> {
     roots
 }
 
-/// Rescan off the async runtime, publish, and report what changed. Returns
-/// the reason when the new skill set was refused and the previous one stays
-/// live.
-pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> Result<(), String> {
+/// Rescan off the async runtime, publish, and report what changed.
+async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> Result<(), String> {
     publish(on_change, || {
         first_party_generation_manager().rescan_local_skills()
     })
     .await
 }
 
-/// [`rescan`] with another way to scan and publish.
+/// Run `scan` off the async runtime and report what changed. Returns the
+/// reason when the new skill set was refused and the previous one stays live.
 pub(super) async fn publish(
     on_change: &(dyn Fn() + Send + Sync),
     scan: impl FnOnce() -> LocalRescanOutcome + Send + 'static,

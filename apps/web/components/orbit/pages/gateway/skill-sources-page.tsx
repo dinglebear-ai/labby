@@ -41,7 +41,7 @@ export const MIN_INTERVAL_SECS = 30
 /** One status per source, in the Orbit badge vocabulary. */
 export function skillSourceStatus(source: SkillSource): { label: string; tone: OrbitTone; failing: boolean } {
   if (source.syncing) return { label: 'Syncing', tone: 'accent', failing: false }
-  if (source.last_error) return { label: source.commit ? 'Fetch failing' : 'Failing', tone: 'error', failing: true }
+  if (source.last_error) return { label: source.commit ? 'Sync failing' : 'Failing', tone: 'error', failing: true }
   if (!source.commit) return { label: 'Pending', tone: 'warn', failing: false }
   return { label: 'Synced', tone: 'success', failing: false }
 }

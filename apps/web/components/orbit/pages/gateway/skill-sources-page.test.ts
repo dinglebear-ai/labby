@@ -14,7 +14,7 @@ test('skill source status reflects sync, error and commit state', () => {
   assert.equal(skillSourceStatus(source({ syncing: true, last_error: 'x' })).label, 'Syncing')
   assert.equal(skillSourceStatus(source({ last_error: 'boom' })).label, 'Failing')
   const stale = skillSourceStatus(source({ commit: 'abc', last_error: 'boom' }))
-  assert.equal(stale.label, 'Fetch failing')
+  assert.equal(stale.label, 'Sync failing')
   assert.equal(stale.failing, true)
 })
 
