@@ -8,17 +8,20 @@
 //! Labby's own, with those settings, the last commit's id and a copy of the
 //! index, and take only the objects from the repository. They do not read the
 //! person's own configuration either: Git LFS, for one, lets the repository
-//! name programs.
+//! name programs. That folder is in Labby's private one, since sandboxes let
+//! agents write to the temporary folder, and what is in it can name programs.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Read as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use cap_fs_ext::OpenOptionsSyncExt as _;
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
 use tokio::io::AsyncReadExt as _;
@@ -28,6 +31,7 @@ use super::super::{etag, open_file};
 
 /// The settings that say what a file's content is and whether it changed.
 const SETTINGS: &[&str] = &[
+    "core.attributesfile",
     "core.autocrlf",
     "core.checkstat",
     "core.eol",
@@ -42,6 +46,19 @@ const SETTINGS: &[&str] = &[
 /// Most repositories that borrow objects from one another; `git` has the same
 /// limit.
 const MAX_BORROWED: usize = 5;
+
+/// Most folders of borrowed objects, and most bytes of one list of them.
+const MAX_LENDERS: usize = 100;
+const MAX_LENDERS_LIST: u64 = 64 << 10;
+
+/// Most bytes of an index. One with a million files has about 100 MiB.
+const MAX_INDEX: u64 = 128 << 20;
+
+/// Where Labby's own `git` folders are, below its private folder.
+const OWN_FOLDERS: &str = "agent-host/git";
+
+/// A `git` folder this old is one that Labby did not get to delete.
+const LEFT_BEHIND: Duration = Duration::from_hours(1);
 
 /// Most files in one changeset. With more, a folder of build output is most
 /// likely not ignored, and no client could show the list.
@@ -60,6 +77,8 @@ pub(super) enum Failure {
     NotARepository,
     /// The repository's own data is Labby's.
     Private,
+    /// The folder holds Labby's own state, or there is none.
+    NoFolder,
     TooManyFiles,
     TooLarge,
     /// `git` is missing, failed or took too long.
@@ -71,7 +90,7 @@ impl Failure {
     pub(super) const fn kind(&self) -> &'static str {
         match self {
             Self::NotARepository => "notARepository",
-            Self::Private => "permissionDenied",
+            Self::Private | Self::NoFolder => "permissionDenied",
             Self::TooManyFiles => "tooManyFiles",
             Self::TooLarge => "tooLarge",
             Self::Git(_) => "gitFailed",
@@ -84,6 +103,9 @@ impl std::fmt::Display for Failure {
         match self {
             Self::NotARepository => f.write_str("this folder is not in a git repository"),
             Self::Private => f.write_str("this folder's git repository is Labby's own state"),
+            Self::NoFolder => f.write_str(
+                "Labby has no folder of its own that this session's agent cannot write to",
+            ),
             Self::TooManyFiles => write!(
                 f,
                 "more than {MAX_FILES} files are changed; add generated files to .gitignore"
@@ -173,8 +195,9 @@ async fn blocking<T: Send + 'static>(
 
 impl Repo {
     /// Find the repository `folder` is in. `folder` is free of links. One
-    /// whose data lies in `private` is refused.
-    pub(super) async fn open(folder: &Path, private: Option<&Path>) -> Result<Self, Failure> {
+    /// whose data lies in `private`, Labby's own folder, is refused, and so is
+    /// a folder around that, where agents could change what `git` runs.
+    pub(super) async fn open(folder: &Path, private: &Path) -> Result<Self, Failure> {
         // These only read, and none of them needs an object: a missing one
         // would be fetched the way the repository says.
         let ask = async |args: &[&str]| {
@@ -216,7 +239,7 @@ impl Repo {
             }
         }
         let sha256 = format.is_some_and(|format| format == "sha256");
-        let (folder, private) = (folder.to_owned(), private.map(Path::to_owned));
+        let (folder, private) = (folder.to_owned(), private.to_owned());
         blocking(move || {
             let real = |line: &[u8]| {
                 std::fs::canonicalize(folder.join(OsStr::from_bytes(line)))
@@ -227,23 +250,26 @@ impl Repo {
             let data = real(lines.next().unwrap_or_default())?;
             let common = real(common.strip_suffix(b"\n").unwrap_or(&common))?;
             let objects = common.join("objects");
-            if let Some(private) = &private {
-                if [&top, &data, &common]
-                    .iter()
-                    .any(|dir| dir.starts_with(private))
-                {
-                    return Err(Failure::Private);
-                }
-                stays_out(&objects, private, MAX_BORROWED)?;
+            let mine = [&top, &data, &common];
+            if mine.iter().any(|dir| dir.starts_with(&private)) {
+                return Err(Failure::Private);
+            }
+            stays_out(&objects, &private)?;
+            if private.starts_with(&folder) {
+                return Err(Failure::NoFolder);
             }
             // `core.worktree` can name a tree that the folder is not in.
             let scope = folder.strip_prefix(&top);
             let scope = scope.map_err(|_| Failure::NotARepository)?.to_owned();
-            let data = Dir::open_ambient_dir(&data, ambient_authority())
+            let real_data = data;
+            let data = Dir::open_ambient_dir(&real_data, ambient_authority())
                 .map_err(failed("git's own folder"))?;
-            let own =
-                own_folder(head.as_deref(), sha256, &common).map_err(failed("a folder for git"))?;
+            let own = own_folder(&private, head.as_deref(), sha256, &common)
+                .map_err(failed("a folder for git"))?;
             let index = copy_index(&data, &own.path().join("index"))?;
+            if index.is_some() {
+                shared_indexes(&data, own.path(), &real_data).map_err(failed("git's index"))?;
+            }
             Ok(Self {
                 top,
                 scope,
@@ -388,8 +414,10 @@ impl Repo {
             .env("GIT_OBJECT_DIRECTORY", &self.objects)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_COUNT", self.settings.len().to_string());
-        for (index, (key, value)) in self.settings.iter().enumerate() {
+            .env("GIT_CONFIG_COUNT", (self.settings.len() + 1).to_string());
+        // An index that is written goes back whole, not in parts.
+        let whole = ("core.splitIndex".to_owned(), OsString::from("false"));
+        for (index, (key, value)) in self.settings.iter().chain([&whole]).enumerate() {
             command.env(format!("GIT_CONFIG_KEY_{index}"), key);
             command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
         }
@@ -399,40 +427,70 @@ impl Repo {
 }
 
 /// Refuse objects that lie in `private`, or are borrowed from there.
-fn stays_out(objects: &Path, private: &Path, borrowed: usize) -> Result<(), Failure> {
-    for dir in [objects.to_owned(), objects.join("pack")] {
-        if std::fs::canonicalize(dir).is_ok_and(|real| real.starts_with(private)) {
-            return Err(Failure::Private);
+fn stays_out(objects: &Path, private: &Path) -> Result<(), Failure> {
+    let odd = || {
+        Failure::Git(
+            "this repository borrows objects in a way that Labby does not follow".to_owned(),
+        )
+    };
+    let fail = failed("git's list of borrowed objects");
+    let mut folders = vec![(objects.to_owned(), 0)];
+    let mut at = 0;
+    while let Some((objects, depth)) = folders.get(at).cloned() {
+        at += 1;
+        for dir in [objects.clone(), objects.join("pack")] {
+            if std::fs::canonicalize(dir).is_ok_and(|real| real.starts_with(private)) {
+                return Err(Failure::Private);
+            }
         }
-    }
-    let list = objects.join("info/alternates");
-    if !std::fs::metadata(&list).is_ok_and(|meta| meta.is_file()) {
-        return Ok(());
-    }
-    let list = std::fs::read(&list).map_err(failed("git's list of borrowed objects"))?;
-    for line in list.split(|byte| *byte == b'\n') {
-        if line.is_empty() || line.starts_with(b"#") {
+        let Ok(info) = Dir::open_ambient_dir(objects.join("info"), ambient_authority()) else {
             continue;
+        };
+        // `git` follows a link there, which only names more folders to refuse.
+        let mut options = OpenOptions::new();
+        options.read(true).nonblock(true);
+        let list = match info.open_with("alternates", &options) {
+            Ok(list) => list,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(odd()),
+        };
+        if !list.metadata().map_err(&fail)?.is_file() {
+            return Err(odd());
         }
-        // `git` stops there too, and it can quote names.
-        if borrowed == 0 || line.starts_with(b"\"") {
-            return Err(Failure::Git(
-                "this repository borrows objects in a way that Labby does not follow".to_owned(),
-            ));
+        let mut lines = Vec::new();
+        let mut list = list.take(MAX_LENDERS_LIST + 1);
+        list.read_to_end(&mut lines).map_err(&fail)?;
+        if lines.len() as u64 > MAX_LENDERS_LIST {
+            return Err(odd());
         }
-        stays_out(
-            &objects.join(OsStr::from_bytes(line)),
-            private,
-            borrowed - 1,
-        )?;
+        for line in lines.split(|byte| *byte == b'\n') {
+            if line.is_empty() || line.starts_with(b"#") {
+                continue;
+            }
+            // `git` stops there too, and it can quote names.
+            if depth == MAX_BORROWED || folders.len() > MAX_LENDERS || line.starts_with(b"\"") {
+                return Err(odd());
+            }
+            folders.push((objects.join(OsStr::from_bytes(line)), depth + 1));
+        }
     }
     Ok(())
 }
 
 /// Make a `git` folder that says no more than the last commit's id and how
 /// objects are named. The ignore and attribute lists are the repository's.
-fn own_folder(head: Option<&[u8]>, sha256: bool, common: &Path) -> io::Result<tempfile::TempDir> {
-    let own = tempfile::Builder::new().prefix("labby-git-").tempdir()?;
+fn own_folder(
+    private: &Path,
+    head: Option<&[u8]>,
+    sha256: bool,
+    common: &Path,
+) -> io::Result<tempfile::TempDir> {
+    let folders = private.join(OWN_FOLDERS);
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(&folders)?;
+    let own = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(folders)?;
     let config = if sha256 {
         "[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n"
     } else {
@@ -446,6 +504,20 @@ fn own_folder(head: Option<&[u8]>, sha256: bool, common: &Path) -> io::Result<te
     std::fs::create_dir(own.path().join("refs"))?;
     std::os::unix::fs::symlink(common.join("info"), own.path().join("info"))?;
     Ok(own)
+}
+
+/// Delete the `git` folders in `private` that an earlier Labby left behind.
+pub(in crate::host) fn clear_left_behind(private: &Path) {
+    let Ok(folders) = std::fs::read_dir(private.join(OWN_FOLDERS)) else {
+        return;
+    };
+    for folder in folders.flatten() {
+        let time = folder.metadata().and_then(|meta| meta.modified());
+        let age = time.map(|time| SystemTime::now().duration_since(time));
+        if matches!(age, Ok(Ok(age)) if age > LEFT_BEHIND) {
+            drop(std::fs::remove_dir_all(folder.path()));
+        }
+    }
 }
 
 fn index_failed(error: &crate::host::state::RpcError) -> Failure {
@@ -462,14 +534,35 @@ fn copy_index(data: &Dir, to: &Path) -> Result<Option<String>, Failure> {
     };
     let mut options = OpenOptions::new();
     options.read(true);
-    let (mut from, meta) = open_file(data, "index".as_ref(), Some(&seen), options, "index")
+    let (from, meta) = open_file(data, "index".as_ref(), Some(&seen), options, "index")
         .map_err(|error| index_failed(&error))?;
     let mut to = std::fs::File::create(to).map_err(&fail)?;
-    io::copy(&mut from, &mut to).map_err(&fail)?;
+    let copied = io::copy(&mut from.take(MAX_INDEX + 1), &mut to).map_err(&fail)?;
+    if copied > MAX_INDEX {
+        return Err(Failure::Git(format!(
+            "git's index is larger than {} MiB",
+            MAX_INDEX >> 20
+        )));
+    }
     // `git` looks twice at files as new as its index.
     let time = meta.modified().map_err(&fail)?.into_std();
     to.set_modified(time).map_err(&fail)?;
     Ok(Some(etag(&meta)))
+}
+
+/// Link the files that a split index of `data`, which is at `real`, keeps most
+/// of its entries in. `git` checks that they are what the index says.
+fn shared_indexes(data: &Dir, own: &Path, real: &Path) -> io::Result<()> {
+    let entries = data.entries()?.flatten();
+    let shared = entries.filter(|entry| entry.file_name().as_bytes().starts_with(b"sharedindex."));
+    for entry in shared.take(MAX_LENDERS) {
+        let meta = entry.metadata()?;
+        if meta.is_file() && meta.len() <= MAX_INDEX {
+            let name = entry.file_name();
+            std::os::unix::fs::symlink(real.join(&name), own.join(&name))?;
+        }
+    }
+    Ok(())
 }
 
 /// Put `own` in the place of the index of `data`, as `git` does it, if that is

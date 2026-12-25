@@ -41,7 +41,7 @@ vt100 = "0.18"
 cap-fs-ext = "4.0"
 cap-std = "4.0"
 globset = { version = "0.4", default-features = false }
-notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
