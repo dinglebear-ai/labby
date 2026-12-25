@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::super::tests::{TestSealer, fixture, owner};
-use super::super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV};
+use super::super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV, codex};
 use super::*;
 use crate::{AccountResolver as _, SecretValue};
 
@@ -401,7 +401,7 @@ async fn chats_at_a_limit_go_where_the_first_one_went() {
     let (_dir, accounts) = fixture();
     let jake = owner("user-jake");
     let mut ids = Vec::new();
-    for label in ["a", "b", "c"] {
+    for label in ["a", "b", "c", "d"] {
         ids.push(claude(&accounts, &jake, label).await);
         used(&accounts, &ids[ids.len() - 1], "allowed");
     }
@@ -420,6 +420,9 @@ async fn chats_at_a_limit_go_where_the_first_one_went() {
         .unwrap()
         .unwrap();
     assert_eq!(limit.next.unwrap().0, ids[2]);
+    // From there it is the one after it, not the first of all.
+    let limit = accounts.after_limit(&jake, &ids[2], Instant::now()).await;
+    assert_eq!(limit.unwrap().unwrap().next.unwrap().0, ids[3]);
 }
 
 /// What Codex says counts, also where no window shows it.
@@ -470,6 +473,21 @@ read -r line; read -r line; cat "$CODEX_HOME/answer"
         .unwrap()
         .unwrap();
     assert_eq!(limit.next.unwrap().1, "good");
+
+    // A home that is gone is not made again by a copy.
+    let launch = accounts
+        .resolve(&jake, ProviderKind::Codex, Some(&ids[0]))
+        .await
+        .unwrap();
+    let id = uuid::Uuid::from_u128(1).to_string();
+    let day = std::path::Path::new(launch.env[CODEX_HOME_ENV].expose()).join("sessions");
+    std::fs::create_dir(&day).unwrap();
+    std::fs::write(day.join(format!("rollout-x-{id}.jsonl")), "{}").unwrap();
+    let home = codex::home(&accounts.codex_root, &ids[3]).unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+    let copied = accounts.copy_session(&launch, &ids[3], &id).await;
+    assert!(matches!(copied, Err(AgentHostError::NotFound(_))));
+    assert!(!home.exists());
 }
 
 #[tokio::test]

@@ -589,7 +589,9 @@ async fn a_turn_streams_text_reasoning_tools_and_usage() {
     .await;
     f.update(json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}))
         .await;
+    assert!(Mapper::<Adapter>::is_working(&f.mapper, &f.session));
     f.feed_answer(PROMPT_RESULT_METHOD).await;
+    assert!(!Mapper::<Adapter>::is_working(&f.mapper, &f.session));
 
     let chat = f.chat_state();
     assert!(chat.active_turn.is_none());
@@ -2950,6 +2952,7 @@ async fn one_change_of_two_settings_keeps_both() {
     f.dispatch(turn("t1")).await;
     f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
         .await;
+    assert!(Mapper::<Adapter>::is_working(&f.mapper, &f.session));
     f.adapter
         .answer("session/set_config_option", options("big", "high"));
     f.adapter.release_config();

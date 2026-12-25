@@ -145,7 +145,7 @@ async fn a_session_that_never_started_is_not_started_by_a_message() {
 
 #[tokio::test]
 async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_account() {
-    let (host, store, provider, pool, mut alice) = pooled(Some("work")).await;
+    let (host, store, provider, pool, mut alice, recorder) = recorded(Some("work"), "s1").await;
     assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
     let (events, receiver) = mpsc::channel(8);
     let _pump = host.run_provider_events(receiver);
@@ -184,9 +184,18 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
     alice.dispatch("ahp-session:/s1", 1, named).await;
     provider_saw(&provider, "title acp-s1 Mine work").await;
     settle().await;
+    // It moves when the turn is over, and only once for two refusals.
+    recorder.0.lock().unwrap().push("working".into());
     events.send(quota()).await.unwrap();
+    events.send(quota()).await.unwrap();
+    settle().await;
+    assert_eq!(closes(), 0);
+    recorder.0.lock().unwrap().clear();
     provider_saw(&provider, "close s1").await;
     settle().await;
+    let seen = recorder.0.lock().unwrap().clone();
+    let notices = seen.iter().filter(|event| event.contains("notice"));
+    assert_eq!(notices.count(), 1);
     assert_eq!(account(), Some(AccountId::new("personal")));
     // The next one has nowhere to go.
     events.send(quota()).await.unwrap();
