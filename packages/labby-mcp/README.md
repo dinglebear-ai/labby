@@ -66,7 +66,7 @@ Download the reviewed installer snapshot over canonical HTTPS, then run it local
 
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fSLo labby-install.sh \
-  https://raw.githubusercontent.com/dinglebear-ai/labby/5ee609bb255bebfbd9eef4d805998ac1e084b878/scripts/install.sh
+  https://raw.githubusercontent.com/dinglebear-ai/labby/a8da5f2042a1b8828d9f16605d4887d327080015/scripts/install.sh
 sh labby-install.sh
 ```
 
