@@ -100,6 +100,11 @@ state and the last 100 journal lines to
 owner must alert on that tag. The main unit's five-crash start limit prevents an
 unbounded restart loop.
 
+`labby host service uninstall -y` stops, disables, and removes the watchdog
+timer, probe, and escalation units before it removes `labby.service`. It also
+removes watchdog units on a host where `labby.service` is already gone. The
+recovery log stays in place.
+
 The stock unit limits the service to 4 GiB of memory and 1,000 tasks. Five
 starts within 60 seconds can exhaust its restart allowance. When the memory runs
 out, the kernel stops one process: an agent or a client's terminal before Labby.
