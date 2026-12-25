@@ -7,7 +7,7 @@ use axum::{
         Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
 };
@@ -1121,6 +1121,7 @@ async fn upload_impl(
 
 async fn download(
     State(state): State<AppState>,
+    method: Method,
     headers: HeaderMap,
     auth: Option<axum::Extension<AuthContext>>,
     identity: Option<axum::Extension<VerifiedIdentity>>,
@@ -1141,7 +1142,15 @@ async fn download(
             .await
             .map_err(map_principal_error)?;
         let size = opened.size;
-        let mut response = Response::new(blob_body(opened, file_id.clone(), started));
+        // `HEAD` declares the size but transfers no content, so it has no body
+        // to observe and gives its admission back here.
+        let body = if method == Method::HEAD {
+            drop(opened);
+            Body::empty()
+        } else {
+            blob_body(opened, file_id.clone(), started)
+        };
+        let mut response = Response::new(body);
         *response.status_mut() = StatusCode::OK;
         let headers = response.headers_mut();
         headers.insert(
@@ -1173,19 +1182,25 @@ async fn download(
         Ok(response)
     }
     .await;
-    if let Err(error) = &result {
+    // Once a body exists it records its own terminal outcome.
+    let terminal = match &result {
+        Err(error) => Some(("error", None, Some(error.error.kind()))),
+        Ok(_) if method == Method::HEAD => Some(("success", Some(0), None)),
+        Ok(_) => None,
+    };
+    if let Some((outcome, byte_count, kind)) = terminal {
         crate::dispatch::file_stash::observe_operation(
             "api",
             "stash.download",
-            "error",
+            outcome,
             Some(&file_id),
             None,
-            None,
+            byte_count,
             false,
             u64::try_from(started.elapsed().as_millis())
                 .unwrap_or(u64::MAX)
                 .max(1),
-            Some(error.error.kind()),
+            kind,
         );
     }
     result
@@ -1193,8 +1208,18 @@ async fn download(
 
 /// Async reader that owns the opened blob until EOF/drop, while its independent
 /// watchdog cancels the stream and releases admission at the total deadline.
+///
+/// The download succeeds when the declared byte count has been handed to the
+/// HTTP layer. That layer stops reading once `Content-Length` is satisfied, so
+/// EOF cannot be the signal. A body dropped earlier is `cancelled`.
+///
+/// Handing over is all this layer can observe. It does not prove the client
+/// received the bytes: the last ones may still sit in HTTP or socket buffers
+/// when the connection breaks, and that download is recorded as a success.
 struct HeldBlob {
     blob: crate::file_stash::OpenedBlob,
+    /// Declared bytes not yet handed to the HTTP layer.
+    remaining: u64,
     cancel: CancellationToken,
     idle: Pin<Box<tokio::time::Sleep>>,
     observation: DownloadObservation,
@@ -1209,6 +1234,7 @@ impl HeldBlob {
         let cancel = blob.cancellation();
         let idle = Box::pin(tokio::time::sleep(blob.idle_timeout));
         Self {
+            remaining: blob.size,
             blob,
             cancel: cancel.clone(),
             idle,
@@ -1234,12 +1260,26 @@ impl AsyncRead for HeldBlob {
         let before = buf.filled().len();
         match Pin::new(&mut this.blob).poll_read(cx, buf) {
             Poll::Ready(Ok(())) => {
-                if buf.filled().len() > before {
-                    this.observation.add_bytes(buf.filled().len() - before);
+                let count = buf.filled().len() - before;
+                let remaining = this
+                    .remaining
+                    .checked_sub(u64::try_from(count).unwrap_or(u64::MAX));
+                let Some(remaining) = remaining.filter(|left| count > 0 || *left == 0) else {
+                    // The blob ended early or ran past its declared size.
+                    this.observation.finish("error", Some("integrity_error"));
+                    return Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "File Stash blob does not match its declared size",
+                    )));
+                };
+                this.remaining = remaining;
+                if count > 0 {
+                    this.observation.add_bytes(count);
                     this.idle
                         .as_mut()
                         .reset(tokio::time::Instant::now() + this.blob.idle_timeout);
-                } else {
+                }
+                if remaining == 0 {
                     this.observation.finish("success", None);
                 }
                 Poll::Ready(Ok(()))
@@ -1265,7 +1305,12 @@ impl AsyncRead for HeldBlob {
 
 impl Drop for HeldBlob {
     fn drop(&mut self) {
-        self.observation.finish("error", Some("cancelled"));
+        // The HTTP layer never reads the body of an empty file.
+        if self.remaining == 0 {
+            self.observation.finish("success", None);
+        } else {
+            self.observation.finish("error", Some("cancelled"));
+        }
     }
 }
 
@@ -1592,6 +1637,248 @@ mod tests {
             .find(|line| line.contains("\"kind\":\"timeout\""))
             .expect("timeout terminal event");
         assert!(timeout_event.contains("request-download-timeout-123"));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn capture_events() -> (
+        crate::test_support::SharedBuf,
+        tracing::dispatcher::DefaultGuard,
+    ) {
+        let logs = crate::test_support::SharedBuf::default();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_ansi(false)
+                .without_time()
+                .with_writer(logs.clone()),
+        );
+        let guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
+        crate::test_support::rebuild_tracing_interest_cache();
+        (logs, guard)
+    }
+
+    /// Terminal download events as `(object_id, result, kind, byte_count)`.
+    #[cfg(target_os = "linux")]
+    fn download_events(
+        logs: &crate::test_support::SharedBuf,
+    ) -> Vec<(String, String, Option<String>, u64)> {
+        crate::test_support::captured_logs(logs)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .map(|event| event["fields"].clone())
+            .filter(|fields| fields["action"] == "stash.download")
+            .map(|fields| {
+                (
+                    fields["object_id"].as_str().unwrap().to_owned(),
+                    fields["result"].as_str().unwrap().to_owned(),
+                    fields["kind"].as_str().map(str::to_owned),
+                    fields["byte_count"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn wait_for_download_events(
+        logs: &crate::test_support::SharedBuf,
+        count: usize,
+    ) -> Vec<(String, String, Option<String>, u64)> {
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let events = download_events(logs);
+                if events.len() >= count {
+                    return events;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("terminal download events")
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn store_file(
+        service: &FileStashService,
+        principal: &crate::access::AccessPrincipalId,
+        size: usize,
+    ) -> String {
+        let (reservation, admission) = service
+            .reserve_upload(
+                principal,
+                &format!("{}.bin", ulid::Ulid::new()),
+                size as u64,
+            )
+            .await
+            .unwrap();
+        service
+            .finalize_upload(
+                reservation,
+                admission,
+                vec![7_u8; size].as_slice(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn http_download_records_success_once_the_declared_bytes_are_handed_over() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let _lock = crate::test_support::TRACING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
+        let (logs, _guard) = capture_events();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let mut expected = Vec::new();
+        for (method, size) in [
+            ("GET", 0),
+            ("GET", 14),
+            ("GET", 4096),
+            ("GET", 300_001),
+            ("HEAD", 0),
+            ("HEAD", 14),
+        ] {
+            let file_id = store_file(&service, &principal, size).await;
+            let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+            client
+                .write_all(
+                    format!(
+                        "{method} /v1/stash/files/{file_id}/content HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).await.unwrap();
+            let split = response
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .unwrap();
+            let head = String::from_utf8(response[..split].to_vec()).unwrap();
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            assert!(head.contains(&format!("content-length: {size}")), "{head}");
+            let delivered = if method == "HEAD" { 0 } else { size };
+            assert_eq!(response.len() - split - 4, delivered);
+            expected.push((file_id, "success".to_owned(), None, delivered as u64));
+            wait_for_download_events(&logs, expected.len()).await;
+        }
+
+        assert_eq!(download_events(&logs), expected);
+        server.abort();
+        runtime.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn http_download_abandoned_by_the_client_records_cancelled() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        // Well beyond what loopback socket buffers can absorb unread.
+        const SIZE: usize = 48 * 1024 * 1024;
+        let _lock = crate::test_support::TRACING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
+        let file_id = store_file(&service, &principal, SIZE).await;
+        let (logs, _guard) = capture_events();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(
+                format!(
+                    "GET /v1/stash/files/{file_id}/content HTTP/1.1\r\nhost: localhost\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        client.read_exact(&mut [0_u8; 1024]).await.unwrap();
+        drop(client);
+
+        let events = wait_for_download_events(&logs, 1).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].1, "error");
+        assert_eq!(events[0].2.as_deref(), Some("cancelled"));
+        assert!(events[0].3 < SIZE as u64);
+        server.abort();
+        runtime.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn download_body_dropped_before_the_last_byte_records_cancelled() {
+        use http_body_util::BodyExt as _;
+
+        let _lock = crate::test_support::TRACING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_router, service, principal, runtime, _temp) = ready_router_fixture().await;
+        let file_id = store_file(&service, &principal, 4097).await;
+        let (logs, _guard) = capture_events();
+        let (_, opened) = service
+            .open_download(&principal, &file_id, false)
+            .await
+            .unwrap();
+        let mut body = blob_body(opened, file_id.clone(), std::time::Instant::now());
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first.len(), 4096);
+        drop(body);
+        assert_eq!(
+            download_events(&logs),
+            [(
+                file_id,
+                "error".to_owned(),
+                Some("cancelled".to_owned()),
+                4096
+            )]
+        );
+        runtime.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn download_whose_blob_length_changes_after_open_fails_with_integrity_error() {
+        use http_body_util::BodyExt as _;
+
+        let _lock = crate::test_support::TRACING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for changed in [0_u64, 5, 20] {
+            let (_router, service, principal, runtime, temp) = ready_router_fixture().await;
+            let file_id = store_file(&service, &principal, 14).await;
+            let (logs, _guard) = capture_events();
+            let (_, opened) = service
+                .open_download(&principal, &file_id, false)
+                .await
+                .unwrap();
+            let blob = std::fs::read_dir(temp.path().join("stash/blobs"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| std::fs::metadata(path).unwrap().len() == 14)
+                .unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(blob)
+                .unwrap()
+                .set_len(changed)
+                .unwrap();
+            let body = blob_body(opened, file_id, std::time::Instant::now());
+            assert!(body.collect().await.is_err(), "length {changed}");
+            let events = download_events(&logs);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].1, "error");
+            assert_eq!(events[0].2.as_deref(), Some("integrity_error"));
+            runtime.shutdown().await;
+        }
     }
 
     #[test]
