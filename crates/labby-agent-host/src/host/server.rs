@@ -14,7 +14,7 @@ use ahp_types::commands::{
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{AgentInfo, ChatState, SessionState};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::dispatchable::{self, session_id_of};
@@ -198,6 +198,10 @@ impl Dispatcher {
     }
 }
 
+/// How many agents may run at once only to read a session's history, so opening
+/// many chats leaves the slots to messages.
+const MAX_READERS: usize = 2;
+
 struct Inner<S, P, A, M> {
     dispatcher: Dispatcher,
     limits: Limits,
@@ -207,6 +211,8 @@ struct Inner<S, P, A, M> {
     mapper: M,
     storm: StormBreaker,
     starting: AtomicUsize,
+    /// Permits to run an agent only to read a session's history.
+    readers: Arc<Semaphore>,
     mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
     workspaces: std::sync::OnceLock<PathBuf>,
 }
@@ -300,6 +306,7 @@ where
                 mapper,
                 storm: StormBreaker::default(),
                 starting: AtomicUsize::new(0),
+                readers: Arc::new(Semaphore::new(MAX_READERS)),
                 mcp_tokens: std::sync::OnceLock::new(),
                 workspaces: std::sync::OnceLock::new(),
             }),
@@ -1322,7 +1329,7 @@ async fn run_session<S, P, A, M>(
                 fork,
                 config,
             } => {
-                let outcome = attach(&inner, &uri, account, resume, fork).await;
+                let outcome = attach(&inner, &uri, account, resume, fork, false).await;
                 let outcome = outcome.map(|(record, _)| record);
                 if outcome.is_ok() {
                     apply_start_config(&inner, &uri, &session, &config).await;
@@ -1412,7 +1419,7 @@ async fn run_session<S, P, A, M>(
                 }
                 stop_adapter(&inner, &uri, &session).await;
             }
-            Job::ReadHistory => read_history(&inner, &uri, &session).await,
+            Job::ReadHistory(permit) => read_history(&inner, &uri, &session, permit).await,
             Job::Archive => sync_archive(&inner, &uri).await,
             Job::Rename => {
                 let waits = {
@@ -1500,6 +1507,7 @@ where
     inner.revoke_mcp(session);
     let mut core = inner.dispatcher.lock();
     core.stopped();
+    core.end_own_work(uri);
     if closed.unwrap_or(false) {
         core.agent_archived(uri, true);
     }
@@ -1509,58 +1517,89 @@ where
 /// Show the history of a restored session whose chat a client opened. Only its
 /// agent has it, so the agent runs for as long as reading takes: one left
 /// running would hold a slot, and keep a terminal from going on with the
-/// session, for a chat someone only looks at.
-async fn read_history<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
-where
+/// session, for a chat someone only looks at. What was sent meanwhile starts it
+/// again behind this, with the session's settings.
+async fn read_history<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    session: &SessionId,
+    permit: Option<OwnedSemaphorePermit>,
+) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let record = {
-        let core = inner.dispatcher.lock();
-        let entry = core.sessions.get(uri);
-        // Read since, or a message has started the agent.
-        entry
-            .filter(|entry| entry.unread)
-            .and_then(|entry| entry.record.clone())
-    };
-    let Some(before) = record else {
+    // Many chats can be opened at once, as when clients reconnect after a
+    // restart. Waiting for a turn does not hold up the session's own queue.
+    let permit = permit.or_else(|| Arc::clone(&inner.readers).try_acquire_owned().ok());
+    let Some(_permit) = permit else {
+        let (readers, dispatcher) = (Arc::clone(&inner.readers), inner.dispatcher.clone());
+        let uri = uri.to_owned();
+        tokio::spawn(async move {
+            if let Ok(permit) = readers.acquire_owned().await {
+                dispatcher
+                    .lock()
+                    .enqueue(&uri, Job::ReadHistory(Some(permit)));
+            }
+        });
         return;
     };
-    let resume = before.provider_session_id;
-    let asked = match attach(inner, uri, before.account, resume, None).await {
-        Ok((_, asked)) => asked,
-        Err(NotStarted { message, .. }) => {
-            inner.dispatcher.lock().settle_archive(uri);
-            // The next client to open the chat asks again.
-            crate::map::pass_through(
-                &inner.dispatcher,
-                session,
-                json!({"method": "session/load", "error": message}),
-            );
+    let (record, config) = {
+        let mut core = inner.dispatcher.lock();
+        let Some(entry) = core.sessions.get_mut(uri) else {
+            return;
+        };
+        // A message that came first has started the agent, which showed it.
+        if !entry.unread {
+            entry.reading = false;
             return;
         }
+        (entry.record.clone(), entry.state.config.clone())
     };
-    restore_settings(inner, uri, asked).await;
-    inner.mapper.caught_up(session).await;
-    if !inner.dispatcher.lock().history_read(uri, before.updated_at) {
-        return;
-    }
-    stop_adapter(inner, uri, session).await;
-    let record = {
-        let core = inner.dispatcher.lock();
-        core.sessions
-            .get(uri)
-            .and_then(|entry| entry.record.clone())
+    let failed = match record {
+        None => None,
+        Some(record) => {
+            let resume = record.provider_session_id;
+            match attach(inner, uri, record.account, resume, None, true).await {
+                Ok(_) => {
+                    // All of the replay has to be here before the agent goes.
+                    while !inner.mapper.caught_up(session).await {}
+                    if inner.dispatcher.lock().let_go(uri) {
+                        stop_adapter(inner, uri, session).await;
+                    }
+                    let core = inner.dispatcher.lock();
+                    let state = core.session_state(uri);
+                    let chat = state.and_then(|state| state.default_chat);
+                    chat.and_then(|chat| core.chat_state(&chat))
+                        .is_some_and(|chat| chat.turns.is_empty())
+                        .then(|| "the agent gave no earlier messages".to_owned())
+                }
+                Err(NotStarted { message, .. }) => {
+                    inner.dispatcher.lock().settle_archive(uri);
+                    Some(message)
+                }
+            }
+        }
     };
-    if let Some(record) = record
-        && let Err(error) = inner.store.put_session(&record).await
     {
-        tracing::warn!(
-            surface = "agent_host",
-            kind = error.kind(),
-            "could not update the session index"
+        let mut core = inner.dispatcher.lock();
+        if let Some(entry) = core.sessions.get_mut(uri) {
+            entry.reading = false;
+        }
+        // What the agent started with is not what the session goes on with.
+        let now = core.session_state(uri).and_then(|state| state.config);
+        if let Some(before) = config
+            && now.is_some_and(|now| now.values != before.values)
+        {
+            publish_values(&mut core, uri, &before.values);
+        }
+    }
+    if let Some(message) = failed {
+        crate::map::pass_through(
+            &inner.dispatcher,
+            session,
+            json!({"method": "session/load", "error": message}),
         );
     }
 }
@@ -1887,7 +1926,7 @@ where
     if let Some(record) = record {
         let account = record.as_ref().and_then(|r| r.account.clone());
         let resume = record.and_then(|r| r.provider_session_id);
-        let asked = match attach(inner, uri, account, resume, None).await {
+        let asked = match attach(inner, uri, account, resume, None, false).await {
             Ok((_, asked)) => asked,
             Err(NotStarted {
                 message,
@@ -2188,6 +2227,7 @@ async fn attach<S, P, A, M>(
     account: Option<AccountId>,
     resume: Option<String>,
     fork: Option<ForkPoint>,
+    reading: bool,
 ) -> Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>
 where
     S: SessionStore + 'static,
@@ -2195,7 +2235,7 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (id, owner, provider, directories, title, created_at, exits, extras) = {
+    let (id, owner, provider, directories, title, created_at, updated_at, exits, extras) = {
         let core = inner.dispatcher.lock();
         let entry = core.sessions.get(uri).ok_or("the session was removed")?;
         let exits = entry.exits;
@@ -2220,6 +2260,7 @@ where
             return Err("working directories must be local file: URIs".into());
         };
         let created_at = entry.record.as_ref().map(|r| r.created_at);
+        let updated_at = entry.record.as_ref().map(|r| r.updated_at);
         (
             entry.id.clone(),
             entry.owner.clone(),
@@ -2227,6 +2268,7 @@ where
             directories,
             (!entry.state.title.is_empty()).then(|| entry.state.title.clone()),
             created_at,
+            updated_at.filter(|_| reading),
             exits,
             entry.extras.clone(),
         )
@@ -2280,7 +2322,7 @@ where
         working_directories: directories,
         title,
         created_at: created_at.unwrap_or(now),
-        updated_at: now,
+        updated_at: updated_at.unwrap_or(now),
     };
     let stored = inner.store.put_session(&record).await;
     if stored.is_ok()
@@ -2297,7 +2339,7 @@ where
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err(error.into());
     }
-    if !hand_over(inner, uri, &record, started, exits) {
+    if !hand_over(inner, uri, &record, started, exits, reading) {
         // The adapter exited before the handoff, or the one before it was only
         // reported gone now and this one still runs.
         drop_adapter(inner, &id).await;
@@ -2331,6 +2373,7 @@ fn hand_over<S, P, A, M>(
     record: &SessionRecord,
     started: crate::StartedSession,
     exits: u64,
+    reading: bool,
 ) -> bool
 where
     M: Mapper<P>,
@@ -2347,6 +2390,10 @@ where
     // cap check takes, so no other start sees it free in between.
     core.set_attached(uri, Some(record.clone()), started.reopens);
     inner.starting.fetch_sub(1, Ordering::SeqCst);
+    if reading {
+        // It stops again before it does anything with its settings.
+        return true;
+    }
     // Its modes and config options become the session config clients change,
     // and the values it reports are the ones a refused change goes back to.
     let result = inner.mapper.session_attached(&record.id, started.result);

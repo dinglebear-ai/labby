@@ -90,6 +90,9 @@ pub(super) struct SessionEntry {
     detaching: bool,
     /// Restored from the index, with its history still only at the agent.
     pub(super) unread: bool,
+    /// That history is being read, or about to be. Reading is no change to the
+    /// session, so it keeps the time of its last one.
+    pub(super) reading: bool,
     pub(super) last_activity: Instant,
     /// The session's index row, once stored.
     pub(super) record: Option<SessionRecord>,
@@ -556,6 +559,7 @@ impl Core {
         let result = if replay {
             for uri in floors.keys() {
                 self.add_subscriber(conn, uri);
+                self.read_unread(uri);
                 if let (Some(record), Some(info)) = (self.clients.get_mut(&key), old.get(uri)) {
                     record.subs.insert(uri.clone(), *info);
                 }
@@ -620,17 +624,24 @@ impl Core {
         {
             record.subs.insert(uri.to_owned(), SubInfo { inc, floor });
         }
-        // Only a chat's channel shows messages, so listing or following
-        // sessions starts nothing.
-        if let Some(chat) = self.chats.get(uri)
-            && self
-                .sessions
-                .get(&chat.session)
-                .is_some_and(|session| session.unread)
-        {
-            self.enqueue(&chat.session, Job::ReadHistory);
-        }
+        self.read_unread(uri);
         Some(json!({"resource": uri, "state": state, "fromSeq": floor}))
+    }
+
+    /// A client opened `uri`. Have the history read if that is a chat whose
+    /// history is still only at its agent. Listing or following sessions
+    /// starts nothing, since only a chat's channel shows messages.
+    fn read_unread(&mut self, uri: &str) {
+        let Some(session) = self.chats.get(uri).map(|chat| chat.session.clone()) else {
+            return;
+        };
+        if let Some(entry) = self.sessions.get_mut(&session)
+            && entry.unread
+            && !entry.reading
+        {
+            entry.reading = true;
+            self.enqueue(&session, Job::ReadHistory(None));
+        }
     }
 
     fn client_key(&self, conn: ConnId) -> Option<ClientKey> {
@@ -755,6 +766,7 @@ impl Core {
                 exits: 0,
                 detaching: false,
                 unread: false,
+                reading: false,
                 last_activity: Instant::now(),
                 record,
                 extras: SessionExtras::default(),
@@ -1701,6 +1713,12 @@ impl Core {
                     }
                 }
                 if indexed && self.sessions[channel].record.is_some() {
+                    if let Some(entry) = self.sessions.get_mut(channel)
+                        && (!entry.reading || source == Source::Client)
+                        && let Some(record) = entry.record.as_mut()
+                    {
+                        record.updated_at = jiff::Timestamp::now();
+                    }
                     self.enqueue(channel, Job::Persist);
                 }
                 if let StateAction::SessionIsArchivedChanged(change) = action
@@ -2060,27 +2078,6 @@ impl Core {
         true
     }
 
-    /// The history of a session nobody has gone on with is read, which is no
-    /// change to it: it keeps the time of its last one. Returns whether to stop
-    /// its adapter, which a message sent meanwhile needs.
-    pub(super) fn history_read(&mut self, uri: &str, updated_at: jiff::Timestamp) -> bool {
-        let busy = self
-            .chats
-            .values()
-            .any(|chat| chat.session == uri && chat.state.active_turn.is_some());
-        if busy {
-            return false;
-        }
-        if let Some(record) = self
-            .sessions
-            .get_mut(uri)
-            .and_then(|entry| entry.record.as_mut())
-        {
-            record.updated_at = updated_at;
-        }
-        self.let_go(uri)
-    }
-
     /// Another process went on with the session: the adapter lets go of it, and
     /// its slot is held until it has. Returns whether there was one.
     pub(super) fn let_go(&mut self, uri: &str) -> bool {
@@ -2143,7 +2140,6 @@ impl Core {
             .flatten()
             .filter_map(|dir| dispatchable::uri_path(dir))
             .collect();
-        record.updated_at = jiff::Timestamp::now();
         Some(record.clone())
     }
 
@@ -2196,15 +2192,20 @@ impl Core {
         worker: WorkerChat,
         add: bool,
     ) {
-        if !self.sessions.contains_key(session) {
+        let Some(owner) = self.sessions.get(session) else {
             return;
-        }
+        };
+        let since = if owner.reading {
+            owner.modified_at().to_owned()
+        } else {
+            now()
+        };
         let added = add && !self.chats.contains_key(uri);
         if added {
             let entry = ChatEntry {
                 inc: self.next_inc(),
                 session: session.to_owned(),
-                state: empty_chat(uri, &now()),
+                state: empty_chat(uri, &since),
                 subs: HashSet::new(),
                 cancellable: false,
                 held: false,
@@ -2501,6 +2502,45 @@ impl Core {
         entry.exits += 1;
         self.end_work(uri, None, "providerExited", reason);
         self.settle_archive(uri);
+    }
+
+    /// The agent was stopped: end what it was doing by itself, which it can say
+    /// no more of. A client's turn waits for the next start.
+    pub(super) fn end_own_work(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let chats: Vec<String> = entry
+            .state
+            .chats
+            .iter()
+            .map(|c| c.resource.clone())
+            .collect();
+        for chat_uri in chats {
+            let Some(chat) = self.chats.get(&chat_uri).map(|chat| &chat.state) else {
+                continue;
+            };
+            let worker = chat.interactivity == Some(ChatInteractivity::ReadOnly);
+            let own = chat.active_turn.as_ref().filter(|turn| {
+                worker || turn.message.origin.kind == ahp_types::state::MessageKind::Agent
+            });
+            let ended = own.map(|turn| {
+                json!({
+                    "type": "chat/turnComplete",
+                    "turnId": turn.id,
+                    "duration": elapsed_ms(&turn.started_at),
+                })
+            });
+            let work = chat.background_work.iter().flatten();
+            let removed = work.filter_map(|work| {
+                let id = to_value(work)["id"].as_str()?.to_owned();
+                Some(json!({"type": "chat/backgroundWorkRemoved", "id": id}))
+            });
+            let actions: Vec<Value> = removed.chain(ended).collect();
+            for ending in actions {
+                self.commit_internal(&chat_uri, action(ending));
+            }
+        }
     }
 
     /// The agent no longer runs for the session: end what its chats show it
