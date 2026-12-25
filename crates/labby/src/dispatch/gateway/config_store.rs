@@ -387,10 +387,13 @@ mod host_config {
             message: "invalid gateway configuration".into(),
         })?;
         let raw = lock.read_raw().map_err(host_error)?;
+        let owned_keys: Vec<&str> = std::iter::once("config_version")
+            .chain(GATEWAY_OWNED_KEYS.iter().copied())
+            .collect();
         let rendered = labby_gateway::gateway::config_render::render_owned_config(
             &raw,
             cfg,
-            GATEWAY_OWNED_KEYS,
+            &owned_keys,
             &["config_version"],
             |raw| {
                 let mut cfg: LabConfig = toml::from_str(raw)?;

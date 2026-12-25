@@ -365,6 +365,8 @@ fn a_route_that_lists_a_retired_service_still_starts_and_is_reported() {
         "{}",
         served.log()
     );
+}
+
 /// Kills the daemon when a test ends early.
 #[cfg(unix)]
 struct RunningServe(std::process::Child);

@@ -211,6 +211,8 @@ async fn a_session_that_stays_may_take_longer_to_start() {
     let began = tokio::time::Instant::now();
     ready_session(&mut alice, SESSION).await;
     assert!(began.elapsed() >= Duration::from_secs(200));
+}
+
 fn titled(title: &str) -> Value {
     json!({"type": "session/titleChanged", "title": title})
 }
