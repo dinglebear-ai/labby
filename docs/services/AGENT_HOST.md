@@ -154,7 +154,9 @@ so a command they run there can still reach `~/.claude` and `~/.codex`. Give
   session starts, 30 days if the settings do not say. Labby starts its sessions
   with 36500, over the settings on the machine, so they delete no chats. A
   Claude started there by hand still does, chats of Labby too: to keep those,
-  set `cleanupPeriodDays` in the machine's own `~/.claude/settings.json`.
+  set `cleanupPeriodDays` in the machine's own `~/.claude/settings.json`. So
+  does one that an agent under its own `[agent_host.<name>]` starts, such as
+  Happier: Labby can't tell that it is Claude.
 - Labby does not notice when somebody signs in again on the machine. After a
   limit, the time at which a pool says this login can be tried again can then be
   too late, by about 5 hours at most.
