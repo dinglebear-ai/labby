@@ -18,7 +18,7 @@ use ahp_types::actions::StateAction;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
     AgentInfo, ChatInteractivity, ChatState, ResponsePart, RootState, SessionLifecycle,
-    SessionState, SessionSummary, ToolCallState,
+    SessionState, SessionSummary, ToolCallState, Turn,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -158,11 +158,39 @@ struct ChatEntry {
     session: String,
     state: ChatState,
     subs: HashSet<ConnId>,
+    /// The subscribers that asked for only the newest turns.
+    views: HashMap<ConnId, View>,
     /// For a subagent's chat, whether the agent lets a client stop its turn.
     cancellable: bool,
     /// A client stopped its last turn. What is queued then waits until a client
     /// goes on, whatever else ends a turn here.
     held: bool,
+}
+
+/// What a subscriber has of a chat's turns when it asked for the newest ones.
+/// The chat's state always has them all.
+struct View {
+    /// How many turns to send at a time.
+    page: usize,
+    /// The newest turn it does not have, whose id is its `turnsNextCursor`.
+    /// It has none of those above either. `None` when it has them all.
+    hidden: Option<String>,
+}
+
+impl View {
+    /// How many of `turns` the subscriber does not have.
+    fn hides(&self, turns: &[Turn]) -> usize {
+        let hidden = self.hidden.as_ref();
+        hidden
+            .and_then(|id| turns.iter().position(|turn| turn.id == *id))
+            .map_or(0, |at| at + 1)
+    }
+
+    /// Hide the first `count` of `turns`.
+    fn hide(&mut self, turns: &[Turn], count: usize) {
+        let newest = count.checked_sub(1).and_then(|at| turns.get(at));
+        self.hidden = newest.map(|turn| turn.id.clone());
+    }
 }
 
 /// What a subagent's chat shows beside its turns.
@@ -180,6 +208,8 @@ pub(crate) struct WorkerChat {
 struct SubInfo {
     inc: u64,
     floor: u64,
+    /// The number of turns it asked for, if not for all.
+    turns: Option<usize>,
 }
 
 struct ClientRecord {
@@ -221,6 +251,9 @@ pub(super) struct Core {
     /// Bumped on every disposal, so a restore can tell its listing is stale.
     pub(super) disposals: u64,
 }
+
+/// How many turns a client gets at a time that first asked for none.
+const TURNS_PAGE: usize = 50;
 
 /// Most settings kept for a session's next start.
 const MAX_KEPT_SETTINGS: usize = 256;
@@ -356,9 +389,16 @@ impl Core {
 
     fn drop_subscriptions(&mut self, conn: ConnId, subs: &HashSet<String>) {
         for uri in subs {
-            if let Some(set) = self.subscribers_mut(uri) {
-                set.remove(&conn);
-            }
+            self.drop_subscriber(conn, uri);
+        }
+    }
+
+    fn drop_subscriber(&mut self, conn: ConnId, uri: &str) {
+        if let Some(set) = self.subscribers_mut(uri) {
+            set.remove(&conn);
+        }
+        if let Some(chat) = self.chats.get_mut(uri) {
+            chat.views.remove(&conn);
         }
     }
 
@@ -497,7 +537,7 @@ impl Core {
         self.end_presence_except(&key.0, client_id, &initial);
         let snapshots: Vec<Value> = initial
             .into_iter()
-            .filter_map(|uri| self.subscribe(conn, &uri))
+            .filter_map(|uri| self.subscribe(conn, &uri, None))
             .collect();
         Ok(json!({
             "protocolVersion": version,
@@ -548,7 +588,8 @@ impl Core {
                 continue;
             };
             match old.get(uri) {
-                Some(info) if info.inc == inc => {
+                // Pages are not kept for replay.
+                Some(info) if info.inc == inc && info.turns.is_none() => {
                     let floor = last.max(info.floor);
                     replay &= self.ring.covers(floor);
                     floors.insert(uri.clone(), floor);
@@ -577,7 +618,10 @@ impl Core {
         } else {
             let snapshots: Vec<Value> = subs
                 .iter()
-                .filter_map(|uri| self.subscribe(conn, uri))
+                .filter_map(|uri| {
+                    let turns = old.get(uri).and_then(|info| info.turns);
+                    self.subscribe(conn, uri, turns)
+                })
                 .collect();
             json!({"type": "snapshot", "snapshots": snapshots})
         };
@@ -612,23 +656,122 @@ impl Core {
     }
 
     /// Subscribe `conn` to `uri` and return the snapshot, or `None` when the
-    /// channel does not exist for this connection.
-    pub(super) fn subscribe(&mut self, conn: ConnId, uri: &str) -> Option<Value> {
+    /// channel does not exist for this connection. That of a chat has only the
+    /// newest `turns`, if given.
+    pub(super) fn subscribe(
+        &mut self,
+        conn: ConnId,
+        uri: &str,
+        turns: Option<usize>,
+    ) -> Option<Value> {
         let inc = self.visible_inc(conn, uri)?;
         self.add_subscriber(conn, uri);
         let state = match kind_of(uri)? {
             Kind::Root => to_value(&self.root),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
-            Kind::Chat => to_value(&self.chats.get(uri)?.state),
+            Kind::Chat => {
+                let chat = self.chats.get_mut(uri)?;
+                chat.views.remove(&conn);
+                match turns {
+                    None => to_value(&chat.state),
+                    Some(page) => {
+                        let hidden = chat.state.turns.len().saturating_sub(page);
+                        let mut view = View { page, hidden: None };
+                        view.hide(&chat.state.turns, hidden);
+                        let mut shown = chat.state.clone();
+                        shown.turns.drain(..hidden);
+                        shown.turns_next_cursor.clone_from(&view.hidden);
+                        chat.views.insert(conn, view);
+                        to_value(&shown)
+                    }
+                }
+            }
         };
         let floor = self.seq;
         if let Some(key) = self.client_key(conn)
             && let Some(record) = self.clients.get_mut(&key)
         {
-            record.subs.insert(uri.to_owned(), SubInfo { inc, floor });
+            record
+                .subs
+                .insert(uri.to_owned(), SubInfo { inc, floor, turns });
         }
         self.read_unread(uri);
         Some(json!({"resource": uri, "state": state, "fromSeq": floor}))
+    }
+
+    /// Send `conn` the next older page of a chat it has the newest turns of.
+    pub(super) fn fetch_turns(
+        &mut self,
+        conn: ConnId,
+        uri: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), RpcError> {
+        self.visible_inc(conn, uri).ok_or_else(|| not_found(uri))?;
+        let unknown = || rpc_error(rpc_codes::INVALID_PARAMS, "unknown cursor");
+        let view = self.chats.get(uri).and_then(|chat| {
+            let view = chat.views.get(&conn)?;
+            Some((view, view.hides(&chat.state.turns)))
+        });
+        let Some((view, hidden)) = view else {
+            // It has them all.
+            return cursor.map_or(Ok(()), |_| Err(unknown()));
+        };
+        if cursor.is_some() && cursor != view.hidden.as_deref() {
+            return Err(unknown());
+        }
+        let page = if view.page == 0 {
+            TURNS_PAGE
+        } else {
+            view.page
+        };
+        if hidden > 0 {
+            self.show_turns(conn, uri, hidden.saturating_sub(page));
+        }
+        Ok(())
+    }
+
+    /// Send `conn` the turns of a chat that it does not have, but for the first
+    /// `hidden`.
+    fn show_turns(&mut self, conn: ConnId, uri: &str, hidden: usize) {
+        let Some(chat) = self.chats.get_mut(uri) else {
+            return;
+        };
+        let turns = &chat.state.turns;
+        let Some(view) = chat.views.get_mut(&conn) else {
+            return;
+        };
+        let shown = turns.get(hidden..view.hides(turns)).unwrap_or_default();
+        let shown = shown.to_vec();
+        view.hide(turns, hidden);
+        let loaded = json!({
+            "type": "chat/turnsLoaded",
+            "turns": shown,
+            "turnsNextCursor": view.hidden,
+        });
+        // Only this subscriber misses them, so it is not kept for replay.
+        self.seq += 1;
+        let envelope =
+            json!({"channel": uri, "action": to_value(&action(loaded)), "serverSeq": self.seq});
+        self.send(conn, notification("action", envelope));
+    }
+
+    /// Before an action that names a turn: send it to the subscribers that do
+    /// not have it, with those below it. Their state could not follow.
+    fn show_named(&mut self, uri: &str, action: &Value) {
+        let Some(chat) = self.chats.get(uri).filter(|chat| !chat.views.is_empty()) else {
+            return;
+        };
+        let turns = &chat.state.turns;
+        let named = action["turnId"].as_str();
+        let Some(at) = named.and_then(|id| turns.iter().position(|turn| turn.id == id)) else {
+            return;
+        };
+        let views = chat.views.iter();
+        let missing = views.filter(|(_, view)| at < view.hides(turns));
+        let missing: Vec<ConnId> = missing.map(|(conn, _)| *conn).collect();
+        for conn in missing {
+            self.show_turns(conn, uri, at);
+        }
     }
 
     /// A client opened `uri`. Have the history read if that is a chat whose
@@ -660,9 +803,7 @@ impl Core {
             return;
         }
         let client_id = entry.client_id.clone();
-        if let Some(set) = self.subscribers_mut(uri) {
-            set.remove(&conn);
-        }
+        self.drop_subscriber(conn, uri);
         if let Some(key) = self.client_key(conn)
             && let Some(record) = self.clients.get_mut(&key)
         {
@@ -749,6 +890,7 @@ impl Core {
                 session: uri.to_owned(),
                 state: chat,
                 subs: HashSet::new(),
+                views: HashMap::new(),
                 cancellable: false,
                 held: false,
             },
@@ -1291,6 +1433,7 @@ impl Core {
                 session: session_uri.to_owned(),
                 state: chat,
                 subs: HashSet::new(),
+                views: HashMap::new(),
                 cancellable: false,
                 held: false,
             },
@@ -1626,6 +1769,8 @@ impl Core {
         if dispatchable::scope_of(&action_type) != Some(kind) {
             return Err(format!("{action_type} does not apply to this channel"));
         }
+        let raw = to_value(&action);
+        self.show_named(channel, &raw);
         let outcome = match kind {
             Kind::Root => apply_action_to_root(&mut self.root, &action),
             Kind::Session => apply_action_to_session(
@@ -1650,16 +1795,45 @@ impl Core {
         }
         self.seq += 1;
         let seq = self.seq;
-        let mut envelope =
-            json!({"channel": channel, "action": to_value(&action), "serverSeq": seq});
+        let mut envelope = json!({"channel": channel, "action": raw, "serverSeq": seq});
         if let Some(origin) = origin {
             envelope["origin"] = origin;
         }
         let message = notification("action", envelope.clone());
         self.ring.push(seq, channel, envelope.to_string());
         let subscribers = self.subscribers(channel);
+        let mut views = HashMap::new();
+        let shown = self.chats.get_mut(channel).map(|chat| &mut chat.views);
+        if let (StateAction::ChatTruncated(cut), Some(shown)) = (&action, shown)
+            && cut.turn_id.is_none()
+        {
+            for view in shown.values_mut() {
+                view.hidden = None;
+            }
+        }
+        if let (StateAction::ChatTurnsLoaded(loaded), Some(chat)) =
+            (&action, self.chats.get_mut(channel))
+        {
+            for (conn, view) in &mut chat.views {
+                // Only the end of a history that is read, unless turns of it
+                // are waiting already.
+                let hidden = loaded.turns.len().saturating_sub(view.page);
+                let mut newest = loaded.clone();
+                if view.hidden.is_some() {
+                    newest.turns.clear();
+                } else {
+                    view.hide(&loaded.turns, hidden);
+                    newest.turns.drain(..hidden);
+                }
+                newest.turns_next_cursor.clone_from(&view.hidden);
+                let mut envelope = envelope.clone();
+                envelope["action"] = to_value(&StateAction::ChatTurnsLoaded(newest));
+                views.insert(*conn, notification("action", envelope));
+            }
+        }
         for conn in &subscribers {
-            self.send(*conn, message.clone());
+            let message = views.remove(conn).unwrap_or_else(|| message.clone());
+            self.send(*conn, message);
         }
         if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
             self.send(from, message);
@@ -2220,6 +2394,7 @@ impl Core {
                 session: session.to_owned(),
                 state: empty_chat(uri, &since),
                 subs: HashSet::new(),
+                views: HashMap::new(),
                 cancellable: false,
                 held: false,
             };

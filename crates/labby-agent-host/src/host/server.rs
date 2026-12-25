@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
-    CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, InitializeParams,
-    ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
+    CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, FetchTurnsParams,
+    InitializeParams, ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{AgentInfo, ChatState, SessionState};
@@ -605,6 +605,12 @@ fn wants(raw: &Value, what: &str) -> bool {
     raw["_meta"]["acp"][what] == true
 }
 
+/// How many of a chat's newest turns a `subscribe` asks for, if not for all.
+fn view_turns(raw: &Value) -> Option<usize> {
+    let turns = raw["view"]["turns"].as_i64()?;
+    Some(usize::try_from(turns).unwrap_or(0))
+}
+
 fn ready_command<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -622,7 +628,7 @@ where
         "subscribe" => inner
             .dispatcher
             .lock()
-            .subscribe(conn, channel)
+            .subscribe(conn, channel, view_turns(raw))
             .map(|snapshot| json!({"snapshot": snapshot}))
             .ok_or_else(|| {
                 rpc_error(
@@ -666,12 +672,14 @@ where
             raw["cursor"].as_str(),
         ),
         "completions" => completions(inner, conn, raw),
-        // This host sends whole chats, so there is never an earlier page.
-        "fetchTurns" if raw.get("cursor").is_none_or(Value::is_null) => Ok(json!({})),
-        "fetchTurns" => Err(rpc_error(
-            rpc_codes::INVALID_PARAMS,
-            "this host sends every turn",
-        )),
+        "fetchTurns" => {
+            let p: FetchTurnsParams = params(raw)?;
+            inner
+                .dispatcher
+                .lock()
+                .fetch_turns(conn, &p.channel, p.cursor.as_deref())
+                .map(|()| json!({}))
+        }
         _ => Err(rpc_error(
             rpc_codes::METHOD_NOT_FOUND,
             format!("method not supported: {method}"),

@@ -262,7 +262,24 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
+| `subscribe` with `view.turns`, `turnsNextCursor` and `fetchTurns` | nothing: the host has the whole chat. See [Old turns in pages](#old-turns-in-pages) |
 | `session/metaChanged` `_meta.acp` | everything else, including any other agent request, which stays open for a client |
+
+### Old turns in pages
+
+A client that subscribes to a chat with `view.turns` gets that many of its newest
+turns, and `turnsNextCursor` when there are older ones. `fetchTurns` with that
+cursor, or without one, sends the next as many (50 when it first asked for none)
+as `chat/turnsLoaded` before it answers. Any other cursor is refused with invalid
+params. Without `view.turns` a client gets every turn.
+
+- Each subscriber has its own pages: what one loads does not reach the others.
+- A history that is read only after the client subscribed also comes with its
+  newest turns first, as does one that is put back after a refused cut.
+- Before an action that names a turn the client does not have yet, such as a cut,
+  the host sends it that turn and those after it.
+- A client with pages that reconnects gets a new snapshot of the newest turns
+  instead of the actions it missed.
 
 ### Going back
 
