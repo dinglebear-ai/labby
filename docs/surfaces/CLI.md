@@ -181,6 +181,8 @@ Destructive actions retain shared `ActionSpec.destructive` policy and existing e
 
 Old command prefixes are rejected with migration advice, not retained as executable hidden aliases. Update scripts, copied commands, installed completion files, and native update schedules before treating the migration as deployed.
 
+`labby host install` copies the running binary into `~/.local/bin`. It prints `installed -> PATH`, or `{"path":"PATH"}` with `--json`; a note that the directory is not on `PATH` goes to stderr in both formats.
+
 The host updater installs the release binary on this host. Native schedule configuration is now `labby host update auto enable|disable|status`; newly generated launchd jobs invoke `labby host update --automatic`. Existing jobs created by older releases must be refreshed with `labby host update auto enable` as part of rollout. This branch does not silently change installed schedules.
 
 The N-minus-one qualification driver selects the installed binary's grammar using a read-only help probe before performing an operation. That historical test compatibility is not a public command alias and never retries a failed mutation under another spelling.

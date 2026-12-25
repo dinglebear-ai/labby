@@ -1425,3 +1425,45 @@ fn agent_messages_opt_in_is_available_on_serve_and_mcp() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("--agent-messages"));
     }
 }
+
+#[test]
+fn host_install_reports_the_installed_path_in_the_selected_format() {
+    let home = tempfile::tempdir().unwrap();
+    let installed = home
+        .path()
+        .join(".local")
+        .join("bin")
+        .join(format!("labby{}", std::env::consts::EXE_SUFFIX));
+    let install = |program: &std::path::Path, json: bool| {
+        let mut command = Command::new(program);
+        command
+            .args(["host", "install"])
+            .env("HOME", home.path())
+            .env("LABBY_HOME", home.path().join(".labby"))
+            .env("LABBY_SKIP_SETUP", "1");
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let source = std::path::Path::new(env!("CARGO_BIN_EXE_labby"));
+
+    assert_eq!(
+        install(source, false),
+        format!("installed -> {}\n", installed.display())
+    );
+    assert!(installed.is_file());
+
+    // A fresh copy, and the installed binary finding itself already in place.
+    for program in [source, installed.as_path()] {
+        let stdout = install(program, true);
+        let report: serde_json::Value = serde_json::from_str(&stdout)
+            .unwrap_or_else(|error| panic!("stdout is not one JSON document: {error}: {stdout}"));
+        assert_eq!(
+            report,
+            serde_json::json!({ "path": installed.to_str().unwrap() })
+        );
+    }
+}
