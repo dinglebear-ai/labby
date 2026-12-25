@@ -643,6 +643,24 @@ impl ChatMapper {
         Some((turn.clone(), side))
     }
 
+    /// Where a cursor is that the agent announces now. An agent that does not
+    /// tell prompts again names the last thing before one, which can be turns
+    /// up: it said nothing in one that was stopped at once.
+    pub(super) fn place_now(&self, anchor: &Value) -> Option<(String, Side)> {
+        let (turn, side) = self.place_of(anchor)?;
+        let mut since = self.past.ended.iter().rev();
+        let silent = side == Side::After
+            && since
+                .by_ref()
+                .take_while(|(id, _)| *id != turn)
+                .all(|(_, last)| last.is_none());
+        let new = self.turn.as_ref().filter(|new| new.entities.is_empty());
+        Some(match new {
+            Some(new) if silent => (new.id.clone(), Side::Before),
+            _ => (turn, side),
+        })
+    }
+
     /// How far down the open turn a cursor's anchor is: the entity it names, and
     /// whether it is behind that one.
     pub(super) fn depth_of(&self, anchor: &Value) -> Option<(usize, bool)> {

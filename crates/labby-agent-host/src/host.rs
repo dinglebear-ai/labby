@@ -1,7 +1,7 @@
 //! AHP host core: connections, channels, per-session sequence numbers,
 //! subscriptions and replay after reconnect.
 //!
-//! The host serves AHP 1.1's root, session, chat and terminal channels to any
+//! The host serves AHP 1.1's root, session, chat, terminal and changeset channels to any
 //! number of connections and keeps their state with the `ahp` crate's reducers. It
 //! is generic over the crate's seams: it starts, resumes and stops adapters
 //! through a [`ProviderRuntime`](crate::ProviderRuntime), picks their account
@@ -39,7 +39,7 @@ pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 pub use window::Outbound;
 
-pub(crate) use dispatchable::{file_uri, new_chat_uri};
+pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
 pub(crate) use state::WorkerChat;
 
 use crate::{AccountId, ForkPoint, ProviderEvent, SessionId};
@@ -89,12 +89,26 @@ enum Job {
     Rename,
 }
 
+/// How a session's agent goes back to an earlier point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoBack {
+    /// `session/rewind`: the agent cuts its own session.
+    Rewind,
+    /// `session/fork`: the session goes on in a copy that ends there.
+    Fork,
+    /// `session/new`: nothing is left, so the session goes on in an empty one.
+    New,
+}
+
 /// A client's `chat/truncated`, already applied to the chat.
 #[derive(Debug, Clone)]
 pub struct Rewind {
     /// The chat's URI.
     pub chat: String,
-    /// The agent's cursor for the point it goes back to.
+    /// How the agent goes back.
+    pub how: GoBack,
+    /// The agent's cursor for the point it goes back to; empty for
+    /// [`GoBack::New`], which needs none.
     pub cursor_id: String,
     /// Where the agent said that point is. A restarted agent can have another
     /// cursor there.
@@ -208,6 +222,15 @@ pub trait Mapper<P>: Send + Sync + 'static {
         _session: &SessionId,
     ) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()
+    }
+
+    /// The host keeps these settings for the agent's next start. They are newer
+    /// than what [`Self::session_detached`] returned.
+    fn settings_kept(
+        &self,
+        _session: &SessionId,
+        _settings: &serde_json::Map<String, serde_json::Value>,
+    ) {
     }
 
     /// The host ended a turn itself, before its prompt went out.

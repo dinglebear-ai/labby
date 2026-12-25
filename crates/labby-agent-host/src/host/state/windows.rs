@@ -62,6 +62,7 @@ impl Core {
         &mut self,
         conn: ConnId,
         params: &SubscribeParams,
+        turns: Option<usize>,
     ) -> Result<Value, RpcError> {
         if let Some(answer) = self.subscribe_tcp(conn, params) {
             return answer;
@@ -97,7 +98,7 @@ impl Core {
             return Err(rpc_error(rpc_codes::INVALID_REQUEST, why));
         }
         let snapshot = self
-            .subscribe(conn, channel)
+            .subscribe(conn, channel, turns)
             .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
         let entry = self
             .conns
@@ -148,7 +149,11 @@ impl Core {
                 && *applied <= self.seq
                 && self.ring.covers(*applied)
                 && !self.missed_terminals(&owner, uri, *applied)
-                && old.is_some_and(|old| old.inc == inc && *applied >= old.floor)
+                && !self.missed_changeset(uri, *applied)
+                // Pages are not kept for replay.
+                && old.is_some_and(|old| {
+                    old.inc == inc && *applied >= old.floor && old.turns.is_none()
+                })
         });
         let missed =
             applied.map(|applied| self.ring.since(&HashMap::from([(uri.to_owned(), applied)])));
@@ -159,10 +164,11 @@ impl Core {
         let missed = missed.filter(|missed| missed.iter().map(String::len).sum::<usize>() <= room);
         let (recovery, first, actions) = if kind_of(uri) == Some(Kind::Telemetry) {
             // It has no state, and what was missed is not sent again.
-            self.subscribe(conn, uri)?;
+            self.subscribe(conn, uri, None)?;
             ("live", None, Vec::new())
         } else if let (Some(missed), Some(old)) = (missed, old) {
             self.add_subscriber(conn, uri);
+            self.read_unread(uri);
             if let Some(key) = self.client_key(conn)
                 && let Some(record) = self.clients.get_mut(&key)
             {
@@ -175,7 +181,7 @@ impl Core {
                 .collect();
             ("replay", None, actions)
         } else {
-            let snapshot = self.subscribe(conn, uri)?;
+            let snapshot = self.subscribe(conn, uri, old.and_then(|old| old.turns))?;
             let first = snapshot_message(uri, &snapshot);
             ("snapshot", Some(first), Vec::new())
         };

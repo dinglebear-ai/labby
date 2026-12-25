@@ -93,6 +93,18 @@ impl Core {
         grants
     }
 
+    /// One working directory of a session, while the session lists it.
+    pub(super) fn directory_grant(&self, session: &str, directory: &str) -> Option<Grant> {
+        let entry = self.sessions.get(session)?;
+        let listed = entry.state.working_directories.as_deref()?;
+        let listed = listed.iter().find(|listed| *listed == directory)?;
+        Some(Grant {
+            session: session.to_owned(),
+            listed: Some(listed.clone()),
+            folder: dispatchable::uri_path(listed)?,
+        })
+    }
+
     fn still_grants(&self, owner: &OwnerId, grant: &Grant) -> bool {
         self.sessions.get(&grant.session).is_some_and(|entry| {
             let listed = entry.state.working_directories.as_deref();

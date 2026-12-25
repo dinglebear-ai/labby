@@ -869,3 +869,36 @@ async fn a_terminal_waits_for_the_credit_of_its_window() {
     bob.call("disposeTerminal", json!({"channel": T1})).await;
     assert_eq!(after_credit(&mut alice, T1).await, [""; 0]);
 }
+
+#[tokio::test]
+async fn a_chat_on_a_window_can_come_in_pages() {
+    let (host, chat, _alice) = paging::chat_of(7).await;
+    let limits = (65536, 65536);
+    let mut paged = Client::new(&host, "alice");
+    paged.initialize("c2").await;
+    let wants = json!({"channel": chat, "view": {"turns": 3}, "flowControl": offer(limits)});
+    let answer = paged.call("subscribe", wants).await;
+    assert!(answer["result"]["flowControl"].is_object(), "{answer}");
+    let mut window = Window::new(&chat, limits);
+    let newest = |message: &Value| {
+        let snapshot = &message["params"]["snapshot"];
+        assert_eq!(snapshot["state"]["turns"].as_array().unwrap().len(), 3);
+        assert_eq!(snapshot["state"]["turnsNextCursor"], "t4");
+        snapshot["fromSeq"].clone()
+    };
+    newest(&window.next(&mut paged).await);
+    let more = json!({"channel": chat, "cursor": "t4"});
+    paged
+        .send(json!({"jsonrpc": "2.0", "id": 900, "method": "fetchTurns", "params": more}))
+        .await;
+    let loaded = window.next(&mut paged).await["params"].clone();
+    assert_eq!(loaded["action"]["type"], "chat/turnsLoaded", "{loaded}");
+    drop(paged);
+    // Pages are not replayed, so it starts again with the newest turns.
+    let items = json!([{"channel": chat, "flowControl": offer(limits),
+        "lastAppliedServerSeq": loaded["serverSeq"]}]);
+    let (mut again, answer) = reconnect(&host, "alice", "c2", json!([chat]), items).await;
+    let item = &answer["result"]["windows"]["items"][0];
+    assert_eq!(item["recovery"], "snapshot", "{answer}");
+    newest(&Window::new(&chat, limits).next(&mut again).await);
+}
