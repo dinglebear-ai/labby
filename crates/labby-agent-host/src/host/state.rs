@@ -103,6 +103,8 @@ pub(super) enum Source {
 
 struct ConnEntry {
     owner: OwnerId,
+    /// The person as the log names them: Labby's `actor_key`, never `owner`.
+    actor: Option<Arc<str>>,
     client_id: Option<String>,
     subs: HashSet<String>,
     /// `None` once the host stopped sending to it; the connection's task
@@ -462,6 +464,7 @@ impl Core {
             id,
             ConnEntry {
                 owner,
+                actor: None,
                 client_id: None,
                 subs: HashSet::new(),
                 tx: Some(tx),
@@ -473,6 +476,12 @@ impl Core {
             },
         );
         id
+    }
+
+    pub(super) fn name_actor(&mut self, conn: ConnId, actor: Option<Arc<str>>) {
+        if let Some(entry) = self.conns.get_mut(&conn) {
+            entry.actor = actor;
+        }
     }
 
     pub(super) fn is_open(&self, conn: ConnId) -> bool {

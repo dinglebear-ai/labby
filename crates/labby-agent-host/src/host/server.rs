@@ -53,8 +53,9 @@ pub struct Connection {
     pub dropped: Arc<OnceLock<String>>,
 }
 
-/// Opens connections for an owner without naming the host's types.
-pub type Connector = Arc<dyn Fn(OwnerId) -> Connection + Send + Sync>;
+/// Opens connections for an owner without naming the host's types. The second
+/// argument is the person's `actor_key`, which stands for them in the log.
+pub type Connector = Arc<dyn Fn(OwnerId, Option<Arc<str>>) -> Connection + Send + Sync>;
 
 /// Dispatches server actions and reads state. Cheap to clone.
 #[derive(Clone)]
@@ -492,6 +493,10 @@ where
 
     /// Open a connection for `owner`. Must be called inside a Tokio runtime.
     pub fn connect(&self, owner: OwnerId) -> Connection {
+        self.connect_as(owner, None)
+    }
+
+    fn connect_as(&self, owner: OwnerId, actor: Option<Arc<str>>) -> Connection {
         let (inbound, inbound_rx) = mpsc::channel(64);
         let dropped = Arc::<OnceLock<String>>::default();
         let (outbound_tx, outbound) = mpsc::channel(self.inner.limits.outbound_queue);
@@ -502,6 +507,7 @@ where
             Arc::clone(&windows),
             Arc::clone(&dropped),
         );
+        self.inner.dispatcher.lock().name_actor(conn, actor);
         tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
         Connection {
             inbound,
@@ -515,7 +521,7 @@ where
     #[must_use]
     pub fn connector(&self) -> Connector {
         let host = self.clone();
-        Arc::new(move |owner| host.connect(owner))
+        Arc::new(move |owner, actor| host.connect_as(owner, actor))
     }
 
     /// Read the events the provider runtime writes until the runtime drops

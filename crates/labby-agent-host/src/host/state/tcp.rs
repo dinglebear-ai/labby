@@ -122,10 +122,12 @@ fn open_failed(why: &str) -> RpcError {
     rpc_error(ahp_codes::TCP_CONNECTION_OPEN_FAILED, why)
 }
 
-/// The addresses of this machine among those a name resolved to.
+/// The addresses of this machine among those a name resolved to, in their
+/// plain form: without IPv6, a socket cannot connect to `::ffff:127.0.0.1`.
 fn own_addresses(found: impl Iterator<Item = SocketAddr>) -> Vec<SocketAddr> {
     found
-        .filter(|address| address.ip().to_canonical().is_loopback())
+        .map(|address| SocketAddr::new(address.ip().to_canonical(), address.port()))
+        .filter(|address| address.ip().is_loopback())
         .collect()
 }
 
@@ -135,16 +137,6 @@ async fn open(
     port: u16,
     permit: Arc<OwnedSemaphorePermit>,
 ) -> Result<Destination, RpcError> {
-    let failed = |error: &io::Error, why: &str| {
-        tracing::info!(
-            surface = "agent_host",
-            action = "tcp.open",
-            port,
-            %error,
-            "a forwarded connection did not open"
-        );
-        open_failed(why)
-    };
     // Nothing can stop a lookup, so it counts as an open connection until it
     // ends, even when nobody waits for it any more.
     let found = tokio::task::spawn_blocking(move || {
@@ -154,18 +146,11 @@ async fn open(
     let found = found.await.map_err(io::Error::other).flatten();
     // `connect` gets the addresses that were checked, never the name.
     let own = own_addresses(found.map_err(|error| {
-        failed(
-            &error,
-            "the host name could not be looked up; use localhost or 127.0.0.1",
-        )
+        open_failed(&format!(
+            "the host name could not be looked up: {error}; use localhost or 127.0.0.1"
+        ))
     })?);
     if own.is_empty() {
-        tracing::warn!(
-            surface = "agent_host",
-            action = "tcp.open",
-            port,
-            "refused to forward a port of another machine"
-        );
         return Err(rpc_error(
             ahp_codes::PERMISSION_DENIED,
             "this host forwards only ports of its own machine; use localhost or 127.0.0.1",
@@ -177,12 +162,9 @@ async fn open(
                 "nothing listens on port {port} of this host; start the server there and try again"
             )
         } else {
-            format!(
-                "could not connect to port {port} of this host: {}",
-                error.kind()
-            )
+            format!("could not connect to port {port} of this host: {error}")
         };
-        failed(&error, &why)
+        open_failed(&why)
     })?;
     // The two ends decide how to group bytes, not the relay.
     drop(stream.set_nodelay(true));
@@ -190,6 +172,31 @@ async fn open(
         stream,
         done: false,
     })
+}
+
+/// Whom a line in the log is about. AHP does not say for which session a client
+/// forwards a port, so there is none to name.
+#[derive(Debug, Clone)]
+struct About {
+    conn: ConnId,
+    actor: Option<Arc<str>>,
+    port: i64,
+}
+
+impl About {
+    fn refused(&self, error: &RpcError) {
+        tracing::warn!(
+            surface = "agent_host",
+            action = "tcp.open",
+            connection = self.conn,
+            actor_key = self.actor.as_deref(),
+            port = self.port,
+            code = error.code,
+            // It can quote what a client sent in the wrong place.
+            error = format!("{:.300}", error.message),
+            "a port was not forwarded"
+        );
+    }
 }
 
 /// A connection's task: open, wait for the subscription, then copy.
@@ -201,6 +208,7 @@ struct Job {
     waits: Waits,
     windows: Arc<Windows>,
     permit: Arc<OwnedSemaphorePermit>,
+    about: About,
 }
 
 impl Job {
@@ -209,9 +217,23 @@ impl Job {
             .await
             .unwrap_or_else(|_| Err(open_failed("the destination did not answer in time; check that its server runs, then try again")));
         let (uploads, subscribed) = oneshot::channel();
+        let About { conn, actor, port } = &self.about;
         let (destination, answer) = match opened {
-            Ok(destination) => (Some(destination), Ok(uploads)),
-            Err(error) => (None, Err(error)),
+            Ok(destination) => {
+                tracing::info!(
+                    surface = "agent_host",
+                    action = "tcp.open",
+                    connection = conn,
+                    actor_key = actor.as_deref(),
+                    port,
+                    "forwarding a port"
+                );
+                (Some(destination), Ok(uploads))
+            }
+            Err(error) => {
+                self.about.refused(&error);
+                (None, Err(error))
+            }
         };
         self.dispatcher
             .lock()
@@ -230,9 +252,11 @@ impl Job {
         match copied {
             Ok(_) => destination.done = true,
             Err(error) => {
-                tracing::debug!(
+                tracing::info!(
                     surface = "agent_host",
                     action = "tcp.copy",
+                    connection = conn,
+                    actor_key = actor.as_deref(),
                     port,
                     %error,
                     "a forwarded connection was reset"
@@ -316,7 +340,14 @@ impl Core {
         request: &Value,
         raw: &Value,
     ) {
-        if let Err(error) = self.start_tcp(dispatcher, conn, request, raw) {
+        let entry = self.conns.get(&conn);
+        let about = About {
+            conn,
+            actor: entry.and_then(|entry| entry.actor.clone()),
+            port: raw["port"].as_i64().unwrap_or_default(),
+        };
+        if let Err(error) = self.start_tcp(dispatcher, about.clone(), request, raw) {
+            about.refused(&error);
             self.send(conn, reply(request, Err(error)));
         }
     }
@@ -324,10 +355,11 @@ impl Core {
     fn start_tcp(
         &mut self,
         dispatcher: &Dispatcher,
-        conn: ConnId,
+        about: About,
         request: &Value,
         raw: &Value,
     ) -> Result<(), RpcError> {
+        let conn = about.conn;
         if !self.is_ready(conn) {
             return Err(rpc_error(
                 rpc_codes::INVALID_REQUEST,
@@ -390,6 +422,7 @@ impl Core {
             waits,
             windows: Arc::clone(&entry.windows),
             permit: Arc::new(permit),
+            about,
         };
         while entry.tcp_tasks.try_join_next().is_some() {}
         let task = entry.tcp_tasks.spawn(job.run(host, port));
@@ -442,6 +475,7 @@ impl Core {
             tracing::info!(
                 surface = "agent_host",
                 action = "tcp.subscribe",
+                connection = conn,
                 "closing a forwarded connection nobody subscribed to"
             );
             self.forget_tunnel(conn, uri);
@@ -694,11 +728,17 @@ mod tests {
 
     #[test]
     fn a_name_that_also_points_elsewhere_reaches_only_this_machine() {
-        let found = ["10.0.0.1:80", "127.0.0.1:80", "[::1]:80", "[fd00::1]:80"];
+        let found = [
+            "10.0.0.1:80",
+            "127.0.0.1:80",
+            "[::1]:80",
+            "[fd00::1]:80",
+            "[::ffff:127.0.0.1]:81",
+        ];
         let own = own_addresses(found.iter().map(|address| address.parse().unwrap()));
         assert_eq!(
             own,
-            ["127.0.0.1:80", "[::1]:80"].map(|a| a.parse().unwrap())
+            ["127.0.0.1:80", "[::1]:80", "127.0.0.1:81"].map(|a| a.parse().unwrap())
         );
     }
 

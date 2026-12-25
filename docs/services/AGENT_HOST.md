@@ -1329,10 +1329,13 @@ with `flowControl`.
 - Through a [linked Labby](#linked-labbys), the connection opens on the linked
   one, to its loopback, for whoever may use its agent host through the link.
 - A channel belongs to the AHP connection that made it. Another client, of the
-  same owner too, gets "not found", and the channel is in no list or log. It
+  same owner too, gets "not found", and the channel is in no list. It
   closes with the AHP connection and is never resumed.
-- An error names the kind of failure. The system's own words for it go to
-  Labby's log.
+- An error says what failed, in the system's own words, and what to do.
+- Labby's log has a line for each forward that opens, is refused or breaks: the
+  person (`actor_key`), their AHP connection, the port and the reason, never the
+  data. It names no session, because the protocol does not say which session a
+  client forwards a port for.
 
 ## Contract
 

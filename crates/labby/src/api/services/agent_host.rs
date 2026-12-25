@@ -266,7 +266,7 @@ async fn upgrade(
         // for; the agent's own token never gets here, having no `lab:admin`.
         tokens.connected(&owner, &auth.sub, client.is_some(), &auth.scopes);
     }
-    let connection = connector(owner);
+    let connection = connector(owner, auth.actor_key.clone());
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
