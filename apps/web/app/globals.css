@@ -2033,6 +2033,11 @@ html:not(.light) .orbit-sheet {
 }
 
 .orbit-map-empty a { color: var(--aurora-accent-strong); }
+.orbit-map-unread { z-index: 3; max-width: 340px; text-align: center; }
+.orbit-map-unread strong { color: var(--aurora-text-primary); }
+.orbit-map-unread span { font-size: 12px; overflow-wrap: anywhere; }
+/* With nodes on the map the notice moves out of their way. */
+.orbit-map-unread.corner { left: auto; right: 28px; top: 92px; transform: none; justify-items: end; text-align: right; }
 
 .orbit-hero {
   position: absolute;

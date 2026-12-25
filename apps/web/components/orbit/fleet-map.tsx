@@ -7,10 +7,11 @@ import { Bot, MonitorSmartphone, Server } from 'lucide-react'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { devicePlatform, fleetHighlight, type FleetSelection } from '@/lib/fleet/fleet-model'
 import { layoutFleetMap, type FleetEdge, type FleetLayers } from './fleet-map-layout'
-import { DONUT_COLORS, MapCoreBackdrop, MapCoreDisc, MapParticle, callsPerMinute, serverLabel, serverLatency, serverTone, useGlowId } from './gateway-map'
+import { DONUT_COLORS, MapCoreBackdrop, MapCoreDisc, MapParticle, MapReadNotice, callsPerMinute, serverLabel, serverLatency, serverTone, useGlowId } from './gateway-map'
 import { ORBIT_OFFLINE, curvePath, formatLatency, mapZoom, polar } from './map-geometry'
 import { AgentInspector, DeviceInspector, ServerInspector } from './map-inspector'
 import type { FleetMapData } from './use-fleet-map-data'
+import { ALL_READ } from './use-gateway-map-data'
 import { useMapSize } from './use-map-size'
 import { useOrbitDrift } from './use-orbit-drift'
 import { ClientLogo } from './client-logo'
@@ -67,6 +68,10 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
     shell?.setInspector(<Inspector id={next.id} onClose={close} />)
   }
   const dim = (set: 'devices' | 'agents' | 'servers', id: string) => (lit && !lit[set].has(id) ? '1' : undefined)
+  const reads = data.reads ?? ALL_READ
+  const callsKnown = reads.calls === 'ready'
+  // Agents come from the client registry and from usage; without both the count is not known.
+  const agentsKnown = callsKnown && reads.clients === 'ready'
   const counts = { devices: data.model.devices.length, agents: data.model.agents.length, servers: data.model.servers.length }
   const selectedDevice = selection?.kind === 'device' ? layout.devices.find((device) => device.id === selection.id) : undefined
   const selectedAgent = selection?.kind === 'agent' ? layout.agents.find((agent) => agent.id === selection.id) : undefined
@@ -120,7 +125,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
 
       <CoreHeartbeat x={layout.core.x} y={layout.core.y} />
       <span className="orbit-core-label" style={{ left: layout.core.x, top: layout.core.y + 66 }}>labby-gateway</span>
-      <span className="orbit-core-meta" style={{ left: layout.core.x, top: layout.core.y + 82 }}>{callsPerMinute(totalCalls)} calls/min</span>
+      <span className="orbit-core-meta" style={{ left: layout.core.x, top: layout.core.y + 82 }}>{callsKnown ? callsPerMinute(totalCalls) : '—'} calls/min</span>
 
       {layout.servers.length ? (() => {
         const top = layout.servers.reduce((highest, server) => (server.y < highest.y ? server : highest))
@@ -132,7 +137,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           key={device.id}
           type="button"
           data-device={device.id}
-          aria-label={`${device.label}, ${device.agentIds.length} agents, ${device.calls} calls`}
+          aria-label={`${device.label}, ${device.agentIds.length} agents, ${callsKnown ? `${device.calls} calls` : 'call count unknown'}`}
           aria-pressed={selection?.kind === 'device' && selection.id === device.id}
           data-dim={dim('devices', device.id)}
           data-lit={lit?.devices.has(device.id) ? '1' : undefined}
@@ -155,7 +160,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           key={agent.id}
           type="button"
           data-agent={agent.id}
-          aria-label={`${agent.label}, ${agent.calls} calls`}
+          aria-label={`${agent.label}, ${callsKnown ? `${agent.calls} calls` : 'call count unknown'}`}
           aria-pressed={selection?.kind === 'agent' && selection.id === agent.id}
           data-dim={dim('agents', agent.id)}
           data-lit={lit?.agents.has(agent.id) ? '1' : undefined}
@@ -167,7 +172,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         >
           {clientLogoSlug(agent.label) ? <ClientLogo name={agent.label} /> : <span className={`orbit-orb agent${agent.deviceId === 'local' ? ' pink' : ''}`} style={{ width: agent.r * 2, height: agent.r * 2 }} />}
           {agent.label}
-          <small>{agent.calls} calls</small>
+          <small>{callsKnown ? agent.calls : '—'} calls</small>
         </button>
       ))}
 
@@ -176,7 +181,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           key={server.id}
           type="button"
           data-server={server.id}
-          aria-label={serverLabel(server)}
+          aria-label={serverLabel(server, callsKnown)}
           aria-pressed={selection?.kind === 'server' && selection.id === server.id}
           data-dim={dim('servers', server.id)}
           data-lit={lit?.servers.has(server.id) ? '1' : undefined}
@@ -194,7 +199,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
             />
           </span>
           {server.name}
-          <small>{server.connected ? (typeof serverLatency(server) === 'number' ? formatLatency(serverLatency(server)!) : `${server.calls} calls`) : 'offline'}</small>
+          <small>{server.connected ? (!callsKnown ? '—' : typeof serverLatency(server) === 'number' ? formatLatency(serverLatency(server)!) : `${server.calls} calls`) : 'offline'}</small>
         </button>
       ))}
 
@@ -210,7 +215,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         <div className="orbit-moon" data-callout style={{ left: selectedDevice.x - 60, top: selectedDevice.y + 32 }}>
           <small>AGENTS ON THIS DEVICE</small>
           {data.model.agents.filter((agent) => agent.deviceId === selectedDevice.id).slice(0, 6).map((agent) => (
-            <span key={agent.id}>{agent.label} <small>{agent.calls} calls</small></span>
+            <span key={agent.id}>{agent.label} <small>{callsKnown ? agent.calls : '—'} calls</small></span>
           ))}
         </div>
       ) : null}
@@ -220,7 +225,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
           <small>{selectedAgent.label.toUpperCase()} IS CALLING</small>
           {selectedAgent.servers.length
             ? selectedAgent.servers.slice(0, 6).map((server) => <span key={server.upstream}>{server.upstream} <small>{server.calls}/h</small></span>)
-            : <span><small>No calls in the last hour</small></span>}
+            : <span><small>{callsKnown && reads.servers === 'ready' ? 'No calls in the last hour' : 'Calls are not known'}</small></span>}
         </div>
       ) : null}
 
@@ -238,13 +243,14 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
             >
               <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
               {chip.label}
-              <b style={{ color: 'var(--aurora-text-primary)' }}>{counts[chip.id]}</b>
+              <b style={{ color: 'var(--aurora-text-primary)' }}>{(chip.id === 'servers' ? reads.servers === 'ready' : agentsKnown) ? counts[chip.id] : '—'}</b>
             </button>
           )
         })}
       </div>}
 
-      {!data.loading && counts.devices === 0 ? (
+      <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} corner={counts.devices > 0} />
+      {!data.loading && agentsKnown && counts.devices === 0 ? (
         <div className="orbit-map-empty">
           <strong>No clients in the last hour</strong>
           <span>Devices appear when an MCP client calls this gateway.</span>
@@ -252,9 +258,9 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
       ) : null}
 
       <div className="orbit-hero" aria-live="polite">
-        <span className="orbit-hero-num" key={counts.agents}>{counts.agents} {counts.agents === 1 ? 'agent' : 'agents'}</span>
+        <span className="orbit-hero-num" key={agentsKnown ? counts.agents : 'unknown'}>{agentsKnown ? counts.agents : '—'} {counts.agents === 1 ? 'agent' : 'agents'}</span>
         <span className="orbit-hero-meta">
-          on {counts.devices} {counts.devices === 1 ? 'device' : 'devices'} · reaching {new Set(data.model.links.map((link) => link.upstream)).size} servers · {totalCalls.toLocaleString()} calls in the last hour{data.truncated ? ' · busiest 500 shown' : ''}
+          on {agentsKnown ? counts.devices : '—'} {counts.devices === 1 ? 'device' : 'devices'} · reaching {callsKnown && reads.servers === 'ready' ? new Set(data.model.links.map((link) => link.upstream)).size : '—'} servers · {callsKnown ? totalCalls.toLocaleString() : '—'} calls in the last hour{data.truncated ? ' · busiest 500 shown' : ''}
         </span>
       </div>
       {shell?.inspector || shell?.phoenixDocked ? null : <span className="orbit-map-hint">Bigger = busier · closer = faster · click anything to trace it</span>}

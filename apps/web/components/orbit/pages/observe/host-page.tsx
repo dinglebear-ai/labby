@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Cpu, Download, HardDrive, MemoryStick, ServerCog, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { AppHeader } from '@/components/app-header'
-import { OrbitBadge, OrbitButton, OrbitCellName, OrbitPageHead, OrbitTable, type OrbitColumn, type OrbitTone } from '@/components/orbit/orbit-page'
+import { OrbitBadge, OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitTable, type OrbitColumn, type OrbitTone } from '@/components/orbit/orbit-page'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -61,7 +61,7 @@ function commandLine(gateway: Gateway): string {
 export function HostPage() {
   const router = useRouter()
   const { health, host } = useOverviewRuntime()
-  const { data: gateways } = useGateways(true, false, false)
+  const { data: gateways, error: gatewaysError, mutate: reloadGateways } = useGateways(true, false, false)
   const { cleanupGateway } = useGatewayMutations()
   const [confirmCleanup, setConfirmCleanup] = useState(false)
   const [cleaning, setCleaning] = useState(false)
@@ -121,10 +121,10 @@ export function HostPage() {
     {
       label: 'Processes',
       icon: <ServerCog />,
-      value: metrics?.child_process_count == null ? String(stdio.length) : String(metrics.child_process_count),
+      value: metrics?.child_process_count == null ? (gateways ? String(stdio.length) : '—') : String(metrics.child_process_count),
       fill: 100,
       warn: staleCount + degradedCount > 0,
-      detail: `${staleCount} stale · ${degradedCount} degraded${metrics?.child_rss_bytes != null ? ` · ${formatHostBytes(metrics.child_rss_bytes)} RSS` : ''}`,
+      detail: `${gateways ? `${staleCount} stale · ${degradedCount} degraded` : gatewaysError ? 'Server list unavailable' : 'Loading servers…'}${metrics?.child_rss_bytes != null ? ` · ${formatHostBytes(metrics.child_rss_bytes)} RSS` : ''}`,
     },
   ]
 
@@ -138,7 +138,7 @@ export function HostPage() {
   ]
 
   const downloadSnapshot = () => {
-    const snapshot = { captured_at: new Date().toISOString(), health: health.data ?? null, host: metrics ?? null, processes: rows.map((row) => ({ id: row.id, name: row.name, command: row.command ?? null, pid: row.pid ?? null, uptime_s: row.uptimeSeconds ?? null, likely_stale: row.stale ?? null, state: row.state.label })) }
+    const snapshot = { captured_at: new Date().toISOString(), health: health.data ?? null, host: metrics ?? null, server_processes: gateways ? 'read' : 'unavailable', processes: rows.map((row) => ({ id: row.id, name: row.name, command: row.command ?? null, pid: row.pid ?? null, uptime_s: row.uptimeSeconds ?? null, likely_stale: row.stale ?? null, state: row.state.label })) }
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' })
     const href = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
@@ -177,10 +177,16 @@ export function HostPage() {
           actions={
             <>
               <OrbitButton icon={<Download />} onClick={downloadSnapshot}>Diagnostics snapshot</OrbitButton>
-              <OrbitButton icon={<Trash2 />} disabled={staleGateways.length === 0 || cleaning} title={staleGateways.length === 0 ? 'No stale processes reported' : undefined} onClick={() => setConfirmCleanup(true)}>Clean up stale</OrbitButton>
+              <OrbitButton icon={<Trash2 />} disabled={staleGateways.length === 0 || cleaning} title={!gateways ? 'The server list has not been read' : staleGateways.length === 0 ? 'No stale processes reported' : undefined} onClick={() => setConfirmCleanup(true)}>Clean up stale</OrbitButton>
             </>
           }
         />
+
+        {gatewaysError && !gateways ? (
+          <OrbitBanner title="The server list could not be read." action={<OrbitButton onClick={() => void reloadGateways()}>Retry</OrbitButton>}>
+            The processes Labby supervises are not shown until it loads. {getErrorMessage(gatewaysError, '')}
+          </OrbitBanner>
+        ) : null}
 
         <div className="observe-gauges" role="group" aria-label="Host resource metrics">
           {gauges.map((gauge) => (
