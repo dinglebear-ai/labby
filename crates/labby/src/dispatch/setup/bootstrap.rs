@@ -200,6 +200,9 @@ pub(crate) fn bootstrap_at(env: &Path, own: &ServerAddress) -> Result<BootstrapO
             });
         }
 
+        // The listener stays out of this file: these variables override
+        // config.toml, so a copy of the defaults would replace the operator's
+        // choice from the next start on.
         let mut token_entry = EnvEntry::new(TOKEN_ENV, token.clone());
         // Replace only an assignment that was just read as blank; the mtime
         // check fences that read.
@@ -211,13 +214,7 @@ pub(crate) fn bootstrap_at(env: &Path, own: &ServerAddress) -> Result<BootstrapO
         match env_merge::merge(
             env,
             MergeRequest {
-                entries: vec![
-                    token_entry,
-                    EnvEntry::new("LABBY_MCP_TRANSPORT", "http"),
-                    EnvEntry::new("LABBY_MCP_HTTP_HOST", "127.0.0.1"),
-                    EnvEntry::new("LABBY_MCP_HTTP_PORT", "8765"),
-                    EnvEntry::new("LABBY_AUTH_MODE", "bearer"),
-                ],
+                entries: vec![token_entry, EnvEntry::new("LABBY_AUTH_MODE", "bearer")],
                 force: false,
                 expected_mtime,
             },
@@ -277,6 +274,16 @@ mod tests {
         let body = std::fs::read_to_string(&env_file).expect("read .env");
         assert!(body.contains("LABBY_MCP_HTTP_TOKEN="));
         assert!(body.contains("LABBY_AUTH_MODE=bearer"));
+        for listener in [
+            "LABBY_MCP_TRANSPORT",
+            "LABBY_MCP_HTTP_HOST",
+            "LABBY_MCP_HTTP_PORT",
+        ] {
+            assert!(
+                !body.contains(listener),
+                "{listener} belongs to config.toml"
+            );
+        }
 
         // Second call must be a no-op (the token is already saved).
         let second = bootstrap_at(&env_file).expect("second bootstrap");
