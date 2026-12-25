@@ -419,21 +419,30 @@ Clients see one session with several chats, never the agents behind them.
 `createChat` answers once that agent runs. When it does not start, the answer
 says why and nothing was added. The chat takes the session's provider unless it
 names another, and the session's working directories unless it names some of
-them. In a session with none it works in the session's private folder. It also
+them. It keeps the ones it names: the session cannot drop a folder such a chat
+works in, `chat/workingDirectorySet` and `chat/workingDirectoryRemoved` are
+refused, and so is an empty list. In a session with none it works in the session's private folder. It also
 takes over the session's MCP servers and system prompt, and the account when the
 provider is the same.
 
 | `source` | The new chat |
 | --- | --- |
 | none | empty, with the agent's default settings |
-| `fork` | the agent's copy (`session/fork`) of the source chat up to and with `turnId`, with its settings. All agents that fork can do so at the last turn of a chat where nothing runs. At an earlier turn there must be an `acpCursors` entry whose `fork.turnId` is that turn; without one it is refused. The copy names its turns anew |
-| `sideChat` | empty for clients, with the source's settings. No ACP method starts a session that knows another one, so the host writes down what was said up to `turnId`, and the `selection`, and sends that ahead of the chat's first message. It is text only: of an attachment or a tool call, just the name. Of a long chat it keeps the newest 100,000 characters and says that more was left out |
+| `fork` | the agent's copy (`session/fork`) of the source chat up to and with `turnId`. The host uses the `acpCursors` entry whose `fork.turnId` is that turn. Without one, only the last turn of a chat where nothing runs can be forked, and a chat that goes on during the copy fails it. The copy names its turns anew |
+| `sideChat` | empty for clients. No ACP method starts a session that knows another one, so the host writes down what was said up to `turnId`, and the `selection`, and sends that ahead of the chat's first message. It is text only: of an attachment or a tool call, just the name. Of a long chat it keeps the newest 100,000 characters and says that more was left out |
 
-A subagent's chat can be the source of a side chat but not of a fork.
+A fork and a side chat run under the settings the source's agent has confirmed.
+When theirs does not take one of them, `createChat` fails with the reason, since
+the first message would run under other rules. A subagent's chat can be the
+source of a side chat but not of a fork. The `multipleChats.fork` capability is
+there for every agent, because the host learns what an agent can do only once it
+runs; one known not to fork is refused at once.
 
 - **Settings.** All settings of a chat's agent are `chatMutable`, so each chat's
   `config.values` has its own, and `chat/configChanged` sets them.
-  `session/configChanged` sets those of the session's first chat only.
+  `session/configChanged` sets those of the session's first chat only. A chat of
+  another provider has a `config.schema` of its own. AHP can send a new one only
+  with a move, so clients see a later change when they subscribe again.
 - **`_meta`.** What the agents of the other chats report, such as `acpCursors` and
   `acpOffers`, is in the session's `_meta.chats`, by chat URI.
 - **`moveChat`** puts a chat elsewhere in its session, in another session or in
@@ -441,12 +450,17 @@ A subagent's chat can be the source of a side chat but not of a fork.
   undisturbed, also in the middle of a turn. A session's first chat and a
   subagent's cannot be moved. A chat can go only to a session that has all of
   its working directories, and one that works in its session's private folder
-  cannot leave that session.
+  cannot leave that session, since the folder is deleted with it. The answer
+  comes once the move is saved; an error that says it was not means a restart
+  puts the chat back.
 - **Terminals** that a chat holds go with it to its new session, and end with it.
 - **Agent options** (`_meta.acp.agentOptions`) hold for all chats of the same
   provider. A chat of another provider starts without any.
-- **Removal.** `disposeChat` closes that chat's agent. Disposing, deleting or
-  archiving a session does the same for all its chats.
+- **Removal.** `disposeChat` closes that chat's agent. After its first chat a
+  session goes on with the others, also after a restart. Disposing, deleting or
+  archiving a session does the same for all its chats. A delete asks one agent
+  after another, the first chat's last. When one refuses, the session stays with
+  the chats that are left. Until the delete ends, no chat can come or go.
 - **After a Labby restart** the chats come back in their session and in their
   order. This is kept in the sealed `agent_session_extras`; where those cannot be
   read, each chat comes back as a session of its own.

@@ -79,8 +79,9 @@ enum Job {
     Detach,
     /// Write the session's title and working directories to the index.
     Persist,
-    /// Write the session's extras beside the index.
-    PersistExtras,
+    /// Write the session's extras beside the index. Who waits hears whether
+    /// that worked.
+    PersistExtras(Option<tokio::sync::oneshot::Sender<bool>>),
     /// Tell the agent whether the session is archived, if it is stopped.
     Archive,
     /// Tell the agent the title a client gave the session.

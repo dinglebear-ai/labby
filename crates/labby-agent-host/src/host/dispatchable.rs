@@ -423,19 +423,13 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         StateAction::ChatToolCallContentChanged(change) => {
             client_tool(chat, env.client_id, &change.turn_id, &change.tool_call_id)
         }
-        StateAction::ChatWorkingDirectorySet(set) => env
-            .session
-            .filter(|session| {
-                !session
-                    .working_directories
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains(&set.directory)
-            })
-            .map(|_| {
-                "a chat working directory must be one of the session's working directories"
-                    .to_owned()
-            }),
+        // Its agent would go on where it runs.
+        StateAction::ChatWorkingDirectorySet(_) | StateAction::ChatWorkingDirectoryRemoved(_) => {
+            Some(
+                "a chat keeps the folders it was opened with; change the session's instead"
+                    .to_owned(),
+            )
+        }
         StateAction::ChatPendingMessageSet(set) => set
             .id
             .is_empty()

@@ -474,16 +474,29 @@ async fn chats_come_back_after_a_restart() {
         )
         .await;
     assert_eq!(moved["result"]["session"], S1, "{moved}");
+    let own = json!({"workingDirectories": ["file:///tmp/work"]});
+    created(alice, S1, "ahp-chat:/own", own).await;
+    created(alice, S1, "ahp-chat:/closed", json!({})).await;
+    alice
+        .call("disposeChat", json!({"channel": "ahp-chat:/closed"}))
+        .await;
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     let again = restarted(&rig);
     let mut alice = Client::new(&again, "alice");
     alice.initialize("c1").await;
     assert_eq!(listed(&mut alice).await.len(), 1);
+    let own = state(&mut alice, "ahp-chat:/own").await;
+    assert_eq!(own["workingDirectories"], json!(["file:///tmp/work"]));
     // Also the first chat, which the others name as their origin.
     assert_eq!(
         catalog(&mut alice, S1).await,
-        ["ahp-chat:/side", first.as_str(), "ahp-chat:/two"]
+        [
+            "ahp-chat:/side",
+            first.as_str(),
+            "ahp-chat:/two",
+            "ahp-chat:/own"
+        ]
     );
     let side = state(&mut alice, "ahp-chat:/side").await;
     assert_eq!(side["origin"], source);
@@ -709,4 +722,406 @@ async fn a_chat_over_the_limit_is_refused_with_the_reason() {
     let why = refused["error"]["message"].as_str().unwrap();
     assert!(why.contains("limit"), "{why}");
     assert_eq!(catalog(&mut rig.alice, S1).await.len(), 1);
+}
+
+/// Wait for the provider to have seen a call that starts with `call`.
+async fn provider_began(provider: &Provider, call: &str) {
+    for _ in 0..200 {
+        if count(provider, call) > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(provider.calls(), [call], "never seen");
+}
+
+fn gate(provider: &Provider) -> Arc<tokio::sync::Semaphore> {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *provider.1.gate.lock().unwrap() = Some(gate.clone());
+    gate
+}
+
+/// Its first message would run under other rules than those of its source.
+#[tokio::test]
+async fn a_copy_that_does_not_get_its_sources_settings_is_refused() {
+    let mut rig = rig(Limits::default()).await;
+    let first = rig.first.clone();
+    ask(&mut rig.alice, &first, 1, "t1", "one").await;
+    {
+        let dispatcher = rig.host.dispatcher();
+        let mut core = dispatcher.lock();
+        let extras = &mut core.sessions.get_mut(S1).unwrap().extras;
+        extras.settings.insert("mode".into(), json!("ask"));
+    }
+    let message = json!({"text": "do it", "origin": {"kind": "user"}});
+    for kind in ["fork", "sideChat"] {
+        let source = json!({"kind": kind, "chat": first, "turnId": "t1"});
+        let more = json!({"source": source, "initialMessage": message});
+        let refused = create(&mut rig.alice, S1, "ahp-chat:/two", more).await;
+        let why = refused["error"]["message"].as_str().unwrap();
+        assert!(
+            why.contains("mode") && why.contains("no such setting"),
+            "{why}"
+        );
+        let agent = last_agent(&rig.provider);
+        provider_saw(&rig.provider, &format!("close {agent}")).await;
+    }
+    assert_eq!(catalog(&mut rig.alice, S1).await.len(), 1);
+    let turns = rig.recorder.0.lock().unwrap();
+    assert_eq!(turns.iter().filter(|a| *a == "chat/turnStarted").count(), 1);
+}
+
+#[tokio::test]
+async fn a_chat_that_goes_on_while_it_is_copied_is_not_forked() {
+    let mut rig = rig(Limits::default()).await;
+    let first = rig.first.clone();
+    ask(&mut rig.alice, &first, 1, "t1", "one").await;
+    let gate = gate(&rig.provider);
+    let mut other = Client::new(&rig.host, "alice");
+    other.initialize("c2").await;
+    let source = json!({"kind": "fork", "chat": first, "turnId": "t1"});
+    let forking = create(&mut other, S1, "ahp-chat:/two", json!({"source": source}));
+    let meanwhile = async {
+        provider_began(&rig.provider, "fork ").await;
+        ask(&mut rig.alice, &first, 2, "t2", "two").await;
+        gate.add_permits(10);
+    };
+    let (answer, ()) = tokio::join!(forking, meanwhile);
+    let why = answer["error"]["message"].as_str().unwrap();
+    assert!(why.contains("went on"), "{why}");
+    assert_eq!(catalog(&mut rig.alice, S1).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_named_point_is_used_for_the_last_turn_too() {
+    let mut rig = rig(Limits::default()).await;
+    let first = rig.first.clone();
+    ask(&mut rig.alice, &first, 1, "t1", "one").await;
+    let cursor = json!([{"chat": first, "cursorId": "c1", "turnId": "t1",
+        "capabilities": {"fork": {}}, "fork": {"turnId": "t1"}}]);
+    let dispatcher = rig.host.dispatcher();
+    dispatcher
+        .update_meta(S1, |meta| {
+            meta.insert(crate::map::CURSORS_KEY.to_owned(), cursor);
+        })
+        .unwrap();
+    let source = json!({"kind": "fork", "chat": first, "turnId": "t1"});
+    created(
+        &mut rig.alice,
+        S1,
+        "ahp-chat:/two",
+        json!({"source": source}),
+    )
+    .await;
+    assert_eq!(count(&rig.provider, "cursor c1"), 1);
+}
+
+#[tokio::test]
+async fn an_agent_known_to_take_no_fork_is_not_started_for_one() {
+    let mut rig = rig(Limits::default()).await;
+    let first = rig.first.clone();
+    ask(&mut rig.alice, &first, 1, "t1", "one").await;
+    *rig.provider.1.no_fork.lock().unwrap() = Some(ProviderKind::Claude);
+    let source = json!({"kind": "fork", "chat": first, "turnId": "t1"});
+    let refused = create(
+        &mut rig.alice,
+        S1,
+        "ahp-chat:/two",
+        json!({"source": source}),
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], INVALID_PARAMS, "{refused}");
+    assert_eq!(count(&rig.provider, "start "), 1);
+}
+
+/// AHP: an empty list takes all folders away, and an agent runs in one.
+#[tokio::test]
+async fn a_chat_without_any_folder_is_refused() {
+    let mut rig = rig(Limits::default()).await;
+    let none = json!({"workingDirectories": []});
+    let refused = create(&mut rig.alice, S1, "ahp-chat:/two", none).await;
+    assert_eq!(refused["error"]["code"], INVALID_PARAMS, "{refused}");
+}
+
+/// While a session is being deleted, its chats stay as they are.
+#[tokio::test]
+async fn nothing_comes_or_goes_while_a_session_is_deleted() {
+    let mut rig = rig(Limits::default()).await;
+    ready_session(&mut rig.alice, "ahp-session:/s2").await;
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    created(&mut rig.alice, S1, "ahp-chat:/three", json!({})).await;
+    created(
+        &mut rig.alice,
+        "ahp-session:/s2",
+        "ahp-chat:/other",
+        json!({}),
+    )
+    .await;
+    let gate = gate(&rig.provider);
+    let mut other = Client::new(&rig.host, "alice");
+    other.initialize("c2").await;
+    let delete = json!({"channel": S1, "_meta": {"acp": {"delete": true}}});
+    let deleting = other.call("disposeSession", delete);
+    let alice = &mut rig.alice;
+    let provider = &rig.provider;
+    let meanwhile = async {
+        provider_began(provider, "delete ").await;
+        let to = |session: &str| json!({"kind": "session", "session": session});
+        for (chat, to) in [
+            ("ahp-chat:/two", to("ahp-session:/s2")),
+            ("ahp-chat:/three", json!({"kind": "newSession"})),
+            ("ahp-chat:/other", to(S1)),
+        ] {
+            let params = json!({"channel": chat, "destination": to});
+            let refused = alice.call("moveChat", params).await;
+            assert!(refused["error"]["message"].is_string(), "{chat} {refused}");
+        }
+        let refused = create(alice, S1, "ahp-chat:/late", json!({})).await;
+        assert!(refused["error"]["message"].is_string(), "{refused}");
+        gate.add_permits(10);
+    };
+    let (answer, ()) = tokio::join!(deleting, meanwhile);
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(count(provider, "delete "), 3);
+    assert_eq!(catalog(alice, "ahp-session:/s2").await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_closed_first_chat_stops_its_agent_and_stays_closed() {
+    let mut rig = rig(Limits::default()).await;
+    let first = rig.first.clone();
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let closed = json!({"channel": first});
+    let answer = rig.alice.call("disposeChat", closed).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    provider_saw(&rig.provider, "close s1").await;
+    assert_eq!(catalog(&mut rig.alice, S1).await, ["ahp-chat:/two"]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let again = restarted(&rig);
+    let mut alice = Client::new(&again, "alice");
+    alice.initialize("c1").await;
+    assert_eq!(catalog(&mut alice, S1).await, ["ahp-chat:/two"]);
+    assert!(state(&mut alice, S1).await.get("defaultChat").is_none());
+}
+
+#[tokio::test]
+async fn a_chat_keeps_the_folders_it_was_opened_with() {
+    let mut rig = rig(Limits::default()).await;
+    let alice = &mut rig.alice;
+    let own = json!({"workingDirectories": ["file:///tmp/work"]});
+    created(alice, S1, "ahp-chat:/two", own).await;
+    alice.call("subscribe", json!({"channel": S1})).await;
+    let mut seq = 0;
+    for (channel, kind) in [
+        ("ahp-chat:/two", "chat/workingDirectorySet"),
+        ("ahp-chat:/two", "chat/workingDirectoryRemoved"),
+        (S1, "session/workingDirectoryRemoved"),
+    ] {
+        seq += 1;
+        let change = json!({"type": kind, "directory": "file:///tmp/work"});
+        alice.dispatch(channel, seq, change).await;
+        let refused = alice
+            .wait(|m| {
+                m["params"]["origin"]["clientSeq"] == seq
+                    && m["params"]["channel"] == channel
+                    && m["method"] == "action"
+            })
+            .await;
+        let why = refused["params"]["rejectionReason"].as_str().unwrap_or("");
+        assert!(why.contains("folder"), "{kind}: {refused}");
+    }
+}
+
+/// A new folder of the session is one of every chat that has them all.
+#[tokio::test]
+async fn a_folder_the_session_gets_reaches_its_chats_agents() {
+    let mut rig = rig(Limits::default()).await;
+    let alice = &mut rig.alice;
+    created(alice, S1, "ahp-chat:/two", json!({})).await;
+    let agent = last_agent(&rig.provider);
+    let more = json!({"type": "session/workingDirectorySet", "directory": "file:///tmp/more"});
+    alice.dispatch(S1, 1, more).await;
+    alice.call("ping", json!({"channel": "ahp-root://"})).await;
+    let dispatcher = rig.host.dispatcher();
+    let core = dispatcher.lock();
+    let run = &core.sessions[&format!("ahp-session:/{agent}")];
+    assert_eq!(run.state.working_directories.as_ref().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_client_that_follows_holds_what_a_new_one_is_given() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let gate = gate(&provider);
+    let new = json!({"channel": "ahp-session:/modes1", "provider": "claude",
+        "workingDirectories": ["file:///tmp/modes"]});
+    alice.call("createSession", new).await;
+    let session = "ahp-session:/modes1";
+    let at = alice.seen.len();
+    let shown = alice.call("subscribe", json!({"channel": session})).await;
+    let shown = shown["result"]["snapshot"].clone();
+    let first = shown["state"]["defaultChat"].as_str().unwrap().to_owned();
+    let chat = alice.call("subscribe", json!({"channel": first})).await;
+    let chat = chat["result"]["snapshot"].clone();
+    gate.add_permits(10);
+    alice.wait(|m| action_of(m, "session/ready")).await;
+    in_step(&mut alice, at, &first, &chat).await;
+    // What a session can set is not sent, only shown: AHP has no action for it.
+    let at = alice.seen.len();
+    let shown = alice.call("subscribe", json!({"channel": session})).await;
+    let shown = shown["result"]["snapshot"].clone();
+    created(
+        &mut alice,
+        session,
+        "ahp-chat:/two",
+        json!({"title": "Two"}),
+    )
+    .await;
+    ask(&mut alice, "ahp-chat:/two", 1, "t1", "hi").await;
+    in_step(&mut alice, at, session, &shown).await;
+}
+
+/// Without one of its own, a client would offer it the session's settings.
+#[tokio::test]
+async fn a_chat_of_an_agent_without_settings_says_so() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    let more = json!({"provider": "codex"});
+    created(&mut alice, "ahp-session:/modes1", "ahp-chat:/two", more).await;
+    let config = state(&mut alice, "ahp-chat:/two").await["config"].clone();
+    assert_eq!(config["schema"]["properties"], json!({}), "{config}");
+    assert_eq!(config["values"], json!({}), "{config}");
+}
+
+/// A crash can leave a chat's row naming one that has itself moved since.
+#[tokio::test]
+async fn a_chat_of_a_moved_chat_comes_back_in_a_session_that_is_shown() {
+    let mut rig = rig(Limits::default()).await;
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let two = last_agent(&rig.provider);
+    // Several, since the index lists them in any order.
+    for n in 0..6 {
+        let chat = format!("ahp-chat:/of-two-{n}");
+        created(&mut rig.alice, S1, &chat, json!({})).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for (id, extras) in rig.store.1.lock().unwrap().iter_mut() {
+        if extras.parent.is_some() && id.as_str() != two {
+            extras.parent = Some(format!("ahp-session:/{two}"));
+        }
+    }
+    let again = restarted(&rig);
+    let mut alice = Client::new(&again, "alice");
+    alice.initialize("c1").await;
+    assert_eq!(listed(&mut alice).await.len(), 1);
+    assert_eq!(catalog(&mut alice, S1).await.len(), 8);
+}
+
+/// Another agent of the session can wait for an answer when a chat goes.
+#[tokio::test]
+async fn what_a_closed_chat_waited_for_goes_with_it() {
+    let mut rig = rig(Limits::default()).await;
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let two = "ahp-chat:/two";
+    rig.alice.dispatch(two, 1, says("t1", "keep going")).await;
+    rig.alice
+        .call("ping", json!({"channel": "ahp-root://"}))
+        .await;
+    let request = json!({"type": "chat/inputRequested",
+        "request": {"id": "q1", "message": "Which?"}});
+    let dispatcher = rig.host.dispatcher();
+    let asked = serde_json::from_value(request).unwrap();
+    dispatcher.dispatch("ahp-chat:/two", asked).unwrap();
+    let waits = state(&mut rig.alice, S1).await["inputNeeded"].clone();
+    assert_eq!(waits.as_array().map(Vec::len), Some(1), "{waits}");
+    rig.alice.call("disposeChat", json!({"channel": two})).await;
+    let waits = state(&mut rig.alice, S1).await["inputNeeded"].clone();
+    assert!(waits.as_array().is_none_or(Vec::is_empty), "{waits}");
+}
+
+/// Its own folders and the end of the copied history come before its message.
+#[tokio::test]
+async fn a_fork_is_whole_before_its_first_message() {
+    let mut rig = rig(Limits::default()).await;
+    let alice = &mut rig.alice;
+    let own = json!({"workingDirectories": ["file:///tmp/work"]});
+    created(alice, S1, "ahp-chat:/two", own).await;
+    ask(alice, "ahp-chat:/two", 1, "t1", "one").await;
+    let source = json!({"kind": "fork", "chat": "ahp-chat:/two", "turnId": "t1"});
+    let message = json!({"text": "go on", "origin": {"kind": "user"}});
+    let more = json!({"source": source, "initialMessage": message});
+    created(alice, S1, "ahp-chat:/three", more).await;
+    let copy = state(alice, "ahp-chat:/three").await;
+    assert_eq!(copy["workingDirectories"], json!(["file:///tmp/work"]));
+    for _ in 0..200 {
+        if rig.recorder.0.lock().unwrap().len() > 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let saw = rig.recorder.0.lock().unwrap().clone();
+    assert_eq!(saw, ["chat/turnStarted", "caught up", "chat/turnStarted"]);
+}
+
+#[tokio::test]
+async fn a_chat_runs_under_its_sessions_account_with_the_same_provider_only() {
+    let mut rig = rig(Limits::default()).await;
+    let alice = &mut rig.alice;
+    let params = json!({"channel": "ahp-session:/s2", "provider": "claude",
+        "workingDirectories": ["file:///tmp/work"], "config": {"account": "work"}});
+    alice.call("createSession", params).await;
+    wait_ready(alice, "ahp-session:/s2").await;
+    for (chat, more, account) in [
+        ("ahp-chat:/two", json!({}), "work"),
+        ("ahp-chat:/three", json!({"provider": "codex"}), "default"),
+    ] {
+        created(alice, "ahp-session:/s2", chat, more).await;
+        let agent = last_agent(&rig.provider);
+        let start = format!("start {agent} /tmp/work None {account}");
+        provider_saw(&rig.provider, &start).await;
+    }
+}
+
+/// Whether the agent should archive the chat too is known to its own row.
+#[tokio::test]
+async fn a_chat_is_archived_as_the_session_it_is_in() {
+    let mut rig = rig(Limits::default()).await;
+    ready_session(&mut rig.alice, "ahp-session:/s2").await;
+    let archive = json!({"type": "session/isArchivedChanged", "isArchived": true});
+    rig.alice.dispatch(S1, 1, archive).await;
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let agent = format!("ahp-session:/{}", last_agent(&rig.provider));
+    let dispatcher = rig.host.dispatcher();
+    assert!(dispatcher.lock().sessions[&agent].extras.archived);
+    for (to, archived) in [("ahp-session:/s2", false), (S1, true)] {
+        let to = json!({"kind": "session", "session": to});
+        let params = json!({"channel": "ahp-chat:/two", "destination": to});
+        rig.alice.call("moveChat", params).await;
+        assert_eq!(dispatcher.lock().sessions[&agent].extras.archived, archived);
+    }
+}
+
+#[tokio::test]
+async fn a_stored_chat_never_joins_another_owners_session() {
+    let mut rig = rig(Limits::default()).await;
+    let mut bob = Client::new(&rig.host, "bob");
+    bob.initialize("b1").await;
+    ready_session(&mut bob, "ahp-session:/bobs").await;
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for extras in rig.store.1.lock().unwrap().values_mut() {
+        if extras.parent.is_some() {
+            extras.parent = Some("ahp-session:/bobs".to_owned());
+        }
+    }
+    let again = restarted(&rig);
+    let mut bob = Client::new(&again, "bob");
+    bob.initialize("b1").await;
+    let mut alice = Client::new(&again, "alice");
+    alice.initialize("c1").await;
+    assert_eq!(catalog(&mut bob, "ahp-session:/bobs").await.len(), 1);
+    assert_eq!(listed(&mut alice).await.len(), 2);
 }

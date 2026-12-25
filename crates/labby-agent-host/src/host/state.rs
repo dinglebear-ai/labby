@@ -120,6 +120,8 @@ pub(super) struct SessionEntry {
     agent_title: Option<String>,
     /// Its agent is going back to where a client cut the history.
     rewinding: bool,
+    /// A client has its agents delete it, so no chat comes or goes.
+    deleting: bool,
     /// Settings a restarted agent could not go back to. The next message is
     /// held back to show them.
     lost: BTreeMap<String, Lost>,
@@ -752,9 +754,8 @@ impl Core {
     ) -> mpsc::UnboundedReceiver<Job> {
         let (jobs, receiver) = mpsc::unbounded_channel();
         let id = SessionId::new(session_id_of(uri).unwrap_or(uri));
-        let chat_uri = state.default_chat.clone().unwrap_or_default();
-        let chat = ChatState {
-            resource: chat_uri.clone(),
+        let chat = |chat_uri: String| ChatState {
+            resource: chat_uri,
             title: String::new(),
             status: STATUS_IDLE,
             activity: None,
@@ -778,18 +779,21 @@ impl Core {
             meta: None,
         };
         let inc = self.next_inc();
-        let chat_inc = self.next_inc();
-        self.chats.insert(
-            chat_uri,
-            ChatEntry {
-                inc: chat_inc,
-                session: uri.to_owned(),
-                state: chat,
-                subs: HashSet::new(),
-                cancellable: false,
-                held: false,
-            },
-        );
+        // None once a client closed its first chat.
+        if let Some(chat_uri) = state.default_chat.clone() {
+            let chat_inc = self.next_inc();
+            self.chats.insert(
+                chat_uri.clone(),
+                ChatEntry {
+                    inc: chat_inc,
+                    session: uri.to_owned(),
+                    state: chat(chat_uri),
+                    subs: HashSet::new(),
+                    cancellable: false,
+                    held: false,
+                },
+            );
+        }
         self.sessions.insert(
             uri.to_owned(),
             SessionEntry {
@@ -814,6 +818,7 @@ impl Core {
                 renaming: false,
                 agent_title: None,
                 rewinding: false,
+                deleting: false,
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
@@ -916,6 +921,7 @@ impl Core {
         mut records: Vec<(SessionRecord, SessionExtras)>,
     ) -> Vec<(String, mpsc::UnboundedReceiver<Job>)> {
         let mut queues = Vec::new();
+        self.settle_parents(&mut records);
         // A session comes before its other chats.
         records.sort_by_key(|(_, extras)| extras.parent.is_some());
         for (record, mut extras) in records {
@@ -952,6 +958,10 @@ impl Core {
                 &modified_at,
             );
             state.title = record.title.clone().unwrap_or_default();
+            if extras.first_closed {
+                state.chats.clear();
+                state.default_chat = None;
+            }
             if extras.archived {
                 state.status |= ahp_types::state::SessionStatus::IsArchived.0;
             }
@@ -1121,7 +1131,7 @@ impl Core {
     /// and then its own, the entry and its index row, or `None` for one that
     /// never got as far as an agent.
     pub(super) fn deletable(
-        &self,
+        &mut self,
         conn: ConnId,
         uri: &str,
     ) -> Result<Vec<(String, u64, Option<SessionRecord>)>, RpcError> {
@@ -1135,7 +1145,17 @@ impl Core {
             ));
         }
         let mut entries = self.children(uri);
+        let starts = |uri: &String| self.sessions[uri].record.is_none();
+        if entries.iter().any(starts) {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "a chat of the session is still starting",
+            ));
+        }
         entries.push(uri.to_owned());
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.deleting = true;
+        }
         Ok(entries
             .into_iter()
             .map(|uri| {
@@ -1144,6 +1164,13 @@ impl Core {
                 (uri, inc, record)
             })
             .collect())
+    }
+
+    /// An agent did not delete the session: it goes on.
+    pub(super) fn keep_undeleted(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.deleting = false;
+        }
     }
 
     /// The agent deleted the session: remove it here too, also when the client
@@ -1198,7 +1225,7 @@ impl Core {
         let kept = (!shown).then(|| title.to_owned());
         if *replaced != kept {
             *replaced = kept;
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
         if shown {
             self.commit_internal(
@@ -1218,7 +1245,7 @@ impl Core {
         let replaced = &mut entry.extras.replaced_title;
         if replaced.as_deref() == Some("") {
             *replaced = None;
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -1323,12 +1350,7 @@ impl Core {
                 action(json!({"type": "chat/turnCancelled", "turnId": turn.id, "duration": 0}));
             self.commit_internal(uri, cancel);
         }
-        self.drop_chat(uri);
-        self.sync_input_needed(&session, uri, Vec::new());
-        self.commit_internal(
-            &session,
-            action(json!({"type": "session/chatRemoved", "chat": uri})),
-        );
+        self.close_first(&session);
         Ok(())
     }
 
@@ -1456,6 +1478,7 @@ impl Core {
                 rewinding: agent.is_some_and(|entry| entry.rewinding),
             };
             dispatchable::validate(kind, &env, &parsed)
+                .or_else(|| self.folder_refusal(channel, &parsed))
                 .or_else(|| self.terminal_refusal(&client_id, channel, &parsed))
         };
         if let Some(reason) = reason {
@@ -1524,7 +1547,7 @@ impl Core {
         if let Some(entry) = self.sessions.get_mut(uri)
             && std::mem::take(&mut entry.extras.instructions_delivered)
         {
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -1717,7 +1740,7 @@ impl Core {
                         }
                         self.enqueue(channel, Job::Rename);
                         if kept {
-                            self.enqueue(channel, Job::PersistExtras);
+                            self.enqueue(channel, Job::PersistExtras(None));
                         }
                     } else {
                         entry.agent_title = Some(change.title.clone());
@@ -1731,13 +1754,16 @@ impl Core {
                 {
                     if entry.extras.archived != change.is_archived {
                         entry.extras.archived = change.is_archived;
-                        self.enqueue(channel, Job::PersistExtras);
+                        self.enqueue(channel, Job::PersistExtras(None));
                     }
                     // Also for the same value again, which retries.
                     self.settle_archive(channel);
                     for child in self.children(channel) {
                         self.commit_internal(&child, action.clone());
                     }
+                }
+                if source == Source::Client {
+                    self.folders_changed(channel, action);
                 }
                 if matches!(action, StateAction::SessionConfigChanged(_)) {
                     self.sync_config(channel);
@@ -2088,6 +2114,8 @@ impl Core {
             return false;
         };
         entry.detaching = false;
+        // Nobody can write to it again.
+        let idle = idle || (entry.extras.first_closed && entry.attached);
         if !idle || entry.rewinding {
             return false;
         }
@@ -2125,7 +2153,7 @@ impl Core {
             && entry.extras.agent_archived != archived
         {
             entry.extras.agent_archived = archived;
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -2447,7 +2475,7 @@ impl Core {
                     entry.extras.settings.insert(key.clone(), value.clone());
                 }
             }
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -2459,7 +2487,7 @@ impl Core {
         let before = entry.extras.settings.len();
         entry.extras.settings.retain(|key, _| !gone(key));
         if entry.extras.settings.len() != before {
-            self.enqueue(uri, Job::PersistExtras);
+            self.enqueue(uri, Job::PersistExtras(None));
         }
     }
 
@@ -2485,7 +2513,7 @@ impl Core {
             }
             if entry.extras.config.as_ref() != Some(&config) {
                 entry.extras.config = Some(config);
-                self.enqueue(uri, Job::PersistExtras);
+                self.enqueue(uri, Job::PersistExtras(None));
             }
         }
         self.sync_config(uri);

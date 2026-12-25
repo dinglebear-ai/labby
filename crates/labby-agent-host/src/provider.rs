@@ -212,6 +212,7 @@ const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 /// Where an agent says that it archives, deletes and renames sessions.
 const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
 const DELETE_CAPABILITY: &str = "/sessionCapabilities/delete";
+const FORK_CAPABILITY: &str = "/sessionCapabilities/fork";
 const TITLE_CAPABILITY: &str = "/sessionCapabilities/title";
 
 /// How long an agent may take to archive, rename or delete a session.
@@ -636,10 +637,15 @@ impl AcpProviderRuntime {
                 } else {
                     process.set_initialize_result(result);
                 }
-                let offered = [ARCHIVE_CAPABILITY, DELETE_CAPABILITY, TITLE_CAPABILITY]
-                    .into_iter()
-                    .filter(|pointer| process.advertises(pointer))
-                    .collect();
+                let offered = [
+                    ARCHIVE_CAPABILITY,
+                    DELETE_CAPABILITY,
+                    FORK_CAPABILITY,
+                    TITLE_CAPABILITY,
+                ]
+                .into_iter()
+                .filter(|pointer| process.advertises(pointer))
+                .collect();
                 lock(&self.offers).insert(key.provider, offered);
                 guard.disarm();
                 return Ok(Launch::Ready(process));
@@ -817,7 +823,7 @@ impl AcpProviderRuntime {
         point: &ForkPoint,
         params: Map<String, Value>,
     ) -> Result<(String, Value)> {
-        if !process.advertises("/sessionCapabilities/fork") {
+        if !process.advertises(FORK_CAPABILITY) {
             return Err(AgentHostError::InvalidRequest(format!(
                 "the {} agent cannot fork a session",
                 process.provider().as_str()
@@ -1208,6 +1214,12 @@ impl ProviderRuntime for AcpProviderRuntime {
             lock(&self.instructions).insert(session_id.clone(), text);
         }
         true
+    }
+
+    fn cannot_fork(&self, provider: ProviderKind) -> bool {
+        let offers = lock(&self.offers);
+        let known = offers.get(&provider);
+        known.is_some_and(|offered| !offered.contains(&FORK_CAPABILITY))
     }
 
     fn knows_offers(&self, provider: ProviderKind) -> bool {

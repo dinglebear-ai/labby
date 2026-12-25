@@ -7,6 +7,11 @@ const S1: &str = "ahp-session:/s1";
 const S2: &str = "ahp-session:/s2";
 const TWO: &str = "ahp-chat:/two";
 
+async fn snapshot(client: &mut Client, uri: &str) -> Value {
+    let answer = client.call("subscribe", json!({"channel": uri})).await;
+    answer["result"]["snapshot"].clone()
+}
+
 async fn state(client: &mut Client, uri: &str) -> Value {
     let answer = client.call("subscribe", json!({"channel": uri})).await;
     assert!(answer.get("error").is_none(), "{answer}");
@@ -229,4 +234,113 @@ async fn a_refused_move_changes_nothing() {
     assert!(stolen.get("error").is_some(), "{stolen}");
     assert_eq!(actions(&alice, at, S1).len(), 0);
     assert_eq!(catalog(&mut alice, S1).await, before);
+}
+
+/// Both kinds of move, for a chat with folders of its own and one without.
+#[tokio::test]
+async fn who_follows_a_move_holds_what_a_new_client_is_given() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, S1).await;
+    ready_session(&mut alice, "ahp-session:/wide").await;
+    let more = json!({"type": "session/workingDirectorySet", "directory": "file:///tmp/more"});
+    alice.dispatch("ahp-session:/wide", 1, more).await;
+    let own = json!({"workingDirectories": ["file:///tmp/work"]});
+    for (n, more) in [json!({}), own].into_iter().enumerate() {
+        for (m, to) in [into("ahp-session:/wide"), json!({"kind": "newSession"})]
+            .into_iter()
+            .enumerate()
+        {
+            let chat = format!("ahp-chat:/c{n}{m}");
+            add(&mut alice, S1, &chat, more.clone()).await;
+            let at = alice.seen.len();
+            let mut held = Vec::new();
+            for uri in [S1, "ahp-session:/wide", &chat] {
+                held.push((uri, snapshot(&mut alice, uri).await));
+            }
+            let moved = go(&mut alice, &chat, to).await;
+            assert!(moved.get("error").is_none(), "{moved}");
+            for (uri, had) in &held {
+                in_step(&mut alice, at, uri, had).await;
+            }
+            let folders = &state(&mut alice, &chat).await["workingDirectories"];
+            if m == 0 || n == 1 {
+                assert_eq!(*folders, json!(["file:///tmp/work"]));
+            }
+        }
+    }
+}
+
+/// Labby's folder for a session goes with it, whatever else was added since.
+#[tokio::test]
+async fn a_chat_in_the_sessions_private_folder_stays() {
+    let top = tempfile::tempdir().unwrap();
+    let (host, ..) = host(Limits::default());
+    host.set_session_workspaces(top.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": S1, "provider": "claude"}),
+        )
+        .await;
+    while state(&mut alice, S1).await["lifecycle"] != "ready" {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    ready_session(&mut alice, S2).await;
+    add(&mut alice, S1, TWO, json!({})).await;
+    for added in [false, true] {
+        if added {
+            let more = json!({"type": "session/workingDirectorySet", "directory": "file:///tmp"});
+            alice.dispatch(S1, 1, more).await;
+        }
+        for to in [json!({"kind": "newSession"}), into(S2)] {
+            let refused = go(&mut alice, TWO, to).await;
+            let why = refused["error"]["message"].as_str().unwrap_or("");
+            assert!(why.contains("the folder Labby made"), "{refused}");
+        }
+    }
+    assert_eq!(catalog(&mut alice, S1).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_move_that_could_not_be_saved_says_so() {
+    let (host, store, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, S1).await;
+    ready_session(&mut alice, S2).await;
+    add(&mut alice, S1, TWO, json!({})).await;
+    store.2.store(true, std::sync::atomic::Ordering::SeqCst);
+    let answer = go(&mut alice, TWO, into(S2)).await;
+    let why = answer["error"]["message"].as_str().unwrap();
+    assert!(
+        why.contains("has moved") && why.contains("restart"),
+        "{why}"
+    );
+    assert_eq!(catalog(&mut alice, S2).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_chat_that_became_a_session_is_one_after_a_restart() {
+    let (host, store, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, S1).await;
+    add(&mut alice, S1, TWO, json!({})).await;
+    let moved = go(&mut alice, TWO, json!({"kind": "newSession"})).await;
+    let session = moved["result"]["session"].as_str().unwrap().to_owned();
+    let again: TestHost = Host::new(
+        Limits::default(),
+        store,
+        provider,
+        Accounts,
+        Recorder::default(),
+    );
+    let mut alice = Client::new(&again, "alice");
+    alice.initialize("c1").await;
+    assert_eq!(catalog(&mut alice, &session).await, [TWO]);
+    assert_eq!(catalog(&mut alice, S1).await.len(), 1);
 }

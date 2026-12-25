@@ -35,6 +35,13 @@ fn invalid(message: impl Into<String>) -> RpcError {
     rpc_error(rpc_codes::INVALID_PARAMS, message)
 }
 
+impl NewChat {
+    /// Whose chat it copies, if it does.
+    pub(in crate::host) fn copies(&self) -> Option<ProviderKind> {
+        self.fork.as_ref().map(|_| self.provider)
+    }
+}
+
 /// The settings a chat can have for itself.
 fn own_values(config: &ahp_types::state::SessionConfigState) -> Map<String, Value> {
     config
@@ -46,6 +53,14 @@ fn own_values(config: &ahp_types::state::SessionConfigState) -> Map<String, Valu
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
+}
+
+impl ChatEntry {
+    /// Whether TURN is the chat's last and nothing runs after it.
+    fn ends_at(&self, turn: &str) -> bool {
+        self.state.active_turn.is_none()
+            && self.state.turns.last().is_some_and(|last| last.id == turn)
+    }
 }
 
 impl Core {
@@ -127,6 +142,14 @@ impl Core {
                 "session is not ready",
             ));
         }
+        if session.deleting {
+            return Err(being_deleted());
+        }
+        if p.working_directories.as_ref().is_some_and(Vec::is_empty) {
+            return Err(invalid(
+                "workingDirectories is empty, and an agent cannot run without a folder; leave it out for the session's",
+            ));
+        }
         if kind_of(&p.chat) != Some(Kind::Chat) {
             return Err(invalid("chat must be an ahp-chat URI"));
         }
@@ -184,10 +207,7 @@ impl Core {
             .working_directories
             .clone()
             .unwrap_or_default();
-        let mut own_directories = p
-            .working_directories
-            .clone()
-            .filter(|asked| !asked.is_empty());
+        let mut own_directories = p.working_directories.clone();
         let mut fork = None;
         let mut config = Map::new();
         // The person's own instructions and MCP servers hold for the session.
@@ -284,27 +304,39 @@ impl Core {
         if !turns.iter().any(|turn| turn.id == source.turn_id) {
             return Err(no_turn(&source.turn_id));
         }
-        if running.is_none() && turns.last().is_some_and(|turn| turn.id == source.turn_id) {
-            return Ok(None);
-        }
         let listed = agent.state.meta.as_ref();
-        listed
+        let point = listed
             .and_then(|meta| meta.get(crate::map::CURSORS_KEY))
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .find(|cursor| {
-                cursor["chat"] == source.chat && cursor["fork"]["turnId"] == source.turn_id
+                cursor["chat"] == source.chat
+                    && cursor["fork"]["turnId"] == source.turn_id
+                    && cursor["capabilities"]["fork"].is_object()
             })
-            .and_then(|cursor| cursor["cursorId"].as_str())
-            .map(|cursor| Some(cursor.to_owned()))
-            .ok_or_else(|| {
-                invalid(if running.is_some() {
-                    "the agent cannot copy the chat up to this turn while another one runs"
-                } else {
-                    "the agent cannot copy the chat up to this turn, only up to the last turn"
-                })
-            })
+            .and_then(|cursor| cursor["cursorId"].as_str());
+        if let Some(point) = point {
+            return Ok(Some(point.to_owned()));
+        }
+        if from.ends_at(&source.turn_id) {
+            return Ok(None);
+        }
+        Err(invalid(if running.is_some() {
+            "the agent cannot copy the chat up to this turn while another one runs"
+        } else {
+            "the agent cannot copy the chat up to this turn, only up to the last turn"
+        }))
+    }
+
+    /// Whether the chat a fork copied whole still ends where the client said.
+    pub(in crate::host) fn source_is_unchanged(&self, uri: &str) -> bool {
+        let origin = self.sessions.get(uri).and_then(|e| e.extras.origin.clone());
+        let Some(Ok(ChatSource::Fork(source))) = origin.map(serde_json::from_value) else {
+            return true;
+        };
+        let from = self.chats.get(&source.chat);
+        from.is_some_and(|from| from.ends_at(&source.turn_id))
     }
 
     /// Add a checked chat and have its agent start. Nobody sees it before that
@@ -395,6 +427,9 @@ impl Core {
             .then(|| entry.state.working_directories.clone())
             .flatten();
         self.list_own(&uri);
+        // What its agent stands for before it says so.
+        let run = self.chats.get(&uri).map(|chat| chat.session.clone());
+        self.sync_config(&run.unwrap_or_default());
     }
 
     /// Bring a chat's entry in its own agent's catalog up to date, telling
@@ -557,7 +592,7 @@ impl Core {
             entry.extras.chats = chats;
             entry.extras.chat = first;
         }
-        self.enqueue(uri, Job::PersistExtras);
+        self.enqueue(uri, Job::PersistExtras(None));
     }
 
     /// Put a session's chats in the order of `wanted`; others follow.
@@ -577,6 +612,29 @@ impl Core {
             self.commit_internal(uri, action(news));
         }
         self.keep_order(uri);
+    }
+
+    /// Have each stored chat name a session that is shown. A chat can name one
+    /// that has itself moved since, when Labby stopped between two writes.
+    pub(super) fn settle_parents(&self, records: &mut [(SessionRecord, SessionExtras)]) {
+        let named: HashMap<String, String> = records
+            .iter()
+            .filter_map(|(record, extras)| {
+                let uri = dispatchable::session_uri(record.id.as_str());
+                Some((uri, extras.parent.clone()?))
+            })
+            .collect();
+        for (_, extras) in records {
+            // As many steps as there are names, so a circle ends.
+            for _ in 0..named.len() {
+                let Some(parent) = &extras.parent else { break };
+                let held = self.sessions.get(parent).map(|entry| entry.parent.clone());
+                let Some(above) = held.unwrap_or_else(|| named.get(parent).cloned()) else {
+                    break;
+                };
+                extras.parent = Some(above);
+            }
+        }
     }
 
     /// Show the chats of sessions just read from the index, in their order.
@@ -602,10 +660,12 @@ impl Core {
     pub(super) fn sync_config(&mut self, uri: &str) {
         let foreign = self.foreign_provider(uri).is_some();
         let config = self.sessions.get(uri);
-        let Some(config) = config.and_then(|entry| entry.state.config.as_ref()) else {
+        let config = config.and_then(|entry| entry.state.config.clone());
+        // Without a schema, clients take the session's for the chat's.
+        let Some(config) = config.or_else(|| foreign.then(crate::map::config::empty)) else {
             return;
         };
-        let values = own_values(config);
+        let values = own_values(&config);
         let schema = foreign.then(|| {
             let mut schema = config.schema.clone();
             let own = |property: &ahp_types::state::SessionConfigPropertySchema| {
@@ -618,13 +678,17 @@ impl Core {
             let Some(own) = self.chats.get_mut(&chat) else {
                 continue;
             };
-            let have = own.state.config.get_or_insert_with(|| ChatConfigState {
-                schema: None,
-                values: values.clone(),
-            });
-            // AHP has an action for a schema only when a chat moves.
-            have.schema.clone_from(&schema);
-            if have.values != values {
+            let have = own.state.config.as_ref();
+            let changed = have.map_or(&Map::new(), |have| &have.values) != &values;
+            if have.is_some() || schema.is_some() {
+                // AHP has an action for a schema only when a chat moves.
+                let have = own.state.config.get_or_insert_with(|| ChatConfigState {
+                    schema: None,
+                    values: Map::new(),
+                });
+                have.schema.clone_from(&schema);
+            }
+            if changed {
                 let news = json!({"type": "chat/configChanged", "config": values, "replace": true});
                 self.commit_internal(&chat, action(news));
             }
@@ -642,15 +706,66 @@ impl Core {
         }
     }
 
+    // ── Folders ────────────────────────────────────────────────────────
+
+    /// Why a session must keep a folder: a chat runs in it by its own choice.
+    pub(super) fn folder_refusal(&self, uri: &str, action: &StateAction) -> Option<String> {
+        let gone = match action {
+            StateAction::SessionWorkingDirectoryRemoved(gone) => &gone.directory,
+            StateAction::SessionWorkingDirectoryReplaced(gone) => &gone.directory,
+            _ => return None,
+        };
+        let used = self.children(uri).into_iter().any(|child| {
+            let child = &self.sessions[&child];
+            let mut folders = child.state.working_directories.iter().flatten();
+            child.extras.own_directories && folders.any(|folder| folder == gone)
+        });
+        used.then(|| "a chat was opened for this folder; move or close that chat first".to_owned())
+    }
+
+    /// A client changed a session's folders: they are also those of its chats
+    /// that chose none.
+    pub(super) fn folders_changed(&mut self, uri: &str, change: &StateAction) {
+        let own = match change {
+            StateAction::SessionWorkingDirectorySet(set) => vec![("Set", &set.directory)],
+            StateAction::SessionWorkingDirectoryRemoved(gone) => vec![("Removed", &gone.directory)],
+            StateAction::SessionWorkingDirectoryReplaced(new) => {
+                vec![("Set", &new.replacement), ("Removed", &new.directory)]
+            }
+            _ => return,
+        };
+        let entry = &self.sessions[uri];
+        let first = entry.state.default_chat.clone();
+        if let Some(first) = first.filter(|_| entry.extras.own_directories) {
+            // A chat that moved out with folders of its own names them.
+            for (kind, folder) in own {
+                let kind = format!("chat/workingDirectory{kind}");
+                let news = json!({"type": kind, "directory": folder});
+                self.commit_internal(&first, action(news));
+            }
+        }
+        for child in self.children(uri) {
+            if self.sessions[&child].extras.own_directories {
+                continue;
+            }
+            if let Err(error) = self.commit(&child, change.clone(), Source::Client, None, None) {
+                tracing::warn!(surface = "agent_host", error, "a folder not passed on");
+            }
+        }
+    }
+
     // ── moveChat ───────────────────────────────────────────────────────
 
     /// AHP `moveChat`. All is checked before anything changes, and no client
-    /// sees a state in between, since nothing else has the lock.
+    /// sees a state in between, since nothing else has the lock. `folders` is
+    /// where Labby makes folders for sessions without one. Returns also what
+    /// says whether a restart will know.
     pub(in crate::host) fn move_chat(
         &mut self,
         conn: ConnId,
         p: &MoveChatParams,
-    ) -> Result<String, RpcError> {
+        folders: Option<&Path>,
+    ) -> Result<(String, oneshot::Receiver<bool>), RpcError> {
         let chat = &p.channel;
         if kind_of(chat) != Some(Kind::Chat) || self.visible_inc(conn, chat).is_none() {
             return Err(not_found(chat));
@@ -663,17 +778,25 @@ impl Core {
                 "this chat cannot be moved: it is its session's first chat or a subagent's",
             ));
         }
-        let no_folder = |state: &SessionState| {
-            let folders = state.working_directories.as_deref();
-            folders.unwrap_or_default().is_empty()
-        };
-        let homeless = no_folder(&self.sessions[&from].state);
+        if self.sessions[&from].deleting {
+            return Err(being_deleted());
+        }
+        // Its session's own folder goes with that session.
+        let made = session_id_of(&from)
+            .zip(folders)
+            .and_then(|(id, root)| super::super::server::workspace_of(root, &SessionId::new(id)));
+        let made = made.map(|folder| dispatchable::file_uri(&folder));
+        let runs_in = self.sessions[&uri].state.working_directories.iter();
+        let tied = runs_in
+            .flatten()
+            .any(|folder| Some(folder) == made.as_ref());
         let (to, after) = match &p.destination {
             ChatMoveDestination::Session(to) => (to.session.clone(), to.after.clone()),
-            ChatMoveDestination::NewSession(_) if homeless => return Err(tied_to_folder()),
+            ChatMoveDestination::NewSession(_) if tied => return Err(tied_to_folder()),
             ChatMoveDestination::NewSession(_) => {
                 self.leave_for_new_session(&uri);
-                return Ok(uri);
+                let kept = self.save(&uri);
+                return Ok((uri, kept));
             }
             ChatMoveDestination::Unknown(_) => return Err(invalid("unknown kind of destination")),
         };
@@ -695,7 +818,10 @@ impl Core {
                     "the destination session is not ready",
                 ));
             }
-            if homeless {
+            if self.sessions[&to].deleting {
+                return Err(being_deleted());
+            }
+            if tied {
                 return Err(tied_to_folder());
             }
             let folders = target.working_directories.as_deref().unwrap_or_default();
@@ -722,7 +848,15 @@ impl Core {
         if to != from {
             self.tell_moved(&uri, &to);
         }
-        Ok(to)
+        let kept = self.save(&uri);
+        Ok((to, kept))
+    }
+
+    /// Keep an entry's extras. The receiver hears whether that worked.
+    fn save(&self, uri: &str) -> oneshot::Receiver<bool> {
+        let (kept, answer) = oneshot::channel();
+        self.enqueue(uri, Job::PersistExtras(Some(kept)));
+        answer
     }
 
     /// List an entry's chats in another session from now on.
@@ -755,7 +889,6 @@ impl Core {
         };
         entry.parent = None;
         entry.extras.parent = None;
-        entry.extras.own_directories = false;
         let first = entry.state.default_chat.clone().unwrap_or_default();
         self.relist(uri);
         self.announce(uri);
@@ -781,14 +914,18 @@ impl Core {
                 own.state.provider.clone_from(&provider);
                 if first.as_ref() == Some(&chat) {
                     own.state.movable = Some(movable);
-                    own.state.working_directories =
-                        own_directories.then(|| folders.clone()).flatten();
+                }
+            }
+            if first.as_ref() == Some(&chat) && own_directories {
+                for folder in folders.iter().flatten() {
+                    let own = json!({"type": "chat/workingDirectorySet", "directory": folder});
+                    self.commit_internal(&chat, action(own));
                 }
             }
             self.list_own(&chat);
         }
         self.sync_config(uri);
-        self.enqueue(uri, Job::PersistExtras);
+        self.enqueue(uri, Job::PersistExtras(None));
     }
 
     fn tell_moved(&mut self, uri: &str, to: &str) {
@@ -806,6 +943,22 @@ impl Core {
     }
 
     // ── Removal ────────────────────────────────────────────────────────
+
+    /// Close a session's first chat, and its subagents', with their agent. The
+    /// session goes on with its other chats.
+    pub(super) fn close_first(&mut self, uri: &str) {
+        for chat in self.own_chats(uri) {
+            self.drop_chat(&chat);
+            self.sync_input_needed(uri, &chat, Vec::new());
+            let removed = json!({"type": "session/chatRemoved", "chat": chat});
+            self.commit_internal(uri, action(removed));
+        }
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.extras.first_closed = true;
+        }
+        self.enqueue(uri, Job::PersistExtras(None));
+        self.enqueue(uri, Job::Detach);
+    }
 
     /// Remove an entry, and with a session all its chats. Each receiver hears
     /// whether one agent closed its session.
@@ -838,8 +991,12 @@ fn no_turn(turn: &str) -> RpcError {
     invalid(format!("the source chat has no turn {turn:?}"))
 }
 
+fn being_deleted() -> RpcError {
+    rpc_error(ahp_codes::CONFLICT, "the session is being deleted")
+}
+
 fn tied_to_folder() -> RpcError {
     invalid(
-        "the chat works in the folder Labby made for its session, which goes with that session, so it cannot leave it",
+        "the chat works in the folder Labby made for its session, which is deleted with that session, so it cannot leave it",
     )
 }
