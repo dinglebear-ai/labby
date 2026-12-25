@@ -64,6 +64,9 @@ as it runs, with its approvals and questions, and can be steered, stopped and
 answered in Phoenix. What another client answers goes from the panel. A chat that
 another client closes stops waiting for its turn, keeps its transcript and takes no
 more messages, also when other chats of its session go on.
+The panel's title is the name the host has for the open chat. It follows a new name from
+the agent or another client, except while the title is being typed. A name given to a new
+chat before its first message is saved when that message starts the chat.
 A closed panel watches the chat only while a turn it sent itself runs.
 
 Closing the panel gives the keyboard back to the control it was opened from, unless it
