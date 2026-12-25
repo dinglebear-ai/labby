@@ -340,7 +340,11 @@ async fn a_late_refusal_of_the_old_agent_is_not_the_new_accounts() {
             _: Instant,
         ) -> Result<Option<crate::LimitReached>> {
             self.0.lock().unwrap().push(format!("refused {account}"));
-            let next = if account.as_str() == "work" { "personal" } else { "third" };
+            let next = if account.as_str() == "work" {
+                "personal"
+            } else {
+                "third"
+            };
             Ok(Some(crate::LimitReached {
                 account: account.to_string(),
                 pool: "main".into(),
@@ -377,7 +381,15 @@ async fn a_late_refusal_of_the_old_agent_is_not_the_new_accounts() {
     // The same agent's, read only now. No agent has started since.
     events.send(quota("s1", None)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let account = store.0.lock().unwrap()[&SessionId::new("s1")].account.clone();
-    assert_eq!(account, Some(AccountId::new("personal")), "{:?}", accounts.0);
-    assert_eq!(accounts.0.lock().unwrap().len(), 2);
+    let account = store.0.lock().unwrap()[&SessionId::new("s1")]
+        .account
+        .clone();
+    assert_eq!(
+        account,
+        Some(AccountId::new("personal")),
+        "{:?}",
+        accounts.0
+    );
+    let seen = accounts.0.lock().unwrap().join(" ");
+    assert!(!seen.contains("personal"), "{seen}");
 }

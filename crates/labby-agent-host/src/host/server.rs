@@ -2418,14 +2418,18 @@ where
             )
             .await
             .map_err(failed)?;
+        let options = agent_options(inner, uri);
         for copy in copies {
-            let deleted = inner.provider.delete_session(StoredSession {
-                provider: record.provider,
-                account: &copy,
-                options: &agent_options(inner, uri),
-                id: &agent_session,
-            });
-            if let Err(error) = deleted.await {
+            let deleted = inner
+                .provider
+                .delete_session(StoredSession {
+                    provider: record.provider,
+                    account: &copy,
+                    options: &options,
+                    id: &agent_session,
+                })
+                .await;
+            if let Err(error) = deleted {
                 tracing::warn!(
                     surface = "agent_host",
                     session = uri,
@@ -2437,7 +2441,8 @@ where
                 return Err(rpc_error(
                     rpc_codes::INTERNAL_ERROR,
                     format!(
-                        "the chat is not deleted: its copy with an account it was in before could not be deleted: {error}. Try again, or remove that account"
+                        "the chat is not deleted: its copy with an account it was in before could not be deleted: {}. Try again, or remove that account",
+                        error.with_advice()
                     ),
                 ));
             }
@@ -2448,7 +2453,7 @@ where
             .delete_session(StoredSession {
                 provider: record.provider,
                 account: &account,
-                options: &agent_options(inner, uri),
+                options: &options,
                 id: &agent_session,
             })
             .await

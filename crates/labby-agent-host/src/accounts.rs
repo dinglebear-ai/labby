@@ -630,7 +630,20 @@ impl AccountResolver for Accounts {
             if other.id == *account {
                 continue;
             }
-            let launch = self.resolve(owner, provider, Some(&other.id)).await?;
+            let launch = match self.resolve(owner, provider, Some(&other.id)).await {
+                Ok(launch) => launch,
+                // Such as the machine's own login, which its owner may not use
+                // any more. That must not keep every other chat from going.
+                Err(error) => {
+                    tracing::info!(
+                        surface = "agent_host",
+                        account = %other.id,
+                        kind = error.kind(),
+                        "did not look for a chat's copy with an account that cannot be used"
+                    );
+                    continue;
+                }
+            };
             let Some(home) = launch.env.get(CODEX_HOME_ENV) else {
                 continue;
             };
