@@ -27,6 +27,11 @@ all. Everything on it is the agent's text and is never read as markup. Character
 that draw nothing or change the direction of text show by their code, such as
 `[U+202E]`. The row of the call in the timeline stays a one-line summary.
 
+An approval or a question comes into view once, and the conversation then stays
+where the operator scrolls it until the answer is given. A button points to another
+one that arrives meanwhile. An answer that could not be sent is reported in the chat
+it belongs to.
+
 The operator answers an agent's question there: picks from its choices, or types an
 answer where the agent allows one, or declines. When an answer misses something the
 agent requires, the host asks again and says what, with the answers kept. When the host
@@ -127,6 +132,8 @@ The focused suite covers:
 - attachment-only and text-file input conversion;
 - Enter leaves a word alone unless the marked item goes on from it or an arrow key marked the item, and the menu lists only what the host answered;
 - an approval card that shows the whole input of its call, with hidden characters by their code;
+- a conversation that stays put while an approval or a question waits;
+- a chat title that is saved only when it was changed;
 - each unavailable reason in the table above.
 
 Browser regression coverage should additionally exercise paste, steering while
