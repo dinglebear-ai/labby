@@ -110,3 +110,12 @@ test('finished setup steps and switch thumbs use a colour that is defined', () =
   const known = new Set([...globals.matchAll(/(--[\w-]+)\s*:/g), ...settings.matchAll(/(--[\w-]+)\s*:/g)].map((match) => match[1]))
   assert.deepEqual([...new Set(used)].filter((name) => !known.has(name)), [])
 })
+
+test('log column headers are opaque, so scrolled lines never show through', () => {
+  // The dark sheet makes panel tokens translucent, so the tint sits on the solid page colour.
+  assert.match(rule(read('./orbit/observe.css'), '[data-observe-page] .observe-log-head'), /background: linear-gradient\([^;]*\) var\(--aurora-page-bg\)/)
+  const embedded = readFileSync(new URL('../components/logs/logs-page-content.tsx', import.meta.url), 'utf8')
+  const header = embedded.match(/data-log-header="1" className="([^"]*)"/)?.[1] ?? ''
+  assert.match(header, /(^| )bg-aurora-page-bg( |$)/)
+  assert.doesNotMatch(globals, /html:not\(\.light\) \.orbit-sheet \{[^}]*--aurora-page-bg/)
+})
