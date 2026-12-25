@@ -1429,10 +1429,10 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   pointer-events: none;
 }
 
-/* The dock comes later on the same layer, so it would cover the last rows of a
-   menu that reaches it on a short screen. */
+/* The dock and the logs drawer are later on the same layer and Phoenix is one
+   higher, so each would cover an open menu that reaches it on a small screen. */
 .orbit-chrome:has([role='menu']) {
-  z-index: calc(var(--z-popover) + 1);
+  z-index: calc(var(--z-popover) + 2);
 }
 
 .orbit-chrome > * {

@@ -185,7 +185,8 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
             bottom: placement === 'sidebar' ? 64 : undefined,
             left: placement === 'sidebar' ? 10 : undefined,
             width: 236,
-            // Keeps 10px of the screen free past the menu's far end; a taller menu scrolls.
+            // Keeps 10px of the screen free past the menu's far edges; a taller menu scrolls.
+            maxWidth: placement === 'topbar' ? 'calc(100vw - 34px)' : 'calc(100vw - 20px)',
             maxHeight: placement === 'topbar' ? 'calc(100dvh - 86px)' : 'calc(100dvh - 74px)',
             zIndex: 70,
             borderRadius: 'var(--radius-2)',
