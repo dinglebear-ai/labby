@@ -265,6 +265,21 @@ OS-assigned port if that port is occupied. Setup persists and reports the
 selected port. Existing configuration keeps its recorded port, and explicit
 port choices remain authoritative.
 Server authentication topology is selected independently from the OAuth provider: `--auth bearer` uses only the generated static credential, `--auth oauth` uses OAuth without a static bearer, and `--auth both` uses OAuth plus a generated static bearer break-glass credential. OAuth then selects exactly one inbound provider with `--oauth google|authelia`; Google and Authelia are alternatives, not simultaneous providers. Provider configuration requires credentials, a bootstrap admin email, and a public URL. Existing invocations that pass `--oauth google|authelia` without `--auth` retain the historical OAuth + bearer behavior for compatibility. Switching a server back to bearer-only setup clears the inactive OAuth provider, bootstrap-admin, and provider client credential entries from the protected `.env`.
+
+Choosing another sign-in clears every setting of the providers it does not use,
+not only their credentials. That covers Google, Authelia, Linear and generic
+OpenID Connect (`oidc`), so setup can also move a server away from a provider it
+does not configure itself. Cleared variables stay in `.env` as blank entries,
+which also override a value in `config.toml`. Setup keeps the settings of the
+chosen provider, `LABBY_PUBLIC_URL` and the variables of other features. It also
+keeps a provider variable that `config.toml` names, for example in an upstream
+with `client_secret_env = "LABBY_GOOGLE_CLIENT_SECRET"`.
+
+The previous file, with the old values, stays beside `.env` as an owner-only
+`.env.bak.*` backup; Labby keeps at most the 10 newest. Delete those if the old
+credentials must not stay on the host. `--dry-run` prints the chosen setup and
+clears nothing.
+
 Client setup saves the selected gateway URL and uses browser OAuth or a bearer
 token.
 

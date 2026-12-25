@@ -1534,14 +1534,21 @@ fn legacy_auth_store_with(
     })
 }
 
-/// The settings that configure each inbound provider and make it a candidate
-/// when none is selected.
-const fn provider_settings(
+/// Every setting that belongs to one inbound provider alone. The loader ignores
+/// those of a provider that is not selected, and setup clears them when it
+/// switches to another.
+pub(crate) const fn provider_settings(
     provider: labby_auth::config::InboundProviderKind,
 ) -> &'static [&'static str] {
     use labby_auth::config::InboundProviderKind as Kind;
     match provider {
-        Kind::Google => &["LABBY_GOOGLE_CLIENT_ID", "LABBY_GOOGLE_CLIENT_SECRET"],
+        Kind::Google => &[
+            "LABBY_GOOGLE_CLIENT_ID",
+            "LABBY_GOOGLE_CLIENT_SECRET",
+            "LABBY_GOOGLE_CALLBACK_URL",
+            "LABBY_GOOGLE_CALLBACK_PATH",
+            "LABBY_GOOGLE_SCOPES",
+        ],
         Kind::Authelia => &[
             "LABBY_AUTHELIA_ISSUER_URL",
             "LABBY_AUTHELIA_CLIENT_ID",

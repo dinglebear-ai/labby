@@ -1360,6 +1360,42 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
     Ok(())
 }
 
+/// Blank entries for every setting of the sign-in providers that `oauth` does
+/// not select. A blank value also overrides one in `config.toml`. A variable
+/// that `config.toml` names is kept: another feature reads it, such as an
+/// upstream whose `client_secret_env` is the Google client secret.
+fn unused_provider_entries(root: &Path, oauth: Option<&OAuthConfig>) -> Result<Vec<EnvEntry>> {
+    use labby_auth::config::InboundProviderKind;
+
+    let selected = oauth.map(|oauth| match oauth {
+        OAuthConfig::Google { .. } => InboundProviderKind::Google,
+        OAuthConfig::Authelia { .. } => InboundProviderKind::Authelia,
+    });
+    let config = crate::config::host_write::read_config_snapshot(&root.join("config.toml"))
+        .map_err(|_| anyhow::anyhow!("cannot safely read existing server configuration"))?
+        .parse::<toml::Table>()
+        .map_err(|_| {
+            anyhow::anyhow!("existing server configuration is invalid; repair it before setup")
+        })?;
+    Ok(InboundProviderKind::ALL
+        .into_iter()
+        .filter(|provider| Some(*provider) != selected)
+        .flat_map(crate::config::provider_settings)
+        .filter(|key| !config.values().any(|value| names_variable(value, key)))
+        .map(|key| EnvEntry::new(*key, "").force())
+        .collect())
+}
+
+/// Whether a configuration value is, or holds, the name of the variable `key`.
+fn names_variable(value: &toml::Value, key: &str) -> bool {
+    match value {
+        toml::Value::String(name) => name == key,
+        toml::Value::Array(values) => values.iter().any(|value| names_variable(value, key)),
+        toml::Value::Table(table) => table.values().any(|value| names_variable(value, key)),
+        _ => false,
+    }
+}
+
 fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>> {
     // The access store requires an owner-only state directory. Environment
     // merges protect individual files but create new parents with the umask.
@@ -1405,11 +1441,6 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
             EnvEntry::new("LABBY_AUTH_MODE", "bearer").force(),
             EnvEntry::new("LABBY_AUTH_PROVIDER", "").force(),
             EnvEntry::new("LABBY_AUTH_ADMIN_EMAIL", "").force(),
-            EnvEntry::new("LABBY_GOOGLE_CLIENT_ID", "").force(),
-            EnvEntry::new("LABBY_GOOGLE_CLIENT_SECRET", "").force(),
-            EnvEntry::new("LABBY_AUTHELIA_ISSUER_URL", "").force(),
-            EnvEntry::new("LABBY_AUTHELIA_CLIENT_ID", "").force(),
-            EnvEntry::new("LABBY_AUTHELIA_CLIENT_SECRET", "").force(),
         ]),
         Some(OAuthConfig::Google {
             client_id,
@@ -1422,9 +1453,6 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
                 EnvEntry::new("LABBY_AUTH_ADMIN_EMAIL", admin_email).force(),
                 EnvEntry::new("LABBY_GOOGLE_CLIENT_ID", client_id).force(),
                 EnvEntry::new("LABBY_GOOGLE_CLIENT_SECRET", client_secret).force(),
-                EnvEntry::new("LABBY_AUTHELIA_ISSUER_URL", "").force(),
-                EnvEntry::new("LABBY_AUTHELIA_CLIENT_ID", "").force(),
-                EnvEntry::new("LABBY_AUTHELIA_CLIENT_SECRET", "").force(),
             ]);
         }
         Some(OAuthConfig::Authelia {
@@ -1440,11 +1468,10 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
                 EnvEntry::new("LABBY_AUTHELIA_ISSUER_URL", issuer_url).force(),
                 EnvEntry::new("LABBY_AUTHELIA_CLIENT_ID", client_id).force(),
                 EnvEntry::new("LABBY_AUTHELIA_CLIENT_SECRET", client_secret).force(),
-                EnvEntry::new("LABBY_GOOGLE_CLIENT_ID", "").force(),
-                EnvEntry::new("LABBY_GOOGLE_CLIENT_SECRET", "").force(),
             ]);
         }
     }
+    entries.extend(unused_provider_entries(paths.root(), plan.oauth.as_ref())?);
     merge_env(path, entries)?;
     crate::dispatch::setup::ensure_oauth_encryption_key_at(path)
         .map_err(|e| anyhow::anyhow!("provision OAuth encryption key: {e}"))?;
