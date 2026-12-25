@@ -376,3 +376,64 @@ fn a_result_says_which_changes_could_not_be_read() {
     );
     assert_eq!(blocks[2]["type"], "fileEdit");
 }
+
+/// The note on a change is not what the tool said, so it takes no output's place.
+#[tokio::test]
+async fn a_result_with_an_unreadable_change_keeps_what_the_tool_said() {
+    let note = json!({"type": "text", "text": "A file change that could not be read (/w/a.txt)"});
+    let said = json!({"type": "text", "text": "disk full"});
+    let printed =
+        json!({"_meta": {"terminal_output": {"terminal_id": "one", "data": "disk full"}}});
+    for (more, content, error) in [
+        (json!({}), json!([note]), "The tool failed"),
+        (
+            json!({"rawOutput": "disk full"}),
+            json!([said, note]),
+            "disk full",
+        ),
+        (printed, json!([note, said]), "disk full"),
+    ] {
+        let mut f = Fixture::new().await;
+        f.start_turn("t1").await;
+        let mut update = json!({"sessionUpdate": "tool_call", "toolCallId": "one", "title": "Edit",
+            "status": "failed", "content": [{"type": "diff", "path": "/w/a.txt", "oldText": "all"}]});
+        update
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        f.update(update).await;
+        let call = calls_of(&f).pop().unwrap();
+        assert_eq!(call["content"], content, "{call}");
+        assert_eq!(call["error"]["message"], error, "{call}");
+    }
+}
+
+/// Text outside a content entry shows nowhere else, and each name has one line.
+#[tokio::test]
+async fn a_question_names_oddly_sent_content_too() {
+    let link = |name: &str, uri: &str| {
+        json!({"type": "content", "content":
+            {"type": "resource_link", "name": name, "uri": uri}})
+    };
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(
+        7,
+        "session/request_permission",
+        question(json!({"toolCallId": "one", "title": "Post", "content": [
+            {"type": "text", "text": "bare"},
+            {"type": "resource", "resource": {"uri": "file:///w/c", "text": "bare"}},
+            link("a\n- b", "https://example.com/a,b"),
+            link(" ", "DATA:text/html;base64,AAAA"),
+        ]})),
+    )
+    .await;
+    assert_eq!(
+        pending(&f)["invocationMessage"],
+        "Post\n\nThe agent also sent, which cannot be shown here:\n\
+         - A text that could not be read\n\
+         - A file (file:///w/c)\n\
+         - A link (a - b, https://example.com/a,b)\n\
+         - A link (DATA:text/html;base64)"
+    );
+}

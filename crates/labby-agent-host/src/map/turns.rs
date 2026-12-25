@@ -2252,7 +2252,7 @@ fn tool_complete(turn_id: &str, call: &mut Call, raw_output: Option<&Value>) -> 
     let mut content = call_content(call);
     if content
         .iter()
-        .all(|block| text(block, "type") == Some("subagent"))
+        .all(|block| text(block, "type") == Some("subagent") || proposed::is_note(block))
         && let Some(output) = raw_output.and_then(output_text)
     {
         content.insert(0, json!({"type": "text", "text": output}));
@@ -2459,7 +2459,7 @@ fn output_text(raw_output: &Value) -> Option<String> {
 fn content_text(blocks: &[Value]) -> String {
     blocks
         .iter()
-        .filter(|block| text(block, "type") == Some("text"))
+        .filter(|block| text(block, "type") == Some("text") && !proposed::is_note(block))
         .map(|block| text(block, "text").unwrap_or_default())
         .collect::<Vec<_>>()
         .join("\n")
@@ -2476,7 +2476,7 @@ fn call_content(call: &Call) -> Vec<Value> {
             if !call
                 .content
                 .iter()
-                .any(|block| text(block, "type") == Some("text")) =>
+                .any(|block| text(block, "type") == Some("text") && !proposed::is_note(block)) =>
         {
             let mut content = call.content.clone();
             content.push(json!({"type": "text", "text": output}));

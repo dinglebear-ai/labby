@@ -16,6 +16,14 @@ pub(super) fn describing(content: &[Value], runs: bool) -> Vec<Value> {
     kept.cloned().collect()
 }
 
+/// How the note about a diff that cannot be shown starts.
+const UNREADABLE: &str = "A file change that could not be read";
+
+/// Whether a result's block is such a note, which is nothing the tool said.
+pub(super) fn is_note(block: &Value) -> bool {
+    text(block, "text").is_some_and(|body| body.starts_with(UNREADABLE))
+}
+
 /// What to say of a diff that lacks its path or its new text, or whose old text
 /// is none. Shown as it is, it would be another change than the agent makes.
 pub(super) fn unreadable(diff: &Value) -> Option<String> {
@@ -23,12 +31,16 @@ pub(super) fn unreadable(diff: &Value) -> Option<String> {
     let path = text(diff, "path");
     let whole =
         path.is_some() && text(diff, "newText").is_some() && (old.is_null() || old.is_string());
-    (!whole).then(|| named("A file change that could not be read", [path]))
+    (!whole).then(|| named(UNREADABLE, [path]))
 }
 
-/// `what`, with those of the `facts` about it that the agent gave.
+/// `what`, with those of the `facts` about it that the agent gave, on one line.
 fn named<const N: usize>(what: &str, facts: [Option<&str>; N]) -> String {
-    let facts: Vec<&str> = facts.into_iter().flatten().collect();
+    let facts = facts
+        .into_iter()
+        .flatten()
+        .filter(|it| !it.trim().is_empty());
+    let facts: Vec<String> = facts.map(|it| it.replace(char::is_control, " ")).collect();
     if facts.is_empty() {
         what.to_owned()
     } else {
@@ -40,6 +52,8 @@ fn named<const N: usize>(what: &str, facts: [Option<&str>; N]) -> String {
 /// place for, as one text that names it.
 pub(super) fn left_out(content: &[Value]) -> Option<String> {
     let line = |entry: &Value| {
+        // Only the text in a content entry shows.
+        let shows = text(entry, "type") == Some("content");
         let block = match text(entry, "type") {
             Some("diff") => return unreadable(entry),
             // These refer to what the client shows elsewhere.
@@ -49,21 +63,25 @@ pub(super) fn left_out(content: &[Value]) -> Option<String> {
         };
         let mime = text(block, "mimeType");
         // The data in an address is no address to show.
+        let is_data = |uri: &str| {
+            uri.get(..5)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        };
         let uri = |of| {
             text(of, "uri").map(|uri| match uri.split_once(',') {
-                Some((kind, _)) if kind.starts_with("data:") => kind,
+                Some((kind, _)) if is_data(kind) => kind,
                 _ => uri,
             })
         };
         Some(match text(block, "type") {
-            Some("text") if text(block, "text").is_some() => return None,
+            Some("text") if shows && text(block, "text").is_some() => return None,
             Some("text") => "A text that could not be read".to_owned(),
             Some("image") => named("An image", [mime]),
             Some("audio") => named("A sound", [mime]),
             Some("resource_link") => named("A link", [text(block, "name"), uri(block)]),
             Some("resource") => {
                 let file = field(block, "resource");
-                if text(file, "text").is_some() {
+                if shows && text(file, "text").is_some() {
                     return None;
                 }
                 named("A file", [uri(file), text(file, "mimeType")])
