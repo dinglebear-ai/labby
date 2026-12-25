@@ -287,13 +287,18 @@ V1 git methods:
 - `git.log({ limit, cwd })`
 - `git.diff({ path, cwd })`
 
-When Git exits unsuccessfully, the call fails with kind `git_failed` and
-Git's own explanation in `message`: its stderr, or its stdout when stderr is
-empty. `git.commit` with nothing staged therefore reports, for example,
-`nothing to commit, working tree clean`. Credentials are redacted, stdout lines
-naming reserved workspace metadata are left out, and only the end of a long
-stdout explanation is kept. If Git prints nothing, `message` gives its exit
-status.
+When Git exits unsuccessfully, the call fails with kind `git_failed` and Git's
+own explanation in `message`. That is its stderr when stderr holds a `fatal:` or
+`error:` line. Otherwise it is stderr followed by stdout, because Git reports
+some failures on stdout only: `git.commit` with nothing staged gives, for
+example, `nothing to commit, working tree clean`. Credentials are redacted,
+stdout lines naming reserved workspace metadata are left out, and an explanation
+taken from both streams keeps only its last 16 KiB. If that leaves nothing,
+`message` gives Git's exit status.
+
+A git call whose output exceeds 64 KiB of stdout or 16 KiB of stderr fails with
+kind `response_too_large` instead. Git may have finished its work by then, so
+check with `git.log` or `git.status` before repeating a commit.
 
 V2 state methods add:
 

@@ -308,30 +308,36 @@ pub(crate) async fn run_git(
     Ok(stdout)
 }
 
-/// Why git failed, never empty. Git explains most failures on stderr, but
-/// `git commit` with nothing to commit explains itself on stdout only.
+/// Why git failed, never empty. Git explains most failures on stderr with a
+/// `fatal:` or `error:` line. `git commit` with nothing to commit explains
+/// itself on stdout only, and stderr may then still hold unrelated warnings,
+/// so without such a line the reason is both streams, stdout last.
 ///
 /// Both streams arrive redacted. Text taken from stdout also drops lines naming
-/// reserved metadata, because git lists untracked paths there, and is held to
-/// the stderr limit by omitting its start: git prints the reason last.
+/// reserved metadata, because git lists untracked paths there. Text too long for
+/// the stderr limit loses its start: git prints the reason last.
 fn git_failure_reason(status: impl std::fmt::Display, stdout: &str, stderr: &str) -> String {
     const OMITTED: &str = "[earlier output omitted]\n";
 
-    if !stderr.trim().is_empty() {
+    if stderr
+        .lines()
+        .any(|line| line.starts_with("fatal:") || line.starts_with("error:"))
+    {
         return stderr.to_string();
     }
-    let reason = stdout
+    let reason = stderr
         .lines()
-        .filter(|line| {
+        .chain(stdout.lines().filter(|line| {
+            // Git puts paths with unusual characters in double quotes.
             !line
                 .split_whitespace()
-                .any(crate::state::path::is_reserved_metadata_path)
-        })
+                .any(|word| crate::state::path::is_reserved_metadata_path(word.trim_matches('"')))
+        }))
         .collect::<Vec<_>>()
         .join("\n");
     let reason = reason.trim();
     if reason.is_empty() {
-        return format!("{status}, with no output");
+        return format!("{status}, with no explanation");
     }
     if reason.len() <= MAX_GIT_STDERR_BYTES {
         return reason.to_string();
@@ -597,7 +603,7 @@ mod tests {
             assert_eq!(error.kind(), "git_failed");
             assert_eq!(
                 error.user_message(),
-                "git failed: exit status: 1, with no output"
+                "git failed: exit status: 1, with no explanation"
             );
             assert!(workspace.root_path().join("fixture-ran").is_file());
             assert!(!workspace.root_path().join("project").exists());
@@ -792,10 +798,20 @@ wait"#,
         assert!(message.contains("[REDACTED]"), "{message}");
         assert!(!message.contains("ghp_abcdefghijklmnop"), "{message}");
         assert!(!message.contains(".labby-state"), "{message}");
+
+        // A warning on stderr does not explain the failure, so it must not
+        // take the place of the reason on stdout. The edit keeps the size, so
+        // git has to read the file, and with it the attributes it warns about.
+        std::fs::write(temp.path().join(".gitattributes"), "!src text\n").unwrap();
+        std::fs::write(temp.path().join("src/app.rs"), "fn main() []\n").unwrap();
+        let error = commit("src").await.unwrap_err();
+        let message = error.user_message();
+        assert!(message.contains("warning: "), "{message}");
+        assert!(message.contains("no changes added to commit"), "{message}");
     }
 
     #[test]
-    fn git_failure_reason_prefers_stderr_and_is_never_empty() {
+    fn git_failure_reason_prefers_a_stderr_error_and_is_never_empty() {
         let status = "exit status: 1";
         assert_eq!(
             git_failure_reason(status, "listing", "fatal: no\n"),
@@ -806,12 +822,24 @@ wait"#,
             "nothing to commit"
         );
         assert_eq!(
+            git_failure_reason(status, "nothing to commit\n", "warning: odd\n"),
+            "warning: odd\nnothing to commit"
+        );
+        assert_eq!(
             git_failure_reason(status, "\n", ""),
-            "exit status: 1, with no output"
+            "exit status: 1, with no explanation"
         );
         assert_eq!(
             git_failure_reason(status, "\t.labby-state/\n", ""),
-            "exit status: 1, with no output"
+            "exit status: 1, with no explanation"
+        );
+        assert_eq!(
+            git_failure_reason(status, "\t\".labby-state/\\303\\251.json\"\n", ""),
+            "exit status: 1, with no explanation"
+        );
+        assert_eq!(
+            git_failure_reason(status, "listing\n", "warning: odd\nerror: no\n"),
+            "warning: odd\nerror: no\n"
         );
     }
 
@@ -830,6 +858,11 @@ wait"#,
         let one_line = git_failure_reason("", &"é".repeat(MAX_GIT_STDERR_BYTES), "");
         assert!(one_line.len() <= MAX_GIT_STDERR_BYTES);
         assert!(one_line.ends_with('é'));
+
+        let warnings = "warning: odd\n".repeat(MAX_GIT_STDERR_BYTES / 13);
+        let reason = git_failure_reason("", "nothing to commit\n", &warnings);
+        assert!(reason.len() <= MAX_GIT_STDERR_BYTES);
+        assert!(reason.ends_with("warning: odd\nnothing to commit"));
     }
 
     #[test]
