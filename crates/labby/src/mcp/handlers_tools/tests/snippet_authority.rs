@@ -140,8 +140,20 @@ async fn native_call(
     action: &str,
     params: Value,
 ) -> rmcp::model::CallToolResult {
-    let mut context = scoped_context(peer.clone(), &["lab:admin"]);
-    if action == "snippets.replay" {
+    native_call_scoped(server, peer, subject, &["lab:admin"], action, params).await
+}
+
+async fn native_call_scoped(
+    server: &LabMcpServer,
+    peer: rmcp::service::Peer<rmcp::RoleServer>,
+    subject: &str,
+    scopes: &[&str],
+    action: &str,
+    params: Value,
+) -> rmcp::model::CallToolResult {
+    let destructive = matches!(action, "snippets.replay" | "snippets.create");
+    let mut context = scoped_context(peer.clone(), scopes);
+    if destructive {
         context.meta = request_context_with_elicitation(peer).meta;
     }
     let parts = context
@@ -164,14 +176,14 @@ async fn native_call(
     let response = Box::pin(server.call_tool(request.clone(), context.clone()))
         .await
         .unwrap();
-    if action == "snippets.replay" {
+    if destructive {
         assert!(
             matches!(&response, CallToolResponse::InputRequired(_)),
-            "replay must obtain a real bound confirmation challenge: {response:?}"
+            "{action} must obtain a real bound confirmation challenge: {response:?}"
         );
     }
     let response = if let CallToolResponse::InputRequired(challenge) = response {
-        assert_eq!(action, "snippets.replay", "only replay is destructive here");
+        assert!(destructive, "{action} is not destructive");
         request.request_state = Some(
             challenge
                 .request_state
@@ -298,5 +310,35 @@ fn native_snippets_revalidate_team_binding_after_rotation_and_revocation() {
         denied(&native_call(running.service(), running.peer().clone(), "alice", "snippets.exec", json!({"name":"native-authority"})).await, "forbidden");
         let rows: i64 = rusqlite::Connection::open(home.join("journal.db")).unwrap().query_row("SELECT COUNT(*) FROM snippet_receipts", [], |row| row.get(0)).unwrap();
         assert_eq!(rows, 0, "denied native requests must not reach execution or retain started receipts");
+    });
+}
+
+/// A confirmed create still runs with the caller's authority.
+#[test]
+fn native_snippet_create_follows_the_callers_scopes() {
+    let Some(home) = isolated_case(
+        "mcp::handlers_tools::tests::snippet_authority::native_snippet_create_follows_the_callers_scopes",
+        "LABBY_NATIVE_CREATE_TEST_CHILD",
+    ) else {
+        return;
+    };
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        save_source(&home);
+        let source = home.join("snippets/native-authority.md");
+        let original = std::fs::read(&source).unwrap();
+        let server = test_server(crate::registry::build_default_registry(), Some(manager(&home, vec![]).await), McpRouteScope::Root);
+        let (transport, _client) = tokio::io::duplex(256 * 1024);
+        let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(server, transport, None);
+        let create = |scopes: &'static [&'static str], name: &str, force: bool| {
+            let params = json!({"name": name, "body": "async () => ({ ok: true })", "force": force});
+            native_call_scoped(running.service(), running.peer().clone(), "alice", scopes, "snippets.create", params)
+        };
+        denied(&create(&["lab:read"], "fresh", false).await, "forbidden");
+        assert!(!home.join("snippets/fresh.md").exists());
+        denied(&create(&["lab"], "native-authority", true).await, "forbidden");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(data(&create(&["lab"], "fresh", false).await)["name"], "fresh");
+        assert_eq!(data(&create(&["lab:admin"], "native-authority", true).await)["name"], "native-authority");
+        assert_ne!(std::fs::read(&source).unwrap(), original);
     });
 }
