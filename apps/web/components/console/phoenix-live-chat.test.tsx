@@ -392,3 +392,20 @@ test('editing a message takes its answer off the screen, and keeps what came bef
   assert.deepEqual(chat.messages(), ['First', 'First is done'])
   assert.equal(chat.composer().value, 'Second')
 })
+
+test('files over the four a message takes are left out with a word about it', async (t) => {
+  const chat = await openChat(t)
+  const had = globalThis.FileReader
+  globalThis.FileReader = window.FileReader as never
+  t.after(() => { globalThis.FileReader = had })
+  const picker = document.querySelector<HTMLInputElement>('[aria-label="Attach image or file"]')!
+  const pick = async (count: number) => {
+    Object.defineProperty(picker, 'files', { configurable: true, value: Array.from({ length: count }, (_, n) => new window.File(['x'], `${n}.txt`, { type: 'text/plain' })) })
+    await act(async () => { picker.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event); await new Promise((resolve) => setTimeout(resolve, 50)) })
+  }
+  await pick(3)
+  assert.equal(chat.alert(), undefined)
+  await pick(2)
+  assert.match(chat.alert() ?? '', /at most four attachments/)
+  assert.equal(document.querySelectorAll('[aria-label="Phoenix attachments"] button').length, 4)
+})

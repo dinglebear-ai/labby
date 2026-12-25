@@ -38,6 +38,7 @@ answered in Phoenix. What another client answers goes from the panel. A chat tha
 another client closes stops waiting for its turn and keeps its transcript. While the
 connection is down the panel shows what it last had. A running turn opens the
 connection again; an idle chat catches up at the next thing Phoenix asks of the host.
+A closed panel watches the chat only while a turn it sent itself runs.
 
 The operator answers an agent's question there: picks from its choices, or types an
 answer where the agent allows one, or declines. When an answer misses something the
@@ -118,8 +119,8 @@ two pieces of assistant text shows between them.
 
 Unsupported binary files are rejected with a visible explanation rather than
 silently dropped. A turn requires text or at least one valid attachment, and takes
-at most four. The agent host refuses a message over 4 MiB, so Phoenix checks the
-size of the whole message before it sends it.
+at most four; Phoenix says when it leaves out more. The agent host refuses a message
+over 4 MiB, so Phoenix checks the size of the whole message before it sends it.
 
 ## Context meter
 
