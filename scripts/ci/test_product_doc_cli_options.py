@@ -41,5 +41,77 @@ class ShippedCliOptionsTests(unittest.TestCase):
             self.assertIn("--unknown is not accepted by labby", failures[0])
 
 
+class DocumentedCliCommandsTests(unittest.TestCase):
+    HELP = (
+        "## `labby`\n\n```text\nOptions:\n      --context <CONTEXT>\n  -h, --help\n```\n"
+        "## `labby logs`\n\n```text\nOptions:\n  -n, --lines <LINES>\n      --json\n```\n"
+        "## `labby logs journal`\n\n```text\nOptions:\n  -f, --follow\n```\n"
+        "## `labby server`\n\n```text\nOptions:\n  -h, --help\n```\n"
+        "## `labby server get`\n\n```text\nArguments:\n  <NAME>\n```\n"
+        "## `labby server list`\n\n```text\nOptions:\n      --json\n```\n"
+        "## `labby server set`\n\n```text\nArguments:\n  <NAME>\n\n"
+        "Options:\n      --arg <ARGS>\n      --env <NAME>\n```\n"
+    )
+    GROUPS = "## Resource groups\n\n| Group | Use |\n| --- | --- |\n| `logs`, `server` | Both. |\n"
+
+    def failures(self, cli: str, upstream: str = "") -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in (
+                ("docs/generated/cli-help.md", self.HELP),
+                ("docs/surfaces/CLI.md", cli),
+                ("docs/services/UPSTREAM.md", upstream),
+            ):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            found: list[str] = []
+            with patch.object(PRODUCT_DOCS, "ROOT", root):
+                PRODUCT_DOCS.validate_documented_cli_commands(found)
+            return found
+
+    def test_current_commands_are_accepted(self):
+        fence = (
+            "```bash\nlabby --help\nlabby logs -n 5 --json # recent\nlabby logs journal --follow\n"
+            "labby --context home server get docs\n"
+            "printf '%s\\n' \"$TOKEN\" | labby server set docs --arg=-y --arg --stdio \\\n"
+            "  --env TOKEN < ./input\nlabby server list && labby server get -- --odd\n```\n"
+        )
+        prose = (
+            "`labby RESOURCE ACTION [NAME]`, `labby server get|list`, `labby server get <NAME>`\n"
+            "```text\nlabby is described here\n```\n"
+        )
+        self.assertEqual(self.failures(self.GROUPS + fence, prose), [])
+
+    def test_commands_absent_from_the_generated_help_are_reported(self):
+        cli = (
+            self.GROUPS.replace("`logs`, `server`", "`logs`, `plugin`")
+            + "```bash\nlabby logs journal --container labby --follow\nlabby logs --lines 5 extra\n"
+            "printf x | labby plugin list\n```\n"
+        )
+        upstream = "First line.\n`labby server show|list` and\n`labby server\nget docs --json`\n"
+        self.assertEqual(
+            self.failures(cli, upstream),
+            [
+                "docs/services/UPSTREAM.md:2: show is not a command or operand of labby server",
+                "docs/services/UPSTREAM.md:3: --json is not accepted by labby server get",
+                "docs/surfaces/CLI.md:7: --container is not accepted by labby logs journal",
+                "docs/surfaces/CLI.md:8: extra is not a command or operand of labby logs",
+                "docs/surfaces/CLI.md:9: plugin is not a command or operand of labby",
+                "docs/surfaces/CLI.md: resource groups list unknown command plugin",
+                "docs/surfaces/CLI.md: resource groups omit labby server",
+            ],
+        )
+
+    def test_missing_resource_group_table_is_reported(self):
+        self.assertEqual(
+            self.failures(""),
+            [
+                "docs/surfaces/CLI.md: resource groups omit labby logs",
+                "docs/surfaces/CLI.md: resource groups omit labby server",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

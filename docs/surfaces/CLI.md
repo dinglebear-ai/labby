@@ -43,10 +43,11 @@ Help and completion work without a running gateway, a valid configuration file, 
 | `logs` | Bounded local rolling process-log queries; explicit deployment journal access. |
 | `setup` | Guided first-run onboarding, prerequisite checking, and explicit repair. |
 | `host` | Binary installation/update, native update schedule, and system service. |
-| `plugin` | Plugin listing, installation, synchronization, export, hooks, and connectivity checks. |
 | `config` | Redacted host snapshot inspection and validation, setup state, draft discard, and direct-proxy defaults. |
 | `state` | Offline access migration and durable-state export, verification, and restore. |
 | `serve`, `mcp`, `proxy` | HTTP runtime, stdio MCP runtime, and explicitly selected ephemeral upstream proxy. |
+| `cli` | Standalone stdio MCP server for the [approved local CLI tools](../guides/CLI_MCP.md) in a manifest. |
+| `help`, `completions` | Offline command discovery, shell completion scripts, and the resource-name completion cache. |
 
 Feature-gated groups reflect the compiled binary.
 
@@ -169,7 +170,7 @@ labby logs --lines 50
 labby logs --level error --query REQUEST_ID --json
 labby logs --service gateway --action gateway.mcp.restart --json
 labby logs journal --lines 100
-labby logs journal --container labby --follow
+labby logs journal --follow
 ```
 
 The default `logs` command reads a bounded local rolling-log query and terminates. It supports severity, service, action, filename, and text/request-ID filters. It does not depend on systemd or probe other machines. `logs journal` explicitly selects the existing deployment journal backend. Streaming requires `--follow`; failures do not silently switch log sources. Journal output is raw text, so `logs journal --json` is rejected before starting any external process.
