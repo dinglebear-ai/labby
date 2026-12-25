@@ -289,6 +289,13 @@ async fn an_archived_chat_is_read_where_it_is_and_a_message_takes_it_out() {
             updated_at: now,
         },
     );
+    let filed = SessionExtras {
+        archived: true,
+        agent_archived: true,
+        ..SessionExtras::default()
+    };
+    let old = SessionId::new("old");
+    store.1.lock().unwrap().insert(old, filed);
     provider.1.archived.lock().unwrap().insert("filed".into());
     let mut alice = Client::new(&host, "alice");
     alice.initialize("c1").await;
@@ -297,56 +304,197 @@ async fn an_archived_chat_is_read_where_it_is_and_a_message_takes_it_out() {
         .await;
     let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
     let start = r#"start old /srv/repo Some("filed") machine-1"#;
+    let calls = || {
+        let mut calls = provider.calls();
+        calls.retain(|call| !call.starts_with("extras"));
+        calls
+    };
     // Once: what was read stays.
     for _ in 0..2 {
         alice.call("subscribe", json!({"channel": chat})).await;
         provider_saw(&provider, "read filed").await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(provider.calls(), [start, "read filed"]);
+        assert_eq!(calls(), [start, "read filed"]);
     }
     alice.dispatch(chat.as_str().unwrap(), 1, turn("t1")).await;
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
     assert_eq!(
-        provider.calls(),
+        calls(),
         [start, "read filed", start, "unarchive filed", start]
     );
 }
 
+/// Opens the imported chat and returns the URI of its messages.
+async fn open(client: &mut Client, added: &ImportedChat) -> String {
+    let uri = added.session.clone().unwrap();
+    let snapshot = client.call("subscribe", json!({"channel": uri})).await;
+    let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
+    client.call("subscribe", json!({"channel": chat})).await;
+    chat.as_str().unwrap().to_owned()
+}
+
+/// Agents write to a chat that they open, so one from outside Labby is only
+/// read, also after a restart, until it has a message here.
+#[tokio::test]
+async fn looking_at_an_imported_chat_does_not_open_it() {
+    let (host, store, provider, _) = host(Limits::default());
+    has(&provider, vec![chat("a", false), chat("old", false)]);
+    let added = import(&host, "alice", &["a", "old"]).await.unwrap();
+    let restarted = || {
+        let (store, provider) = (store.clone(), provider.clone());
+        Host::new(
+            Limits::default(),
+            store,
+            provider,
+            Accounts,
+            Recorder::default(),
+        )
+    };
+    let started = |id: &str| {
+        let resumed = format!("Some(\"{id}\")");
+        let calls = provider.calls();
+        calls.iter().filter(|call| call.contains(&resumed)).count()
+    };
+    let read = || provider.calls().iter().filter(|c| *c == "read a").count();
+    for (round, host) in [host, restarted()].iter().enumerate() {
+        let mut alice = Client::new(host, "alice");
+        alice.initialize("c1").await;
+        let chat = open(&mut alice, &added[0]).await;
+        for _ in 0..200 {
+            if read() == round + 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!((read(), started("a")), (round + 1, 0));
+        if round == 1 {
+            alice.dispatch(&chat, 1, turn("t1")).await;
+            alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+            assert_eq!(started("a"), 1);
+            // Its adapter can only open one to read it.
+            open(&mut alice, &added[1]).await;
+            for _ in 0..200 {
+                if started("old") == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(started("old"), 1);
+        }
+    }
+    let id = added[0].session.as_deref().unwrap();
+    let id = id.strip_prefix("ahp-session:/").unwrap();
+    keeps_extras(&store, id, |extras| !extras.unopened).await;
+}
+
 /// One that is open elsewhere goes on there, so what it shows now would soon be
-/// old: it is read once an agent can open it.
+/// old: it is read once it is free.
 #[tokio::test]
 async fn a_chat_open_elsewhere_is_read_once_it_is_free() {
     let (host, _, provider, _) = host(Limits::default());
     has(&provider, vec![chat("a", false)]);
     let added = import(&host, "alice", &["a"]).await.unwrap();
     provider.1.held.lock().unwrap().insert("a".into());
-    provider.1.archived.lock().unwrap().insert("a".into());
     let mut alice = Client::new(&host, "alice");
     alice.initialize("c1").await;
+    open(&mut alice, &added[0]).await;
+    alice
+        .wait(|m| m.to_string().contains("open in another Claude Code"))
+        .await;
+    assert_eq!(provider.calls(), ["list claude machine-1"]);
+    provider.1.held.lock().unwrap().clear();
+    open(&mut alice, &added[0]).await;
+    provider_saw(&provider, "read a").await;
+}
+
+/// What Bob had in Labby stays his after it left Labby, and he can have it back.
+#[tokio::test]
+async fn a_chat_that_left_labby_is_still_its_owners() {
+    let (host, store, provider, _) = host(Limits::default());
+    has(&provider, vec![chat("a", false)]);
+    let added = import(&host, "bob", &["a"]).await.unwrap();
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c1").await;
     let uri = added[0].session.clone().unwrap();
-    let snapshot = alice.call("subscribe", json!({"channel": uri})).await;
-    let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
-    let starts = || {
-        let calls = provider.calls();
-        assert!(!calls.contains(&"read a".to_owned()), "{calls:?}");
-        calls
-            .iter()
-            .filter(|call| call.starts_with("start"))
-            .count()
-    };
-    for opened in 1..=2 {
-        alice.call("subscribe", json!({"channel": chat})).await;
-        for _ in 0..200 {
-            if starts() == opened {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    bob.call("disposeSession", json!({"channel": uri})).await;
+    for _ in 0..200 {
+        if store.0.lock().unwrap().is_empty() {
+            break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(starts(), opened);
-        provider.1.held.lock().unwrap().clear();
-        provider.1.archived.lock().unwrap().clear();
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let results = import(&host, "alice", &["a"]).await.unwrap();
+    assert_eq!(skips(&results), [Some(Skipped::NotFound)]);
+    let (owner, account) = (OwnerId::new("alice"), AccountId::new("machine-1"));
+    let page = host.list_chats(&owner, CLAUDE, &account, None, 200).await;
+    assert!(page.unwrap().chats.is_empty());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c2").await;
+    let resume = json!({"channel": "ahp-session:/s1", "provider": "claude",
+        "workingDirectories": ["file:///tmp/work"], "_meta": {"acp": {"sessionId": "a"}}});
+    let refused = alice.call("createSession", resume).await;
+    assert!(refused["error"].is_object(), "{refused}");
+    assert!(!refused.to_string().contains("bob"), "{refused}");
+
+    let results = import(&host, "bob", &["a"]).await.unwrap();
+    assert_eq!(skips(&results), [None]);
+}
+
+/// The same chats sent again while the first import still writes: whatever
+/// becomes of that, the second answer is true.
+#[tokio::test]
+async fn an_import_sent_again_does_not_answer_for_one_that_fails() {
+    let (host, store, provider, _) = host(Limits::default());
+    has(&provider, vec![chat("a", false)]);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *store.4.lock().unwrap() = Some(Arc::clone(&gate));
+    let full = |yes| store.2.store(yes, std::sync::atomic::Ordering::SeqCst);
+    let soon = || tokio::time::sleep(Duration::from_millis(50));
+    let again = async {
+        soon().await;
+        import(&host, "alice", &["a"]).await
+    };
+    let disk = async {
+        soon().await;
+        soon().await;
+        full(true);
+        gate.add_permits(1);
+        soon().await;
+        full(false);
+        gate.add_permits(1);
+    };
+    let (first, again, ()) = tokio::join!(import(&host, "alice", &["a"]), again, disk);
+    assert!(first.unwrap_err().to_string().contains("unwritable"));
+    assert_eq!(skips(&again.unwrap()), [None]);
+    assert_eq!(store.0.lock().unwrap().len(), 1);
+}
+
+/// One that a client was just resuming, in vain, is not said to be missing.
+#[tokio::test]
+async fn a_chat_that_is_free_again_is_not_said_to_be_missing() {
+    let (host, store, provider, _) = host(Limits::default());
+    has(&provider, vec![chat("a", false)]);
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let starts = provider.hold_starts();
+    provider.1.fail_once.lock().unwrap().insert("a".into());
+    let resume = json!({"channel": "ahp-session:/s1", "provider": "claude",
+        "workingDirectories": ["file:///tmp/work"], "_meta": {"acp": {"sessionId": "a"}}});
+    alice.call("createSession", resume).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *store.4.lock().unwrap() = Some(Arc::clone(&gate));
+    let frees = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        starts.add_permits(1);
+        assert!(!wait_ready(&mut alice, "ahp-session:/s1").await);
+        gate.add_permits(1);
+    };
+    let (answer, ()) = tokio::join!(import(&host, "alice", &["a"]), frees);
+    let error = answer.unwrap_err().to_string();
+    assert!(error.contains("send the same ids again"), "{error}");
 }
 
 #[tokio::test]
@@ -380,6 +528,31 @@ async fn a_session_taken_by_an_import_as_it_starts_is_not_there_twice() {
     let results = import(&host, "alice", &["acp-s1"]).await.unwrap();
     assert_eq!(skips(&results), [None]);
     gate.add_permits(1);
+    assert!(!wait_ready(&mut alice, "ahp-session:/s1").await);
+    assert_eq!(store.0.lock().unwrap().len(), 1);
+}
+
+/// The two notice each other, but one of them has to keep the chat.
+#[tokio::test]
+async fn a_new_session_and_an_import_do_not_both_give_a_chat_up() {
+    let (host, store, provider, _) = host(Limits::default());
+    has(&provider, vec![chat("acp-s1", false)]);
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let starts = provider.hold_starts();
+    alice
+        .call("createSession", json!({"channel": "ahp-session:/s1", "provider": "claude", "workingDirectories": ["file:///tmp/work"]}))
+        .await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *store.4.lock().unwrap() = Some(Arc::clone(&gate));
+    let meet = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        starts.add_permits(1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.add_permits(2);
+    };
+    let (results, ()) = tokio::join!(import(&host, "alice", &["acp-s1"]), meet);
+    assert_eq!(skips(&results.unwrap()), [None]);
     assert!(!wait_ready(&mut alice, "ahp-session:/s1").await);
     assert_eq!(store.0.lock().unwrap().len(), 1);
 }

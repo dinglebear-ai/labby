@@ -193,3 +193,73 @@ async fn a_setting_alone_starts_no_new_session() {
     .await;
     assert_eq!(provider.calls().len(), before);
 }
+
+/// Adds the agent session `id` to Labby as a chat from outside it.
+async fn import(host: &TestHost, provider: &Provider, owner: &str, id: &str) -> bool {
+    *provider.1.stored.lock().unwrap() = vec![crate::provider::StoredChat {
+        id: id.to_owned(),
+        folder: "/tmp/work".into(),
+        title: None,
+        updated_at: None,
+        archived: false,
+    }];
+    let (owner, account) = (OwnerId::new(owner), AccountId::new("machine-1"));
+    let ids = vec![id.to_owned()];
+    let import = host.import_chats(&owner, ProviderKind::Claude, &account, ids);
+    import.await.unwrap()[0].skipped.is_none()
+}
+
+/// How many sessions go on in the agent session `id`.
+fn sessions_in(store: &Store, id: &str) -> usize {
+    let rows = store.0.lock().unwrap();
+    let id = Some(id);
+    rows.values()
+        .filter(|row| row.provider_session_id.as_deref() == id)
+        .count()
+}
+
+/// The agent has a copy before Labby's index does. If an import takes it just
+/// then, the session stays where it was.
+#[tokio::test]
+async fn a_copy_that_an_import_took_is_not_in_two_sessions() {
+    let (host, store, provider, alice, chat) = cuttable().await;
+    forks_before_the_first(&host);
+    let gate = provider.hold_starts();
+    alice.dispatch(&chat, 2, cut()).await;
+    provider_saw(&provider, "fork modes of acp-modes, instructed false").await;
+    assert!(import(&host, &provider, "alice", "acp-modes-copy").await);
+    gate.add_permits(1);
+    let closes = || {
+        provider
+            .calls()
+            .iter()
+            .filter(|c| *c == "close modes")
+            .count()
+    };
+    until(|| closes() == 2).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(sessions_in(&store, "acp-modes-copy"), 1);
+    assert_eq!(agent_session(&store).as_deref(), Some("acp-modes"));
+}
+
+/// Nor is the session that one starts anew in.
+#[tokio::test]
+async fn a_session_that_starts_anew_does_not_share_what_an_import_took() {
+    let (host, store, provider, mut alice, chat) = cuttable().await;
+    alice.dispatch(&chat, 2, cut()).await;
+    until(|| agent_session(&store).is_none()).await;
+    assert!(import(&host, &provider, "alice", "acp-modes").await);
+    alice.dispatch(&chat, 3, turn("t2")).await;
+    alice.wait(|m| action_of(m, "chat/error")).await;
+    assert_eq!(sessions_in(&store, "acp-modes"), 1);
+}
+
+/// The version a session leaves behind is not another person's to take.
+#[tokio::test]
+async fn a_version_left_behind_stays_its_owners() {
+    let (host, store, provider, alice, chat) = cuttable().await;
+    alice.dispatch(&chat, 2, cut()).await;
+    until(|| agent_session(&store).is_none()).await;
+    assert!(!import(&host, &provider, "carol", "acp-modes").await);
+    assert!(import(&host, &provider, "alice", "acp-modes").await);
+}

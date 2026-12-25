@@ -222,6 +222,7 @@ async fn held<S: SessionStore, P, A, M>(
     id: &str,
 ) -> Result<Held> {
     let record = inner.store.find_by_provider_session(provider, id).await?;
+    let former = inner.store.former_owner(provider, id).await?;
     let core = inner.dispatcher.lock();
     let holder = match record {
         Some(record) => Some((dispatchable::session_uri(record.id.as_str()), record.owner)),
@@ -229,6 +230,8 @@ async fn held<S: SessionStore, P, A, M>(
         None => core.resumed.get(&(provider, id.to_owned())).cloned(),
     };
     Ok(match holder {
+        // Labby let go of it, and what is in it is still that person's.
+        None if former.is_some_and(|by| &by != owner) => Held::Other,
         None => Held::Free,
         Some((uri, by)) if &by == owner && core.is_disposing(&uri) => Held::Leaving,
         Some((uri, by)) if &by == owner => Held::Own(core.shown_in(&uri)),
@@ -256,6 +259,11 @@ where
         .provider
         .stored_chats(provider, &launch, query)
         .await?;
+    // One at a time: a chat that another import claims can still turn out not
+    // to be written.
+    let _writing = inner.importing.lock().await;
+    let known: std::collections::HashSet<String> =
+        stored.chats.iter().map(|chat| chat.id.clone()).collect();
     let mut sessions = Vec::new();
     let mut no_folder = std::collections::HashSet::new();
     {
@@ -319,6 +327,13 @@ where
                     ImportedChat::skipped(id, Skipped::AlreadyHere, Some(session))
                 }
                 Held::Leaving => ImportedChat::skipped(id, Skipped::Leaving, None),
+                // Such as one that a client was just resuming, in vain.
+                Held::Free if known.contains(&id) => {
+                    return Err(AgentHostError::Conflict(
+                        "one of these chats was in use until just now; send the same ids again"
+                            .into(),
+                    ));
+                }
                 Held::Free | Held::Other => ImportedChat::skipped(id, Skipped::NotFound, None),
             }
         });
@@ -369,6 +384,7 @@ fn session(
     let extras = SessionExtras {
         archived: chat.archived,
         agent_archived: chat.archived,
+        unopened: true,
         ..SessionExtras::default()
     };
     (record, extras)

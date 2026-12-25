@@ -74,6 +74,16 @@ const AGENT_SESSION_INDEX: &str = "
         ON agent_sessions(provider_session_id, provider);
 ";
 
+/// Whose an agent session was that no session here has any more. No version of
+/// its own either.
+const FORMER_OWNERS: &str = "
+    CREATE TABLE IF NOT EXISTS agent_session_owners (
+        provider_session_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        PRIMARY KEY (provider_session_id, provider)) WITHOUT ROWID;
+";
+
 /// Create the schema in an empty file, bring an older file forward,
 /// accept a file at the current version, and refuse anything else rather than
 /// guess at it.
@@ -110,6 +120,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
         )));
     }
     tx.execute_batch(AGENT_SESSION_INDEX)?;
+    tx.execute_batch(FORMER_OWNERS)?;
     tx.commit()?;
     Ok(())
 }

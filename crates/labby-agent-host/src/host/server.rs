@@ -1,6 +1,7 @@
 //! The host's connections, JSON-RPC commands, per-session queues, the
 //! provider event pump and the idle reaper.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -341,6 +342,8 @@ struct Inner<S, P, A, M> {
     starting: AtomicUsize,
     /// Permits to run an agent only to read a session's history.
     readers: Arc<Semaphore>,
+    /// Held while an import adds chats.
+    importing: tokio::sync::Mutex<()>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
     workspaces: OnceLock<PathBuf>,
     automations: OnceLock<automations::Automations>,
@@ -456,6 +459,7 @@ where
                 storm: StormBreaker::default(),
                 starting: AtomicUsize::new(0),
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
+                importing: tokio::sync::Mutex::default(),
                 mcp_tokens: OnceLock::new(),
                 workspaces: OnceLock::new(),
                 automations: OnceLock::new(),
@@ -1575,9 +1579,10 @@ const DISPOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Refuse to resume an agent session that a host session already runs. The
 /// index holds every owner's sessions, so another owner's is refused as not
-/// found, and the caller's own is to be opened, not copied. An agent session
-/// the index does not hold was started outside the host, and the route's
-/// admin scope already gives the caller that machine's agent sessions.
+/// found, also after it left Labby, and the caller's own is to be opened, not
+/// copied. An agent session that never was in the index was started outside the
+/// host, and the route's admin scope already gives the caller that machine's
+/// agent sessions.
 async fn resume_is_free<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -1598,22 +1603,25 @@ where
     // A session disposed just before keeps its row until its adapter stops,
     // so a resume right after a dispose waits for that.
     let deadline = tokio::time::Instant::now() + DISPOSE_WAIT;
+    let unread = |error: crate::AgentHostError| {
+        rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            format!(
+                "Labby could not read its list of sessions: {}",
+                error.with_advice()
+            ),
+        )
+    };
     let record = loop {
-        let held = inner
-            .store
-            .find_by_provider_session(provider, id)
-            .await
-            .map_err(|error| {
-                rpc_error(
-                    rpc_codes::INTERNAL_ERROR,
-                    format!(
-                        "Labby could not read its list of sessions: {}",
-                        error.with_advice()
-                    ),
-                )
-            })?;
-        let Some(record) = held else {
-            return Ok(());
+        let store = &inner.store;
+        let held = store.find_by_provider_session(provider, id).await;
+        let Some(record) = held.map_err(unread)? else {
+            let former = store.former_owner(provider, id).await.map_err(unread)?;
+            let own = inner.dispatcher.lock().owner_of(conn);
+            return match former {
+                Some(former) if own.as_ref() != Some(&former) => Err(resume_refused(id, "", false)),
+                _ => Ok(()),
+            };
         };
         let uri = dispatchable::session_uri(record.id.as_str());
         if !inner.dispatcher.lock().is_disposing(&uri) || tokio::time::Instant::now() >= deadline {
@@ -2246,7 +2254,7 @@ async fn read_history<S, P, A, M>(
         });
         return;
     };
-    let record = {
+    let (record, unopened) = {
         let mut core = inner.dispatcher.lock();
         let Some(entry) = core.sessions.get_mut(uri) else {
             return;
@@ -2258,15 +2266,29 @@ async fn read_history<S, P, A, M>(
         }
         let config = entry.state.config.clone();
         entry.kept_settings = Some(config.map(|config| config.values).unwrap_or_default());
-        entry.record.clone()
+        (entry.record.clone(), entry.extras.unopened)
+    };
+    // An agent that opens a chat writes to it. One from outside Labby stays as
+    // it is until it has a message here, unless its adapter cannot read it so.
+    let told = if unopened {
+        replay(inner, uri, session).await
+    } else {
+        Ok(false)
     };
     let failed = match record {
         None => None,
         Some(record) => {
             let resume = record.provider_session_id;
             let folder = record.working_directories.first().cloned();
-            let read = match attach(inner, uri, record.account, resume, None, true, false).await {
-                Ok(_) => {
+            let opened = match told {
+                Ok(false) => {
+                    Some(attach(inner, uri, record.account, resume, None, true, false).await)
+                }
+                _ => None,
+            };
+            let read = match opened {
+                None => told.map(|_| ()).map_err(|error| error.with_advice()),
+                Some(Ok(_)) => {
                     // All of the replay has to be here before the agent goes.
                     while !inner.mapper.caught_up(session).await {}
                     let context = async {
@@ -2280,12 +2302,12 @@ async fn read_history<S, P, A, M>(
                     }
                     Ok(())
                 }
-                Err(NotStarted {
+                Some(Err(NotStarted {
                     message,
                     unknown,
                     held_elsewhere,
                     ..
-                }) => {
+                })) => {
                     inner.dispatcher.lock().settle_archive(uri);
                     // One in the agent's archive or whose folder is gone can
                     // still be read. One that is open elsewhere goes on there,
@@ -2295,7 +2317,8 @@ async fn read_history<S, P, A, M>(
                             Some(folder) => tokio::fs::metadata(folder).await.is_err(),
                             None => false,
                         };
-                    if shut && !held_elsewhere && replay(inner, uri, session).await {
+                    let read = shut && !held_elsewhere;
+                    if read && replay(inner, uri, session).await.unwrap_or(false) {
                         Ok(())
                     } else {
                         Err(message)
@@ -2338,8 +2361,13 @@ async fn read_history<S, P, A, M>(
     }
 }
 
-/// Show the history of a session that its agent did not open.
-async fn replay<S, P, A, M>(inner: &Inner<S, P, A, M>, uri: &str, session: &SessionId) -> bool
+/// Show the history of a session without its agent opening it. `false` when the
+/// adapter cannot do that.
+async fn replay<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    uri: &str,
+    session: &SessionId,
+) -> crate::Result<bool>
 where
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
@@ -2354,7 +2382,7 @@ where
     let Some((record, id)) =
         record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
     else {
-        return false;
+        return Ok(false);
     };
     let told = async {
         let account = inner
@@ -2370,7 +2398,7 @@ where
         inner.provider.replay(stored, session, &record.owner).await
     }
     .await;
-    match told {
+    match &told {
         Ok(true) => {
             while !inner.mapper.caught_up(session).await {}
             if let Some(entry) = inner.dispatcher.lock().sessions.get_mut(uri) {
@@ -2380,22 +2408,19 @@ where
                 surface = "agent_host",
                 %session,
                 provider = record.provider.as_str(),
-                "read the history of a chat that its agent did not open"
+                "read the history of a chat without opening it"
             );
-            true
         }
-        Ok(false) => false,
-        Err(error) => {
-            tracing::warn!(
-                surface = "agent_host",
-                %session,
-                provider = record.provider.as_str(),
-                kind = error.kind(),
-                "could not read the history either"
-            );
-            false
-        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!(
+            surface = "agent_host",
+            %session,
+            provider = record.provider.as_str(),
+            kind = error.kind(),
+            "could not read the history of a chat without opening it"
+        ),
     }
+    told
 }
 
 /// The options a client gave a session's agent.
@@ -3711,7 +3736,8 @@ where
     let mut extras = extras;
     let is_new = resume.is_none() && fork.is_none();
     extras.unprompted |= is_new;
-    if std::mem::take(&mut extras.agent_archived) {
+    let was_archived = std::mem::take(&mut extras.agent_archived);
+    if was_archived {
         // Starting a session takes it out of the agent's archive, and a copy is
         // not in it. Kept now, so a Labby that stops halfway archives it again.
         inner.dispatcher.lock().agent_archived(uri, false);
@@ -3754,14 +3780,31 @@ where
     .await;
     let (account_id, started) = match outcome {
         Ok(started) => started,
-        Err(message) => {
+        Err(why) => {
             if let Some(folder) = &new_folder {
                 discard_workspace(folder).await;
             }
             inner.starting.fetch_sub(1, Ordering::SeqCst);
-            return Err(message);
+            if was_archived && why.unknown {
+                // It is still in there, so it is not archived again.
+                inner.dispatcher.lock().agent_archived(uri, true);
+            }
+            return Err(why);
         }
     };
+    // The agent's session is new to the index, so an import can have found it.
+    // Claimed until its row is there, as an import does.
+    let key = (provider, started.provider_session_id.clone());
+    let (mut claimed, mut taken) = (false, false);
+    if asked_for.as_ref() != Some(&started.provider_session_id) {
+        match inner.dispatcher.lock().resumed.entry(key.clone()) {
+            Entry::Vacant(free) => {
+                free.insert((uri.to_owned(), owner.clone()));
+                claimed = true;
+            }
+            Entry::Occupied(held) => taken = held.get().0 != uri,
+        }
+    }
     if asked_for.is_some_and(|asked| asked != started.provider_session_id) {
         // It started over.
         inner.dispatcher.lock().title_again(uri);
@@ -3778,19 +3821,15 @@ where
         created_at: created_at.unwrap_or(now),
         updated_at: updated_at.unwrap_or(now),
     };
-    let mut stored = inner.store.put_session(&record).await;
-    // An import can have found the agent's session before its row was there.
-    let key = (provider, started.provider_session_id.clone());
-    let taken = |(held, _): &(String, OwnerId)| held != uri;
-    if stored.is_ok()
-        && created_at.is_none()
-        && inner.dispatcher.lock().resumed.get(&key).is_some_and(taken)
-    {
-        stored = inner.store.delete_session(&id).await.and_then(|()| {
-            Err(crate::AgentHostError::Conflict(
-                "the agent's new session was just imported as a chat of its own; open that one, or try again".into(),
-            ))
-        });
+    let stored = if taken {
+        Err(crate::AgentHostError::Conflict(
+            "the agent's new session was just imported as a chat of its own; open that one, or try again".into(),
+        ))
+    } else {
+        inner.store.put_session(&record).await
+    };
+    if claimed {
+        inner.dispatcher.lock().resumed.remove(&key);
     }
     if stored.is_ok()
         && let Some(extras) = &kept
@@ -3902,6 +3941,7 @@ where
         // It stops again before it does anything with its settings.
         return true;
     }
+    core.opened(uri);
     if record.provider == ProviderKind::Claude
         && let Some(usage) = &core.usage
     {

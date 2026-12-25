@@ -27,9 +27,19 @@ struct Store(
     /// While set, each removal waits for a permit first, and each listing once
     /// it has read.
     Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
+    /// Whose the agent sessions were that no session has any more.
+    Arc<Mutex<HashMap<(ProviderKind, String), OwnerId>>>,
 );
 
 impl Store {
+    fn let_go(&self, was: Option<SessionRecord>, now: Option<&str>) {
+        let let_go = was.and_then(|was| Some((was.provider, was.provider_session_id?, was.owner)));
+        if let Some((provider, id, owner)) = let_go
+            && now != Some(&id)
+        {
+            self.5.lock().unwrap().insert((provider, id), owner);
+        }
+    }
     async fn pass_gate(&self) {
         let gate = self.4.lock().unwrap().clone();
         if let Some(gate) = gate {
@@ -43,10 +53,12 @@ impl SessionStore for Store {
         if self.2.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(std::io::Error::other("index unwritable").into());
         }
-        self.0
+        let was = self
+            .0
             .lock()
             .unwrap()
             .insert(record.id.clone(), record.clone());
+        self.let_go(was, record.provider_session_id.as_deref());
         Ok(())
     }
     async fn get_session(&self, id: &SessionId) -> Result<Option<SessionRecord>> {
@@ -65,7 +77,8 @@ impl SessionStore for Store {
             return Err(std::io::Error::other("disk I/O error").into());
         }
         self.pass_gate().await;
-        self.0.lock().unwrap().remove(id);
+        let was = self.0.lock().unwrap().remove(id);
+        self.let_go(was, None);
         self.1.lock().unwrap().remove(id);
         Ok(())
     }
@@ -88,13 +101,18 @@ impl SessionStore for Store {
         for (record, extras) in sessions {
             let id = record.provider_session_id.as_deref().unwrap();
             let held = self.find_by_provider_session(record.provider, id).await?;
-            if held.is_none() {
+            let former = self.former_owner(record.provider, id).await?;
+            if held.is_none() && former.is_none_or(|owner| owner == record.owner) {
                 added.insert(record.id.clone());
                 self.put_extras(&record.id, &extras).await?;
                 self.put_session(&record).await?;
             }
         }
         Ok(added)
+    }
+    async fn former_owner(&self, provider: ProviderKind, id: &str) -> Result<Option<OwnerId>> {
+        let key = (provider, id.to_owned());
+        Ok(self.5.lock().unwrap().get(&key).cloned())
     }
     async fn find_by_provider_session(
         &self,
@@ -349,11 +367,20 @@ impl ProviderRuntime for Provider {
         Ok(())
     }
     async fn replay(&self, session: StoredSession<'_>, _: &SessionId, _: &OwnerId) -> Result<bool> {
+        if self.1.held.lock().unwrap().contains(session.id) {
+            return Err(crate::AgentHostError::HeldElsewhere);
+        }
         let archived = self.1.archived.lock().unwrap().contains(session.id);
-        if archived {
+        let stored = self.1.stored.lock().unwrap();
+        // An older adapter cannot do it.
+        let reads = archived
+            || stored
+                .iter()
+                .any(|chat| chat.id == session.id && !chat.id.starts_with("old"));
+        if reads {
             self.0.lock().unwrap().push(format!("read {}", session.id));
         }
-        Ok(archived)
+        Ok(reads)
     }
     async fn unarchive(&self, session: StoredSession<'_>) -> Result<bool> {
         self.0

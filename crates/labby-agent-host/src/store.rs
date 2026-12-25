@@ -191,10 +191,31 @@ impl SessionStore for SqliteSessionStore {
         .await
     }
 
+    async fn former_owner(
+        &self,
+        provider: ProviderKind,
+        provider_session_id: &str,
+    ) -> Result<Option<OwnerId>> {
+        let id = provider_session_id.to_owned();
+        self.run(move |db| {
+            let owner: Option<String> = db
+                .query_row(
+                    "SELECT owner FROM agent_session_owners \
+                     WHERE provider_session_id = ?1 AND provider = ?2",
+                    [id.as_str(), provider.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(owner.map(OwnerId::new))
+        })
+        .await
+    }
+
     /// Removing a session that is not in the index is not an error.
     async fn delete_session(&self, session_id: &SessionId) -> Result<()> {
         let id = session_id.as_str().to_owned();
         self.run(move |db| {
+            keep_owner(db, &id, None)?;
             db.execute("DELETE FROM agent_session_extras WHERE id = ?1", [&id])?;
             db.execute("DELETE FROM agent_sessions WHERE id = ?1", [&id])?;
             Ok(())
@@ -256,10 +277,16 @@ impl SessionStore for SqliteSessionStore {
                 let held: bool = tx
                     .prepare_cached(
                         "SELECT EXISTS (SELECT 1 FROM agent_sessions \
-                         WHERE provider_session_id = ?1 AND provider = ?2)",
+                         WHERE provider_session_id = ?1 AND provider = ?2) \
+                         OR EXISTS (SELECT 1 FROM agent_session_owners \
+                         WHERE provider_session_id = ?1 AND provider = ?2 AND owner <> ?3)",
                     )?
                     .query_row(
-                        params![record.provider_session_id, record.provider.as_str()],
+                        params![
+                            record.provider_session_id,
+                            record.provider.as_str(),
+                            record.owner.as_str()
+                        ],
                         |row| row.get(0),
                     )?;
                 if held {
@@ -278,7 +305,23 @@ impl SessionStore for SqliteSessionStore {
     }
 }
 
+/// Remember whose the agent session of row `id` is, before the row goes or
+/// names another one, `next`.
+fn keep_owner(db: &Connection, id: &str, next: Option<&str>) -> rusqlite::Result<usize> {
+    db.prepare_cached(
+        "INSERT OR REPLACE INTO agent_session_owners (provider_session_id, provider, owner) \
+         SELECT provider_session_id, provider, owner FROM agent_sessions \
+         WHERE id = ?1 AND provider_session_id IS NOT NULL AND provider_session_id IS NOT ?2",
+    )?
+    .execute(params![id, next])
+}
+
 fn put_row(db: &Connection, record: &SessionRecord) -> Result<()> {
+    keep_owner(
+        db,
+        record.id.as_str(),
+        record.provider_session_id.as_deref(),
+    )?;
     db.prepare_cached(&format!(
         "INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"

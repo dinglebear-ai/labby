@@ -340,6 +340,9 @@ pub struct SessionExtras {
     /// The agent opened the session as a new one and has had no message in it
     /// since, so it may have kept nothing of it.
     pub unprompted: bool,
+    /// The chat is from outside Labby and no agent has opened it here yet. Its
+    /// history is read without opening it, since agents write to what they open.
+    pub unopened: bool,
     /// The comments clients left on files in the session.
     pub annotations: Vec<ahp_types::state::Annotation>,
     /// For a chat beside a session's first: the URI of the session that lists it.
@@ -407,6 +410,7 @@ impl SessionExtras {
             && self.replaced_title.is_none()
             && self.automation.is_none()
             && !self.unprompted
+            && !self.unopened
             && self.annotations.is_empty()
             && self.parent.is_none()
             && self.chat.is_none()
@@ -435,6 +439,7 @@ impl fmt::Debug for SessionExtras {
             .field("replaced_title", &self.replaced_title.is_some())
             .field("automation", &self.automation)
             .field("unprompted", &self.unprompted)
+            .field("unopened", &self.unopened)
             .field("annotations", &self.annotations.len())
             .field("parent", &self.parent)
             .field("chat", &self.chat)
@@ -822,6 +827,15 @@ pub trait SessionStore: Send + Sync {
         provider_session_id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>>> + Send;
 
+    /// Whose the agent session was that a session here last let go of, as one
+    /// that was removed or went back to an earlier point does. The agent can
+    /// still have it, and it stays that person's.
+    fn former_owner(
+        &self,
+        provider: ProviderKind,
+        provider_session_id: &str,
+    ) -> impl Future<Output = Result<Option<OwnerId>>> + Send;
+
     /// Keep what a client added to a session, so a restarted host starts the
     /// agent with it again. A store that cannot keep it sealed keeps nothing.
     fn put_extras(
@@ -857,7 +871,8 @@ pub trait SessionStore: Send + Sync {
     }
 
     /// Add sessions that agents already have, all or none, but leave out each
-    /// whose agent session the index holds. Returns the ids of those added.
+    /// whose agent session the index holds or that was another owner's
+    /// ([`SessionStore::former_owner`]). Returns the ids of those added.
     fn add_sessions(
         &self,
         sessions: Vec<(SessionRecord, SessionExtras)>,

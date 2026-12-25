@@ -139,6 +139,10 @@ impl AcpProviderRuntime {
         if reads != Some(json!(true)) {
             return Ok(false);
         }
+        // It goes on there, so what it says now would soon be old.
+        if process.is_held_elsewhere(provider_session_id).await {
+            return Err(AgentHostError::HeldElsewhere);
+        }
         if !process.register(provider_session_id, id.clone(), owner.clone()) {
             return Err(AgentHostError::Conflict(format!(
                 "adapter session {provider_session_id} is already open"

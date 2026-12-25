@@ -177,6 +177,34 @@ async fn finds_the_host_session_running_an_agent_session_of_any_owner() {
     );
 }
 
+/// Removed from the index, or left behind for another one, an agent session is
+/// still its owner's: only they can add it again.
+#[tokio::test]
+async fn an_agent_session_let_go_of_stays_its_owners() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let former = async |id: &str| {
+        let former = store.former_owner(ProviderKind::Codex, id).await;
+        former.unwrap().map(|owner| owner.as_str().to_owned())
+    };
+    let mut session = record("s1", "owner-a", 0);
+    store.put_session(&session).await.unwrap();
+    store.put_session(&session).await.unwrap();
+    assert_eq!(former("adapter-1").await, None);
+    session.provider_session_id = Some("adapter-2".into());
+    store.put_session(&session).await.unwrap();
+    assert_eq!(former("adapter-1").await.as_deref(), Some("owner-a"));
+    assert_eq!(former("adapter-2").await, None);
+    store.delete_session(&session.id).await.unwrap();
+    assert_eq!(former("adapter-2").await.as_deref(), Some("owner-a"));
+
+    for (id, owner, added) in [("s2", "owner-b", 0), ("s3", "owner-a", 1)] {
+        let mut again = record(id, owner, 0);
+        again.provider_session_id = Some("adapter-2".into());
+        let rows = vec![(again, SessionExtras::default())];
+        assert_eq!(store.add_sessions(rows).await.unwrap().len(), added);
+    }
+}
+
 /// Seals by tagging the AAD, so a row opened under another session fails.
 struct TagSealer;
 
@@ -227,6 +255,7 @@ fn extras() -> SessionExtras {
             run: "ahp-automation-run:/r".into(),
         }),
         unprompted: true,
+        unopened: true,
         annotations: vec![
             serde_json::from_value(serde_json::json!({
                 "id": "n1",

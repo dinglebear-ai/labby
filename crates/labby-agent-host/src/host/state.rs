@@ -3551,6 +3551,15 @@ impl Core {
         }
     }
 
+    /// The agent has opened the session, so looking at it may as well.
+    pub(super) fn opened(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && std::mem::take(&mut entry.extras.unopened)
+        {
+            self.enqueue(uri, Job::PersistExtras(None));
+        }
+    }
+
     /// An adapter that was being stopped has stopped.
     pub(super) fn stopped(&mut self) {
         self.stopping = self.stopping.saturating_sub(1);

@@ -70,6 +70,9 @@ impl SessionStore for Store {
     ) -> Result<std::collections::HashSet<SessionId>> {
         unreachable!("nothing imports chats here")
     }
+    async fn former_owner(&self, provider: ProviderKind, id: &str) -> Result<Option<OwnerId>> {
+        unreachable!("nothing asks for {provider:?} {id} here")
+    }
     async fn find_by_provider_session(
         &self,
         provider: ProviderKind,

@@ -239,15 +239,22 @@ terminal or another app. With the account that uses
   whose folder the agent does not know, and `leaving` for one whose session is
   just being removed from Labby. An error for the whole request means that
   the same ids can be sent again.
+- A chat whose file the agent cannot read is not listed, and the file stays as
+  it is.
 - A chat keeps the time it was last used and whether it is archived. The agents
   do not say when a chat began, so that is the same time.
-- A chat that is open elsewhere is added too. It shows its messages, and takes
-  new ones, once it is closed there: for Claude see
-  [A Claude session open elsewhere](#a-claude-session-open-elsewhere), and Codex
-  itself refuses a second writer.
-- Reading a chat that the agent does not open, because Codex has it in its
-  archive or its folder is gone, changes nothing: its history comes from
-  `_session/read` of the adapters. A message to an archived Codex chat, or
+- Looking at an added chat changes nothing in the agent's files, since its
+  history comes from `_session/read` of the adapters. Only its first message in
+  Labby opens it with its agent, and until then it cannot go back to an earlier
+  point. An adapter without `_session/read` opens the chat to show it, which
+  writes a few lines to its file.
+- A chat that is open elsewhere is added too. A Claude chat shows its messages,
+  and takes new ones, once it is closed there: see
+  [A Claude session open elsewhere](#a-claude-session-open-elsewhere). A Codex
+  chat shows those it has so far, and Codex itself refuses a second writer. What
+  is written to a chat elsewhere after Labby showed it does not show in Labby
+  until it restarts.
+- A message to an archived Codex chat, or
   another change that needs its agent, takes it out of Codex's archive first.
   Claude goes on with a chat in its archive and leaves it there. When the folder
   is gone, Codex goes on without it, and Claude refuses and names the folder.
@@ -255,7 +262,10 @@ terminal or another app. With the account that uses
   version from before, which is then listed as one more chat.
 - Only an owner in `machine_login_owners` can list or add them, since they are
   everything the user Labby runs as did with the agent. Chats that are in Labby
-  under another owner are left out, and count as `not_found`.
+  under another owner are left out, and count as `not_found`. So do chats that
+  were: when a session is removed from Labby or goes back to an earlier point,
+  the index keeps whose the agent's chat was, and only that owner can add it
+  again.
 - Both need claude-agent-acp or codex-acp with their `sessionIndex` extension; an
   older adapter is refused with a message that says to update it.
 
