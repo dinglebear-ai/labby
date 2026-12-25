@@ -323,7 +323,7 @@ OS user can (see [Contract](#contract)).
 | `resourceMove` | not between disks: copy, then delete |
 | `resourceDelete` | a link goes, not what it leads to |
 | `resourceResolve` | `etag` for files. It is weak: made of the inode, size and times, so two changes of the same size within one tick of the file system's clock can share one |
-| `resourceRequest` | succeeds for what is open already, and is refused for the rest: nobody is asked |
+| `resourceRequest` | succeeds for what is open already, and is `PermissionDenied` for the rest, other schemes included: nobody is asked |
 | `createResourceWatch` | changes are merged for 100 ms. More than 1,000 changed files at once, or changes the system lost, come as one `updated` of the watched root: read it again. With `includes`, so does a folder that is moved away, or on macOS a file. A file moved or saved over another shows as `added`, or as `updated` when only that file is watched. Changes before the first `subscribe` are kept for it. Links are not followed. A pattern can be a plain path. When the watched folder is deleted, moved or replaced, the watch reports it `deleted` and ends. After a reconnect the watch is gone; make a new one. A recursive watch is refused when Labby has no access to one of the folders in it |
 
 `ifMatch` and `failIfExists` hold between all clients of one owner. Another
@@ -561,8 +561,16 @@ signs for the session's owner:
 - **No verified identity.** The token names no identity provider, so routes
   that need a verified identity refuse it.
 
-A restored session's history loads when its next turn reattaches the agent,
-not when a client opens it. AHP has no action that sets a config schema, so
+A restored session's messages are with its agent. When a client first subscribes
+to the session's chat, Labby starts the agent, shows them, and stops it again.
+At most two sessions are read at a time, each in one of the running slots.
+Reading leaves the session's settings and its place in the list alone. A message
+sent meanwhile goes out after it, to an agent started again with those settings.
+If there is nothing to show, the reason reaches `_meta.acp`
+(`{"method": "session/load", "error"}`), and when the agent did not start, the
+next subscribe tries again. Subscribing to the session alone starts nothing.
+What another program adds to the session after that shows only once Labby has
+restarted. AHP has no action that sets a config schema, so
 the session config lands in the session's state before it is ready and reaches
 clients in their snapshot. It is kept with the session's extras, so a restored
 session shows what its agent last listed and takes changes before its first

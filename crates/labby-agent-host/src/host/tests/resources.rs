@@ -572,7 +572,12 @@ async fn nothing_outside_a_sessions_folder_is_reached() {
     // Other schemes name nothing here.
     for uri in ["http://example.com/x", "virtual://s1/x", "work/a.txt", ""] {
         for (method, code) in desk.codes(uri).await {
-            assert_eq!(code, ahp::NOT_FOUND, "{method} {uri}");
+            let expected = if method == "resourceRequest" {
+                ahp::PERMISSION_DENIED
+            } else {
+                ahp::NOT_FOUND
+            };
+            assert_eq!(code, expected, "{method} {uri}");
         }
     }
     let nul = format!("{}/a%00", desk.uri("work"));

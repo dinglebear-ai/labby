@@ -1187,6 +1187,91 @@ async fn create_folderless(agent: &mut CustomAgent, meta: Value) {
     .await;
 }
 
+/// After a restart, only the agent has a session's messages. A client that
+/// opens the chat sees them without sending one, and the agent does not stay.
+#[tokio::test]
+async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    let profile = json!({
+        "initialize": {"protocolVersion": 1, "agentCapabilities":
+            {"loadSession": true, "sessionCapabilities": {"close": {}}}},
+        "on": {"session/load": {"result": {}, "updates": [
+            said("user_message_chunk", "what is up"),
+            said("agent_message_chunk", "the sky"),
+            {"sessionUpdate": "session_info_update", "title": "Sky talk"},
+        ]}},
+    });
+    let (spec, transcript) = mock_agent(dir.path(), &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let store = SqliteSessionStore::memory().unwrap();
+    let mut agent = connect_over(dir.path(), store.clone(), custom.clone(), "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    agent.runtime.shutdown().await;
+
+    let mut agent = connect_over(dir.path(), store.clone(), custom, "helper").await;
+    let before = listed(&mut agent).await;
+    let stored = rows(&store).await;
+    open_chat(&mut agent).await;
+    let (dispatcher, chat) = (agent.dispatcher.clone(), agent.chat.clone());
+    let turns = || dispatcher.chat_state(&chat).unwrap().turns;
+    eventually(|| !turns().is_empty()).await;
+    let shown = serde_json::to_string(&turns()).unwrap();
+    assert!(
+        shown.contains("what is up") && shown.contains("the sky"),
+        "{shown}"
+    );
+    let asked = |method: &str| {
+        let method = format!("\"{method}\"");
+        recorded(&transcript)
+            .iter()
+            .filter(|line| line.contains(&method))
+            .count()
+    };
+    eventually(|| asked("session/close") == 1).await;
+    assert_eq!((asked("session/load"), asked("session/prompt")), (1, 0));
+
+    // The title is news, but looking at a chat is no change to it.
+    let after = listed(&mut agent).await;
+    assert_eq!(after["title"], "Sky talk");
+    assert_eq!(after["modifiedAt"], before["modifiedAt"]);
+    let mut now = rows(&store).await;
+    for _ in 0..200 {
+        if now[0].title.is_some() {
+            break;
+        }
+        // The index hears of the title behind the read.
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        now = rows(&store).await;
+    }
+    assert_eq!(now[0].title.as_deref(), Some("Sky talk"));
+    assert_eq!(now[0].updated_at, stored[0].updated_at);
+
+    // A message goes on from there, and shows the earlier ones once.
+    let started = json!({
+        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-22T00:00:00Z",
+        "message": {"text": "hi", "origin": {"kind": "user"}},
+    });
+    assert_eq!(agent.dispatch(&chat, started).await, None);
+    eventually(|| turns().last().is_some_and(|turn| turn.id == "t1")).await;
+    assert_eq!(turns().len(), 2);
+    assert_eq!((asked("session/load"), asked("session/prompt")), (2, 1));
+    agent.runtime.shutdown().await;
+}
+
+/// The index rows of the one owner.
+async fn rows(store: &SqliteSessionStore) -> Vec<crate::SessionRecord> {
+    store.list_sessions(&OwnerId::new("jake")).await.unwrap()
+}
+
+/// The one session as the host lists it.
+async fn listed(agent: &mut CustomAgent) -> Value {
+    let list = agent
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    list["result"]["items"][0].clone()
+}
+
 /// Send one message and return its ended turn, as JSON text.
 async fn one_turn(agent: &mut CustomAgent) -> String {
     let chat = agent.chat.clone();

@@ -75,7 +75,6 @@ async fn a_title_waits_for_an_agent_that_has_not_run_yet() {
         .await;
     let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
     let chat = chat.as_str().unwrap().to_owned();
-    alice.call("subscribe", json!({"channel": chat})).await;
     let before = provider.calls();
     let rename = json!({"type": "session/titleChanged", "title": "New"});
     alice.dispatch("ahp-session:/s1", 1, rename).await;
