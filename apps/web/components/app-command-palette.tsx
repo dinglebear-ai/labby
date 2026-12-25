@@ -804,6 +804,8 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
         <DialogPrimitive.Content
           data-slot="dialog-content"
           data-palette="1"
+          // A held Escape may already have closed the confirmation above.
+          onEscapeKeyDown={(event) => { if (event.repeat) event.preventDefault() }}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
             const opener = openerRef.current
