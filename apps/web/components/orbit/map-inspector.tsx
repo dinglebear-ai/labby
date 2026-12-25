@@ -86,7 +86,7 @@ export function CoreInspector({ onClose }: { onClose: () => void }) {
       big={day.data ? day.data.tool_calls.total.toLocaleString() : '—'}
       bigLabel="calls in 24 h"
       fields={[
-        { label: 'Servers', value: `${data.servers.length - offline} of ${data.servers.length} connected` },
+        { label: 'Servers', value: data.reads && data.reads.servers !== 'ready' ? 'Unknown' : `${data.servers.length - offline} of ${data.servers.length} connected` },
         { label: 'p50 / p95', value: day.data ? `${formatLatency(day.data.latency.p50)} / ${formatLatency(day.data.latency.p95)}` : '—' },
         { label: 'CPU / mem', value: metrics?.available ? `${metrics.cpu_percent === null ? '—' : `${Math.round(metrics.cpu_percent)}%`} · ${metrics.memory_used_bytes === null ? '—' : formatHostBytes(metrics.memory_used_bytes)}${metrics.memory_total_bytes ? ` of ${formatHostBytes(metrics.memory_total_bytes)}` : ''}` : '—' },
         { label: 'Uptime', value: typeof health.data?.uptime_s === 'number' ? connectionAge(health.data.uptime_s) : '—' },

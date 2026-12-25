@@ -15,6 +15,7 @@ import {
   type MetricsWindow,
 } from '@/lib/types/metrics'
 import type { Gateway } from '@/lib/types/gateway'
+import type { MapRead } from '@/components/orbit/use-gateway-map-data'
 import { gatewaysNeedingAttention } from './attention-model'
 
 /**
@@ -130,6 +131,7 @@ function FleetHealth({ gateways, healthy, total }: { gateways: Gateway[]; health
 
 export function OverviewHead({
   gateways,
+  serversRead = 'ready',
   live,
   metrics,
   activeWindow,
@@ -139,6 +141,8 @@ export function OverviewHead({
   metricsStale = false,
 }: {
   gateways: Gateway[]
+  /** Until the server list is `ready`, server counts are unknown rather than zero. */
+  serversRead?: MapRead
   live: LiveFleetStats
   metrics: DashboardMetrics | undefined
   activeWindow: MetricsWindow
@@ -167,7 +171,10 @@ export function OverviewHead({
       : allHealthy
         ? 'success'
         : 'neutral'
-  const pulseLabel = gateways.length === 0
+  const known = serversRead === 'ready'
+  const pulseLabel = !known
+    ? serversRead === 'failed' ? 'servers unavailable' : 'loading servers'
+    : gateways.length === 0
     ? 'no servers'
     : activeGatewayStates.length === 0
       ? 'no active servers'
@@ -187,11 +194,11 @@ export function OverviewHead({
   const partialCatalog = (live.incompleteTools ?? 0) > 0 || promptSummary.incomplete > 0 || resourceSummary.incomplete > 0
   const usageHref = `/usage/?window=${activeWindow}`
   const stats: HeroStat[] = [
-    { label: 'Connected', value: live.connectedServers, tone: 'success', href: '/gateways/' },
-    { label: 'Offline', value: live.offlineServers, tone: live.offlineServers > 0 ? 'warning' : 'success', href: '/gateways/' },
-    { label: 'Tools', value: live.exposedTools, tone: 'secondary', href: '/tools/' },
-    { label: 'Prompts', value: promptSummary.exposed, tone: 'info', href: '/gateways/' },
-    { label: 'Resources', value: resourceSummary.exposed, tone: 'info', href: '/gateways/' },
+    { label: 'Connected', value: known ? live.connectedServers : '—', tone: known ? 'success' : 'default', href: '/gateways/' },
+    { label: 'Offline', value: known ? live.offlineServers : '—', tone: !known ? 'default' : live.offlineServers > 0 ? 'warning' : 'success', href: '/gateways/' },
+    { label: 'Tools', value: known ? live.exposedTools : '—', tone: 'secondary', href: '/tools/' },
+    { label: 'Prompts', value: known ? promptSummary.exposed : '—', tone: 'info', href: '/gateways/' },
+    { label: 'Resources', value: known ? resourceSummary.exposed : '—', tone: 'info', href: '/gateways/' },
     {
       label: 'Upstream calls',
       value: metrics ? formatCompactNumber(metrics.tool_calls.total) : '—',
@@ -221,7 +228,7 @@ export function OverviewHead({
   // The prototype's heartbeat line: calls in the window, then fleet health.
   const sub = [
     metrics ? `${metrics.tool_calls.total.toLocaleString('en-US')} calls · ${WINDOW_LABELS[activeWindow].toLowerCase()}` : 'No usage sample for this window',
-    `${healthyCount} of ${live.totalServers} server${live.totalServers === 1 ? '' : 's'} healthy`,
+    known ? `${healthyCount} of ${live.totalServers} server${live.totalServers === 1 ? '' : 's'} healthy` : 'server health unknown',
   ].join(' · ')
 
   return (
@@ -268,7 +275,7 @@ export function OverviewHead({
         </p>
       ) : null}
 
-      <FleetHealth gateways={gateways} healthy={healthyCount} total={live.totalServers} />
+      {known ? <FleetHealth gateways={gateways} healthy={healthyCount} total={live.totalServers} /> : null}
     </>
   )
 }

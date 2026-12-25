@@ -10,9 +10,9 @@ import { buildFleetModel, type FleetModel } from '@/lib/fleet/fleet-model'
 import { useConnectedClients } from '@/lib/hooks/use-connected-clients'
 import { useDashboardMetrics } from '@/lib/hooks/use-dashboard-metrics'
 import { useGateways } from '@/lib/hooks/use-gateways'
-import { joinServers } from './use-gateway-map-data'
+import { joinServers, mapRead, mapReadBoth, type MapReads } from './use-gateway-map-data'
 
-export type FleetMapData = { model: FleetModel; truncated: boolean; loading: boolean; error?: Error }
+export type FleetMapData = { model: FleetModel; truncated: boolean; loading: boolean; error?: Error; reads?: MapReads; retry?: () => void }
 
 /** Devices, agents and their per-server calls over the last hour, refreshed every 15 s. */
 export function useFleetMapData(): FleetMapData {
@@ -32,7 +32,14 @@ export function useFleetMapData(): FleetMapData {
   return {
     model: buildFleetModel({ clients: clients.data ?? [], edges: edges.data?.edges ?? [], servers }),
     truncated: Boolean(edges.data?.truncated),
-    loading: Boolean(edges.isLoading && !edges.data),
-    error: (edges.error as Error | undefined) ?? undefined,
+    loading: Boolean((edges.isLoading && !edges.data) || (clients.isLoading && !clients.data)),
+    error: ((edges.error ?? clients.error ?? gateways.error ?? metrics.error) as Error | undefined) ?? undefined,
+    reads: { servers: mapRead(gateways), calls: mapReadBoth(mapRead(edges), mapRead(metrics)), clients: mapRead(clients) },
+    retry: () => {
+      if (gateways.error) void gateways.mutate()
+      if (metrics.error) void metrics.refresh().catch(() => {})
+      if (edges.error) void edges.mutate()
+      if (clients.error) void clients.mutate()
+    },
   }
 }
