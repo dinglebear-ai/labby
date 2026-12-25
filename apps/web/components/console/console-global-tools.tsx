@@ -238,7 +238,8 @@ export function PhoenixAvailability() {
     setSteering(false)
     setInterrupting(false)
     setError(undefined)
-    setInput('')
+    // A suggested prompt is sent past the message being written.
+    setInput((current) => current === draft ? '' : current)
     setAttachments([])
     setMessages((current) => [...current, { role: 'user', text: displayText }])
     let sentOn: string | undefined
@@ -252,6 +253,7 @@ export function PhoenixAvailability() {
         }
         activeSessionId = started.session_id
         setSessionId(activeSessionId)
+        if (sessionId) setTitle('Phoenix')
         // Another agent can be picked while this one starts.
         setNewThreadOnSend(modelRef.current !== model)
         setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: displayText.slice(0, 54), preview: displayText, model: model || null, message_count: 1, turn_status: 'in_progress' }, ...current])
@@ -466,6 +468,7 @@ export function PhoenixAvailability() {
     setWorkflowNotice(undefined)
     setSessionId(undefined)
     sessionIdRef.current = undefined
+    setTitle('Phoenix')
     setNewThreadOnSend(false)
     setMessages([])
     setEvents([])
@@ -474,6 +477,12 @@ export function PhoenixAvailability() {
     setAttachments([])
     setInput('')
     setThreadMenuOpen(false)
+  }
+
+  const titleBeforeEditRef = useRef(title)
+  const editTitle = () => {
+    titleBeforeEditRef.current = title
+    setEditingTitle(true)
   }
 
   const commitTitle = async () => {
@@ -511,7 +520,7 @@ export function PhoenixAvailability() {
   return <aside ref={panelRef} tabIndex={-1} data-phoenix-panel aria-label="Phoenix session" className="orbit-glass phoenix-panel outline-none" onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); if (threadMenuOpen || settingsOpen || modelMenuOpen) { setThreadMenuOpen(false); setSettingsOpen(false); setModelMenuOpen(false) } else void closePanel() } }}>
     <header className="phoenix-head">
       <span className="orbit-icon-box phoenix-icon-box"><MessageSquareText aria-hidden/><span aria-label={available ? 'Phoenix available' : 'Phoenix unavailable'} data-available={available} className="phoenix-status-dot"/></span>
-      <div className="min-w-0 flex-1">{editingTitle ? <input autoFocus aria-label="Conversation title" value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => void commitTitle()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.preventDefault(); setEditingTitle(false) } }} className="phoenix-title-input"/> : <h2 onClick={() => setEditingTitle(true)} title="Click to rename" className="phoenix-title">{title}</h2>}</div>
+      <div className="min-w-0 flex-1">{editingTitle ? <input autoFocus aria-label="Conversation title" value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => void commitTitle()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.preventDefault(); setTitle(titleBeforeEditRef.current); setEditingTitle(false) } }} className="phoenix-title-input"/> : <h2 onClick={editTitle} title="Click to rename" className="phoenix-title">{title}</h2>}</div>
       {contextUsage !== undefined ? <span aria-label={contextLabel} title={contextLabel} className="phoenix-meta phoenix-ctx-meter"><span className="phoenix-ctx"><span style={{ width: `${contextUsage}%` }}/></span>{contextUsage}%</span> : null}
       <div className="phoenix-head-actions">
         <button type="button" aria-expanded={threadMenuOpen} aria-label="Switch Phoenix thread" title="Threads" onClick={() => { setThreadMenuOpen(!threadMenuOpen); setSettingsOpen(false) }} className="orbit-icon-btn"><MessagesSquare size={15}/></button>

@@ -73,6 +73,8 @@ Phoenix cannot start code reviews, read account diagnostics or show MCP Apps inl
 - The composer remains editable while a turn is running.
 - Submitting during an active turn steers that turn.
 - User guidance sent while a turn is active appears in the visible transcript.
+- A suggested prompt is sent at once and leaves the message being written in the composer.
+- A new chat starts without the name of the chat before it. Escape while renaming keeps the old name.
 - Attachment-only turns are valid.
 - Pasting files into the composer adds them to the attachment tray.
 - Assistant text, reasoning, tools, questions and errors appear at the point in the timeline where the host reported them.
