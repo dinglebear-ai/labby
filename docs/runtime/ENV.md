@@ -424,3 +424,11 @@ tailnet using `tailscale up --auth-key=file:/run/labby-ts-authkey`. The key is
 written only to a root-owned runtime file for the join, then removed. Leave it
 unset to skip the join. The Tailscale client is installed either way, unless
 `--skip-deps` is given, which skips both.
+
+```env
+LABBY_ENABLE_ANDROID_SDK=1
+```
+
+When set to `1`, provisioning also installs the Android SDK and `adb` for the
+claude-in-mobile MCP server. `install_android_sdk = true` under `[setup]` in
+`config.toml` does the same; either one is enough.

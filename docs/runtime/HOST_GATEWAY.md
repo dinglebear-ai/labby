@@ -65,9 +65,11 @@ User-space actions run as `labby` and install Node v24.x, `uv` (Python itself is
 the Ubuntu `python3` package), Rust, `claude`, `codex`, `gemini`, mise, chezmoi,
 and crgx.
 
-Provisioning does not install the optional Android SDK or `adb` by default, or
-expose root package/user/systemd mutation through
-MCP, HTTP, Code Mode, or remote admin actions.
+Provisioning does not install the optional Android SDK or `adb` by default. To
+add them, set `install_android_sdk = true` under `[setup]` in `config.toml`, or
+set `LABBY_ENABLE_ANDROID_SDK=1`; either one is enough. Provisioning does not
+expose root package/user/systemd mutation through MCP, HTTP, Code Mode, or
+remote admin actions.
 
 ### What Provisioning Trusts
 

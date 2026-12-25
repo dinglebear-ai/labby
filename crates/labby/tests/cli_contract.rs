@@ -505,6 +505,51 @@ fn setup_state_is_read_only_and_skip_never_suggests_the_retired_wizard() {
 }
 
 #[test]
+fn provision_plan_includes_android_sdk_when_either_source_enables_it() {
+    for (config, variable, expected) in [
+        (None, None, false),
+        (Some(false), None, false),
+        (Some(true), None, true),
+        (None, Some("1"), true),
+        (Some(false), Some("1"), true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        if let Some(enabled) = config {
+            let root = home.path().join(".labby");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(
+                root.join("config.toml"),
+                format!("[setup]\ninstall_android_sdk = {enabled}\n"),
+            )
+            .unwrap();
+        }
+        let mut command = runtime_command(
+            home.path(),
+            &["--json", "setup", "--provision", "--dry-run"],
+        );
+        if let Some(value) = variable {
+            command.env("LABBY_ENABLE_ANDROID_SDK", value);
+        }
+        let output = command.output().expect("run provision dry run");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let outcome: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(outcome["dry_run"], true);
+        assert_eq!(
+            outcome["plan"]
+                .as_str()
+                .unwrap()
+                .contains("install android-sdk"),
+            expected,
+            "config={config:?} variable={variable:?}"
+        );
+    }
+}
+
+#[test]
 fn every_public_help_path_runs_offline_and_has_qualified_usage() {
     let mut root = Cli::command();
     root.build();
