@@ -425,6 +425,9 @@ async fn run_server(
         &config_path,
         crate::config::OWNED_TOP_LEVEL_KEYS,
     );
+    for (key, message) in crate::config::retired_service_references(config) {
+        tracing::warn!(surface = "cli", action = "config.load", key, "{message}");
+    }
 
     crate::registry::set_runtime_built_in_upstream_apis_enabled(
         config.services.built_in_upstream_apis_enabled,
