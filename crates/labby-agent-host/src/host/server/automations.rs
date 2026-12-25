@@ -24,7 +24,7 @@ use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
 use crate::host::state::{AutomationAction, Conversation, RunEnd, Signal};
 use crate::store::SqliteSessionStore;
 
-pub(in crate::host) mod webhooks;
+pub(super) mod webhooks;
 
 /// How soon to look again for a run that waits for room.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
