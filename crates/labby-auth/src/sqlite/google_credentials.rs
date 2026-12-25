@@ -2,7 +2,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{SqliteStore, sqlite_error};
+use super::{SqliteStore, sqlite_error, write_transaction};
 use crate::at_rest::{decrypt_provider_token_with_context, encrypt_provider_token_with_context};
 use crate::error::AuthError;
 use crate::google::merge_google_scopes;
@@ -103,9 +103,7 @@ impl SqliteStore {
             return Ok(0);
         };
         self.with_conn(move |conn| {
-            let transaction = conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                .map_err(sqlite_error)?;
+            let transaction = write_transaction(conn)?;
             let rows = {
                 let mut statement = transaction
                     .prepare(
