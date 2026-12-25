@@ -3894,10 +3894,10 @@ async fn a_prompt_refused_for_its_login_is_marked() {
         let mut f = Fixture::new().await;
         f.adapter.answer("session/prompt", json!({"refuse": error}));
         f.start_turn("t1").await;
-        assert!(f.mapper.is_on_turn(&f.session, "t1"));
-        assert!(!f.mapper.is_on_turn(&f.session, "t0"));
+        assert!(Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t1"));
+        assert!(!Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t0"));
         let answer = f.feed_answer(PROMPT_RESULT_METHOD).await;
-        assert!(!f.mapper.is_on_turn(&f.session, "t1"));
+        assert!(!Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t1"));
         assert_eq!(answer.get(LOGIN_REFUSED).is_some(), marked, "{answer}");
     }
 }

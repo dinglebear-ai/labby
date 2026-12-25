@@ -206,6 +206,6 @@ mod tests {
             assert!(said.starts_with(&error.to_string()), "{said}");
         }
         let other = AgentHostError::Conflict("busy".into());
-        assert_eq!(other.with_advice(), other.to_string());
+        assert_eq!(other.with_advice(), "busy");
     }
 }
