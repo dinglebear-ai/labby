@@ -1,7 +1,7 @@
 ---
 title: "HTTP Auth Modes"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # HTTP Auth Modes
@@ -1128,6 +1128,9 @@ Browser-session introspection semantics:
   logged-out outcome
 - the same payload includes `login_available` so browser clients can suppress
   the hosted-login CTA when OAuth browser login is not configured
+- **Settings > Sign-in providers** shows **Browser sign-in** as Active only when
+  `login_available` is `true`. A server that offers only the bearer token shows
+  it as Off, also to an operator who signed in to the console with that token
 - a request that carries `Authorization: Bearer <LABBY_MCP_HTTP_TOKEN>` gets
   `authenticated: true` with `sub: "static-bearer"` and an empty `csrf_token`
   (CSRF is unnecessary for bearer-authenticated requests). Its authority is
