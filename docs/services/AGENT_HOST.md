@@ -1,7 +1,7 @@
 ---
 title: "Agent Host"
 created: "2026-12-19"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Agent host
@@ -213,10 +213,60 @@ installation's account file and its sealer.
 | `store` | the session index in SQLite | `SessionStore` |
 | `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker | `AccountResolver` |
 | `map` | AHP to ACP and back, steering, elicitation, history replay, verbatim passthrough | `Mapper` (`AcpMapper`) |
+| `host::resources` | [session files](#session-files): what a request may reach, the file requests, file watching | uses `cap-std`, `notify` and `globset` |
 | `mcp_token` | when a session's MCP endpoint is minted and revoked; the product crate's `dispatch/agent_host/mcp_tokens.rs` mints and checks it | `McpTokens` |
 
 The shared types and traits live in the crate root. Raw ACP payloads cross the
 seams as JSON so that the mapper decides what each one becomes.
+
+## Session files
+
+A client reads, changes and watches the files of its owner's sessions with
+AHP's nine `resource*` requests and `createResourceWatch`, sent to
+`ahp-root://` with `file:` URIs. They run on the machine that runs the session.
+Labby on Windows answers them as unsupported methods.
+
+What a client may reach:
+
+- **The folders of its owner's current sessions**: their `workingDirectories`,
+  and the private folder of a session with none. Everything else is
+  `PermissionDenied`, whether it exists or not. When a session is disposed, its
+  folders go with it, watches included.
+- **No way out.** A path with `..` is refused, and so is a link that leads out
+  of the folder it is in, also when it is swapped in while a request runs. The
+  link itself can be listed, moved and deleted. A hard link is the file itself,
+  so one to a file elsewhere on the disk works.
+- **Not Labby's own state**, even for a session in a folder around it, such as
+  the home folder: everything under the installation root is closed, except a
+  session's own private folder. So is `/proc`. A folder with the installation
+  root in it cannot be moved, copied or deleted.
+- **The session's folder itself stays.** It cannot be moved, replaced or deleted.
+
+These rules bind AHP clients, not the agents: an agent can read what Labby's
+OS user can (see [Contract](#contract)).
+
+| Request | Here |
+| --- | --- |
+| `resourceRead` | up to 4 MiB in one answer. A larger file must be read in parts with `position` and `length`. Text comes as `utf-8`, anything else as `base64` whatever was asked; a part that ends inside a character stops before it. `contentType` is left out |
+| `resourceWrite` | in place, so links, permissions and open handles stay. A message is at most 4 MiB, so send a larger file in parts. A `position` past the end is refused. `insert`, and `append` with a `position`, move at most 64 MiB. No parent folders are made |
+| `resourceList` | a link counts as a directory when it leads to one inside the folder, else as a file |
+| `resourceCopy` | a file over an existing file replaces its content. A folder is copied only to where nothing is, never merged or replaced. Links are copied as links; pipes, sockets and devices are left out |
+| `resourceMove` | not between disks: copy, then delete |
+| `resourceDelete` | a link goes, not what it leads to |
+| `resourceResolve` | `etag` for files. It is weak: made of the inode, size and times, so two changes of the same size within one tick of the file system's clock can share one |
+| `resourceRequest` | succeeds for what is open already, and is refused for the rest: nobody is asked |
+| `createResourceWatch` | changes are merged for 100 ms. More than 1,000 changed files at once, or changes the system lost, come as one `updated` of the watched root: read it again. Links are not followed. Once the watched root itself is deleted, watch again. After a reconnect the watch is gone; make a new one |
+
+`ifMatch` and `failIfExists` hold against other AHP clients of this host. A
+program that changes the same file at the same moment can still get in between.
+A copy or delete goes 128 folders deep at most. An owner has at most 16 watches,
+the host 64, and each watched folder takes one of the inotify watches the
+system gives Labby's OS user, so watch a project, not a disk. One client's file
+requests run one after another, beside its other messages.
+
+On a [linked Labby](#linked-labbys), the peer applies these rules to the link
+token's one identity: everyone who comes through one link reaches the files of
+all sessions started through it.
 
 ## Mapping
 
@@ -500,8 +550,8 @@ agents' own history.
   reachable through Code Mode or an agent session's own MCP token, so agents
   cannot start agents through Labby.
 - **Owner-scoped protocol access, not a sandbox.** Sessions and accounts
-  belong to one principal, and every AHP read and action checks the owner,
-  not only listing. The agents themselves share one trust domain: every
+  belong to one principal, and every AHP read, action and
+  [file request](#session-files) checks the owner, not only listing. The agents themselves share one trust domain: every
   owner's adapters run as Labby's OS user, Claude sessions with the same
   config folder share one `claude-agent-acp` process, all sessions of a custom
   agent share one process of it, and an agent can read
@@ -520,8 +570,8 @@ agents' own history.
   `CODEX_HOME`, so Labby holds no Codex token. Tokens never appear in configuration, the action log or errors, and
   Labby redacts known secret shapes in adapter output before forwarding or
   logging it.
-- **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,
-  session and chat channels; terminal, changeset, canvas, annotation and
+- **Protocol pins.** AHP is pinned to 1.1.0 and serves its root, session,
+  chat and resource-watch channels and its [file requests](#session-files); terminal, changeset, canvas, annotation and
   automation channels are not served. ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.

@@ -21,6 +21,8 @@
 mod dispatchable;
 mod owners;
 mod replay;
+#[cfg(unix)]
+mod resources;
 mod server;
 mod state;
 

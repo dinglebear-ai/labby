@@ -437,6 +437,7 @@ pub async fn installation_host(
         }
         if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
+            host.set_private_folder(paths.root().to_owned());
         }
         // Both tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
