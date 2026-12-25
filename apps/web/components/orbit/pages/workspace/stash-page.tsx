@@ -83,6 +83,8 @@ export function StashPage() {
   const [stats, setStats] = useState<StashStats>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<unknown>()
+  /** The last read of the file list failed, as opposed to an action on one file. */
+  const [unread, setUnread] = useState(false)
   const [statsError, setStatsError] = useState<unknown>()
   const [query, setQuery] = useState('')
   const [folder, setFolder] = useState<string | undefined>()
@@ -190,8 +192,10 @@ export function StashPage() {
         if (pageResult.status === 'fulfilled') {
           setFiles(previous => mergeFiles(previous, pageResult.value.files, Boolean(cursor)))
           setNextCursor(pageResult.value.next_cursor)
+          setUnread(false)
         } else if (!(pageResult.reason instanceof DOMException && pageResult.reason.name === 'AbortError')) {
           setError(pageResult.reason)
+          setUnread(true)
         }
         if (statsResult.status === 'fulfilled') {
           if (statsResult.value) { setStats(statsResult.value); statsLoaded.current = true }
@@ -341,7 +345,7 @@ export function StashPage() {
     <section className="orbit-card orbit-table-wrap">
       <div className="orbit-tbl" style={{ minWidth: 640 }}>
         <div className="orbit-th" style={{ gridTemplateColumns: COLUMNS }}>{sortHeader('name', 'File')}{sortHeader('size', 'Size')}<span>Access</span>{sortHeader('added', 'When')}<span/></div>
-        {loading ? <div role="status" className="orbit-empty">Loading your files…</div> : visibleFiles.length === 0 ? <div className="orbit-empty"><Inbox className="mx-auto size-8"/><strong className="mt-3 block text-aurora-text-primary">{query || chip !== 'all' ? 'No matches on this page' : 'Your Stash is empty'}</strong><p className="mt-1">{query || chip !== 'all' ? (nextCursor ? 'More files are available to search.' : 'Try another filename or filter.') : 'Upload a file to make it available to your agents.'}</p></div> : visibleFiles.map(file => <FileRow key={file.file_id} file={file} onDelete={() => setDeleteTarget(file)} onManage={() => setManageTarget(file)} onDownload={() => download(file)} onCopy={() => copy(file)}/>)}
+        {loading ? <div role="status" className="orbit-empty">Loading your files…</div> : unread && files.length === 0 ? <div className="orbit-empty">Your files could not be read. Retry to load them.</div> : visibleFiles.length === 0 ? <div className="orbit-empty"><Inbox className="mx-auto size-8"/><strong className="mt-3 block text-aurora-text-primary">{query || chip !== 'all' ? 'No matches on this page' : 'Your Stash is empty'}</strong><p className="mt-1">{query || chip !== 'all' ? (nextCursor ? 'More files are available to search.' : 'Try another filename or filter.') : 'Upload a file to make it available to your agents.'}</p></div> : visibleFiles.map(file => <FileRow key={file.file_id} file={file} onDelete={() => setDeleteTarget(file)} onManage={() => setManageTarget(file)} onDownload={() => download(file)} onCopy={() => copy(file)}/>)}
       </div>
     </section>
     {nextCursor && !loading ? <OrbitButton className="mx-auto" disabled={loadingMore} onClick={() => void load(query.trim(), nextCursor)}>{loadingMore ? 'Loading…' : 'Load more'}</OrbitButton> : null}
