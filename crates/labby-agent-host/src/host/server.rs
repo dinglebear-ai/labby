@@ -3654,10 +3654,20 @@ where
 {
     let began = Instant::now();
     let session = session_id_of(uri).unwrap_or(uri).to_owned();
-    let provider = inner.dispatcher.lock().provider_of(uri);
-    let provider = provider.map(ProviderKind::as_str);
     let (resumed, forked) = (resume.is_some(), fork.is_some());
+    let provider = {
+        let mut core = inner.dispatcher.lock();
+        let of = core.sessions.get(uri);
+        let of = of.map(|entry| (entry.provider, entry.owner.clone()));
+        if let Some((provider, owner)) = of.clone().filter(|_| !resumed) {
+            let since = (provider, owner, jiff::Timestamp::now());
+            core.unnamed.insert(uri.to_owned(), since);
+        }
+        of.map(|(provider, _)| provider.as_str())
+    };
     let outcome = attach_quietly(inner, uri, account, resume, fork, reading, has_slot).await;
+    // If it started, its row is there now.
+    inner.dispatcher.lock().unnamed.remove(uri);
     let elapsed_ms = began.elapsed().as_millis();
     match &outcome {
         Ok((record, _)) => tracing::info!(

@@ -720,6 +720,11 @@ impl ChatMapper {
         next
     }
 
+    /// The chat shows the turns of `now` instead of what it showed before.
+    pub(super) fn replace_past(&mut self, now: Past) {
+        self.past = now;
+    }
+
     /// Remember also what an earlier mapper of the chat did.
     pub(super) fn follow(&mut self, before: Past) {
         let now = std::mem::replace(&mut self.past, before);

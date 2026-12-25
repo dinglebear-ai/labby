@@ -77,6 +77,14 @@ fn put_back(state: &ChatState, rewind: &Rewind) -> Vec<StateAction> {
         },
     };
     turns.splice(at..at, rewind.removed.iter().cloned());
+    show_instead(state, &turns)
+}
+
+/// Show `turns` in place of those the chat has. Its open turn stays.
+pub(super) fn show_instead(
+    state: &ChatState,
+    turns: &[ahp_types::state::Turn],
+) -> Vec<StateAction> {
     let mut raw = vec![
         json!({"type": "chat/truncated"}),
         json!({"type": "chat/turnsLoaded", "turns": turns}),
@@ -99,6 +107,7 @@ impl AcpMapper {
         let how = rewind.how;
         self.with(context.session, |live| {
             live.chat = Some(rewind.chat.clone());
+            live.only_read = 0;
             live.rewinding = Some(Rewinding {
                 rewind,
                 sent: false,

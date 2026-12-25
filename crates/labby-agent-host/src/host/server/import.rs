@@ -63,6 +63,8 @@ pub enum Skipped {
     NoFolder,
     /// Its session is being removed from Labby.
     Leaving,
+    /// The agent is making a session for someone else, and this could be it.
+    Busy,
 }
 
 /// What became of one chat of an import.
@@ -94,6 +96,9 @@ impl ImportedChat {
             }
             Skipped::Leaving => {
                 "this chat is just being removed from Labby; try again in a moment".to_owned()
+            }
+            Skipped::Busy => {
+                "the agent is just starting another session, so Labby cannot tell yet whose chat this is; try again in a moment".to_owned()
             }
         };
         Self {
@@ -134,9 +139,20 @@ where
             .provider
             .stored_chats(provider, &account, query)
             .await?;
+        // Before the index is read: a session that has its id since is there.
+        let unnamed = inner.dispatcher.lock().unnamed_since(owner, provider);
         let mut chats = Vec::with_capacity(stored.chats.len());
         for chat in stored.chats {
             let session = match held(inner, owner, provider, &chat.id).await? {
+                // It could be that one. Agents can tell the time in seconds.
+                Held::Free
+                    if unnamed.is_some_and(|since| {
+                        chat.updated_at
+                            .is_none_or(|at| at.as_second() >= since.as_second())
+                    }) =>
+                {
+                    continue;
+                }
                 Held::Free | Held::Leaving => None,
                 Held::Own(session) => Some(session),
                 Held::Other => continue,
@@ -266,11 +282,16 @@ where
         stored.chats.iter().map(|chat| chat.id.clone()).collect();
     let mut sessions = Vec::new();
     let mut no_folder = std::collections::HashSet::new();
+    let busy;
     {
         // Claimed under the lock that a client's own resume checks, so the two
         // cannot both take a chat.
         let mut core = inner.dispatcher.lock();
+        busy = core.unnamed_since(owner, provider).is_some();
         for chat in stored.chats {
+            if busy {
+                break;
+            }
             let key = (provider, chat.id.clone());
             if !chat.folder.is_absolute() {
                 no_folder.insert(chat.id);
@@ -327,6 +348,9 @@ where
                     ImportedChat::skipped(id, Skipped::AlreadyHere, Some(session))
                 }
                 Held::Leaving => ImportedChat::skipped(id, Skipped::Leaving, None),
+                Held::Free if busy && known.contains(&id) => {
+                    ImportedChat::skipped(id, Skipped::Busy, None)
+                }
                 // Such as one that a client was just resuming, in vain.
                 Held::Free if known.contains(&id) => {
                     return Err(AgentHostError::Conflict(
@@ -354,6 +378,7 @@ where
         not_found = skipped(Skipped::NotFound),
         no_folder = skipped(Skipped::NoFolder),
         leaving = skipped(Skipped::Leaving),
+        busy = skipped(Skipped::Busy),
         elapsed_ms = began.elapsed().as_millis(),
         "added chats from outside Labby"
     );

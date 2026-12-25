@@ -514,7 +514,7 @@ impl AcpMapper {
         });
         for (id, history) in replayed {
             self.show_child(dispatcher, session, &id);
-            self.load_turns(dispatcher, session, Some(&id), history.finish());
+            self.load_turns(dispatcher, session, Some(&id), history.finish(), 0);
         }
     }
 

@@ -373,6 +373,9 @@ pub(super) struct Core {
     /// disposed session's adapter runs until its dispose job ends, so each
     /// stays until its start fails or its dispose finishes.
     pub(super) resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
+    /// Sessions whose agent is making a copy or a new session, with their owner
+    /// and since when. Its id, and so whose it is, is not known until then.
+    pub(super) unnamed: HashMap<String, (ProviderKind, OwnerId, jiff::Timestamp)>,
     /// Labby is stopping, which ends every agent.
     ending: bool,
     /// Adapters being stopped; they keep their running slot until stopped.
@@ -448,6 +451,7 @@ impl Core {
             disposing: HashSet::new(),
             usage: None,
             resumed: HashMap::new(),
+            unnamed: HashMap::new(),
             ending: false,
             stopping: 0,
             own_server: None,
@@ -3557,6 +3561,19 @@ impl Core {
         let chat = state.and_then(|state| state.default_chat);
         chat.and_then(|chat| self.chat_state(&chat))
             .is_some_and(|chat| chat.turns.is_empty())
+    }
+
+    /// Since when an agent has been making a session for anyone but `owner`.
+    pub(super) fn unnamed_since(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+    ) -> Option<jiff::Timestamp> {
+        let others = self.unnamed.values();
+        others
+            .filter(|(agent, by, _)| *agent == provider && by != owner)
+            .map(|(_, _, since)| *since)
+            .min()
     }
 
     /// The agent has opened the session, so looking at it may as well.
