@@ -24,7 +24,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::{Account, Accounts, codex, store, valid_label};
+use super::{Account, Accounts, codex, refuse_machine_login, store, valid_label};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 use terminal::Terminal;
 
@@ -367,6 +367,7 @@ impl Accounts {
             }
             SignInFor::Existing(id) => {
                 let account = self.owned(owner, &id).await?.account;
+                refuse_machine_login(&account)?;
                 (account.provider, Target::Existing(account))
             }
         };
@@ -441,13 +442,25 @@ async fn run(
             Ok(Ok(account)) => Phase::Done(account),
             Ok(Err(error @ (AgentHostError::Io(_) | AgentHostError::Store(_)))) => {
                 tracing::warn!(kind = error.kind(), %error, "a finished agent sign-in was not stored");
-                Phase::Failed("the account could not be stored".into())
+                Phase::Failed(format!(
+                    "the account could not be stored: {}",
+                    error.with_advice()
+                ))
             }
             Ok(Err(AgentHostError::Conflict(why) | AgentHostError::NotFound(why))) => {
                 Phase::Failed(why)
             }
-            Ok(Err(error)) => Phase::Failed(error.to_string()),
-            Err(_) => Phase::Failed("the account could not be stored".into()),
+            Ok(Err(error)) => Phase::Failed(error.with_advice()),
+            Err(error) => {
+                tracing::error!(
+                    panicked = error.is_panic(),
+                    "storing a finished agent sign-in ended in a bug"
+                );
+                Phase::Failed(
+                    "the account could not be stored because of a bug in Labby; Labby's log says where"
+                        .into(),
+                )
+            }
         },
         Ok(Err(why)) => Phase::Failed(why),
         Err(_) => Phase::Failed("nobody finished this sign-in within 15 minutes".into()),
@@ -547,6 +560,7 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
             .map_err(super::join_error)??;
     }
     let Some(label) = label else {
+        let id_kept = id.clone();
         let kept = accounts
             .blocking(move |connection| match sealed {
                 Some(sealed) => store::reseal(connection, &owner, &id, &sealed),
@@ -559,6 +573,13 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
             // Removed just now, so the login must not stay either.
             tokio::fs::remove_dir_all(&home).await.ok();
         }
+        // It can be another person's plan now.
+        accounts.claude_reports.forget(&id_kept);
+        accounts
+            .refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id_kept);
         return kept;
     };
     let row = store::NewAccount {

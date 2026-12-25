@@ -9,6 +9,8 @@ export interface AgentAccount {
   provider: AgentProvider
   label: string
   is_default: boolean
+  /** It is the login the server's machine already has, not one of its own. */
+  machine_login?: boolean
   created_at: string
 }
 
@@ -45,9 +47,28 @@ export interface AgentAccountHealth {
   message: string
 }
 
+/** One limit of an account's plan, such as the weekly one. */
+export interface AgentUsageWindow {
+  name: string
+  /** Missing when the provider did not say. */
+  used_percent: number | null
+  limit_reached: boolean
+  resets_at: string | null
+  /** When the provider said this. */
+  read_at: string
+}
+
+export interface AgentAccountUsage {
+  account_id: string
+  /** Empty when the limits are not known; `message` then says why. */
+  windows: AgentUsageWindow[]
+  message?: string
+}
+
 export type NewAgentAccount =
   | { provider: 'claude'; label: string; token: string }
   | { provider: 'codex'; label: string }
+  | { provider: AgentProvider; label: string; machine_login: true }
 
 export class AgentAccountsApiError extends Error implements ServiceActionError {
   status: number
@@ -73,6 +94,19 @@ const MOCK_ACCOUNTS: AgentAccount[] = [
   { id: '0b9f3c52-0000-4000-8000-000000000001', provider: 'claude', label: 'personal', is_default: true, created_at: '2026-12-01T09:00:00Z' },
   { id: '0b9f3c52-0000-4000-8000-000000000002', provider: 'codex', label: 'work', is_default: true, created_at: '2026-12-02T09:00:00Z' },
 ]
+
+/** Accounts of one agent under one name. A session can ask for its id in an account's place. */
+export interface AgentPool {
+  id: string
+  provider: AgentProvider
+  label: string
+  /** In the owner's order. An account is in one pool at most. */
+  accounts: string[]
+  /** The account new sessions run under; null when none is left. */
+  active: string | null
+  /** Whether a chat whose account reaches its limit moves to another account of the pool. */
+  switch_at_limit: boolean
+}
 
 /** An agent host action, on this gateway or on one of the caller's `device`s. */
 export function agentHostAction<T>(action: string, params: object, { device, signal }: { device?: string; signal?: AbortSignal } = {}): Promise<T> {
@@ -125,4 +159,33 @@ export function setDefaultAgentAccount(id: string, device?: string): Promise<Age
 /** Whether a session can start under the account now. */
 export function checkAgentAccount(id: string, device?: string): Promise<AgentAccountHealth> {
   return agentHostAction('accounts.check', { account_id: id }, { device })
+}
+
+/** How much of its plan the account has used. Asking Codex takes a moment. */
+export function readAgentAccountUsage(id: string, device?: string): Promise<AgentAccountUsage> {
+  if (process.env.NEXT_PUBLIC_MOCK_DATA === 'true') {
+    return Promise.resolve({ account_id: id, windows: [{ name: 'Weekly', used_percent: 42, limit_reached: false, resets_at: '2027-01-04T09:00:00Z', read_at: '2026-12-31T09:00:00Z' }] })
+  }
+  return agentHostAction('accounts.usage', { account_id: id }, { device })
+}
+
+/** The caller's pools. */
+export async function listAgentPools(signal?: AbortSignal): Promise<AgentPool[]> {
+  if (process.env.NEXT_PUBLIC_MOCK_DATA === 'true') return []
+  return agentHostAction<AgentPool[]>('pools.list', {}, { signal })
+}
+
+/** Group accounts of one agent. The first is the active one. */
+export function createAgentPool(label: string, accountIds: string[]): Promise<AgentPool> {
+  return agentHostAction('pools.create', { label, account_ids: accountIds })
+}
+
+/** Change a pool. Sessions that already run keep their account, unless it moves them at a limit. */
+export function updateAgentPool(id: string, change: { label?: string; account_ids?: string[]; active?: string; switch_at_limit?: boolean }): Promise<AgentPool> {
+  return agentHostAction('pools.update', { pool_id: id, ...change })
+}
+
+/** Remove a pool. Its accounts stay. */
+export function removeAgentPool(id: string): Promise<AgentPool> {
+  return agentHostAction('pools.remove', { pool_id: id })
 }

@@ -67,11 +67,12 @@ fn boxed_error(error: OAuthEgressError) -> OAuthHttpClientError {
 
 fn reqwest_error(error: reqwest::Error) -> OAuthEgressError {
     let is_timeout = error.is_timeout();
-    let error = error.without_url();
+    // All causes, such as "connection refused", not only "error sending request".
+    let error = format!("{:#}", anyhow::Error::from(error.without_url()));
     let message = if is_timeout {
         format!("timeout: {error}")
     } else {
-        error.to_string()
+        error
     };
     OAuthEgressError::Http(message)
 }

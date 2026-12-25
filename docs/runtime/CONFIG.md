@@ -188,6 +188,10 @@ environment is an external override and stays authoritative until restart.
 - `[agent_host]` `acp_v2` (`false` by default): offer the agents above the
   draft ACP v2, and go on with version 1 for those that do not speak it (see
   [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time.
+- `[agent_host]` `machine_login_owners` (empty by default): the owner ids that
+  may run agents on the Claude and Codex logins of the user Labby runs as (see
+  [This machine's own login](../services/AGENT_HOST.md#this-machines-own-login)).
+  Read when accounts are first used, so a change needs a restart.
 - `[agent_host]` `max_running_sessions` (100 by default),
   `max_new_sessions_per_minute` (60) and `idle_stop_minutes` (30): how many
   agents run at once, how many sessions may be created in a minute, and how long
@@ -198,8 +202,8 @@ environment is an external override and stays authoritative until restart.
   1,000 in the stock unit. A Claude session takes about 200 to 350 MB, so 4 GiB
   fills up at about 10 of them, while Codex sessions with the same account and
   options share a process. Raise the unit's limits or lower
-  `max_running_sessions` to fit the machine: running out of memory can stop Labby
-  and every session. Read at the same time.
+  `max_running_sessions` to fit the machine: when memory runs out, Linux
+  stops a large program of an agent or a terminal before Labby. Read at the same time.
 
 Top-level gateway timeouts, import mode, tombstones, and pending imports are
 serialized alongside those sections.
@@ -552,6 +556,12 @@ force it; `--json` keeps the instructions unstyled on stderr. Automatic styling
 follows stderr's terminal state independently of stdout redirection. Native
 stdio OAuth uses the same explicit CLI policy. Routine OAuth console events and browser-launch error details are available with `-v`
 (`-vv` enables trace diagnostics).
+
+One command at a time uses the sign-in saved for a server. A command that waits
+about ten seconds says whether another `labby auth login` or another command
+holds it, and its process id. Each sign-in, and each saved sign-in that cannot be
+used, is logged with `service = "auth"`, the server's address and the error kind,
+never with a token, code or sign-in link.
 
 ### Unattended upstream OAuth
 

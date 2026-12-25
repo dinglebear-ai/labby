@@ -2,17 +2,22 @@
 //! that was cut off as finished, without the words the agent had not written
 //! down: when Labby stopped, and with some agents also when the person did.
 
-use ahp_types::state::{ChatState, MessageKind, ResponsePart, Turn, TurnState};
+use ahp_types::state::{
+    ChatState, Message, MessageKind, ResponsePart, ToolCallState, Turn, TurnState,
+};
 use serde_json::{Value, json};
 
 use super::{Core, HOST_STOPPED, StateAction};
 use crate::host::Job;
+use crate::host::server::{PROVIDER_UNAVAILABLE, SETTINGS_LOST};
 use crate::{KeptReply, ProviderKind};
 
 /// What a reply says that a killed Labby cut off.
 const LOST: &str = "Labby stopped before this reply was finished, and its last words are lost";
 /// Most bytes kept of the text of a session's replies.
 const MAX_WORDS: usize = 256 * 1024;
+/// What a reply says that may have finished without Labby noting it.
+const MAY_BE_WHOLE: &str = "Labby stopped before it noted that this reply was finished. It may be whole, or cut off here: ask the agent before you have it done again.";
 /// How much of a message's end tells whether a replayed reply answers it, in
 /// characters.
 const TAIL: usize = 64;
@@ -24,24 +29,27 @@ fn tail_of(message: &str) -> String {
     message[start.map_or(0, |(at, _)| at)..].to_owned()
 }
 
-/// Whether `turn` can be the one of the `kept` reply, by the message it answers.
+/// Whether `message` can be the one that the `kept` reply answers.
 /// An agent's copy of that has what was attached below the text, and can have
 /// the session's instructions above it.
-fn answers(kept: &KeptReply, turn: &Turn) -> bool {
-    let (message, asked) = (turn.message.text.trim(), kept.asked.as_str());
-    turn.message.origin.kind == MessageKind::User
+fn answers(kept: &KeptReply, message: &Message) -> bool {
+    let (text, asked) = (message.text.trim(), kept.asked.as_str());
+    message.origin.kind == MessageKind::User
         && if asked.is_empty() {
-            message.is_empty()
+            text.is_empty()
         } else if kept.attached {
-            message.contains(asked)
+            text.contains(asked)
         } else {
-            message.ends_with(asked)
+            text.ends_with(asked)
         }
 }
 
 /// Drop the oldest until the rest is small enough to keep.
 fn trim(replies: &mut Vec<KeptReply>) {
-    let size = |kept: &KeptReply| 256 + kept.words.iter().map(String::len).sum::<usize>();
+    let size = |kept: &KeptReply| {
+        let texts = kept.words.iter().chain(&kept.above);
+        256 + texts.map(String::len).sum::<usize>()
+    };
     while replies.len() > 1 && replies.iter().map(size).sum::<usize>() > MAX_WORDS {
         replies.remove(0);
     }
@@ -50,9 +58,23 @@ fn trim(replies: &mut Vec<KeptReply>) {
 /// Whether `part` is another piece of the text that a reply ends with, or
 /// something shown beside it.
 fn is_last(part: &ResponsePart) -> bool {
-    use ResponsePart::{Error, Markdown, SystemNotification};
+    use ResponsePart::{Error, Markdown, Reasoning, SystemNotification};
     // An error is where an earlier try of the reply ended.
-    matches!(part, Markdown(_) | Error(_) | SystemNotification(_))
+    // A replay can lack the thoughts.
+    matches!(
+        part,
+        Markdown(_) | Error(_) | Reasoning(_) | SystemNotification(_)
+    )
+}
+
+/// Whether `part` is a tool call that did its work.
+fn is_done(part: &ResponsePart) -> bool {
+    match part {
+        ResponsePart::ToolCall(part) => {
+            matches!(&part.tool_call, ToolCallState::Completed(call) if call.success)
+        }
+        _ => false,
+    }
 }
 
 fn text_of(part: &ResponsePart) -> Option<&str> {
@@ -80,9 +102,19 @@ fn last_words(parts: &[ResponsePart]) -> Vec<String> {
     words
 }
 
+/// The ends of the texts above those, to know the reply by when the agent did
+/// not write down the tool call between them.
+fn above(parts: &[ResponsePart]) -> Vec<String> {
+    let end = parts.iter().rposition(|part| !is_last(part)).unwrap_or(0);
+    let texts = parts[..end].iter().rev().filter_map(text_of);
+    let ends = texts.map(tail_of).filter(|text| !text.is_empty());
+    ends.take(TAIL).collect()
+}
+
 /// End the replayed `turn` as the `kept` reply did. Returns whether the agent
-/// lacked some of its words, or `None` for the turn of another reply.
-fn restore(turn: &mut Turn, kept: &KeptReply) -> Option<bool> {
+/// lacked some of its words, or `None` for the turn of another reply. Unless
+/// the place of the turn is `sure`, its text has to say that it is the one.
+fn restore(turn: &mut Turn, kept: &KeptReply, sure: bool) -> Option<bool> {
     let parts = &mut turn.response_parts;
     let has = |part: &ResponsePart, word: &str| text_of(part).is_some_and(|t| t.contains(word));
     let mut lacked = false;
@@ -91,14 +123,24 @@ fn restore(turn: &mut Turn, kept: &KeptReply) -> Option<bool> {
     let last = end.map_or(0, |at| at + 1);
     // Better no words than those of another reply. After a kill Labby does not
     // know them all.
-    let mut texts = parts[last..].iter().filter_map(text_of).peekable();
-    let alike = |text: &str| {
-        let mut words = kept.words.iter();
-        words.any(|word| text.contains(word) || word.contains(text))
-    };
-    if kept.duration.is_some() && texts.peek().is_some() && !texts.any(alike) {
+    let mut texts = parts[last..].iter().filter_map(text_of);
+    let text = texts.rfind(|text| !text.is_empty());
+    let alike = text.is_some_and(|text| {
+        let own = |word: &String| text.contains(word) || word.contains(text);
+        kept.words.iter().any(own) || kept.above.iter().any(|end| text.contains(end))
+    });
+    let killed = kept.duration.is_none();
+    if !alike && !(sure && (killed || text.is_none())) {
         return None;
     }
+    // It went on after Labby noted what there was of it.
+    let more = text.is_some_and(|text| {
+        let text = text.trim();
+        let whole = |word: &String| word.contains(text) || text.ends_with(word.trim());
+        !kept.words.iter().any(whole) && !kept.above.iter().any(|end| text.ends_with(end))
+    });
+    let done = end.is_some_and(|at| is_done(&parts[at])) && text.is_none();
+    let text = text.is_some();
     let last = parts.split_off(last);
     let (mut written, mut other): (Vec<_>, Vec<_>) = last
         .into_iter()
@@ -124,6 +166,12 @@ fn restore(turn: &mut Turn, kept: &KeptReply) -> Option<bool> {
     parts.append(&mut written);
     if kept.stopped {
         turn.state = TurnState::Cancelled;
+    } else if more || (killed && text) || (done && !lacked) {
+        // It may have finished just as Labby stopped. Going on with it could do
+        // its work twice.
+        parts.extend(part_of(
+            json!({"kind": "systemNotification", "content": MAY_BE_WHOLE}),
+        ));
     } else {
         let (kind, stopped) = HOST_STOPPED;
         let message = kept.duration.map_or(LOST, |_| stopped);
@@ -141,6 +189,25 @@ fn restore(turn: &mut Turn, kept: &KeptReply) -> Option<bool> {
 
 fn part_of(part: Value) -> Option<ResponsePart> {
     serde_json::from_value(part).ok()
+}
+
+/// Errors of a message that ended before it got to its agent.
+const NOT_SENT: [&str; 2] = [SETTINGS_LOST, PROVIDER_UNAVAILABLE];
+
+/// How many of the chat's messages could be taken for that of the `kept` reply,
+/// without those that the agent never got: in all, or only `below` that one.
+fn alike_in(state: &ChatState, kept: &KeptReply, below: bool) -> usize {
+    let unsent = |turn: &&Turn| {
+        let failed = |part: &ResponsePart| matches!(part, ResponsePart::Error(part) if NOT_SENT.contains(&part.error.error_type.as_str()));
+        !turn.response_parts.is_empty() && turn.response_parts.iter().all(failed)
+    };
+    let own = state.turns.iter().position(|turn| turn.id == kept.turn_id);
+    let from = own.filter(|_| below).map_or(0, |at| at + 1);
+    let sent = state.turns[from..].iter().filter(|turn| !unsent(turn));
+    let open = state.active_turn.iter();
+    let mut open = open.filter(|turn| turn.id != kept.turn_id || !below);
+    let sent = sent.filter(|turn| answers(kept, &turn.message)).count();
+    sent + usize::from(open.any(|turn| answers(kept, &turn.message)))
 }
 
 fn shows(state: &ChatState, id: &str) -> bool {
@@ -179,7 +246,7 @@ impl Core {
                     let open = state.active_turn.as_ref();
                     open.is_some_and(|turn| turn.id == kept.turn_id)
                 };
-                let before = replies.iter().find(again).map(|kept| kept.nth);
+                let goes_on = resumed && replies.iter().any(|kept| again(&kept));
                 // While the chat goes back, the agent can still refuse that.
                 if !entry.partial && !entry.rewinding {
                     drop_unshown(replies, state);
@@ -191,20 +258,20 @@ impl Core {
                         turn_id: turn.id.clone(),
                         asked: tail_of(&turn.message.text),
                         attached: turn.message.attachments.iter().flatten().next().is_some(),
-                        resumed,
-                        goes_on: resumed && before.is_some(),
+                        goes_on,
                         started_at: turn.started_at.clone(),
                         // Of a reply that goes on after it was cut off.
                         words: last_words(&turn.response_parts),
+                        above: above(&turn.response_parts),
                         ..KeptReply::default()
                     };
-                    let earlier = state.turns.iter().filter(|turn| answers(&kept, turn));
-                    kept.nth = earlier.count();
-                    if resumed {
-                        // The agent gets the message once more.
-                        kept.nth = before.unwrap_or(kept.nth) + 1;
-                    }
+                    // Without this one.
+                    kept.nth = alike_in(state, &kept, false).saturating_sub(1);
                     replies.retain(|other| other.turn_id != kept.turn_id);
+                    // Also when it is one that the agent gets once more.
+                    for other in replies.iter_mut() {
+                        other.later += usize::from(answers(other, &turn.message));
+                    }
                     replies.push(kept);
                 }
                 self.enqueue(&uri, Job::PersistExtras(None));
@@ -215,13 +282,22 @@ impl Core {
             StateAction::ChatTurnComplete(end) => (&end.turn_id, false),
             _ => return,
         };
+        let turn = state.turns.iter().find(|turn| turn.id == *turn_id);
+        if let StateAction::ChatError(end) = action
+            && NOT_SENT.contains(&end.part.error.error_type.as_str())
+            && let Some(turn) = turn
+        {
+            for other in replies.iter_mut().filter(|other| other.turn_id != turn.id) {
+                let counted = usize::from(answers(other, &turn.message));
+                other.later = other.later.saturating_sub(counted);
+            }
+        }
         let Some(at) = replies
             .iter()
             .position(|kept| kept.turn_id == *turn_id && kept.duration.is_none())
         else {
             return;
         };
-        let turn = state.turns.iter().find(|turn| turn.id == *turn_id);
         let words = turn.map_or_else(Vec::new, |turn| last_words(&turn.response_parts));
         let keep = match action {
             StateAction::ChatError(end) => {
@@ -242,6 +318,7 @@ impl Core {
             kept.duration = Some(ran.unwrap_or_default());
             kept.stopped = person;
             kept.words = words;
+            kept.above = turn.map_or_else(Vec::new, |turn| above(&turn.response_parts));
             trim(replies);
         } else {
             replies.remove(at);
@@ -257,15 +334,20 @@ impl Core {
         let chat = entry.state.default_chat.as_ref();
         let chat = chat.and_then(|chat| self.chats.get(chat));
         let replies = &mut entry.extras.replies;
-        let before = replies.len();
+        if replies.is_empty() {
+            return;
+        }
         match chat {
-            Some(chat) if !entry.partial => drop_unshown(replies, &chat.state),
+            Some(chat) if !entry.partial => {
+                drop_unshown(replies, &chat.state);
+                for kept in replies.iter_mut() {
+                    kept.later = kept.later.min(alike_in(&chat.state, kept, true));
+                }
+            }
             Some(_) => {}
             None => replies.clear(),
         }
-        if replies.len() != before {
-            self.enqueue(uri, Job::PersistExtras(None));
-        }
+        self.enqueue(uri, Job::PersistExtras(None));
     }
 
     /// Give a session's replayed turns the words that its agent does not have.
@@ -280,27 +362,38 @@ impl Core {
         let chat = chat.and_then(|chat| self.chats.get(chat));
         entry.extras.replies.retain_mut(|kept| {
             let found: Vec<usize> = (0..turns.len())
-                .filter(|at| answers(kept, &turns[*at]))
+                .filter(|at| answers(kept, &turns[*at].message))
                 .collect();
+            // Sent before the history was read, and below it.
             if chat.is_some_and(|chat| shows(&chat.state, &kept.turn_id)) {
-                // Sent before the history was read, and below it.
                 kept.nth += found.len();
                 return true;
             }
-            // The agent may not have got it a second time.
-            let nth = if kept.resumed {
-                kept.nth.min(found.len().saturating_sub(1))
-            } else {
-                kept.nth
-            };
-            // Else it never got the message.
-            let Some(turn) = found.get(nth).map(|at| &mut turns[*at]) else {
+            // Counted from the end, as an agent forgets the oldest first, and
+            // what was attached to an earlier message can look like this one.
+            let below = chat.map_or(0, |chat| alike_in(&chat.state, kept, false));
+            let at = (found.len() + below).checked_sub(1 + kept.later);
+            let turn = at.and_then(|at| found.get(at)).map(|at| &mut turns[*at]);
+            let lacked = turn.zip(at).and_then(|(turn, at)| {
+                // With fewer above it than there were, it can be another one.
+                let lacked = restore(turn, kept, at >= kept.nth)?;
+                kept.turn_id.clone_from(&turn.id);
+                kept.nth = at;
+                Some(lacked)
+            });
+            let Some(lacked) = lacked else {
+                tracing::warn!(
+                    surface = "agent_host",
+                    session = uri,
+                    earlier = kept.nth,
+                    later = kept.later,
+                    found = found.len(),
+                    "dropped the kept end of a cut off reply: the agent's history does not say \
+                     which reply it is of; the session goes on without it"
+                );
                 return false;
             };
-            kept.turn_id.clone_from(&turn.id);
-            kept.nth = nth;
-            kept.resumed = false;
-            restore(turn, kept).is_some_and(|lacked| lacked || !kept.stopped)
+            lacked || !kept.stopped
         });
         self.enqueue(uri, Job::PersistExtras(None));
     }
@@ -330,7 +423,7 @@ mod tests {
         ] {
             let mut turn = turn_of(&[]);
             message.clone_into(&mut turn.message.text);
-            let found = answers(&mark(asked, attached), &turn);
+            let found = answers(&mark(asked, attached), &turn.message);
             assert_eq!(found, same, "{asked:?} in {message:?}");
         }
     }
@@ -381,17 +474,22 @@ mod tests {
         };
         let mut turn = turn_of(&[text("bye")]);
         let before = turn.clone();
-        assert_eq!(restore(&mut turn, &kept), None);
+        assert_eq!(restore(&mut turn, &kept, true), None);
         assert_eq!(turn, before);
         // What was cut off after a tool call went on after all.
         kept.stopped = false;
         kept.words.clear();
-        assert_eq!(restore(&mut turn, &kept), None);
+        assert_eq!(restore(&mut turn, &kept, true), None);
         assert_eq!(turn, before);
         // Killed: the agent has more than Labby knows.
         kept.duration = None;
-        assert_eq!(restore(&mut turn, &kept), Some(false));
-        assert_eq!(turn.state, TurnState::Error);
+        assert_eq!(restore(&mut turn, &kept, false), None);
+        assert_eq!(restore(&mut turn, &kept, true), Some(false));
+        assert_eq!(turn.state, TurnState::Complete);
+        assert!(matches!(
+            turn.response_parts.last(),
+            Some(ResponsePart::SystemNotification(_))
+        ));
     }
 
     #[test]
@@ -438,7 +536,7 @@ mod tests {
                 ..KeptReply::default()
             };
             let mut turn = turn_of(&has);
-            assert_eq!(restore(&mut turn, &mark), Some(lacked));
+            assert_eq!(restore(&mut turn, &mark, true), Some(lacked));
             let texts: Vec<_> = turn.response_parts.iter().filter_map(text_of).collect();
             assert_eq!(texts, shows);
         }

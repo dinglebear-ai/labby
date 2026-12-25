@@ -329,7 +329,7 @@ fn refusal(host: &str, errors: &str) -> ToolError {
                 "`{host}` does not accept this Labby's SSH key. On the machine this Labby runs on, as its user, run `ssh-copy-id {host}`, then try again"
             ),
         )
-    } else if errors.contains("stdio forwarding failed") {
+    } else if last_line(errors) == "stdio forwarding failed" {
         failed(
             "device_not_ready",
             format!(
@@ -345,6 +345,17 @@ fn refusal(host: &str, errors: &str) -> ToolError {
             ),
         )
     }
+}
+
+/// Whether ERROR says that no sign-in to the machine was possible.
+pub(super) fn not_reached(error: &ToolError) -> bool {
+    [
+        UNREACHABLE,
+        SIGN_IN_REFUSED,
+        HOST_KEY_UNKNOWN,
+        HOST_KEY_CHANGED,
+    ]
+    .contains(&error.kind())
 }
 
 /// Where Labby keeps the host keys confirmed through it.
@@ -412,7 +423,14 @@ mod tests {
                 "ssh: connect to host dev port 22: Connection refused",
                 UNREACHABLE,
             ),
-            ("stdio forwarding failed", "device_not_ready"),
+            (
+                "channel 0: open failed: connect failed: Connection refused\r\nstdio forwarding failed\r\n",
+                "device_not_ready",
+            ),
+            (
+                "stdio forwarding failed\r\nConnection closed by UNKNOWN port 65535\r\n",
+                UNREACHABLE,
+            ),
             ("", UNREACHABLE),
         ] {
             assert_eq!(refusal("dev", said).kind(), kind, "{said}");

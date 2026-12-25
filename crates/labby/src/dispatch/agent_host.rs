@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use labby_agent_host::accounts::{Accounts, SecretSealer, SignInFor};
+use labby_agent_host::accounts::{Accounts, PoolChange, SecretSealer, SignInFor};
 use labby_agent_host::host::{Connector, Dispatcher, Host};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
@@ -30,8 +30,11 @@ use tokio::sync::OnceCell;
 
 use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
-use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
+use crate::dispatch::helpers::{
+    action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
+};
 
+pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
 pub mod peers;
@@ -51,6 +54,13 @@ const SIGN_IN_ID: ParamSpec = ParamSpec {
     ty: "string",
     required: true,
     description: "Sign-in id from agent_host.accounts.sign_in",
+};
+
+const POOL_ID: ParamSpec = ParamSpec {
+    name: "pool_id",
+    ty: "string",
+    required: true,
+    description: "Pool id from agent_host.pools.list",
 };
 
 const LINKED_LABBY: ParamSpec = ParamSpec {
@@ -169,7 +179,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.add",
-        description: "Add an account without the sign-in: Claude from a `claude setup-token` token, Codex with the command that signs it in on the host",
+        description: "Add an account without the sign-in: Claude from a `claude setup-token` token, Codex with the command that signs it in on the host, or either from the login the host already has",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -191,13 +201,19 @@ pub const ACTIONS: &[ActionSpec] = &[
                 required: false,
                 description: "Claude only: the token `claude setup-token` prints, or an op://vault/item/field reference read once with the 1Password CLI; sealed before it is stored and never returned",
             },
+            ParamSpec {
+                name: "machine_login",
+                ty: "boolean",
+                required: false,
+                description: "Instead of a login of its own, use the one the user Labby runs as already has. Only for owners in [agent_host] machine_login_owners; never made the default by itself",
+            },
         ],
         returns: "{ account, login? }",
         output_schema: None,
     },
     ActionSpec {
         name: "agent_host.accounts.remove",
-        description: "Remove an account, its sealed token and its Codex home",
+        description: "Remove an account, its sealed token and its Codex home. The machine's own login stays signed in",
         destructive: true,
         requires_admin: true,
         params: &[ACCOUNT_ID],
@@ -223,12 +239,96 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.accounts.usage",
+        description: "Show how much of its plan an account has used and when each limit resets. Codex is asked now; Claude reports only while a chat runs, so its limits are the last ones reported",
+        destructive: false,
+        requires_admin: true,
+        params: &[ACCOUNT_ID],
+        returns: "AccountUsage",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.accounts.login",
         description: "Return the `codex login --device-auth` command that signs a Codex account in again",
         destructive: false,
         requires_admin: true,
         params: &[ACCOUNT_ID],
         returns: "CodexLogin",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.list",
+        description: "List your account pools with their accounts and the active one",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "Pool[]",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.create",
+        description: "Group accounts of one provider in a pool. A session that asks for the pool's id as its account runs under the active one, at first the first",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: true,
+                description: "Your name for the pool, unique per provider",
+            },
+            ParamSpec {
+                name: "account_ids",
+                ty: "string[]",
+                required: true,
+                description: "Its accounts, in order; an account is in one pool at most",
+            },
+        ],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.update",
+        description: "Rename a pool, change its accounts, pick its active one, or have its chats move on at a limit. Otherwise sessions that already run stay on their account",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            POOL_ID,
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: false,
+                description: "A new name",
+            },
+            ParamSpec {
+                name: "account_ids",
+                ty: "string[]",
+                required: false,
+                description: "All of its accounts, in order",
+            },
+            ParamSpec {
+                name: "active",
+                ty: "string",
+                required: false,
+                description: "The id of the account in it that new sessions run under",
+            },
+            ParamSpec {
+                name: "switch_at_limit",
+                ty: "boolean",
+                required: false,
+                description: "Whether a chat whose account reaches its limit moves to another account of the pool that has some left, which becomes the active one. Off in a new pool",
+            },
+        ],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.remove",
+        description: "Remove a pool. Its accounts stay",
+        destructive: false,
+        requires_admin: true,
+        params: &[POOL_ID],
+        returns: "Pool",
         output_schema: None,
     },
     ActionSpec {
@@ -355,6 +455,20 @@ pub async fn dispatch(
         "agent_host.accounts.add" => {
             let label = require_str(&params, "label")?;
             let token = optional_str(&params, "token")?;
+            if machine_login(&params)? {
+                if token.is_some() {
+                    return Err(ToolError::InvalidParam {
+                        message: "this machine's own login takes no token".into(),
+                        param: "token".into(),
+                    });
+                }
+                let provider = provider(require_str(&params, "provider")?)?;
+                let account = accounts
+                    .add_machine_login(owner, provider, label)
+                    .await
+                    .map_err(tool_error)?;
+                return Ok(json!({ "account": account }));
+            }
             match provider(require_str(&params, "provider")?)? {
                 ProviderKind::Claude => {
                     let token = token.ok_or_else(|| ToolError::MissingParam {
@@ -401,9 +515,49 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.accounts.usage" => to_json(
+            accounts
+                .usage(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
         "agent_host.accounts.login" => to_json(
             accounts
                 .codex_login(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
+        "agent_host.pools.list" => to_json(accounts.pools(owner).await.map_err(tool_error)?),
+        "agent_host.pools.create" => {
+            let label = require_str(&params, "label")?;
+            let ids = account_ids(&params)?.ok_or_else(|| ToolError::MissingParam {
+                message: "a pool needs the ids of its accounts".into(),
+                param: "account_ids".into(),
+            })?;
+            to_json(
+                accounts
+                    .create_pool(owner, label, ids)
+                    .await
+                    .map_err(tool_error)?,
+            )
+        }
+        "agent_host.pools.update" => {
+            let change = PoolChange {
+                label: optional_str(&params, "label")?.map(str::to_owned),
+                accounts: account_ids(&params)?,
+                active: optional_str(&params, "active")?.map(AccountId::new),
+                switch_at_limit: optional_bool(&params, "switch_at_limit")?,
+            };
+            to_json(
+                accounts
+                    .update_pool(owner, &pool_id(&params)?, change)
+                    .await
+                    .map_err(tool_error)?,
+            )
+        }
+        "agent_host.pools.remove" => to_json(
+            accounts
+                .remove_pool(owner, &pool_id(&params)?)
                 .await
                 .map_err(tool_error)?,
         ),
@@ -428,6 +582,33 @@ pub async fn dispatch(
         }
         unknown => Err(unknown_action(unknown)),
     }
+}
+
+fn machine_login(params: &Value) -> Result<bool, ToolError> {
+    match params.get("machine_login") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(wanted)) => Ok(*wanted),
+        Some(_) => Err(ToolError::InvalidParam {
+            message: "machine_login must be true or false".into(),
+            param: "machine_login".into(),
+        }),
+    }
+}
+
+fn pool_id(params: &Value) -> Result<AccountId, ToolError> {
+    require_str(params, "pool_id").map(AccountId::new)
+}
+
+fn account_ids(params: &Value) -> Result<Option<Vec<AccountId>>, ToolError> {
+    let Some(ids) = params.get("account_ids") else {
+        return Ok(None);
+    };
+    serde_json::from_value(ids.clone())
+        .map(Some)
+        .map_err(|_| ToolError::InvalidParam {
+            message: "parameter `account_ids` must be a list of account ids".into(),
+            param: "account_ids".into(),
+        })
 }
 
 /// Which account a sign-in is for: an existing one, or a new one's provider
@@ -462,19 +643,23 @@ pub async fn dispatch_unbound(action: &str, params: Value) -> Result<Value, Tool
     }
 }
 
-/// The installation's accounts, opened once under `<root>/agent-host/`.
-pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
+/// The installation's accounts, opened once under `<root>/agent-host/`, so a
+/// change to who may use the machine's login needs a restart.
+pub async fn installation_accounts(
+    preferences: &AgentHostPreferences,
+) -> Result<Arc<Accounts>, ToolError> {
     static ACCOUNTS: OnceCell<Arc<Accounts>> = OnceCell::const_new();
     ACCOUNTS
         .get_or_try_init(|| async {
-            tokio::task::spawn_blocking(|| {
+            let owners = preferences.machine_login_owners.clone();
+            tokio::task::spawn_blocking(move || {
                 let paths =
                     crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
                 paths.prepare_root().map_err(open_failed)?;
-                open_accounts(&paths.root().join("agent-host"))
+                open_accounts(&paths.root().join("agent-host"), &owners)
             })
             .await
-            .map_err(open_failed)?
+            .map_err(|_| open_failed("the work broke off"))?
         })
         .await
         .cloned()
@@ -486,11 +671,13 @@ const PROVIDER_EVENT_BUFFER: usize = 256;
 const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The installation's agent host, its agents' Labby MCP tokens, the runtime
-/// that owns its adapters, and the handle that closes its terminals.
+/// that owns its adapters, the scheduler of its automations, and the handle that
+/// closes its terminals.
 type InstallationHost = (
     Connector,
     Option<Arc<mcp_tokens::AgentMcpTokens>>,
     Arc<AcpProviderRuntime>,
+    Option<tokio::task::JoinHandle<()>>,
     Dispatcher,
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
@@ -501,41 +688,51 @@ static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 pub async fn installation_host(
     preferences: &AgentHostPreferences,
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
 ) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
-        let accounts = installation_accounts().await?;
+        let accounts = installation_accounts(preferences).await?;
         let sealer = installation_sealer().await?;
         let store = tokio::task::spawn_blocking(|| {
-            let paths =
-                crate::installation::InstallationPaths::resolve().map_err(|_| host_unavailable())?;
+            let paths = crate::installation::InstallationPaths::resolve().map_err(host_failed)?;
             let database = paths.root().join("agent-host").join("sessions.sqlite3");
             #[cfg(unix)]
             crate::dispatch::helpers::create_db_file_0600(&database);
             SqliteSessionStore::open_at(&database)
                 .map(|store| store.with_sealer(sealer))
-                .map_err(|error| {
-                    tracing::warn!(service = SERVICE, kind = error.kind(), error = %error, "agent host session store failed");
-                    host_unavailable()
-                })
+                .map_err(|error| host_failed(error.with_advice()))
         })
         .await
-        .map_err(|_| host_unavailable())??;
+        .map_err(|_| host_failed("the work broke off"))??;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
         let mut custom = std::collections::BTreeMap::new();
         for (provider, agent) in &preferences.agents {
             let name = provider.as_str();
             let label = agent.label.as_deref().unwrap_or(name);
-            let description = agent.description.clone().unwrap_or_else(|| format!("{label} over ACP"));
-            agents.extend(labby_agent_host::host::agent_info(*provider, label, &description));
-            custom.insert(name.to_owned(), labby_agent_host::provider::LaunchSpec {
-                command: agent.command.clone(),
-                args: agent.args.clone(),
-                env: agent.env.clone(),
-            });
+            let description = agent
+                .description
+                .clone()
+                .unwrap_or_else(|| format!("{label} over ACP"));
+            agents.extend(labby_agent_host::host::agent_info(
+                *provider,
+                label,
+                &description,
+            ));
+            custom.insert(
+                name.to_owned(),
+                labby_agent_host::provider::LaunchSpec {
+                    command: agent.command.clone(),
+                    args: agent.args.clone(),
+                    env: agent.env.clone(),
+                },
+            );
         }
         let config = ProviderConfig {
-            claude: preferences.claude.clone().unwrap_or(defaults.claude.clone()),
+            claude: preferences
+                .claude
+                .clone()
+                .unwrap_or(defaults.claude.clone()),
             codex: preferences.codex.clone().unwrap_or(defaults.codex.clone()),
             custom,
             acp_v2: preferences.acp_v2,
@@ -546,7 +743,7 @@ pub async fn installation_host(
         let host = Host::with_agents(
             preferences.limits(),
             agents,
-            store,
+            store.clone(),
             Arc::clone(&runtime),
             accounts,
             AcpMapper::new(events),
@@ -560,13 +757,33 @@ pub async fn installation_host(
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
             host.set_private_folder(paths.root().to_owned());
         }
-        // Both tasks end when the host is dropped, which is never while Labby runs.
+        // Without its automations the host still serves chats, and says to its
+        // clients that it has none.
+        let scheduler = host.start_automations(store, Arc::new(gate)).await;
+        let scheduler = scheduler.inspect_err(|error| {
+            tracing::error!(service = SERVICE, kind = error.kind(), error = %error, "agent host automations could not be loaded and do not run");
+        }).ok();
+        // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens, runtime, host.dispatcher()))
+        Ok((host.connector(), tokens, runtime, scheduler, host.dispatcher()))
     })
     .await
     .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
+}
+
+/// Start the installation's agent host if it was ever used, so its automations
+/// run without anyone connected.
+pub async fn resume_installation_host(
+    preferences: &AgentHostPreferences,
+    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
+) {
+    let used = crate::installation::InstallationPaths::resolve()
+        .is_ok_and(|paths| paths.root().join("agent-host/sessions.sqlite3").is_file());
+    if used && let Err(error) = installation_host(preferences, oauth, gate).await {
+        tracing::warn!(service = SERVICE, error = %error, "automations wait until a client connects");
+    }
 }
 
 /// Stop the installation host's adapters, its terminals and what either
@@ -575,7 +792,11 @@ pub async fn installation_host(
 /// from a terminal does not reach it. Each adapter gets the runtime's shutdown
 /// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
-    if let Some((_, _, runtime, dispatcher)) = HOST.get() {
+    if let Some((_, _, runtime, scheduler, dispatcher)) = HOST.get() {
+        // What is due now waits for the next start.
+        if let Some(scheduler) = scheduler {
+            scheduler.abort();
+        }
         // First, while the replies can still say why they end.
         let written = tokio::time::timeout(SAVE_GRACE, dispatcher.end_sessions());
         let ((), (), written) =
@@ -589,10 +810,12 @@ pub async fn shutdown_installation_host() {
     }
 }
 
-fn host_unavailable() -> ToolError {
+/// Why the agent host did not start, for the log and for the owner who asked.
+fn host_failed(error: impl std::fmt::Display) -> ToolError {
+    tracing::warn!(service = SERVICE, %error, "the agent host could not start");
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: "the agent host could not start".into(),
+        message: format!("the agent host could not start: {error}"),
     }
 }
 
@@ -606,7 +829,7 @@ async fn installation_sealer() -> Result<Arc<InstallationSealer>, ToolError> {
         open_key(&directory).map(|key| Arc::new(InstallationSealer(key)))
     })
     .await
-    .map_err(open_failed)?
+    .map_err(|_| open_failed("the work broke off"))?
 }
 
 fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
@@ -614,7 +837,10 @@ fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
         .map_err(open_failed)
 }
 
-fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
+fn open_accounts(
+    directory: &Path,
+    machine_login_owners: &[String],
+) -> Result<Arc<Accounts>, ToolError> {
     crate::installation::secure_file::create_private_dir(directory).map_err(open_failed)?;
     let key = open_key(directory)?;
     let database = directory.join("accounts.sqlite3");
@@ -625,7 +851,8 @@ fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
         directory.join("codex"),
         Arc::new(InstallationSealer(key)),
     )
-    .map_err(tool_error)?;
+    .map_err(tool_error)?
+    .with_machine_login_for(machine_login_owners.iter().map(OwnerId::new).collect());
     Ok(Arc::new(accounts))
 }
 
@@ -684,11 +911,11 @@ fn tool_error(error: AgentHostError) -> ToolError {
                 error = %error,
                 "agent host account store failed"
             );
-            unavailable()
+            unavailable(error.with_advice())
         }
         other => ToolError::Sdk {
             sdk_kind: other.kind().into(),
-            message: other.to_string(),
+            message: other.with_advice(),
         },
     }
 }
@@ -701,7 +928,17 @@ async fn claude_token(token: &str) -> Result<SecretValue, ToolError> {
     let reference = token.to_owned();
     let read = tokio::task::spawn_blocking(move || crate::config::onepassword::read(&reference))
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|error| {
+            tracing::error!(
+                service = SERVICE,
+                panicked = error.is_panic(),
+                "reading a 1Password reference broke off"
+            );
+            ToolError::Sdk {
+                sdk_kind: "internal_error".into(),
+                message: "reading the token from 1Password broke off; try again".into(),
+            }
+        })?;
     read.map(SecretValue::new).map_err(onepassword_error)
 }
 
@@ -723,21 +960,21 @@ fn onepassword_error(error: crate::config::onepassword::OnePasswordError) -> Too
     }
 }
 
-fn unavailable() -> ToolError {
+fn unavailable(why: impl std::fmt::Display) -> ToolError {
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: "agent host accounts are unavailable".into(),
+        message: format!("agent host accounts are unavailable: {why}"),
     }
 }
 
-/// [`unavailable`], logging why the account store could not open.
+/// [`unavailable`], also logging why the account store could not open.
 fn open_failed(error: impl std::fmt::Display) -> ToolError {
     tracing::warn!(
         service = SERVICE,
         error = %error,
         "agent host account store could not open"
     );
-    unavailable()
+    unavailable(error)
 }
 
 fn unknown_action(action: &str) -> ToolError {
@@ -818,6 +1055,14 @@ mod tests {
                 "agent_host.accounts.set_default",
                 json!({ "account_id": claude_id }),
             ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": claude_id }),
+            ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": codex_id }),
+            ),
         ] {
             outputs.push(dispatch(&context, action, params).await.unwrap());
         }
@@ -825,6 +1070,10 @@ mod tests {
         assert_eq!(outputs[3].as_array().unwrap().len(), 1);
         assert_eq!(outputs[4]["ready"], true);
         assert_eq!(outputs[5]["ready"], false);
+        for usage in &outputs[8..10] {
+            assert_eq!(usage["windows"], json!([]));
+            assert!(usage["message"].is_string());
+        }
 
         let removed = dispatch(
             &context,
@@ -837,6 +1086,52 @@ mod tests {
         for output in &outputs {
             assert!(!output.to_string().contains(NOT_A_REAL_TOKEN));
         }
+    }
+
+    #[tokio::test]
+    async fn pools_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let mut ids = Vec::new();
+        for label in ["home", "work"] {
+            let params = json!({ "provider": "codex", "label": label });
+            let added = dispatch(&context, "agent_host.accounts.add", params).await;
+            ids.push(added.unwrap()["account"]["id"].clone());
+        }
+        let call = |action: &'static str, params: Value| dispatch(&context, action, params);
+        for (params, param) in [
+            (json!({ "account_ids": ids }), "label"),
+            (json!({ "label": "main" }), "account_ids"),
+        ] {
+            let error = call("agent_host.pools.create", params).await.unwrap_err();
+            assert_eq!(error.kind(), "missing_param", "{param}");
+        }
+        let params = json!({ "label": "main", "account_ids": "home" });
+        let error = call("agent_host.pools.create", params).await.unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+
+        let params = json!({ "label": "main", "account_ids": ids });
+        let pool = call("agent_host.pools.create", params).await.unwrap();
+        assert_eq!((&pool["accounts"], &pool["active"]), (&json!(ids), &ids[0]));
+        let params = json!({ "pool_id": pool["id"], "active": ids[1], "label": "all" });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!((&pool["label"], &pool["active"]), (&json!("all"), &ids[1]));
+        let params = json!({ "pool_id": pool["id"], "account_ids": [ids[0]] });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!(pool["accounts"], json!([ids[0]]));
+        assert_eq!(pool["switch_at_limit"], json!(false));
+        let params = json!({ "pool_id": pool["id"], "switch_at_limit": "yes" });
+        let error = call("agent_host.pools.update", params).await.unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+        let params = json!({ "pool_id": pool["id"], "switch_at_limit": true });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!(pool["switch_at_limit"], json!(true));
+        let listed = call("agent_host.pools.list", json!({})).await.unwrap();
+        assert_eq!(listed, json!([pool]));
+        let params = json!({ "pool_id": pool["id"] });
+        call("agent_host.pools.remove", params).await.unwrap();
+        let listed = call("agent_host.pools.list", json!({})).await.unwrap();
+        assert_eq!(listed, json!([]));
     }
 
     #[tokio::test]
@@ -987,7 +1282,7 @@ mod tests {
     async fn the_installation_file_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path().join("agent-host");
-        let accounts = open_accounts(&directory).unwrap();
+        let accounts = open_accounts(&directory, &[]).unwrap();
         accounts
             .add_claude(
                 &OwnerId::new("user-test"),
@@ -1034,17 +1329,57 @@ mod tests {
         let _subscriber = tracing::subscriber::set_default(subscriber);
         crate::test_support::rebuild_tracing_interest_cache();
 
-        let opened = open_accounts(&file.join("agent-host"));
-        assert!(
-            matches!(&opened, Err(ToolError::Sdk { sdk_kind, .. }) if sdk_kind == "service_unavailable"),
-            "{:?}",
-            opened.err()
-        );
+        let opened = open_accounts(&file.join("agent-host"), &[]);
+        let Err(ToolError::Sdk { sdk_kind, message }) = opened else {
+            panic!("it opened inside a file");
+        };
+        assert_eq!(sdk_kind, "service_unavailable");
+        // The owner who asked learns why too.
+        assert!(message.contains("accounts are unavailable: "), "{message}");
+        assert!(message.contains("os error"), "{message}");
         let output = crate::test_support::captured_logs(&logs);
         assert!(
             output.contains("agent host account store could not open"),
             "{output}"
         );
         assert!(output.contains("error="), "{output}");
+    }
+
+    #[tokio::test]
+    async fn an_owner_the_configuration_names_adds_the_machines_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = ["user-test".to_owned()];
+        let context = AgentHostDispatchContext {
+            owner: OwnerId::new("user-test"),
+            accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+            links: peers::Links::new(None, "user-test", None),
+        };
+        let params = json!({ "provider": "claude", "label": "here", "machine_login": true });
+        let added = dispatch(&context, "agent_host.accounts.add", params).await;
+        assert_eq!(added.unwrap()["account"]["machine_login"], true);
+    }
+
+    #[tokio::test]
+    async fn the_machines_login_is_refused_to_an_admin_who_is_not_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let add = |extra: Value| {
+            let mut params = json!({ "provider": "claude", "label": "here" });
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            dispatch(&context, "agent_host.accounts.add", params)
+        };
+        let refused = add(json!({ "machine_login": true })).await.unwrap_err();
+        assert!(refused.to_string().contains("user-test"), "{refused}");
+        let with_token = json!({ "machine_login": true, "token": NOT_A_REAL_TOKEN });
+        let refused = add(with_token).await.unwrap_err();
+        assert_eq!(refused.kind(), "invalid_param");
+        assert!(!refused.to_string().contains(NOT_A_REAL_TOKEN));
+        let refused = add(json!({ "machine_login": "yes" })).await.unwrap_err();
+        assert_eq!(refused.kind(), "invalid_param");
+        let listed = context.accounts.list(&context.owner, None).await;
+        assert_eq!(listed.unwrap(), Vec::new());
     }
 }
