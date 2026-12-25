@@ -955,7 +955,7 @@ fn reject_unsupported_privileged_root(plan: &SetupPlan) -> Result<()> {
 fn elevate_and_apply(plan: &SetupPlan) -> Result<ExitCode> {
     let plan_dir = plan.invoking_home.join(".labby");
     std::fs::create_dir_all(&plan_dir)?;
-    let mut plan_file = tempfile::NamedTempFile::new_in(&plan_dir)?;
+    let mut plan_file = labby_runtime::private_temp::new_in(&plan_dir)?;
     serde_json::to_writer(&mut plan_file, plan)?;
     plan_file.write_all(
         b"

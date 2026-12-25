@@ -2465,7 +2465,7 @@ pub(crate) fn remember_last_good_text(path: &Path, raw: &str) -> Result<()> {
         .parent()
         .with_context(|| format!("{} has no parent directory", path.display()))?;
     // It can hold secrets, so it gets config.toml's private permissions before any bytes land.
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut tmp = labby_runtime::private_temp::new_in(parent)?;
     secret_files::restrict_secret_file_permissions(tmp.path())?;
     tmp.write_all(raw.as_bytes())?;
     tmp.as_file().sync_all()?;
