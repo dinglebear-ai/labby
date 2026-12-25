@@ -220,7 +220,9 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
     let snapshot = alice
         .call("subscribe", json!({"channel": "ahp-session:/s1"}))
         .await;
-    let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
+    let shown = &snapshot["result"]["snapshot"]["state"];
+    assert_eq!(shown["_meta"]["account"], "personal", "{shown}");
+    let chat = shown["defaultChat"].clone();
     alice.dispatch(chat.as_str().unwrap(), 2, turn("t1")).await;
     provider_saw(&provider, "start s1 /tmp/work Some(\"acp-s1\") personal").await;
     provider_saw(&provider, "title acp-s1 Mine personal").await;
