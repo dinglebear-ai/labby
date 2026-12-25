@@ -119,9 +119,12 @@ a file out of a routed tree runs that tree's jobs just as deleting it does. Name
 with non-ASCII or special characters route like any other name.
 
 The npm launcher package ships copies of the root `README.md` and `LICENSE*`
-files. Edits to either enable `npm`, as `packages/labby-mcp/` and `server.json`
-do, so a stale copy fails the change that caused it. Refresh the copies with
-`node packages/labby-mcp/scripts/sync-readme.js`.
+files. Editing, removing, or renaming either enables `npm`, as changes to
+`packages/labby-mcp/` and `server.json` do, so a stale copy fails the change that
+caused it. Refresh the copies with
+`node packages/labby-mcp/scripts/sync-readme.js`. The script only copies: after
+removing or renaming a root license file, also delete its old copy from the
+package.
 
 The independent `tools/verification/` Cargo workspace has its own build, lint, test,
 and dependency-audit job. Changes under that tree enable `verification` without

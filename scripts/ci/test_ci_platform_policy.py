@@ -232,8 +232,8 @@ class ProductRoutingTests(unittest.TestCase):
     def test_files_copied_into_the_npm_package_collect_its_check(self) -> None:
         from scripts.ci.changed_paths import classify
 
-        # check-package.js compares these repository files with the package's copies.
-        shipped = ["README.md", "LICENSE", "LICENSE-MIT", "LICENSE.txt", "licence.md", "server.json"]
+        # check-package.js compares these repository files with the package, copies included.
+        shipped = ["README.md", "LICENSE", "LICENSE-MIT", "LICENSE.txt", "licence.md", "server.json", "packages/labby-mcp/README.md"]
         for event in ("pull_request", "push"):
             for path in shipped:
                 with self.subTest(event=event, path=path):
@@ -250,6 +250,12 @@ class ProductRoutingTests(unittest.TestCase):
         for path in ("README.md", "LICENSE"):
             context = self.context("pull_request", False, [path])
             self.assertTrue(evaluate_condition(self.jobs["npm-launcher"]["if"], context), path)
+            for outcome in ("failure", "cancelled"):
+                gate = self.run_aggregate(context, **{"npm-launcher": outcome})
+                self.assertNotEqual(0, gate.returncode, f"{path} {outcome}")
+                self.assertIn(f"npm-launcher concluded {outcome}", gate.stderr)
+            passed = self.run_aggregate(context)
+            self.assertEqual(0, passed.returncode, passed.stdout + passed.stderr)
 
     def test_identity_reader_changes_collect_the_real_python_suite(self) -> None:
         command = "python3 crates/labby/tests/fixtures/snippets/worktree-identity.test.py"
@@ -352,6 +358,23 @@ class ChangedPathResolutionTests(unittest.TestCase):
         paths, routed = self.route("push")
         self.assertIn("crates/labby-gateway/src/lib.rs", paths)
         self.assertEqual("true", routed["rust_test"])
+
+    def test_removing_or_renaming_a_packaged_root_file_routes_npm(self) -> None:
+        for name in ("README.md", "LICENSE"):
+            self.write(name)
+        self.base = self.commit()
+        for event in ("pull_request", "push"):
+            for name in ("README.md", "LICENSE"):
+                for target in (None, "attic/moved.txt"):
+                    with self.subTest(event=event, name=name, target=target):
+                        self.git("reset", "-q", "--hard", self.base)
+                        if target:
+                            self.move(name, target)
+                        else:
+                            self.git("rm", "-q", name)
+                        paths, routed = self.route(event)
+                        self.assertEqual(sorted(filter(None, [name, target])), sorted(paths))
+                        self.assertEqual("true", routed["npm"])
 
     def test_file_names_reach_the_classifier_unescaped(self) -> None:
         names = {
