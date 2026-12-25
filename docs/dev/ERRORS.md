@@ -1,7 +1,7 @@
 ---
 title: "Error Contract"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-25"
 ---
 
 # Error Contract
@@ -159,7 +159,10 @@ Supported code may emit additional stable kinds, including:
   before retrying), `authority_changed` (membership, policy, or credentials
   moved under a running call; effects may already have happened, so confirm
   current authority and check partial work before starting a fresh run);
-- concurrency/state: `rate_limited`, `queue_saturated`, `budget_exceeded`,
+- concurrency/state: `rate_limited`, `queue_saturated`, `busy` (no capacity
+  permit was free, so nothing was committed; `origin: budget`,
+  `side_effects: none_expected`, `recovery.action: retry_later`),
+  `budget_exceeded`,
   `quota_exceeded`, `restart_required`, `stale_suggestion`,
   `merge_write_conflict`;
 - access lifecycle: `access_setup_required` (the durable access store is not set

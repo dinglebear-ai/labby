@@ -1,7 +1,7 @@
 ---
 title: "File Stash"
 created: "2026-09-05"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # File Stash
@@ -417,3 +417,20 @@ of another principal's object or grant use the same non-enumerating `not_found`
 shape. Authentication failures occur before service dispatch. Every error keeps
 the shared agent error envelope and HTTP mapping; raw paths, identity material,
 filenames, authorization values, and file content are excluded from logs.
+
+A failed MCP `resources/read` carries the same envelope in the JSON-RPC error
+`data`, with the requested URI as `uri` and `resource` and with
+`side_effects: none_expected`:
+
+| `kind` | When | `recovery.action` |
+| --- | --- | --- |
+| `not_found` | the URI is malformed, the file does not exist, or the caller may not read it | `rediscover` |
+| `quota_exceeded` | the file is over the MCP read limit | `reduce_work` |
+| `busy` | no read capacity became free in time | `retry_later` |
+| `integrity_error` | the stored bytes do not match the file's metadata | `inspect_and_escalate` |
+| `service_unavailable` | any other storage failure | `retry_later` |
+| `access_setup_required` | owner setup is not complete (this answer has no `uri` or `resource`) | `start_dependency` |
+
+The three `not_found` cases have the same code, message, and data apart from the
+caller's own URI, so a read does not reveal whether a file exists. A failed
+`resources/list` or `resources/templates/list` carries the envelope without a URI.
