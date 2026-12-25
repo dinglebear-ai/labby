@@ -1,7 +1,7 @@
 ---
 title: "Labby Design System Contract"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Labby Design System Contract
@@ -703,6 +703,16 @@ Minimum rules:
 - destructive actions must stay explicit in both label and style
 - dense views must preserve clear hit targets and readable text sizing
 - icon-only buttons require a tooltip and accessible name
+
+### Application command palette
+
+`components/app-command-palette.tsx` opens with `cmd+k` or `ctrl+k`:
+
+- The search box is a combobox whose `aria-activedescendant` names the highlighted row.
+- Enter presses the focused button or submits the open form. Home, End and the arrows stay in a form field. `cmd+Enter` or `ctrl+Enter` in the list inspects the highlighted server.
+- An action form omits blank optional fields. It parses numbers, booleans, JSON and lists by the type the catalog declares (`string[]` also takes a comma-separated line), and reports malformed JSON or a value over 2,000 characters without sending it.
+- An action that answers with data shows the answer with Copy and Done. One that answers with nothing closes the palette with a notice.
+- Closing the palette, or changing page, stops waiting for a running action, which may still finish. Back leaves it running and a notice reports how it ended.
 
 ## Responsive Rules
 

@@ -1,7 +1,7 @@
 ---
 title: "Access Service"
 created: "2026-08-23"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Access Service
@@ -43,7 +43,8 @@ table here. In summary:
 | Reads | `access.team.list`, `access.project.effective.list`, `access.gateway_credential.list` | caller projection / `scope.read` |
 
 Surfaces: the `access` MCP tool and `POST /v1/access/admin`, both with the
-shared `action` plus `params` envelope. There is no CLI projection. Browser
+shared `action` plus `params` envelope. The web command palette runs these
+actions through the same endpoint. There is no CLI projection. Browser
 sessions must send `X-CSRF-Token` for every action except `help`, `schema`,
 `access.whoami`, `access.team.list`, and `access.project.effective.list`. Every
 action runs as the verified caller; `principal_id` and `team_id` parameters
