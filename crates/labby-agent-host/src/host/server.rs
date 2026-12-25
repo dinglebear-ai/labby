@@ -1,7 +1,7 @@
 //! The host's connections, JSON-RPC commands, per-session queues, the
 //! provider event pump and the idle reaper.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -10,9 +10,10 @@ use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
     CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, InitializeParams,
     ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
+    SessionConfigCompletionsParams,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
-use ahp_types::state::{AgentInfo, ChatState, SessionState};
+use ahp_types::state::{AgentInfo, ChatState, SessionConfigPropertySchema, SessionState};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -566,6 +567,9 @@ where
             if method == "resolveSessionConfig" {
                 return resolve_session_config(inner, conn, raw).await;
             }
+            if method == "sessionConfigCompletions" {
+                return complete_session_config(inner, conn, raw).await;
+            }
             if method == "disposeSession" && wants(raw, "delete") {
                 let channel = raw["channel"].as_str().unwrap_or_default();
                 return delete_session(inner, conn, channel)
@@ -654,6 +658,7 @@ where
             raw["cursor"].as_str(),
         ),
         "completions" => completions(inner, conn, raw),
+        "authenticate" => Err(super::authenticate::refusal(raw)),
         // This host sends whole chats, so there is never an earlier page.
         "fetchTurns" if raw.get("cursor").is_none_or(Value::is_null) => Ok(json!({})),
         "fetchTurns" => Err(rpc_error(
@@ -854,28 +859,10 @@ where
     M: Mapper<P>,
 {
     let p: ResolveSessionConfigParams = params(raw)?;
-    let (agents, owner) = {
-        let core = inner.dispatcher.lock();
-        (core.agents(), core.owner_of(conn))
-    };
-    let owner = owner.ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
-    let (_, provider) = pick_agent(&agents, p.provider.as_deref())?;
-    let account = inner
-        .accounts
-        .session_config(&owner, provider)
-        .await
-        .map_err(|error| {
-            rpc_error(
-                rpc_codes::INTERNAL_ERROR,
-                format!("could not read the accounts: {}", error.kind()),
-            )
-        })?;
+    let (_, _, properties) = start_settings(inner, conn, p.provider.as_deref()).await?;
     let mut values = p.config.unwrap_or_default();
-    let mut properties = inner.dispatcher.lock().offered_settings(&owner, provider);
     let key = crate::accounts::ACCOUNT_CONFIG_KEY;
-    // An agent's own option of that name never stands for the account.
-    properties.remove(key);
-    if let Some(account) = account {
+    if let Some(account) = properties.get(key) {
         let allowed = |value: &Value| {
             account
                 .r#enum
@@ -888,7 +875,6 @@ where
                 None => values.remove(key),
             };
         }
-        properties.insert(key.to_owned(), account);
     } else {
         // No account to pick: one named anyway would only fail at start.
         values.remove(key);
@@ -903,6 +889,81 @@ where
     };
     serde_json::to_value(result)
         .map_err(|error| rpc_error(rpc_codes::INTERNAL_ERROR, error.to_string()))
+}
+
+/// The properties a new session of an agent can be configured with, the
+/// account under [`crate::accounts::ACCOUNT_CONFIG_KEY`] among them.
+async fn start_settings<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    provider: Option<&str>,
+) -> Result<
+    (
+        OwnerId,
+        ProviderKind,
+        HashMap<String, SessionConfigPropertySchema>,
+    ),
+    RpcError,
+>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let (agents, owner) = {
+        let core = inner.dispatcher.lock();
+        (core.agents(), core.owner_of(conn))
+    };
+    let owner = owner.ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+    let (_, provider) = pick_agent(&agents, provider)?;
+    let account = inner
+        .accounts
+        .session_config(&owner, provider)
+        .await
+        .map_err(|error| {
+            rpc_error(
+                rpc_codes::INTERNAL_ERROR,
+                format!("could not read the accounts: {}", error.kind()),
+            )
+        })?;
+    let mut properties = inner.dispatcher.lock().offered_settings(&owner, provider);
+    let key = crate::accounts::ACCOUNT_CONFIG_KEY;
+    // An agent's own option of that name never stands for the account.
+    properties.remove(key);
+    if let Some(account) = account {
+        properties.insert(key.to_owned(), account);
+    }
+    Ok((owner, provider, properties))
+}
+
+/// AHP `sessionConfigCompletions`: the values of one property that
+/// [`resolve_session_config`] offers.
+async fn complete_session_config<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<Value, RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let p: SessionConfigCompletionsParams = params(raw)?;
+    let (owner, provider, mut properties) =
+        start_settings(inner, conn, p.provider.as_deref()).await?;
+    let mut property = properties.remove(&p.property);
+    if property
+        .as_ref()
+        .is_some_and(|property| property.enum_dynamic == Some(true))
+    {
+        let core = inner.dispatcher.lock();
+        property = core
+            .whole_setting(&owner, provider, &p.property)
+            .or(property);
+    }
+    super::settings_search::search(&p, property.as_ref())
 }
 
 /// What a client's `_meta.acp` asks of a new session.

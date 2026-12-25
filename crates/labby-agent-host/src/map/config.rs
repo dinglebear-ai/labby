@@ -94,13 +94,19 @@ fn choices(option: &Value) -> Vec<&Value> {
 /// Most settings a session offers, and most choices one offers. A longer list
 /// is cut, and the agent's own full list stays under `_meta.acpSession`.
 const MAX_SETTINGS: usize = 64;
-const MAX_CHOICES: usize = 512;
+pub(crate) const MAX_CHOICES: usize = 512;
 /// Longest setting id; an option with a longer one is left out.
 const MAX_ID_BYTES: usize = 128;
 
-fn property(title: &str, description: Option<&Value>, values: &[&Value], value_key: &str) -> Value {
+fn property(
+    title: &str,
+    description: Option<&Value>,
+    values: &[&Value],
+    value_key: &str,
+    most: usize,
+) -> Value {
     // A choice with no string value cannot be set, so it is left out.
-    let offered: Vec<(&str, &str, &str)> = values
+    let mut offered: Vec<(&str, &str, &str)> = values
         .iter()
         .filter_map(|choice| {
             let value = choice.get(value_key)?.as_str()?;
@@ -113,8 +119,9 @@ fn property(title: &str, description: Option<&Value>, values: &[&Value], value_k
                     .unwrap_or_default(),
             ))
         })
-        .take(MAX_CHOICES)
         .collect();
+    let cut = offered.len() > most;
+    offered.truncate(most);
     let mut property = json!({
         "type": "string",
         "title": title,
@@ -127,12 +134,28 @@ fn property(title: &str, description: Option<&Value>, values: &[&Value], value_k
     if offered.iter().any(|(.., about)| !about.is_empty()) {
         property["enumDescriptions"] = offered.iter().map(|(.., about)| *about).collect();
     }
+    if cut {
+        // `sessionConfigCompletions` finds the rest.
+        property["enumDynamic"] = json!(true);
+    }
     property
 }
 
 /// The session config the ACP result describes; `None` when it offers neither
 /// modes nor config options. An option that makes no sense is left out alone.
 pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
+    config_of(result, MAX_CHOICES)
+}
+
+/// Setting `key` with every choice the ACP result lists for it.
+pub(crate) fn whole_property(
+    result: &Value,
+    key: &str,
+) -> Option<ahp_types::state::SessionConfigPropertySchema> {
+    config_of(result, usize::MAX)?.schema.properties.remove(key)
+}
+
+fn config_of(result: &Value, most: usize) -> Option<SessionConfigState> {
     let mut properties = Map::new();
     let mut values = Map::new();
     if let Some(modes) = modes_of(result) {
@@ -144,7 +167,7 @@ pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
             .collect();
         properties.insert(
             MODE_KEY.to_owned(),
-            property("Mode", None, &available, "id"),
+            property("Mode", None, &available, "id", most),
         );
         if let Some(current) = modes.get("currentModeId").filter(|mode| mode.is_string()) {
             values.insert(MODE_KEY.to_owned(), current.clone());
@@ -163,7 +186,13 @@ pub(crate) fn session_config(result: &Value) -> Option<SessionConfigState> {
         let schema = if boolean {
             json!({"type": "boolean", "title": title, "description": description, "sessionMutable": true})
         } else {
-            property(title, option.get("description"), &choices(option), "value")
+            property(
+                title,
+                option.get("description"),
+                &choices(option),
+                "value",
+                most,
+            )
         };
         properties.insert(id.to_owned(), schema);
         let current = option.get("currentValue").filter(|current| {

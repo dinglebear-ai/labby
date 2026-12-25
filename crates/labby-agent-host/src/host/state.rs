@@ -2431,14 +2431,33 @@ impl Core {
         owner: &OwnerId,
         provider: ProviderKind,
     ) -> HashMap<String, ahp_types::state::SessionConfigPropertySchema> {
+        self.last_configured(owner, provider)
+            .and_then(|entry| entry.state.config.as_ref())
+            .map(|config| config.schema.properties.clone())
+            .unwrap_or_default()
+    }
+
+    /// One of [`Self::offered_settings`] with the choices its schema has no
+    /// room for, if that session's agent has run since the host started.
+    pub(super) fn whole_setting(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        key: &str,
+    ) -> Option<ahp_types::state::SessionConfigPropertySchema> {
+        let meta = self.last_configured(owner, provider)?.state.meta.as_ref()?;
+        crate::map::config::whole_property(meta.get("acpSession")?, key)
+    }
+
+    fn last_configured(&self, owner: &OwnerId, provider: ProviderKind) -> Option<&SessionEntry> {
         self.sessions
             .values()
             .filter(|entry| entry.owner == *owner && entry.provider == provider)
-            .filter_map(|entry| Some((entry.modified_at(), entry.state.config.as_ref()?)))
-            .filter(|(_, config)| !config.schema.properties.is_empty())
-            .max_by_key(|(at, _)| *at)
-            .map(|(_, config)| config.schema.properties.clone())
-            .unwrap_or_default()
+            .filter(|entry| {
+                let config = entry.state.config.as_ref();
+                config.is_some_and(|config| !config.schema.properties.is_empty())
+            })
+            .max_by_key(|entry| entry.modified_at())
     }
 
     /// The session's adapter ended: end its active turns with an error, since

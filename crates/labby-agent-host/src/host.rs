@@ -18,10 +18,12 @@
 //! ownership, caps, the idle reaper and restore follow Labby's ACP registry
 //! retired in July 2026.
 
+mod authenticate;
 mod dispatchable;
 mod owners;
 mod replay;
 mod server;
+mod settings_search;
 mod state;
 
 use std::future::Future;
