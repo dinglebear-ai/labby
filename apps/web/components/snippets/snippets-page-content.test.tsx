@@ -899,6 +899,36 @@ test('every field in the snippet builder has an accessible name', async () => {
   } finally { await view.unmount() }
 })
 
+test('starting from code ignores parameter JSON left broken in the guided steps', async () => {
+  const view = await remediationPage((async (url, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    if (String(url).includes('/tools/search')) return jsonResponse({ results: [{ path: 'host.read', id: 'host::read', kind: 'tool', namespace: 'host', name: 'read', description: 'Read', signature: '()', tags: [], score: 1 }], total: 1, truncated: false })
+    if (String(url).includes('/tools/describe')) return jsonResponse({ path: 'host.read', id: 'host::read', namespace: 'host', name: 'read', description: 'Read', helper: 'host.read', signature: '()', tags: [], input_schema: { type: 'object', oneOf: [] } })
+    return jsonResponse(action === 'snippets.list' ? { snippets: [] } : { receipts: [] })
+  }) as typeof fetch)
+  const click = async (name: string) => act(async () => { buttonNamed(name).click() })
+  const clickText = async (text: string) => act(async () => { Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes(text))!.click() })
+  try {
+    await waitFor(() => assert.ok(buttonNamed('New snippet')))
+    await click('New snippet')
+    await click('Use this pattern')
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'from-code'))
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#workflow-tool-search')!, 'host::read'))
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Add host::read/))
+    await clickText('Add host::read')
+    await waitFor(() => assert.ok(document.body.querySelector('#tool-mapping-0')))
+    await act(async () => reactChange(document.body.querySelector<HTMLTextAreaElement>('#tool-mapping-0')!, '{'))
+    await click('Build draft')
+    assert.match(document.body.querySelector('[role="dialog"]')?.textContent ?? '', /step-1: repair parameter JSON before building/)
+    await click('Back')
+    await clickText('Start from code')
+    await click('Use this pattern')
+    await click('Review code')
+    assert.ok(document.body.querySelector('#snippet-body'), 'the source editor opens')
+    assert.doesNotMatch(document.body.querySelector('[role="dialog"]')?.textContent ?? '', /repair parameter JSON/)
+  } finally { await view.unmount() }
+})
+
 test('description edits round-trip authoritative frontmatter and preserve other metadata', async () => {
   const original = '---\nname: description-edit\ndescription: Original description\ntags: [kept]\ninputs:\n  count:\n    type: integer\n    default: 2\ntools: []\n---\n\n```js\nasync () => ({ok:true})\n```'
   let stored = original

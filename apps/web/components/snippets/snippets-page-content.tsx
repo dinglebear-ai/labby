@@ -402,7 +402,7 @@ export function SnippetsPageContent() {
   }
 
   const applyBuilderDraft = () => {
-    if (builderMappingError) { setCreateError(builderMappingError); return }
+    if (createIntent !== 'custom' && builderMappingError) { setCreateError(builderMappingError); return }
     const tools = [...new Set(workflowPlan.steps.map(step => step.tool))]
     let exampleInput: Record<string, unknown>
     try {
