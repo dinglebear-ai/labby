@@ -227,14 +227,14 @@ async fn peer_upgrade(
     let identity = identity.map(|Extension(identity)| identity);
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref())
         .map_err(ApiError::new)?;
-    let request = links.request(&upstream).await.map_err(ApiError::new)?;
+    let (request, sign_in) = links.request(&upstream).await.map_err(ApiError::new)?;
     let peer = peers::open_peer(&upstream, request)
         .await
         .map_err(ApiError::new)?;
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| peers::relay(socket, peer)))
+        .on_upgrade(move |socket| peers::relay(socket, peer, sign_in)))
 }
 
 /// Copy text frames both ways until either side closes.

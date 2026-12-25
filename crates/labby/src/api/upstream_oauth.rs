@@ -706,8 +706,10 @@ async fn callback(
     // Personal grants require the browser to belong to the initiating MCP caller.
     // The credential owner comes only from server-stored, expiring OAuth state.
     if state_subject != SHARED_GATEWAY_OAUTH_SUBJECT {
+        let starter = crate::dispatch::agent_host::peers::sign_in_subject(&state_subject)
+            .unwrap_or_else(|| state_subject.clone());
         let browser_subject = callback_subject(&state, auth.map(|e| e.0), &headers).await;
-        if !matches!(browser_subject, Ok(ref subject) if subject == &state_subject) {
+        if !matches!(browser_subject, Ok(ref subject) if subject == &starter) {
             return ApiError::new(ToolError::Sdk {
                 sdk_kind: "auth_failed".into(),
                 message: "Sign into the same Labby account that initiated personal OAuth authorization, then retry the callback".into(),

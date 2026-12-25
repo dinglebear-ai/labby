@@ -193,6 +193,39 @@ impl SqliteStore {
         .await
     }
 
+    /// The same for every subject of one upstream that starts with PREFIX.
+    /// Returns how many rows went.
+    pub async fn clear_upstream_oauth_identities(
+        &self,
+        upstream_name: &str,
+        prefix: &str,
+    ) -> Result<usize, AuthError> {
+        let upstream_name = upstream_name.to_string();
+        let prefix = prefix.to_string();
+        self.with_conn(move |conn| {
+            let transaction = conn.transaction().map_err(sqlite_error)?;
+            let mut deleted = 0;
+            for table in [
+                "upstream_oauth_credentials",
+                "upstream_oauth_dynamic_clients",
+                "upstream_oauth_state",
+            ] {
+                deleted += transaction
+                    .execute(
+                        &format!(
+                            "DELETE FROM {table}
+                             WHERE upstream_name = ?1 AND substr(subject, 1, length(?2)) = ?2"
+                        ),
+                        params![upstream_name, prefix],
+                    )
+                    .map_err(sqlite_error)?;
+            }
+            transaction.commit().map_err(sqlite_error)?;
+            Ok(deleted)
+        })
+        .await
+    }
+
     pub async fn save_upstream_oauth_state(
         &self,
         row: UpstreamOauthStateRow,

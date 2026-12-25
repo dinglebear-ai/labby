@@ -11,11 +11,13 @@ use axum::extract::ws::{Message, WebSocket};
 use futures::{SinkExt as _, StreamExt as _};
 use tokio_tungstenite::tungstenite;
 
+use crate::dispatch::agent_host::peers::SignIn;
+
 pub(super) use labby_gateway::upstream::agent_host_peer::{PeerSocket, open_peer};
 
-/// Copy text frames both ways until either side closes; a close on one
-/// side closes the other.
-pub(super) async fn relay(client: WebSocket, peer: PeerSocket) {
+/// Copy text frames both ways until either side closes, or the SIGN_IN the
+/// peer was opened with ends; a close on one side closes the other.
+pub(super) async fn relay(client: WebSocket, peer: PeerSocket, sign_in: Option<SignIn>) {
     let (mut client_sink, mut client_source) = client.split();
     let (mut peer_sink, mut peer_source) = peer.split();
     let up = async {
@@ -54,8 +56,15 @@ pub(super) async fn relay(client: WebSocket, peer: PeerSocket) {
         }
         drop(client_sink.close().await);
     };
+    let signed_out = async {
+        match &sign_in {
+            Some(sign_in) => sign_in.ended().await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         () = up => {}
         () = down => {}
+        () = signed_out => {}
     }
 }

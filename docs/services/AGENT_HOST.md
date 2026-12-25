@@ -226,14 +226,15 @@ Each person signs in to it once, with two more actions of `POST /v1/agent-host`:
 | Action | Params | Does |
 | --- | --- | --- |
 | `agent_host.peers.sign_in` | `upstream`: the link's name | returns `authorization_url`; open it in a browser that is signed in to this Labby as you |
-| `agent_host.peers.sign_out` | `upstream` | forgets your sign-in here; your sessions there stay |
+| `agent_host.peers.sign_out` | `upstream` | forgets your sign-in here and, within a few seconds, closes connections that use it; your sessions there stay |
 
-This sign-in is only for your sessions. The operator's shared sign-in
-(`gateway.oauth.start`), which administrators use for the linked Labby's tools, never
-opens anybody's sessions, so an administrator who wants both signs in twice. The other
-Labby must allow this one's callback, `https://<this labby>/auth/upstream/callback`, in
-`LABBY_AUTH_ALLOWED_REDIRECT_URIS`. If you move to another login here, sign in to the
-link again.
+This sign-in is only for your sessions: no tool call uses it, so an agent working for you
+here does not get its `lab:admin`. The operator's shared sign-in (`gateway.oauth.start`),
+which administrators use for the linked Labby's tools, never opens anybody's sessions, so
+an administrator who wants both signs in twice. The other Labby must allow this one's
+callback, `https://<this labby>/auth/upstream/callback`, in
+`LABBY_AUTH_ALLOWED_REDIRECT_URIS`. Sign in to the link again if you move to another login
+here, or if the link's `url` changes: a sign-in is never sent to another address.
 
 A link with one credential for everybody (`bearer_token_env`, a machine grant or the
 central Google login) opens no person's sessions. Only a caller that uses this Labby's
@@ -253,6 +254,9 @@ on that upstream:
 agent_host_url = "wss://proxy/labby-b/v1/agent-host"
 ```
 
+A sign-in is for the link's own address, and the agent host takes only one for `/mcp`. So a
+link that signs people in must be at the other Labby's `/mcp`, not at a protected route.
+
 It replaces the worked-out address. Because the relay sends a token there, it must
 have the same host, port and security as `url`, and a path of `PREFIX/v1/agent-host` where
 `url` is `PREFIX` or under `PREFIX/`. Set it in `config.toml`, in `gateway.add`'s `spec`, or with
@@ -263,7 +267,7 @@ otherwise it is removed, and you set it again.
 The peer checks its own scopes, owners and limits. Only an upstream reached over HTTP is
 relayed, and none that named itself anything but `labby` when the gateway connected.
 Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` for each
-one the gateway has connected.
+one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
 
 ## Why this is not the retired ACP service
 

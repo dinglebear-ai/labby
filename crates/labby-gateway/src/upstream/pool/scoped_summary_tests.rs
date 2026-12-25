@@ -15,6 +15,7 @@ async fn recent_closed_credential_peer_reports_failure_but_expiry_is_neutral() {
         .await;
     let closed = pool.cached_subject_summary(&config, Some("alice")).await;
     assert!(!closed.connected);
+    assert!(closed.server_name.is_some());
     assert_eq!(
         closed.last_error.as_deref(),
         Some("Upstream transport closed unexpectedly")

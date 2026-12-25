@@ -6,9 +6,15 @@
 //! sign-in and no other: not the operator's shared one, which every
 //! administrator here would then act as, and not a link's bearer token.
 //! Only this Labby's static token, which names nobody, still relays with it.
+//!
+//! The sign-in carries `lab:admin` there, so it is filed apart from the ones
+//! the gateway calls tools with ([`Person::filed_under`]): an agent working
+//! for somebody here has their subject, and must not get it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use labby_auth::sqlite::SqliteStore;
 use labby_auth::{Authenticator, PrincipalLink, VerifiedIdentity};
 use labby_gateway::upstream::agent_host_peer::{
     PeerRequest, peer_request_with_link_token, peer_request_with_sign_in,
@@ -24,12 +30,49 @@ use crate::dispatch::helpers::to_json;
 /// The name a Labby gives itself in its MCP `serverInfo` (`mcp/server.rs`).
 const LABBY_SERVER_NAME: &str = "labby";
 
+/// Marks a stored sign-in as one of these.
+const FILED_AS: &str = "agent_host.peers";
+
+/// How often an open relay checks that its sign-in is still there.
+const SIGNED_IN_CHECK: Duration = Duration::from_secs(5);
+
+/// Somebody who signed in here. A subject is one person only within its issuer.
+#[derive(Clone, Debug)]
+struct Person {
+    issuer: String,
+    subject: String,
+}
+
+impl Person {
+    /// What this person's sign-in to the linked Labby at URL is filed under,
+    /// in place of the bare subject. A link that moves needs a new sign-in,
+    /// so its token never goes to another server.
+    fn filed_under(&self, url: Option<&str>) -> String {
+        json!([FILED_AS, self.issuer, self.subject, url]).to_string()
+    }
+
+    /// How [`Self::filed_under`] starts for every URL.
+    fn filed_prefix(&self) -> String {
+        let mut start = json!([FILED_AS, self.issuer, self.subject]).to_string();
+        start.pop();
+        start.push(',');
+        start
+    }
+}
+
+/// The subject who may finish a pending sign-in FILED here, or `None` for a
+/// sign-in of another kind.
+pub(crate) fn sign_in_subject(filed: &str) -> Option<String> {
+    let (kind, _issuer, subject, _url): (String, String, String, Option<String>) =
+        serde_json::from_str(filed).ok()?;
+    (kind == FILED_AS).then_some(subject)
+}
+
 /// Who is asking for a linked Labby's agent host.
 #[derive(Clone, Debug)]
 enum LinkCaller {
-    /// Somebody who signed in here, by the subject their sign-ins to other
-    /// servers are filed under.
-    Person(String),
+    /// Somebody who signed in here.
+    Person(Person),
     /// This Labby's static token.
     StaticToken,
 }
@@ -44,10 +87,13 @@ impl LinkCaller {
         };
         let identity = identity.ok_or_else(refused)?;
         match identity.principal_link() {
-            PrincipalLink::External { .. }
+            PrincipalLink::External { issuer, .. }
                 if !subject.trim().is_empty() && subject != SHARED_GATEWAY_OAUTH_SUBJECT =>
             {
-                Ok(Self::Person(subject.to_string()))
+                Ok(Self::Person(Person {
+                    issuer: issuer.clone(),
+                    subject: subject.to_string(),
+                }))
             }
             PrincipalLink::LocalCredential { .. }
                 if identity.authenticator() == Authenticator::StaticBearer =>
@@ -55,6 +101,30 @@ impl LinkCaller {
                 Ok(Self::StaticToken)
             }
             _ => Err(refused()),
+        }
+    }
+}
+
+/// A person's stored sign-in, which an open relay lasts as long as.
+#[derive(Debug)]
+pub struct SignIn {
+    store: SqliteStore,
+    upstream: String,
+    filed: String,
+}
+
+impl SignIn {
+    /// Wait until the sign-in is gone, or cannot be read.
+    pub async fn ended(&self) {
+        loop {
+            tokio::time::sleep(SIGNED_IN_CHECK).await;
+            let row = self
+                .store
+                .find_upstream_oauth_credentials(&self.upstream, &self.filed)
+                .await;
+            if !matches!(row, Ok(Some(_))) {
+                return;
+            }
         }
     }
 }
@@ -90,97 +160,120 @@ impl Links {
     }
 
     /// The upgrade request for upstream NAME's agent host as this caller,
-    /// after checking that NAME is a linked Labby.
-    pub async fn request(&self, name: &str) -> Result<PeerRequest, ToolError> {
-        let config = self.config(name).await?;
+    /// after checking that NAME is a linked Labby, and the sign-in it uses.
+    pub async fn request(&self, name: &str) -> Result<(PeerRequest, Option<SignIn>), ToolError> {
+        let config = self
+            .manager
+            .upstream_config(name)
+            .await
+            .ok_or_else(|| unknown(name))?;
         match &self.caller {
-            LinkCaller::Person(subject) => {
-                self.check_personal(&config, subject).await?;
-                let token = self.sign_in_token(name, subject).await?;
-                peer_request_with_sign_in(&config, &token)
+            LinkCaller::Person(person) => {
+                self.check_personal(&config).await?;
+                let sign_in = SignIn {
+                    store: self.store()?,
+                    upstream: name.to_string(),
+                    filed: person.filed_under(config.url.as_deref()),
+                };
+                let token = self.sign_in_token(name, &sign_in.filed).await?;
+                Ok((peer_request_with_sign_in(&config, &token)?, Some(sign_in)))
             }
             LinkCaller::StaticToken => {
                 // A link that signs people in has no token of its own.
                 if config.oauth.is_some() {
                     return Err(signs_people_in(name));
                 }
-                self.check_labby(name, None, false).await?;
-                peer_request_with_link_token(&config)
+                self.check_labby(name, false).await?;
+                Ok((peer_request_with_link_token(&config)?, None))
             }
         }
     }
 
     /// Start this person's own sign-in to linked Labby NAME.
     pub async fn sign_in(&self, name: &str) -> Result<Value, ToolError> {
-        let subject = self.person(name)?;
-        let config = self.config(name).await?;
-        self.check_personal(&config, subject).await?;
+        let person = self.person(name)?;
+        let config = self
+            .manager
+            .upstream_config(name)
+            .await
+            .ok_or_else(|| unknown(name))?;
+        self.check_personal(&config).await?;
+        let filed = person.filed_under(config.url.as_deref());
         to_json(
-            crate::dispatch::gateway::oauth::begin_authorization(&self.manager, name, subject)
+            crate::dispatch::gateway::oauth::begin_authorization(&self.manager, name, &filed)
                 .await?,
         )
     }
 
-    /// Forget this person's own sign-in to linked Labby NAME.
+    /// Forget this person's own sign-ins to linked Labby NAME, whatever the
+    /// link looks like by now. An open relay ends with its sign-in.
     pub async fn sign_out(&self, name: &str) -> Result<Value, ToolError> {
-        let subject = self.person(name)?;
-        let config = self.config(name).await?;
-        self.check_personal(&config, subject).await?;
-        crate::dispatch::gateway::oauth::clear(&self.manager, name, subject).await?;
+        let person = self.person(name)?;
+        let config = self.manager.upstream_config(name).await;
+        if let Some(config) = config.as_ref().filter(|config| signs_in_people(config)) {
+            // Also stops a refresh in flight from storing the sign-in again.
+            let filed = person.filed_under(config.url.as_deref());
+            crate::dispatch::gateway::oauth::clear(&self.manager, name, &filed).await?;
+        }
+        let forgotten = self
+            .store()?
+            .clear_upstream_oauth_identities(name, &person.filed_prefix())
+            .await
+            .map_err(|error| ToolError::internal_message(format!("sign-out failed: {error}")))?;
+        if config.is_none() && forgotten == 0 {
+            return Err(unknown(name));
+        }
         Ok(json!({ "signed_out": true }))
     }
 
-    fn person(&self, name: &str) -> Result<&str, ToolError> {
+    fn person(&self, name: &str) -> Result<&Person, ToolError> {
         match &self.caller {
-            LinkCaller::Person(subject) => Ok(subject),
+            LinkCaller::Person(person) => Ok(person),
             LinkCaller::StaticToken => Err(signs_people_in(name)),
         }
     }
 
-    async fn config(&self, name: &str) -> Result<UpstreamConfig, ToolError> {
-        self.manager
-            .upstream_config(name)
-            .await
-            .ok_or_else(|| ToolError::UnknownInstance {
-                message: format!("no upstream named `{name}` on this Labby"),
-                valid: Vec::new(),
-            })
+    fn store(&self) -> Result<SqliteStore, ToolError> {
+        self.manager.oauth_sqlite().ok_or_else(|| ToolError::Sdk {
+            sdk_kind: "service_unavailable".to_string(),
+            message: "sign-in to other servers is not set up on this Labby".to_string(),
+        })
     }
 
-    /// Refuse a link that would reach the other Labby as anybody but SUBJECT:
-    /// one with a bearer token, a machine grant or a central Google login has
-    /// one identity for every caller.
-    async fn check_personal(
-        &self,
-        config: &UpstreamConfig,
-        subject: &str,
-    ) -> Result<(), ToolError> {
+    /// Refuse a link that would reach the other Labby as anybody but the
+    /// person asking, or whose sign-in is not one to its agent host.
+    async fn check_personal(&self, config: &UpstreamConfig) -> Result<(), ToolError> {
         let name = &config.name;
-        let personal = config.oauth.as_ref().is_some_and(|oauth| {
-            oauth.mode == UpstreamOauthMode::AuthorizationCodePkce
-                && !oauth.credential.is_google_provider()
-        });
-        if !personal {
-            return Err(ToolError::InvalidParam {
-                message: format!(
-                    "upstream `{name}` reaches that Labby with one credential for everybody, so it cannot open your own sessions there: link it with OAuth sign-in instead (`oauth` with mode `authorization_code_pkce`)"
-                ),
-                param: "upstream".to_string(),
-            });
+        let refused = |message: String| ToolError::InvalidParam {
+            message,
+            param: "upstream".to_string(),
+        };
+        if !signs_in_people(config) {
+            return Err(refused(format!(
+                "upstream `{name}` reaches that Labby with one credential for everybody, so it cannot open your own sessions there: link it with OAuth sign-in instead (`oauth` with mode `authorization_code_pkce`)"
+            )));
+        }
+        // A sign-in is for the link's own address, and the agent host takes
+        // only one for `/mcp`.
+        let protected_route = config
+            .url
+            .as_deref()
+            .and_then(|url| url::Url::parse(url).ok())
+            .is_some_and(|url| url.path().trim_end_matches('/').contains("/mcp/"));
+        if protected_route {
+            return Err(refused(format!(
+                "upstream `{name}` is linked at a protected route, and a sign-in there does not open that Labby's agent host: link it at its `/mcp` address"
+            )));
         }
         // Only a sign-in tells an OAuth link's server apart, and this one goes
         // to the server that issued it, so not knowing yet is no reason to stop.
-        self.check_labby(name, Some(subject), true).await
+        self.check_labby(name, true).await
     }
 
-    async fn check_labby(
-        &self,
-        name: &str,
-        subject: Option<&str>,
-        unknown_is_fine: bool,
-    ) -> Result<(), ToolError> {
+    async fn check_labby(&self, name: &str, unknown_is_fine: bool) -> Result<(), ToolError> {
+        // An OAuth link's server is known from the operator's connection.
         let scope = GatewayEnrichmentScope {
-            oauth_subject: subject.map(str::to_owned),
+            oauth_subject: Some(SHARED_GATEWAY_OAUTH_SUBJECT.to_string()),
             ..GatewayEnrichmentScope::default()
         };
         let status = self.manager.status_scoped(Some(name), &scope).await?;
@@ -198,30 +291,49 @@ impl Links {
         })
     }
 
-    async fn sign_in_token(&self, name: &str, subject: &str) -> Result<String, ToolError> {
+    async fn sign_in_token(&self, name: &str, filed: &str) -> Result<String, ToolError> {
         let oauth = self
             .manager
-            .upstream_oauth_manager_for_subject(name, subject)
+            .upstream_oauth_manager_for_subject(name, filed)
             .await?
             .ok_or_else(|| ToolError::Sdk {
                 sdk_kind: "service_unavailable".to_string(),
                 message: format!("sign-in to `{name}` is not set up on this Labby"),
             })?;
-        oauth
-            .access_token_for_subject(subject)
-            .await
-            .map_err(|error| match error.kind() {
-                "oauth_needs_reauth" => ToolError::Sdk {
-                    sdk_kind: error.kind().to_string(),
-                    message: format!(
-                        "you are not signed in to the linked Labby `{name}`: start with `agent_host.peers.sign_in`"
-                    ),
-                },
-                kind => ToolError::Sdk {
-                    sdk_kind: kind.to_string(),
-                    message: error.to_string(),
-                },
-            })
+        let token = async {
+            // Refreshes on a task of its own, so a client that hangs up here
+            // cannot lose the token the other Labby just rotated.
+            oauth.refresh_auth_client_if_due(filed).await?;
+            oauth.access_token_for_subject(filed).await
+        };
+        token.await.map_err(|error| match error.kind() {
+            "oauth_needs_reauth" => ToolError::Sdk {
+                sdk_kind: error.kind().to_string(),
+                message: format!(
+                    "you are not signed in to the linked Labby `{name}`: start with `agent_host.peers.sign_in`"
+                ),
+            },
+            kind => ToolError::Sdk {
+                sdk_kind: kind.to_string(),
+                message: error.to_string(),
+            },
+        })
+    }
+}
+
+/// Whether each person signs in to this link: one with a bearer token, a
+/// machine grant or a central Google login has one identity for every caller.
+fn signs_in_people(config: &UpstreamConfig) -> bool {
+    config.oauth.as_ref().is_some_and(|oauth| {
+        oauth.mode == UpstreamOauthMode::AuthorizationCodePkce
+            && !oauth.credential.is_google_provider()
+    })
+}
+
+fn unknown(name: &str) -> ToolError {
+    ToolError::UnknownInstance {
+        message: format!("no upstream named `{name}` on this Labby"),
+        valid: Vec::new(),
     }
 }
 
@@ -246,14 +358,14 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
     use super::*;
-    use crate::access::test_support::browser;
+    use crate::access::test_support::{browser, signed_in_at};
     use crate::dispatch::gateway::config_store::test_gateway_manager;
 
     /// This Labby with one OAuth link, `den`, and the sign-ins to it.
     struct Fixture {
         _directory: tempfile::TempDir,
         _peer: MockServer,
-        store: labby_auth::sqlite::SqliteStore,
+        store: SqliteStore,
         key: EncryptionKey,
         issuer: String,
         config: UpstreamConfig,
@@ -279,7 +391,7 @@ mod tests {
                 .mount(&peer)
                 .await;
             let directory = tempfile::tempdir().unwrap();
-            let store = labby_auth::sqlite::SqliteStore::open(directory.path().join("auth.db"))
+            let store = SqliteStore::open(directory.path().join("auth.db"))
                 .await
                 .unwrap();
             let config: UpstreamConfig = serde_json::from_value(json!({
@@ -314,7 +426,13 @@ mod tests {
             }
         }
 
+        /// SUBJECT signed in for the relay.
         async fn signed_in(&self, subject: &str, token: &str) {
+            let filed = filed(subject, self.config.url.as_deref());
+            self.stored(&filed, token).await;
+        }
+
+        async fn stored(&self, filed: &str, token: &str) {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -326,10 +444,18 @@ mod tests {
             let credentials =
                 StoredCredentials::new("here".into(), Some(response), Vec::new(), Some(now))
                     .with_issuer(Some(self.issuer.clone()));
-            SqliteCredentialStore::new(self.store.clone(), self.key.clone(), "den", subject)
+            SqliteCredentialStore::new(self.store.clone(), self.key.clone(), "den", filed)
                 .save(credentials)
                 .await
                 .unwrap();
+        }
+
+        async fn has(&self, upstream: &str, filed: &str) -> bool {
+            self.store
+                .find_upstream_oauth_credentials(upstream, filed)
+                .await
+                .unwrap()
+                .is_some()
         }
 
         async fn relink(&self, change: impl FnOnce(&mut UpstreamConfig)) {
@@ -361,8 +487,16 @@ mod tests {
         VerifiedIdentity::local_credential(authenticator, "credential").unwrap()
     }
 
-    fn token(request: &PeerRequest) -> &str {
-        request.headers()["authorization"].to_str().unwrap()
+    fn filed(subject: &str, url: Option<&str>) -> String {
+        let person = Person {
+            issuer: "https://accounts.google.com".into(),
+            subject: subject.into(),
+        };
+        person.filed_under(url)
+    }
+
+    fn token(request: &(PeerRequest, Option<SignIn>)) -> &str {
+        request.0.headers()["authorization"].to_str().unwrap()
     }
 
     #[tokio::test]
@@ -381,8 +515,10 @@ mod tests {
     async fn without_a_sign_in_nobody_elses_is_used() {
         let fixture = Fixture::new().await;
         fixture
-            .signed_in(SHARED_GATEWAY_OAUTH_SUBJECT, "operators-token")
+            .stored(SHARED_GATEWAY_OAUTH_SUBJECT, "operators-token")
             .await;
+        // What the gateway calls tools with for a person's other clients.
+        fixture.stored("ana", "anas-tools-token").await;
         fixture.signed_in("ben", "bens-token").await;
         let error = fixture.person("ana").request("den").await.unwrap_err();
         assert_eq!(error.kind(), "oauth_needs_reauth");
@@ -411,7 +547,6 @@ mod tests {
             for error in [
                 ana.request("den").await.unwrap_err(),
                 ana.sign_in("den").await.unwrap_err(),
-                ana.sign_out("den").await.unwrap_err(),
             ] {
                 assert_eq!(error.kind(), "invalid_param", "{error}");
             }
@@ -445,33 +580,132 @@ mod tests {
                 .find_upstream_oauth_state_owner(&query["state"], now)
                 .await
                 .unwrap(),
-            Some(("den".to_string(), "ana".to_string()))
+            Some((
+                "den".to_string(),
+                filed("ana", fixture.config.url.as_deref())
+            ))
         );
     }
 
     #[tokio::test]
     async fn signing_out_ends_only_your_own_sign_in() {
         let fixture = Fixture::new().await;
-        for (subject, token) in [
-            ("ana", "anas-token"),
-            ("ben", "bens-token"),
-            (SHARED_GATEWAY_OAUTH_SUBJECT, "operators-token"),
-        ] {
-            fixture.signed_in(subject, token).await;
-        }
+        fixture.signed_in("ana", "anas-token").await;
+        fixture.signed_in("ben", "bens-token").await;
+        fixture
+            .stored(SHARED_GATEWAY_OAUTH_SUBJECT, "operators-token")
+            .await;
+        fixture.stored("ana", "anas-tools-token").await;
         fixture.person("ana").sign_out("den").await.unwrap();
         let error = fixture.person("ana").request("den").await.unwrap_err();
         assert_eq!(error.kind(), "oauth_needs_reauth");
         let ben = fixture.person("ben").request("den").await.unwrap();
         assert_eq!(token(&ben), "Bearer bens-token");
-        assert!(
-            fixture
-                .store
-                .find_upstream_oauth_credentials("den", SHARED_GATEWAY_OAUTH_SUBJECT)
-                .await
-                .unwrap()
-                .is_some()
-        );
+        for other in [SHARED_GATEWAY_OAUTH_SUBJECT, "ana"] {
+            assert!(fixture.has("den", other).await, "{other}");
+        }
+    }
+
+    /// Agents working for somebody here call tools under the bare subject.
+    #[tokio::test]
+    async fn a_sign_in_for_sessions_is_not_one_for_tools() {
+        let fixture = Fixture::new().await;
+        fixture.signed_in("ana", "anas-token").await;
+        let tools = fixture
+            .manager
+            .upstream_oauth_manager_for_subject("den", "ana")
+            .await
+            .unwrap()
+            .unwrap();
+        let error = tools.access_token_for_subject("ana").await.unwrap_err();
+        assert_eq!(error.kind(), "oauth_needs_reauth");
+    }
+
+    #[tokio::test]
+    async fn the_same_subject_at_another_login_is_somebody_else() {
+        let fixture = Fixture::new().await;
+        fixture.signed_in("5", "anas-token").await;
+        let ben = Links::new(
+            Some(Arc::clone(&fixture.manager)),
+            "5",
+            Some(&signed_in_at("https://login.example", "5")),
+        )
+        .unwrap();
+        let error = ben.request("den").await.unwrap_err();
+        assert_eq!(error.kind(), "oauth_needs_reauth");
+        ben.sign_out("den").await.unwrap();
+        fixture.person("5").request("den").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_link_that_moves_does_not_take_the_sign_in_along() {
+        let fixture = Fixture::new().await;
+        fixture.signed_in("ana", "anas-token").await;
+        let elsewhere = Some("https://elsewhere.example/mcp".to_string());
+        fixture.relink(|config| config.url = elsewhere).await;
+        let error = fixture.person("ana").request("den").await.unwrap_err();
+        assert_eq!(error.kind(), "oauth_needs_reauth");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_can_be_forgotten_whatever_became_of_the_link() {
+        let fixture = Fixture::new().await;
+        let anas = filed("ana", fixture.config.url.as_deref());
+        let bens = filed("ben", fixture.config.url.as_deref());
+        fixture.signed_in("ana", "anas-token").await;
+        fixture.signed_in("ben", "bens-token").await;
+        fixture
+            .relink(|config| {
+                config.oauth = None;
+                config.bearer_token_env = Some("DEN_LINK_TOKEN".into());
+            })
+            .await;
+        fixture.person("ana").sign_out("den").await.unwrap();
+        assert!(!fixture.has("den", &anas).await);
+
+        fixture.signed_in("ana", "anas-token").await;
+        fixture.manager.replace_config_for_tests(Vec::new()).await;
+        fixture.person("ana").sign_out("den").await.unwrap();
+        assert!(!fixture.has("den", &anas).await);
+        let error = fixture.person("ana").sign_out("den").await.unwrap_err();
+        assert_eq!(error.kind(), "unknown_instance");
+        assert!(fixture.has("den", &bens).await);
+    }
+
+    /// The sign-in for a protected route is not one for the agent host.
+    #[tokio::test]
+    async fn a_link_at_a_protected_route_is_refused_before_a_sign_in() {
+        let fixture = Fixture::new().await;
+        let route = Some("https://den.example/mcp/team-skills".to_string());
+        fixture.relink(|config| config.url = route).await;
+        let error = fixture.person("ana").sign_in("den").await.unwrap_err();
+        assert!(error.user_message().contains("protected route"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_open_relay_ends_with_its_own_sign_in() {
+        let fixture = Fixture::new().await;
+        fixture.signed_in("ana", "anas-token").await;
+        fixture.signed_in("ben", "bens-token").await;
+        let (_, ana) = fixture.person("ana").request("den").await.unwrap();
+        let (_, ben) = fixture.person("ben").request("den").await.unwrap();
+        fixture.person("ana").sign_out("den").await.unwrap();
+        let wait = SIGNED_IN_CHECK * 2;
+        tokio::time::timeout(wait, ana.unwrap().ended())
+            .await
+            .expect("ana's relay ends");
+        tokio::time::timeout(wait, ben.unwrap().ended())
+            .await
+            .expect_err("ben's relay stays");
+    }
+
+    #[test]
+    fn only_a_relay_sign_in_names_another_subject() {
+        let url = Some("https://den.example/mcp");
+        assert_eq!(sign_in_subject(&filed("ana", url)).as_deref(), Some("ana"));
+        for other in ["ana", "5", "gateway", r#"["ana","b","c","d"]"#] {
+            assert_eq!(sign_in_subject(other), None, "{other}");
+        }
     }
 
     #[tokio::test]
