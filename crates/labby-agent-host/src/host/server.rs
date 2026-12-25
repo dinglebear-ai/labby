@@ -1657,7 +1657,7 @@ async fn read_history<S, P, A, M>(
         });
         return;
     };
-    let (record, config) = {
+    let record = {
         let mut core = inner.dispatcher.lock();
         let Some(entry) = core.sessions.get_mut(uri) else {
             return;
@@ -1667,7 +1667,8 @@ async fn read_history<S, P, A, M>(
             entry.reading = false;
             return;
         }
-        (entry.record.clone(), entry.state.config.clone())
+        entry.kept_settings = entry.state.config.clone().map(|config| config.values);
+        entry.record.clone()
     };
     let failed = match record {
         None => None,
@@ -1696,15 +1697,16 @@ async fn read_history<S, P, A, M>(
     };
     {
         let mut core = inner.dispatcher.lock();
-        if let Some(entry) = core.sessions.get_mut(uri) {
+        let kept = core.sessions.get_mut(uri).and_then(|entry| {
             entry.reading = false;
-        }
+            entry.kept_settings.take()
+        });
         // What the agent started with is not what the session goes on with.
         let now = core.session_state(uri).and_then(|state| state.config);
-        if let Some(before) = config
-            && now.is_some_and(|now| now.values != before.values)
+        if let Some(kept) = kept
+            && now.is_some_and(|now| now.values != kept)
         {
-            publish_values(&mut core, uri, &before.values);
+            publish_values(&mut core, uri, &kept);
         }
     }
     if let Some(message) = failed {
@@ -2709,9 +2711,17 @@ async fn discard_workspace(folder: &Path) {
             return;
         }
     }
-    if let Err(error) = tokio::fs::remove_dir_all(&aside).await {
-        tracing::warn!(surface = "agent_host", kind = ?error.kind(), "could not delete a discarded session folder");
+    if crate::remove_tree(&aside).await.is_ok() {
+        return;
     }
+    // A terminal of the session may still write in it, for as long as its
+    // programs have to stop.
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        if let Err(error) = crate::remove_tree(&aside).await {
+            tracing::warn!(surface = "agent_host", %error, "could not delete a discarded session folder");
+        }
+    });
 }
 
 /// The folder a session with no working directory runs in ([`workspace_of`]),

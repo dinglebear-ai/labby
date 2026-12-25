@@ -812,6 +812,42 @@ async fn reading_a_chat_keeps_its_settings_and_its_place_in_the_list() {
     assert_eq!(changed_at(&after), changed_at(&before));
 }
 
+/// A setting a client changes meanwhile does not jump back once it is read.
+#[tokio::test]
+async fn a_setting_changed_while_a_chat_is_read_stays_changed() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("modes1").await;
+    let session = "ahp-session:/modes1";
+    let gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": session})).await;
+    alice.call("subscribe", json!({"channel": chat})).await;
+    for _ in 0..200 {
+        let core = host.dispatcher();
+        if core.lock().sessions[session].kept_settings.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let changed = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(session, 1, changed).await;
+    gate.add_permits(5);
+    alice
+        .wait(|m| {
+            action_of(m, "session/metaChanged")
+                && m["params"]["action"]["_meta"]["acp"]["method"] == "session/load"
+        })
+        .await;
+    let shown = alice
+        .seen
+        .iter()
+        .filter(|m| action_of(m, "session/configChanged"))
+        .map(|m| m["params"]["action"]["config"]["mode"].clone())
+        .collect::<Vec<_>>();
+    assert!(
+        !shown.is_empty() && shown.iter().all(|mode| mode == "code"),
+        "{shown:?}"
+    );
+}
+
 /// A client that comes back is not sent a new snapshot, and still sees a chat
 /// that could not be read before.
 #[tokio::test]
@@ -1630,6 +1666,89 @@ async fn a_failed_start_removes_the_folder_it_made() {
         store.2.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+/// An agent can nest folders without end; deleting them must not end Labby.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_session_folder_nested_very_deep_is_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let (host, ..) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude"}),
+        )
+        .await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let folder = root.path().join("7331");
+    let mut dir =
+        cap_std::fs::Dir::open_ambient_dir(&folder, cap_std::ambient_authority()).unwrap();
+    for _ in 0..20_000 {
+        dir.create_dir("d").unwrap();
+        dir = dir.open_dir("d").unwrap();
+    }
+    drop(dir);
+    let gone = json!({"channel": "ahp-session:/s1", "_meta": {"acp": {"wait": true}}});
+    alice.call("disposeSession", gone).await;
+    let gone = emptied(root.path()).await;
+    // Not left to the temporary folder's own cleanup, which recurses.
+    std::process::Command::new("rm")
+        .args(["-rf", "--"])
+        .arg(root.path())
+        .status()
+        .unwrap();
+    assert!(gone, "the folder is still there");
+}
+
+/// Whether nothing is left in `folder` in time.
+async fn emptied(folder: &std::path::Path) -> bool {
+    for _ in 0..1000 {
+        if std::fs::read_dir(folder).unwrap().count() == 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// What a session still had running can keep its folder from being deleted at
+/// first. A closed folder stands in for that here.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_folder_that_could_not_be_deleted_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let (host, ..) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    alice
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/s1", "provider": "claude"}),
+        )
+        .await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let folder = root.path().join("7331");
+    let closed = folder.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::write(closed.join("file"), "kept").unwrap();
+    let mode = |bits| std::fs::Permissions::from_mode(bits);
+    std::fs::set_permissions(&closed, mode(0o500)).unwrap();
+    let gone = json!({"channel": "ahp-session:/s1", "_meta": {"acp": {"wait": true}}});
+    alice.call("disposeSession", gone).await;
+    while folder.exists() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let aside = std::fs::read_dir(root.path()).unwrap().next();
+    let closed = aside.unwrap().unwrap().path().join("closed");
+    std::fs::set_permissions(&closed, mode(0o700)).unwrap();
+    assert!(emptied(root.path()).await);
 }
 
 /// A link put in place of a session's folder goes, and what it names stays.
