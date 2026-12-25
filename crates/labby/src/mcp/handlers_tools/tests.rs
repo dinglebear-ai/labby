@@ -3582,8 +3582,9 @@ impl ServerHandler for ColdSubsetUpstream {
     }
 }
 
-#[tokio::test]
-async fn protected_subset_first_list_tools_discovers_its_allowed_upstream() {
+async fn cold_subset_upstream(
+    name: &str,
+) -> (crate::config::UpstreamConfig, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("listener");
@@ -3601,9 +3602,79 @@ async fn protected_subset_first_list_tools_discovers_its_allowed_upstream() {
             .expect("upstream server");
     });
 
-    let mut upstream = fixture_upstream_config("cold-subset");
+    let mut upstream = fixture_upstream_config(name);
     upstream.url = Some(format!("http://{address}/mcp"));
     upstream.proxy_resources = false;
+    (upstream, upstream_task)
+}
+
+#[tokio::test]
+async fn root_first_list_tools_discovers_upstreams_without_waiting_for_a_silent_one() {
+    let (upstream, upstream_task) = cold_subset_upstream("cold").await;
+    let silent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut silent = fixture_upstream_config("silent");
+    silent.url = Some(format!(
+        "http://{}/mcp",
+        silent_listener.local_addr().unwrap()
+    ));
+    let pool = Arc::new(UpstreamPool::new());
+    pool.seed_lazy_upstreams(&[silent.clone(), upstream.clone()])
+        .await;
+    let manager = code_mode_manager_with_pool_multi(false, vec![silent, upstream], pool).await;
+    let mut config = manager.current_config().await;
+    config.gateway.mcp_list_warm_timeout_ms = Some(2_000);
+    manager.seed_config_unchecked_for_tests(config).await;
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        running
+            .service()
+            .list_tools_impl(None, scoped_context(running.peer().clone(), &["mcp:read"])),
+    )
+    .await
+    .expect("the listing is bounded by the warm-up budget")
+    .expect("list tools");
+    assert!(
+        result
+            .tools
+            .iter()
+            .any(|tool| tool.name.as_ref() == "cold_subset_tool"),
+        "{:?}",
+        result.tools
+    );
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn calling_a_tool_nobody_offers_is_an_unknown_tool_error() {
+    let pool = Arc::new(UpstreamPool::new());
+    let upstreams = vec![
+        fixture_upstream_config("first"),
+        fixture_upstream_config("second"),
+    ];
+    let manager = code_mode_manager_with_pool_multi(false, upstreams, pool).await;
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let text = call_tool_error_text(server, "no_such_tool").await;
+    let envelope: Value = serde_json::from_str(&text).expect("error envelope");
+    assert_eq!(envelope["error"]["kind"], "unknown_tool", "{envelope}");
+}
+
+#[tokio::test]
+async fn protected_subset_first_list_tools_discovers_its_allowed_upstream() {
+    let (upstream, upstream_task) = cold_subset_upstream("cold-subset").await;
     let pool = Arc::new(UpstreamPool::new());
     let manager = code_mode_manager_with_pool(false, upstream, pool).await;
     let server = test_server(
