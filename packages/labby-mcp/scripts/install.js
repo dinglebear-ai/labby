@@ -7,6 +7,7 @@ const http = require("node:http");
 const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
+const { pipeline } = require("node:stream");
 const { spawnSync } = require("node:child_process");
 const {
   binaryPath,
@@ -20,30 +21,63 @@ function log(message) {
   process.stderr.write(`labby: ${message}\n`);
 }
 
-function download(url, destination) {
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+const MAX_REDIRECTS = 5;
+// Covers name lookup, connection, response headers, and gaps between data.
+const IDLE_TIMEOUT_MS = 30_000;
+
+// Leave out credentials and signed query strings.
+function shown(url) {
+  return url.origin + url.pathname;
+}
+
+function download(url, destination, { idleTimeoutMs = IDLE_TIMEOUT_MS, redirects = 0 } = {}) {
   return new Promise((resolve, reject) => {
-    const client = url.startsWith("http:") ? http : https;
-    const request = client.get(url, (response) => {
-      if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
-        response.resume();
-        download(response.headers.location, destination).then(resolve, reject);
+    const target = new URL(url);
+    if (!["https:", "http:"].includes(target.protocol)) {
+      throw new Error(`unsupported download address ${shown(target)}`);
+    }
+    const client = target.protocol === "http:" ? http : https;
+    const request = client.get(target, { timeout: idleTimeoutMs }, (response) => {
+      if (REDIRECT_STATUSES.includes(response.statusCode)) {
+        request.destroy();
+        try {
+          const next = redirectTarget(target, response.headers.location, redirects);
+          download(next, destination, { idleTimeoutMs, redirects: redirects + 1 }).then(resolve, reject);
+        } catch (error) {
+          reject(error);
+        }
         return;
       }
 
       if (response.statusCode !== 200) {
-        response.resume();
-        reject(new Error(`download failed (${response.statusCode}) from ${url}`));
+        request.destroy();
+        reject(new Error(`download failed (${response.statusCode}) from ${shown(target)}`));
         return;
       }
 
-      const file = fs.createWriteStream(destination, { mode: 0o600 });
-      response.pipe(file);
-      file.on("finish", () => file.close(resolve));
-      file.on("error", reject);
+      pipeline(response, fs.createWriteStream(destination, { mode: 0o600 }), (error) => {
+        if (error) reject(new Error(`download interrupted from ${shown(target)}: ${error.message}`));
+        else resolve();
+      });
     });
 
-    request.on("error", reject);
+    request.on("timeout", () => {
+      request.destroy(new Error(`no data for ${idleTimeoutMs / 1000} seconds`));
+    });
+    // After the response started, the pipeline reports the failure instead.
+    request.on("error", (error) => reject(new Error(`download failed from ${shown(target)}: ${error.message}`)));
   });
+}
+
+function redirectTarget(current, location, redirects) {
+  if (redirects >= MAX_REDIRECTS) throw new Error(`too many redirects, last from ${shown(current)}`);
+  if (!location) throw new Error(`redirect without a location from ${shown(current)}`);
+  const next = new URL(location, current);
+  if (current.protocol === "https:" && next.protocol !== "https:") {
+    throw new Error(`refusing a redirect from HTTPS to ${shown(next)}`);
+  }
+  return next;
 }
 
 function sha256(file) {
@@ -222,13 +256,16 @@ function installArchive(archive, root, target, version) {
 }
 
 if (require.main === module) {
-  main().catch((error) => {
-    log(error.message);
-    process.exitCode = 1;
-  });
+  // Success is reported, never assumed: Node exits 0 if a promise never settles.
+  process.exitCode = 1;
+  main().then(
+    () => { process.exitCode = 0; },
+    (error) => log(error.message),
+  );
 }
 
 module.exports = {
+  download,
   extract,
   installArchive,
   installationValid,
