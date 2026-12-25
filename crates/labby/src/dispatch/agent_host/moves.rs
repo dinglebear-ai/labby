@@ -320,8 +320,8 @@ async fn carry(
     progress.tell(|about| about.given_up = None);
     let id = offer["manifest"]["move"].clone();
     let copied = copy(uri, &offer, wanted, from, to, progress).await;
-    let folders = match copied {
-        Ok(folders) => folders,
+    let accepted = match copied {
+        Ok(accepted) => accepted,
         Err(error) => {
             // Nothing was given up yet. Should either not hear this, a closed
             // connection or a while of silence does the same.
@@ -347,8 +347,9 @@ async fn carry(
         .map_err(|error| unfinished(&error))?;
     Ok(json!({
         "session": uri,
-        "working_directories": folders,
+        "working_directories": accepted["workingDirectories"],
         "skipped_files": offer["skipped"],
+        "dropped_comments": accepted["droppedComments"],
     }))
 }
 
@@ -362,8 +363,8 @@ fn unfinished(error: &ToolError) -> ToolError {
     }
 }
 
-/// Copy everything to TO and have it checked there. Returns the folders the
-/// session gets.
+/// Copy everything to TO and have it checked there. Returns what `receive`
+/// answered.
 async fn copy(
     uri: &str,
     offer: &Value,
@@ -411,7 +412,7 @@ async fn copy(
         }
     }
     to.ask(uri, "check", json!({"move": id})).await?;
-    Ok(accepted["workingDirectories"].clone())
+    Ok(accepted)
 }
 
 /// The two ends of a connection to a host.

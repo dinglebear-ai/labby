@@ -588,8 +588,15 @@ servers. Only the Labby that has the link or the device can do it, in either dir
 
 Project files are not copied: the folder must be there already, for example as a checkout of
 the same repository. A session with no working directory takes its own folder along, without
-empty folders, symbolic links and special files; `skipped_files` in the answer counts the links
-and special files.
+symbolic links and special files, which `skipped_files` in the answer counts.
+
+Everything you gave the session goes along as it is, also what was right for the first machine
+only: its permission mode, so one that asks nothing before it acts does not ask there either; the
+further folders in its options; and its MCP servers, with their commands and the secrets in their
+settings. Look at these before you move a session to a machine that you trust less or that has
+other things to lose. Comments on files get the folders there; those on files outside the
+session's folders are dropped, and `dropped_comments` in the answer counts them. If the Labby there is older and does not know one of the
+settings, it refuses the session: update it first.
 
 The session must be at rest: no turn, question or queued message, and not open in another
 Claude Code. [Its other chats](#several-chats-in-a-session) move with it, all of them or none, so
@@ -602,12 +609,19 @@ goes on where it was. If something fails after that, the error is
 `agent_host_move_unfinished`: the session may be on neither Labby until you ask for the same move
 again, which finishes it.
 
+A Codex fork needs the chat it was forked from. A copy of that chat, up to where the fork begins,
+goes along, and the chat itself stays. Codex there lists that copy too; go on with the chat where
+it is, not with the copy, or the two can no longer be brought together. A chat of which a fork
+stays behind cannot move; move or delete the fork first. Codex compresses old chats after a
+while, and such a chat cannot move, nor a fork of it. An archived Codex chat leaves Codex's
+archive to move. If it stays and is archived in Labby, it goes back.
+
 Labby does not see a Codex session that is open in a terminal, as it does a Claude one. Close it
 there first: that Codex would go on with the old history.
 
 The old history stays on the first machine, renamed so that no agent lists or resumes it:
 `labby-moved-<agent session id>` and `labby-moved-<agent session id>-files` beside where the
-agent had it, and the session's own folder as `agent-host/moved/<session id in hex>.files`. Delete
+agent had it, also with accounts of a [pool](#pools) that it ran under before, and the session's own folder as `agent-host/moved/<session id in hex>.files`. Delete
 them when you no longer want them. Moving the session back removes them. Until then no new
 session on that Labby can have the same id. Should the copy on the other machine be lost before
 the move is finished, rename the history back and open it as a new session, by its agent session

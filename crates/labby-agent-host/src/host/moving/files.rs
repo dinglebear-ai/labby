@@ -4,8 +4,9 @@
 //! Claude Code keeps `projects/<folder>/<id>.jsonl` under its config folder,
 //! with a folder `<id>/` beside it for subagents and long tool output. Codex
 //! keeps `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl` under `CODEX_HOME`,
-//! or the same file under `archived_sessions/`. Neither format is promised by
-//! its maker. What is not found where it is expected is not moved.
+//! or the same file under `archived_sessions/`. A fork's file goes on from its
+//! original's, so Codex needs both. Neither format is promised by its maker.
+//! What is not found where it is expected is not moved.
 //!
 //! Everything here blocks.
 
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::AgentHistory;
+use crate::accounts::codex;
 
 /// The most one move copies.
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -36,6 +38,8 @@ pub(super) type Outcome<T> = Result<T, String>;
 pub(super) enum Place {
     /// The agent's transcript, one a session. The name is the file's.
     Transcript,
+    /// The transcript of a Codex session that this one is a fork of.
+    Original,
     /// A file in the folder beside it. The name is the path in that folder.
     Beside,
     /// A file in the session's private folder, by its path there.
@@ -56,6 +60,18 @@ pub(super) struct Entry {
     pub(super) sha256: String,
     #[serde(default)]
     pub(super) executable: bool,
+    /// It is an empty folder.
+    #[serde(default)]
+    pub(super) folder: bool,
+}
+
+/// Where one chat's files are.
+#[derive(Default)]
+pub(super) struct Source {
+    pub(super) transcript: Option<Transcript>,
+    /// With how much of each is wanted.
+    pub(super) originals: Vec<(PathBuf, u64)>,
+    pub(super) workspace: Option<PathBuf>,
 }
 
 /// A session's history as its agent keeps it.
@@ -147,23 +163,11 @@ pub(super) fn find(history: &AgentHistory, id: &str) -> Outcome<Option<Transcrip
             }
         }
         AgentHistory::Codex(home) => {
-            let ending = format!("-{id}.jsonl");
-            let is_rollout = |file: &PathBuf| {
-                let name = file.file_name().and_then(|name| name.to_str());
-                name.is_some_and(|name| name.starts_with("rollout-") && name.ends_with(&ending))
-                    && file.is_file()
-            };
-            found.extend(
-                children(&home.join("archived_sessions"))?
-                    .into_iter()
-                    .filter(is_rollout),
-            );
-            for year in children(&home.join("sessions"))? {
-                for month in children(&year)? {
-                    for day in children(&month)? {
-                        found.extend(children(&day)?.into_iter().filter(is_rollout));
-                    }
-                }
+            found = rollouts(home, id)?;
+            if found.iter().any(|file| codex::is_compressed(file)) {
+                return Err(
+                    "Codex has compressed its history of this chat there, so it cannot move".into(),
+                );
             }
         }
     }
@@ -171,6 +175,120 @@ pub(super) fn find(history: &AgentHistory, id: &str) -> Outcome<Option<Transcrip
         return Err("the agent has this session's history in more than one place".to_owned());
     }
     Ok(found.pop().map(|main| Transcript::new(main, id)))
+}
+
+/// Codex's files of session ID.
+fn rollouts(home: &Path, id: &str) -> Outcome<Vec<PathBuf>> {
+    codex::rollouts(home, id).map_err(|error| error.to_string())
+}
+
+/// Whether Codex keeps this transcript in its archive.
+pub(super) fn is_archived(history: &AgentHistory, transcript: &Transcript) -> bool {
+    matches!(history, AgentHistory::Codex(home)
+        if transcript.main.starts_with(home.join("archived_sessions")))
+}
+
+/// The transcripts that TRANSCRIPT goes on from, and how much of each: a fork's
+/// original up to where it branched off, and that one's, up to the first.
+pub(super) fn originals(
+    history: &AgentHistory,
+    transcript: &Transcript,
+) -> Outcome<Vec<(PathBuf, u64)>> {
+    let AgentHistory::Codex(home) = history else {
+        return Ok(Vec::new());
+    };
+    let mut files: Vec<(PathBuf, u64)> = Vec::new();
+    loop {
+        let last = files.last().map_or(&transcript.main, |(file, _)| file);
+        let base = codex::base(last).map_err(|error| error.to_string())?;
+        let Some((id, end)) = base else {
+            return Ok(files);
+        };
+        let file = rollouts(home, &id)?
+            .pop()
+            .filter(|file| *file != transcript.main && files.iter().all(|(one, _)| one != file))
+            .ok_or("this chat is a fork, and Codex does not have the chat it goes on from")?;
+        codex::is_plain(&file).map_err(|error| error.to_string())?;
+        let size = std::fs::metadata(&file)
+            .map_err(|error| said("could not read the agent's history", &error))?
+            .len();
+        files.push((file, end.unwrap_or(size).min(size)));
+    }
+}
+
+/// Whether a fork that stays needs a chat. GOING are the agent sessions that
+/// are taken from the same place.
+pub(super) fn is_needed(history: &AgentHistory, id: &str, going: &[String]) -> Outcome<bool> {
+    match history {
+        AgentHistory::Codex(home) => {
+            codex::has_fork(home, id, going).map_err(|error| error.to_string())
+        }
+        AgentHistory::Claude(_) => Ok(false),
+    }
+}
+
+/// The copy of a chat with an account that it ran under before, compressed or
+/// not.
+pub(super) fn find_copy(history: &AgentHistory, id: &str) -> Outcome<Option<Transcript>> {
+    let AgentHistory::Codex(home) = history else {
+        return Ok(None);
+    };
+    let mut files = rollouts(home, id)?;
+    if files.len() > 1 {
+        return Err("Codex has an old copy of this chat in more than one place".to_owned());
+    }
+    Ok(files.pop().map(|main| Transcript::new(main, id)))
+}
+
+/// What there is of a Codex session that comes.
+pub(super) enum There {
+    Nothing,
+    /// All that came, or more.
+    Enough,
+    /// The beginning of what came.
+    Less(PathBuf),
+}
+
+/// What Codex has of the session whose transcript was RECEIVED. It can have a
+/// copy that a fork brought along, and only ever adds to a file.
+pub(super) fn there(history: &AgentHistory, entry: &Entry, received: &Path) -> Outcome<There> {
+    let AgentHistory::Codex(home) = history else {
+        return Ok(There::Nothing);
+    };
+    let is_original = entry.place == Place::Original;
+    let files = rollouts(home, &rollout_id(&entry.name)?)?;
+    let file = match files.as_slice() {
+        [] => return Ok(There::Nothing),
+        [file] => file,
+        _ => return Err("the agent has this session's history in more than one place".into()),
+    };
+    let is_packed = codex::is_compressed(file);
+    let failed = |error: io::Error| said("could not read the agent's history", &error);
+    if is_same(file, entry) {
+        Ok(There::Enough)
+    } else if !is_packed && begins_with(received, file).map_err(failed)? {
+        Ok(There::Less(file.clone()))
+    } else if is_original && begins_with(file, received).map_err(failed)? {
+        Ok(There::Enough)
+    } else if is_packed {
+        Err("Codex has compressed its history of this chat there, and it is not all of it".into())
+    } else {
+        Err("this machine's agent already has the session, with other messages in it".into())
+    }
+}
+
+/// The session id in the name of a rollout.
+pub(super) fn rollout_id(name: &str) -> Outcome<String> {
+    codex::id_in(Path::new(name))
+        .map(|id| id.to_string())
+        .ok_or_else(|| "the session's history has an unexpected file name".to_owned())
+}
+
+/// Whether the file ALL begins with everything in PART.
+fn begins_with(all: &Path, part: &Path) -> io::Result<bool> {
+    let (size, hash) = digest(part)?;
+    let beginning = codex::read(all)?.take(size);
+    Ok(digest_of(beginning)? == (size, hash))
 }
 
 /// Where the transcript called NAME goes on this machine, for a session that
@@ -257,23 +375,22 @@ pub(super) fn inside(name: &str) -> Outcome<PathBuf> {
 
 /// Everything that moves: for each chat its transcript first and the rest by
 /// name, with where each file is now, and how many links and other special
-/// files stay behind. A chat is given as its transcript and private folder.
-pub(super) fn list(
-    chats: &[(Option<Transcript>, Option<PathBuf>)],
-) -> Outcome<(Vec<Entry>, Vec<PathBuf>, usize)> {
+/// files stay behind.
+pub(super) fn list(chats: &[Source]) -> Outcome<(Vec<Entry>, Vec<PathBuf>, usize)> {
     let mut files = Vec::new();
     let mut skipped = 0;
-    for (chat, (transcript, workspace)) in chats.iter().enumerate() {
+    for (chat, source) in chats.iter().enumerate() {
         let mut own = Vec::new();
-        if let Some(there) = transcript {
+        let originals = source.originals.iter();
+        own.extend(originals.map(|(file, _)| (Place::Original, file.clone(), String::new())));
+        if let Some(there) = &source.transcript {
             own.push((Place::Transcript, there.main.clone(), String::new()));
             walk(&there.beside, "", Place::Beside, 0, &mut own, &mut skipped)?;
         }
-        if let Some(workspace) = workspace {
+        if let Some(workspace) = &source.workspace {
             walk(workspace, "", Place::Workspace, 0, &mut own, &mut skipped)?;
         }
-        let first = usize::from(transcript.is_some());
-        own[first..].sort_by(|a, b| (a.0 as u8, &a.2).cmp(&(b.0 as u8, &b.2)));
+        own.sort_by(|a, b| (a.0 as u8, &a.2).cmp(&(b.0 as u8, &b.2)));
         files.extend(own.into_iter().map(|file| (chat, file)));
         within_limits(files.len(), 0)?;
     }
@@ -281,7 +398,7 @@ pub(super) fn list(
     let mut entries = Vec::with_capacity(files.len());
     let mut paths = Vec::with_capacity(files.len());
     for (chat, (place, path, mut name)) in files {
-        if place == Place::Transcript {
+        if matches!(place, Place::Transcript | Place::Original) {
             name = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -290,16 +407,29 @@ pub(super) fn list(
         }
         let failed = |error: io::Error| said("could not read the session's files", &error);
         let about = std::fs::metadata(&path).map_err(failed)?;
-        total += about.len();
-        within_limits(0, total)?;
-        let (size, sha256) = digest(&path).map_err(failed)?;
+        let folder = about.is_dir();
+        let mut originals = chats[chat].originals.iter();
+        let part = originals.find(|(file, _)| place == Place::Original && *file == path);
+        let (size, sha256) = if folder {
+            digest_of(io::empty())
+        } else {
+            let wanted = part.map_or(about.len(), |(_, wanted)| *wanted);
+            total += wanted;
+            within_limits(0, total)?;
+            match part {
+                Some(_) => File::open(&path).and_then(|file| digest_of(file.take(wanted))),
+                None => digest(&path),
+            }
+        }
+        .map_err(failed)?;
         entries.push(Entry {
             chat,
             place,
             name,
             size,
             sha256,
-            executable: is_executable(&about),
+            executable: !folder && is_executable(&about),
+            folder,
         });
         paths.push(path);
     }
@@ -351,7 +481,12 @@ fn walk(
         let about = std::fs::symlink_metadata(&path)
             .map_err(|error| said("could not read the session's files", &error))?;
         if about.is_dir() {
+            let before = files.len();
             walk(&path, &name, place, depth + 1, files, skipped)?;
+            // An empty one can matter, as `.git/refs` does.
+            if files.len() == before {
+                files.push((place, path, name));
+            }
         } else if about.is_file() {
             files.push((place, path, name));
             within_limits(files.len(), 0)?;
@@ -374,7 +509,10 @@ fn is_executable(_: &std::fs::Metadata) -> bool {
 
 /// A file's size and SHA-256, both of the same reading.
 pub(super) fn digest(path: &Path) -> io::Result<(u64, String)> {
-    let mut file = File::open(path)?;
+    digest_of(File::open(path)?)
+}
+
+fn digest_of(mut file: impl Read) -> io::Result<(u64, String)> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 256 * 1024];
     let mut size = 0;
@@ -499,16 +637,46 @@ pub(super) fn give_back(from: &Transcript, kept: &Transcript) -> Outcome<()> {
     settle(from.main.parent().unwrap_or(Path::new("."))).map_err(failed)
 }
 
-/// Whether the session left, for good: the agent's transcript is gone and the
-/// kept one is there.
-pub(super) fn is_away(from: &Transcript, kept: &Transcript) -> Outcome<bool> {
-    Ok(!exists(&from.main)? && exists(&kept.main)?)
+/// Whether the session that left is still kept. The agent can have the
+/// beginning of it again, for a fork that came.
+pub(super) fn is_kept(kept: &Transcript) -> Outcome<bool> {
+    exists(&kept.main)
+}
+
+/// Refuse names that this machine's disk does not keep apart, by making a file
+/// for each below FOLDER. Which those are differs: by case, by how an accent is
+/// written, or a file and a folder of one name.
+pub(super) fn try_names(folder: &Path, entries: &[Entry]) -> Outcome<()> {
+    for entry in entries {
+        let root = folder.join(format!("{}-{}", entry.chat, entry.place as u8));
+        let path = root.join(inside(&entry.name)?);
+        let made = private_folder(path.parent().unwrap_or(&root)).and_then(|()| {
+            if entry.folder {
+                std::fs::create_dir(&path)
+            } else {
+                private(OpenOptions::new().write(true).create_new(true))
+                    .open(&path)
+                    .map(drop)
+            }
+        });
+        made.map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => {
+                "the session has two files whose names are the same on this machine".to_owned()
+            }
+            _ => said("this machine cannot have a file of the session", &error),
+        })?;
+    }
+    std::fs::remove_dir_all(folder)
+        .map_err(|error| said("could not remove a file of the session", &error))
 }
 
 /// Copy a received file to where it belongs. One that is there already must be
 /// the same: nothing is ever replaced.
 pub(super) fn put(received: &Path, entry: &Entry, target: &Path) -> Outcome<()> {
-    let failed = |error: io::Error| said("could not put the session's files in place", &error);
+    if entry.folder {
+        return private_folder(target)
+            .map_err(|error| said("could not put the session's files in place", &error));
+    }
     if exists(target)? {
         return if is_same(target, entry) {
             Ok(())
@@ -516,6 +684,16 @@ pub(super) fn put(received: &Path, entry: &Entry, target: &Path) -> Outcome<()> 
             Err("another file is in the place of one of the session's files".to_owned())
         };
     }
+    write_copy(received, entry, target, false)
+}
+
+/// [`put`] over a file of which [`there`] said that it has [`There::Less`].
+pub(super) fn put_over(received: &Path, entry: &Entry, target: &Path) -> Outcome<()> {
+    write_copy(received, entry, target, true)
+}
+
+fn write_copy(received: &Path, entry: &Entry, target: &Path, over: bool) -> Outcome<()> {
+    let failed = |error: io::Error| said("could not put the session's files in place", &error);
     if !is_same(received, entry) {
         return Err("a file of the session was damaged after it arrived".to_owned());
     }
@@ -531,7 +709,11 @@ pub(super) fn put(received: &Path, entry: &Entry, target: &Path) -> Outcome<()> 
                 .set_permissions(std::fs::Permissions::from_mode(0o700))?;
         }
         new.as_file().sync_all()?;
-        new.persist_noclobber(target)?;
+        if over {
+            new.persist(target)?;
+        } else {
+            new.persist_noclobber(target)?;
+        }
         settle(folder)
     };
     copy().map_err(failed)

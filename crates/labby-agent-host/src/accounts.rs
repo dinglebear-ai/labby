@@ -17,7 +17,7 @@
 //! there is just one. Accounts can be grouped in [`Pool`]s. Team accounts are a
 //! later phase.
 
-mod codex;
+pub(crate) mod codex;
 mod login;
 mod machine;
 mod pools;
@@ -684,6 +684,7 @@ impl AccountResolver for Accounts {
         provider: ProviderKind,
         account: &AccountId,
         session: &str,
+        going: &[String],
     ) -> Result<Vec<AccountLaunch>> {
         let mut copies = Vec::new();
         if provider != ProviderKind::Codex {
@@ -696,7 +697,8 @@ impl AccountResolver for Accounts {
                     return Ok((launch, codex::Kept::Missing));
                 };
                 let (home, session) = (PathBuf::from(home.expose()), session.to_owned());
-                let copy = move || codex::copy_in(&home, &session);
+                let going = going.to_vec();
+                let copy = move || codex::copy_in(&home, &session, &going);
                 let copy = tokio::task::spawn_blocking(copy)
                     .await
                     .map_err(join_error)??;
@@ -722,7 +724,7 @@ impl AccountResolver for Accounts {
                     } else {
                         "a later session there cannot be read, and may be a fork of it"
                     },
-                    "kept a deleted chat's copy with an account"
+                    "kept a copy of a chat that goes with an account"
                 ),
                 // Such as the machine's own login, which its owner may not use
                 // any more. That must not keep every other chat from going.
@@ -731,7 +733,7 @@ impl AccountResolver for Accounts {
                     account = %other.id,
                     kind = error.kind(),
                     %error,
-                    "could not look for a deleted chat's copy with an account"
+                    "could not look for a copy of a chat that goes with an account"
                 ),
             }
         }
@@ -874,4 +876,4 @@ fn join_error(error: tokio::task::JoinError) -> AgentHostError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

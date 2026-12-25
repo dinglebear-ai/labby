@@ -32,6 +32,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "macros", "net"] }
 tracing.workspace = true
 uuid.workspace = true
+# Codex compresses the files of old chats.
+zstd = "0.14"
 
 # The terminal an agent program's login runs in, and its screen, and the
 # terminals that clients open.

@@ -25,7 +25,7 @@ impl SecretSealer for TestSealer {
     }
 }
 
-pub(super) fn fixture() -> (tempfile::TempDir, Accounts) {
+pub(crate) fn fixture() -> (tempfile::TempDir, Accounts) {
     let dir = tempfile::tempdir().unwrap();
     let accounts = Accounts::memory(dir.path().join("codex"), Arc::new(TestSealer)).unwrap();
     (dir, accounts)
@@ -960,7 +960,7 @@ fn a_copy_stays_while_a_fork_needs_it_or_may() {
     ]
     .map(str::to_owned);
     let day = dir.path().join("sessions/2026/12/25");
-    let copy = |id: &str| codex::copy_in(dir.path(), id).unwrap();
+    let copy = |id: &str| codex::copy_in(dir.path(), id, &[]).unwrap();
     assert_eq!(copy(&first), codex::Kept::Missing);
     std::fs::create_dir_all(&day).unwrap();
     let file = |id: &str| day.join(format!("rollout-x-{id}.jsonl"));
@@ -970,6 +970,8 @@ fn a_copy_stays_while_a_fork_needs_it_or_may() {
     std::fs::write(file(&fork), format!("{meta}\n")).unwrap();
     assert_eq!(copy(&first), codex::Kept::Needed);
     assert_eq!(copy(&fork), codex::Kept::Free);
+    let both = codex::copy_in(dir.path(), &first, std::slice::from_ref(&fork));
+    assert_eq!(both.unwrap(), codex::Kept::Free, "the fork goes too");
 
     // Compressed, it cannot be read, and may be a fork of an earlier one only.
     std::fs::rename(file(&fork), day.join(format!("rollout-x-{fork}.jsonl.zst"))).unwrap();
@@ -1008,7 +1010,7 @@ async fn deleting_a_chat_leaves_its_moved_fork_whole() {
 
     let copies = async |at: &AccountId, session: &str| {
         let copies = accounts
-            .copies(&jake, ProviderKind::Codex, at, session)
+            .copies(&jake, ProviderKind::Codex, at, session, &[])
             .await?;
         Ok::<_, AgentHostError>(
             copies

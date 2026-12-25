@@ -480,7 +480,7 @@ where
     /// such a session is refused. Set once; a later call is ignored.
     pub fn set_session_workspaces(&self, root: PathBuf) {
         if let Some(state) = root.parent() {
-            super::moving::undo_half_taken(state);
+            super::moving::after_restart(&self.inner.moves, state);
         }
         drop(self.inner.workspaces.set(root));
     }
@@ -1621,7 +1621,12 @@ where
                 )
             })?;
         let Some(record) = held else {
-            return Ok(());
+            let Some(coming) = super::moving::comes_with(inner, provider, id).await else {
+                return Ok(());
+            };
+            let own = inner.dispatcher.lock().owner_of(conn).as_ref() == Some(&coming.owner);
+            let uri = dispatchable::session_uri(coming.id.as_str());
+            return Err(resume_refused(id, &uri, own));
         };
         let uri = dispatchable::session_uri(record.id.as_str());
         if !inner.dispatcher.lock().is_disposing(&uri) || tokio::time::Instant::now() >= deadline {
@@ -1839,6 +1844,7 @@ where
                 ));
             }
         };
+        let records = super::moving::without_gone(inner, records).await;
         let held: Vec<bool> = {
             let core = inner.dispatcher.lock();
             records
@@ -2324,7 +2330,7 @@ async fn read_history<S, P, A, M>(
 }
 
 /// The options a client gave a session's agent.
-fn agent_options<S, P, A, M>(
+pub(super) fn agent_options<S, P, A, M>(
     inner: &Inner<S, P, A, M>,
     uri: &str,
 ) -> serde_json::Map<String, Value> {
@@ -2531,7 +2537,7 @@ where
         let copies = match current.or(record.account.as_ref()) {
             Some(current) => inner
                 .accounts
-                .copies(&record.owner, record.provider, current, &agent_session)
+                .copies(&record.owner, record.provider, current, &agent_session, &[])
                 .await
                 .map_err(|error| match error {
                     crate::AgentHostError::Conflict(why) => rpc_error(ahp_codes::CONFLICT, why),

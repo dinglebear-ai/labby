@@ -283,8 +283,14 @@ impl ProviderRuntime for Provider {
     ) -> Result<()> {
         Ok(())
     }
-    fn history(&self, provider: ProviderKind, _: &AccountLaunch) -> Option<crate::AgentHistory> {
+    fn history(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+    ) -> Option<crate::AgentHistory> {
         let root = self.1.history.lock().unwrap().clone()?;
+        let home = account.env.get(crate::accounts::CODEX_HOME_ENV);
+        let root = home.map_or(root, |home| home.expose().into());
         match provider {
             ProviderKind::Claude => Some(crate::AgentHistory::Claude(root)),
             ProviderKind::Codex => Some(crate::AgentHistory::Codex(root)),
@@ -385,6 +391,18 @@ impl ProviderRuntime for Provider {
         }
         if self.1.fail_once.lock().unwrap().remove(id) {
             return Err(crate::AgentHostError::Provider("no such session".into()));
+        }
+        // As Codex does with the session's file.
+        if let Some(home) = self.1.history.lock().unwrap().clone() {
+            let folders = ["archived_sessions", "sessions/2026/12/24"].map(|at| home.join(at));
+            let (from, to) = if archived { (1, 0) } else { (0, 1) };
+            for file in std::fs::read_dir(&folders[from]).into_iter().flatten() {
+                let name = file.unwrap().file_name();
+                if name.to_string_lossy().contains(id) {
+                    std::fs::create_dir_all(&folders[to]).unwrap();
+                    std::fs::rename(folders[from].join(&name), folders[to].join(&name)).unwrap();
+                }
+            }
         }
         Ok(true)
     }

@@ -43,15 +43,16 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::server::{
-    Inner, discard_workspace, params, restore, resume_refused, stop_adapter, workspace_of,
+    Inner, agent_options, discard_workspace, params, restore, resume_refused, stop_adapter,
+    workspace_of,
 };
 use super::state::{ConnId, RpcError, rpc_error};
 use super::{Job, Mapper, dispatchable};
 use crate::{
     AccountId, AccountResolver, AgentHistory, AgentHostError, OwnerId, ProviderKind,
-    ProviderRuntime, SessionExtras, SessionId, SessionRecord, SessionStore,
+    ProviderRuntime, SessionExtras, SessionId, SessionRecord, SessionStore, StoredSession,
 };
-use files::{Entry, Outcome, Place, Transcript};
+use files::{Entry, Outcome, Place, Source, There, Transcript};
 
 /// What the requests of a move start with.
 const METHODS: &str = "_labby/move/";
@@ -67,6 +68,9 @@ const ENDING: Duration = Duration::from_secs(5);
 /// How long a session may take to come to rest, and to be gone.
 const SETTLE: Duration = Duration::from_secs(40);
 
+/// Why a chat stays.
+const NEEDED: &str = "a fork of this chat here still needs it; move or delete the fork first";
+
 /// Moves under way on this host.
 #[derive(Default)]
 pub(super) struct Moves {
@@ -76,6 +80,9 @@ pub(super) struct Moves {
     coming: Mutex<HashMap<String, Coming>>,
     /// Sessions whose agent did not say that it closed them, by URI.
     unclosed: Mutex<HashSet<String>>,
+    /// Chats that had left when Labby stopped, with their owner. The index can
+    /// still have them. Locked while their rows go.
+    gone: tokio::sync::Mutex<HashMap<SessionId, OwnerId>>,
     /// Held by a step that gives up, takes or clears away a session, so that
     /// two callers with one session cannot do so at once.
     turn: tokio::sync::Mutex<()>,
@@ -128,14 +135,23 @@ struct LeavingChat {
     history: AgentHistory,
     /// `None` for a chat without a message, of which the agent keeps nothing.
     transcript: Option<Transcript>,
+    /// Those it goes on from, as a fork, with how much of each it needs. They
+    /// stay here too.
+    originals: Vec<(PathBuf, u64)>,
+    /// Older ones, with accounts that it ran under before.
+    copies: Vec<(AgentHistory, Transcript)>,
     /// The private folder that moves along.
     workspace: Option<PathBuf>,
 }
 
 impl LeavingChat {
     /// Where its files are.
-    fn source(&self) -> (Option<Transcript>, Option<PathBuf>) {
-        (self.transcript.clone(), self.workspace.clone())
+    fn source(&self) -> Source {
+        Source {
+            transcript: self.transcript.clone(),
+            originals: self.originals.clone(),
+            workspace: self.workspace.clone(),
+        }
     }
 }
 
@@ -163,6 +179,8 @@ struct Chat {
     created_at: jiff::Timestamp,
     updated_at: jiff::Timestamp,
     folders: Vec<Folder>,
+    /// The folder that Labby made for it, when it has no other.
+    workspace: Option<PathBuf>,
 }
 
 /// A working directory on the host the session leaves.
@@ -203,7 +221,7 @@ struct Left {
     taken: bool,
     /// The ids that Labby had for the session and its other chats.
     chats: Vec<SessionId>,
-    /// The histories, by agent session.
+    /// The histories, by agent session: those of the chats, then older copies.
     histories: Vec<(String, Transcript)>,
 }
 
@@ -247,6 +265,45 @@ async fn blocking<T: Send + 'static>(
         .await
         .map_err(|_| failed("moving the session's files failed"))?
         .map_err(refused)
+}
+
+/// What the other side sent, as this Labby knows it. Anything it does not know
+/// would be lost here and then deleted there, so it is refused.
+fn known<T: Serialize + serde::de::DeserializeOwned>(sent: &Value) -> Result<T, RpcError> {
+    serde_json::from_value::<T>(sent.clone())
+        .ok()
+        .filter(|read| serde_json::to_value(read).is_ok_and(|read| is_all(&read, sent)))
+        .ok_or_else(|| {
+            refused(
+                "this Labby does not know all that comes with the session, and would lose it; update Labby here first",
+            )
+        })
+}
+
+/// Whether READ has everything in SENT that says anything.
+fn is_all(read: &Value, sent: &Value) -> bool {
+    match (read, sent) {
+        (Value::Object(read), Value::Object(sent)) => sent.iter().all(|(key, sent)| {
+            read.get(key)
+                .map_or_else(|| is_blank(sent), |read| is_all(read, sent))
+        }),
+        (Value::Array(read), Value::Array(sent)) => {
+            read.len() == sent.len() && read.iter().zip(sent).all(|(read, sent)| is_all(read, sent))
+        }
+        _ => read == sent,
+    }
+}
+
+/// Whether this is what a setting is that nobody set.
+fn is_blank(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::Bool(true) => false,
+        Value::Number(number) => number.as_f64() == Some(0.0),
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+    }
 }
 
 /// Whether `method` is one of a move.
@@ -437,6 +494,33 @@ pub(super) async fn is_taken<S, P, A, M>(
     is_noted.unwrap_or(true) || lock(&inner.moves.coming).contains_key(&uri)
 }
 
+/// The session that a move brings here with the agent session ID, or with the
+/// beginning of it for a fork. Nobody may resume that before it is in place.
+pub(super) async fn comes_with<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    provider: ProviderKind,
+    id: &str,
+) -> Option<SessionRecord> {
+    let (root, id) = (state_folder(inner).ok()?.join("incoming"), id.to_owned());
+    let found = blocking(move || {
+        let folders = std::fs::read_dir(root).into_iter().flatten().flatten();
+        let notes = folders
+            .filter_map(|folder| read_json::<Waiting>(&folder.path().join("session.json")).ok()?);
+        let is_it = |(record, chat): (&SessionRecord, &Chat)| {
+            record.provider == provider && chat.agent_session == id
+        };
+        Ok(notes.into_iter().find_map(|waiting| {
+            let manifest = &waiting.manifest;
+            let mut originals = (manifest.files.iter()).filter(|one| one.place == Place::Original);
+            let comes = waiting.records.iter().zip(&manifest.chats).any(is_it)
+                || provider == ProviderKind::Codex
+                    && originals.any(|one| files::rollout_id(&one.name).as_ref() == Ok(&id));
+            comes.then(|| waiting.records.into_iter().next()).flatten()
+        }))
+    });
+    found.await.ok().flatten()
+}
+
 /// `agent-host/`, the folder the sessions' private folders are in.
 fn state_folder<S, P, A, M>(inner: &Inner<S, P, A, M>) -> Result<&Path, RpcError> {
     inner
@@ -509,24 +593,115 @@ fn undo(note: &Path, mut left: Left) -> Outcome<()> {
         .map_err(|error| format!("could not forget the move: {}", error.kind()))
 }
 
-/// Give back what a commit had taken when Labby stopped halfway through it.
-/// STATE is the host's folder.
-pub(super) fn undo_half_taken(state: &Path) {
+/// Give back what a commit had taken when Labby stopped halfway through it, and
+/// note what had left by then. STATE is the host's folder.
+pub(super) fn after_restart(moves: &Moves, state: &Path) {
     let notes = std::fs::read_dir(state.join("moved"));
     for note in notes.into_iter().flatten().flatten() {
         let note = note.path();
         if note.extension().is_none_or(|kind| kind != "json") {
             continue;
         }
-        if let Ok(Some(left)) = read_json::<Left>(&note)
-            && !left.taken
-            && let Err(error) = undo(&note, left)
-        {
+        let Ok(Some(left)) = read_json::<Left>(&note) else {
+            continue;
+        };
+        if left.taken {
+            if is_away(&left) == Ok(true) {
+                let chats = left.chats.into_iter();
+                // Nobody else has it before the first connection.
+                if let Ok(mut gone) = moves.gone.try_lock() {
+                    gone.extend(chats.map(|chat| (chat, left.owner.clone())));
+                }
+            }
+        } else if let Err(error) = undo(&note, left) {
             tracing::warn!(
                 surface = "agent_host",
                 error,
                 "could not give a session's history back after a move that broke off"
             );
+        }
+    }
+}
+
+/// Whether the history is still where the move put it. By hand, it can have
+/// been given back to the agent.
+fn is_away(left: &Left) -> Outcome<bool> {
+    let places = left.places();
+    places
+        .first()
+        .map_or(Ok(true), |(_, kept)| files::is_kept(kept))
+}
+
+/// RECORDS without the chats that had left when Labby stopped: an agent would
+/// begin them anew, without their history. Their rows go now.
+pub(super) async fn without_gone<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    records: Vec<SessionRecord>,
+) -> Vec<SessionRecord>
+where
+    S: SessionStore,
+{
+    let gone = inner.moves.gone.lock().await;
+    let (left, here): (Vec<_>, Vec<_>) = records
+        .into_iter()
+        .partition(|record| gone.get(&record.id) == Some(&record.owner));
+    for record in left {
+        keep_workspace(inner, &record.id).await;
+        // Read again, and tried again, should this fail.
+        if let Err(error) = inner.store.delete_session(&record.id).await {
+            tracing::warn!(
+                surface = "agent_host",
+                session = %record.id,
+                kind = error.kind(),
+                "could not remove a session that left for another Labby"
+            );
+        } else {
+            // Who read the index before this can still have its row.
+            inner.dispatcher.lock().disposals += 1;
+        }
+    }
+    here
+}
+
+/// Where the private folder of a session that left is kept.
+fn kept_files<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    chat: &SessionId,
+) -> Result<PathBuf, RpcError> {
+    left_file(inner, chat).map(|note| note.with_extension("files"))
+}
+
+/// Put the private folder of a session that leaves with its old history.
+async fn keep_workspace<S, P, A, M>(inner: &Inner<S, P, A, M>, chat: &SessionId) {
+    let private = inner.workspaces.get();
+    let private = private.and_then(|root| workspace_of(root, chat));
+    let (Some(private), Ok(kept)) = (private, kept_files(inner, chat)) else {
+        return;
+    };
+    if let Err(error) = tokio::fs::rename(private, kept).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(surface = "agent_host", kind = ?error.kind(), "could not keep the folder of a session that left");
+    }
+}
+
+fn original_id(file: &Path) -> String {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    files::rollout_id(&name).unwrap_or_default()
+}
+
+/// Agent sessions that `finish` takes, so that no client resumes one of them
+/// meanwhile. Dropped, it lets go of them.
+struct Claim<'a, S, P, A, M> {
+    inner: &'a Inner<S, P, A, M>,
+    keys: Vec<(ProviderKind, String)>,
+}
+
+impl<S, P, A, M> Drop for Claim<'_, S, P, A, M> {
+    fn drop(&mut self) {
+        let mut core = self.inner.dispatcher.lock();
+        for key in &self.keys {
+            core.resumed.remove(key);
         }
     }
 }
@@ -579,6 +754,8 @@ pub(super) async fn hold<S, P, A, M>(
     }
     // Ends when the sender is dropped, wherever that happens.
     drop(released.await);
+    // The offer took it out of the agent's archive.
+    inner.dispatcher.lock().settle_archive(uri);
 }
 
 /// One request, by whom and about what.
@@ -601,9 +778,10 @@ struct Read {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Receive {
-    manifest: Manifest,
-    /// One for each of the manifest's chats.
-    extras: Vec<SessionExtras>,
+    /// A [`Manifest`].
+    manifest: Value,
+    /// [`SessionExtras`], one for each of the manifest's chats.
+    extras: Value,
     /// `file:` URIs of folders here, instead of the ones worked out.
     working_directories: Option<Vec<String>>,
     account: Option<String>,
@@ -662,6 +840,7 @@ where
         for uri in &chats {
             leaving.push(self.leaving_chat(uri).await?);
         }
+        self.look_around(&mut leaving).await?;
         let own = leaving[0].workspace.clone();
         let sources: Vec<_> = leaving.iter().map(LeavingChat::source).collect();
         let (entries, paths, skipped) = blocking(move || files::list(&sources)).await?;
@@ -689,6 +868,7 @@ where
                             private: own.as_ref() == Some(folder),
                         })
                         .collect(),
+                    workspace: chat.workspace.clone(),
                 })
                 .collect(),
             files: entries.clone(),
@@ -758,7 +938,7 @@ where
 
     /// What there is of the held chat at `uri`.
     async fn leaving_chat(&self, uri: &str) -> Result<LeavingChat, RpcError> {
-        let (record, extras, unread) = {
+        let (record, mut extras, unread) = {
             let mut core = self.inner.dispatcher.lock();
             let record = core.refreshed_record(uri);
             let entry = core.sessions.get(uri);
@@ -799,7 +979,38 @@ where
             }
         }
         let (place, id) = (history.clone(), agent_session.clone());
-        let transcript = blocking(move || files::find(&place, &id)).await?;
+        let mut transcript = blocking(move || files::find(&place, &id)).await?;
+        if transcript
+            .as_ref()
+            .is_some_and(|there| files::is_archived(&history, there))
+        {
+            // Codex notes where it is. Should it come back, it is not there.
+            if extras.agent_archived {
+                // First, so that a Labby that stops now archives it again.
+                extras.agent_archived = false;
+                self.inner.dispatcher.lock().agent_archived(uri, false);
+                let store = &self.inner.store;
+                store
+                    .put_extras(&record.id, &extras)
+                    .await
+                    .map_err(from_host)?;
+            }
+            let session = StoredSession {
+                provider: record.provider,
+                account: &launch,
+                options: &agent_options(self.inner, uri),
+                id: &agent_session,
+            };
+            let taken = self.inner.provider.set_archived(session, false).await;
+            taken.map_err(|error| {
+                refused(format!(
+                    "the agent could not take the session out of its archive: {}",
+                    error.with_advice()
+                ))
+            })?;
+            let (place, id) = (history.clone(), agent_session.clone());
+            transcript = blocking(move || files::find(&place, &id)).await?;
+        }
         if transcript.is_none() && !extras.unprompted && !extras.first_closed {
             return Err(refused(
                 "the agent has no history of this session in the place Labby knows",
@@ -817,8 +1028,100 @@ where
             agent_session,
             history,
             transcript,
+            originals: Vec::new(),
+            copies: Vec::new(),
             workspace,
         })
+    }
+
+    /// Find what else there is of the chats that leave, and refuse to take one
+    /// away from a fork that stays.
+    async fn look_around(&self, leaving: &mut [LeavingChat]) -> Result<(), RpcError> {
+        let going: Vec<_> = leaving
+            .iter()
+            .map(|chat| chat.agent_session.clone())
+            .collect();
+        for chat in leaving.iter_mut() {
+            let Some(transcript) = chat.transcript.clone() else {
+                continue;
+            };
+            let history = chat.history.clone();
+            chat.originals = blocking(move || files::originals(&history, &transcript)).await?;
+            let Some(account) = &chat.record.account else {
+                continue;
+            };
+            let provider = chat.record.provider;
+            let accounts = &self.inner.accounts;
+            let copies = accounts
+                .copies(&self.owner, provider, account, &chat.agent_session, &going)
+                .await
+                .map_err(|error| match error {
+                    AgentHostError::Conflict(_) => refused(NEEDED),
+                    error => from_host(error),
+                })?;
+            for launch in copies {
+                let Some(history) = self.inner.provider.history(provider, &launch) else {
+                    continue;
+                };
+                let id = chat.agent_session.clone();
+                chat.copies.extend(
+                    blocking(move || {
+                        Ok(files::find_copy(&history, &id)?.map(|copy| (history, copy)))
+                    })
+                    .await?,
+                );
+            }
+        }
+        self.leave_needed(leaving).await?;
+        // Each once, as much as is needed of it, and not one that moves itself.
+        let mut wanted: HashMap<String, (u64, usize)> = HashMap::new();
+        for (at, chat) in leaving.iter().enumerate() {
+            for (file, size) in &chat.originals {
+                let known = wanted.entry(original_id(file)).or_insert((*size, at));
+                if known.0 < *size {
+                    *known = (*size, at);
+                }
+            }
+        }
+        for (at, chat) in leaving.iter_mut().enumerate() {
+            chat.originals.retain(|(file, _)| {
+                let id = original_id(file);
+                !going.contains(&id) && wanted[&id].1 == at
+            });
+        }
+        Ok(())
+    }
+
+    /// Leave each old copy where a fork that stays needs it, with that one's
+    /// own original, and refuse when it is the chat itself.
+    async fn leave_needed(&self, leaving: &mut [LeavingChat]) -> Result<(), RpcError> {
+        loop {
+            let mut taken: Vec<(usize, Option<usize>, AgentHistory, String)> = Vec::new();
+            for (at, chat) in leaving.iter().enumerate() {
+                let id = &chat.agent_session;
+                if chat.transcript.is_some() {
+                    taken.push((at, None, chat.history.clone(), id.clone()));
+                }
+                for (nth, (history, _)) in chat.copies.iter().enumerate() {
+                    taken.push((at, Some(nth), history.clone(), id.clone()));
+                }
+            }
+            let needed = blocking(move || {
+                for (at, nth, history, id) in &taken {
+                    let there = taken.iter().filter(|one| one.2 == *history);
+                    let going: Vec<_> = there.map(|one| one.3.clone()).collect();
+                    if files::is_needed(history, id, &going)? {
+                        return Ok(Some((*at, *nth)));
+                    }
+                }
+                Ok(None)
+            });
+            match needed.await? {
+                None => return Ok(()),
+                Some((_, None)) => return Err(refused(NEEDED)),
+                Some((at, Some(nth))) => drop(leaving[at].copies.remove(nth)),
+            }
+        }
     }
 
     /// Let the session go on here when the caller falls silent.
@@ -854,11 +1157,21 @@ where
                 .filter(|held| held.conn == self.conn && held.id == asked.id)
                 .ok_or_else(not_moving)?;
             held.last = Instant::now();
-            held.files.get(asked.file).cloned()
+            held.files
+                .get(asked.file)
+                .cloned()
+                .zip(held.entries.get(asked.file))
+                .map(|(path, entry)| (path, entry.size.saturating_sub(asked.offset), entry.folder))
         };
-        let path = path.ok_or_else(|| rpc_error(rpc_codes::INVALID_PARAMS, "no such file"))?;
+        let (path, rest, folder) =
+            path.ok_or_else(|| rpc_error(rpc_codes::INVALID_PARAMS, "no such file"))?;
         let part = blocking(move || {
-            files::read_part(&path, asked.offset, PART_BYTES)
+            if folder {
+                return Ok(Vec::new());
+            }
+            // Of an original only a part is wanted.
+            let length = usize::try_from(rest).map_or(PART_BYTES, |rest| rest.min(PART_BYTES));
+            files::read_part(&path, asked.offset, length)
                 .map_err(|error| format!("could not read the session's files: {}", error.kind()))
         })
         .await?;
@@ -900,6 +1213,10 @@ where
                 .collect(),
             histories: (held.chats.iter())
                 .filter_map(|chat| Some((chat.agent_session.clone(), chat.transcript.clone()?)))
+                .chain(held.chats.iter().flat_map(|chat| {
+                    let copies = chat.copies.iter();
+                    copies.map(|(_, copy)| (chat.agent_session.clone(), copy.clone()))
+                }))
                 .collect(),
         };
         let (places, chats) = (left.places(), left.chats.clone());
@@ -909,7 +1226,7 @@ where
         let mut old = Vec::new();
         for chat in &held.chats {
             old.push(waiting_folder(self.inner, &chat.record.id)?);
-            old.push(self.kept_files(&chat.record.id)?);
+            old.push(kept_files(self.inner, &chat.record.id)?);
         }
         for (_, kept) in &places {
             old.extend([kept.beside.clone(), kept.main.clone()]);
@@ -919,11 +1236,19 @@ where
                 refused(format!("could not make room for the old history: {error}"))
             })?;
         }
-        let sources: Vec<_> = held.chats.iter().map(LeavingChat::source).collect();
+        // The originals stay, and may go on.
+        let sources: Vec<_> = (held.chats.iter())
+            .map(|chat| Source {
+                originals: Vec::new(),
+                ..chat.source()
+            })
+            .collect();
         let agents: Vec<_> = (held.chats.iter())
             .map(|chat| (chat.history.clone(), chat.agent_session.clone()))
             .collect();
-        let entries = held.entries.clone();
+        let forked = agents.clone();
+        let mut entries = held.entries.clone();
+        entries.retain(|entry| entry.place != Place::Original);
         let (at, noted) = (note.clone(), left.clone());
         blocking(move || {
             // Another program may have gone on with the session, or put a file
@@ -945,6 +1270,12 @@ where
             for (from, kept) in noted.places() {
                 files::take_away(&from, &kept)?;
             }
+            // One can have been made since the offer, but from now on none.
+            for (history, id) in &forked {
+                if files::is_needed(history, id, &[])? {
+                    return Err(NEEDED.to_owned());
+                }
+            }
             noted.taken = true;
             write_json(&at, &noted)
         })
@@ -960,7 +1291,7 @@ where
         }
         // Before the disposal, which would delete them.
         for chat in &held.chats {
-            self.keep_workspace(&chat.record.id).await;
+            keep_workspace(self.inner, &chat.record.id).await;
         }
         tracing::info!(
             surface = "agent_host",
@@ -1006,23 +1337,6 @@ where
             .map_err(|error| error.message)
     }
 
-    /// Where the private folder of a session that left is kept.
-    fn kept_files(&self, chat: &SessionId) -> Result<PathBuf, RpcError> {
-        left_file(self.inner, chat).map(|note| note.with_extension("files"))
-    }
-
-    /// Put the private folder of a session that leaves with its old history.
-    async fn keep_workspace(&self, chat: &SessionId) {
-        let (Some(private), Ok(kept)) = (self.workspace(chat), self.kept_files(chat)) else {
-            return;
-        };
-        if let Err(error) = tokio::fs::rename(private, kept).await
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(surface = "agent_host", kind = ?error.kind(), "could not keep the folder of a session that left");
-        }
-    }
-
     /// Remove what a restart brought back of the session that LEFT, because its
     /// row was still there. A chat whose session's row went first is then
     /// listed as a session of its own.
@@ -1031,7 +1345,7 @@ where
             let uri = dispatchable::session_uri(chat.as_str());
             let is_back = self.inner.dispatcher.lock().sessions.contains_key(&uri);
             if is_back {
-                self.keep_workspace(chat).await;
+                keep_workspace(self.inner, chat).await;
             }
         }
         let mut core = self.inner.dispatcher.lock();
@@ -1078,13 +1392,7 @@ where
                 undo(&note, left)?;
                 return Ok(None);
             }
-            // The agent may have the session again, put there by hand.
-            if let Some((from, kept)) = left.places().first()
-                && !files::is_away(from, kept)?
-            {
-                return Ok(None);
-            }
-            Ok(Some(left))
+            Ok(is_away(&left)?.then_some(left))
         })
         .await
         .map_err(|error| failed(error.message))
@@ -1105,10 +1413,12 @@ where
     async fn receive(&self, asked: Receive) -> Result<Value, RpcError> {
         let Receive {
             manifest,
-            mut extras,
+            extras,
             working_directories,
             account,
         } = asked;
+        let manifest: Manifest = known(&manifest)?;
+        let mut extras: Vec<SessionExtras> = known(&extras)?;
         if uuid::Uuid::try_parse(&manifest.id).is_err() {
             return Err(rpc_error(rpc_codes::INVALID_PARAMS, "not a move"));
         }
@@ -1201,22 +1511,31 @@ where
         for private in &privates {
             discard_workspace(private).await;
         }
+        let mut dropped = 0;
         let begun = async {
             crate::remove_tree(&waiting)
                 .await
                 .map_err(|error| failed(format!("could not make room: {}", error.kind())))?;
             let owner = self.owner.clone();
             let received = blocking(move || {
-                let records = records_here(&manifest, places, named, &owner)?;
+                let (records, moved) = records_here(&manifest, places, named, &owner)?;
                 private_folder(&waiting).map_err(|error| {
                     format!("could not make a folder for the session: {}", error.kind())
                 })?;
+                files::try_names(&waiting.join("names"), &manifest.files)?;
                 let note = Waiting { manifest, records };
                 write_json(&waiting.join("session.json"), &note)?;
-                Ok(note)
+                Ok((note, moved))
             })
             .await?;
+            let (received, moved) = received;
             for (record, extras) in received.records.iter().zip(&mut extras) {
+                let comments = extras.annotations.len();
+                extras.annotations.retain_mut(|comment| {
+                    let here = uri_here(&comment.resource, &moved);
+                    here.map(|here| comment.resource = here).is_some()
+                });
+                dropped += comments - extras.annotations.len();
                 // The agent here has not been told of an archive.
                 extras.agent_archived = false;
                 // That was for the tools of the other Labby.
@@ -1242,7 +1561,7 @@ where
                 if let Some(coming) = lock(&self.inner.moves.coming).get_mut(self.uri) {
                     coming.waiting = Some(Arc::new(received));
                 }
-                Ok(json!({"workingDirectories": folders}))
+                Ok(json!({"workingDirectories": folders, "droppedComments": dropped}))
             }
             Err(error) => {
                 forget_received(self.inner, &self.session).await;
@@ -1307,10 +1626,18 @@ where
     ) -> Result<(), RpcError> {
         let store = &self.inner.store;
         let uri = dispatchable::session_uri(chat.as_str());
-        let known = {
+        let (known, resumed) = {
             let core = self.inner.dispatcher.lock();
-            core.sessions.contains_key(&uri) || core.is_disposing(&uri)
+            let resumed = core.resumed.get(&(provider, agent_session.to_owned()));
+            (
+                core.sessions.contains_key(&uri) || core.is_disposing(&uri),
+                resumed.filter(|(by, _)| *by != uri).cloned(),
+            )
         };
+        // By a client, and not in the index yet.
+        if let Some((by, owner)) = resumed {
+            return Err(resume_refused(agent_session, &by, owner == self.owner));
+        }
         let (waiting, note) = (
             waiting_folder(self.inner, chat)?,
             left_file(self.inner, chat)?,
@@ -1396,17 +1723,47 @@ where
         let (folder, waiting) = self.receiving(&asked.id)?;
         // The copy that waits has taken the ids, but not the agent sessions.
         self.are_free(&waiting).await?;
-        blocking(move || {
+        let mut histories = Vec::with_capacity(waiting.records.len());
+        for record in &waiting.records {
+            histories.push(self.history_of(record).await?.1);
+        }
+        let (at, checked) = (folder.clone(), Arc::clone(&waiting));
+        let lacking = blocking(move || {
+            let (folder, waiting) = (at, checked);
+            let mut lacking = Vec::new();
             let mut received = Vec::with_capacity(waiting.manifest.files.len());
             for (at, entry) in waiting.manifest.files.iter().enumerate() {
                 let file = folder.join(at.to_string());
                 if !files::is_same(&file, entry) {
                     return Err("a file of the session did not arrive whole".to_owned());
                 }
+                if matches!(entry.place, Place::Transcript | Place::Original)
+                    && let There::Less(_) = files::there(&histories[entry.chat], entry, &file)?
+                    && entry.place == Place::Original
+                {
+                    lacking.push((entry.chat, files::rollout_id(&entry.name)?));
+                }
                 received.push(file);
             }
             files::keep(&received)
-                .and_then(|()| files::write_whole(&folder.join("complete"), asked.id.as_bytes()))
+                .map_err(|error| format!("could not keep the session's files: {}", error.kind()))?;
+            Ok(lacking)
+        })
+        .await?;
+        // `finish` replaces their files, which an agent here must not have open.
+        for (chat, id) in lacking {
+            let provider = waiting.records[chat].provider;
+            let store = &self.inner.store;
+            let known = store.find_by_provider_session(provider, &id).await;
+            let resumed = (self.inner.dispatcher.lock().resumed).contains_key(&(provider, id));
+            if resumed || known.map_err(from_host)?.is_some() {
+                return Err(refused(
+                    "the chat that this one was forked from is open here, without the last messages before the fork",
+                ));
+            }
+        }
+        blocking(move || {
+            files::write_whole(&folder.join("complete"), asked.id.as_bytes())
                 .map_err(|error| format!("could not keep the session's files: {}", error.kind()))
         })
         .await?;
@@ -1443,30 +1800,24 @@ where
                 )
             })?;
         let mut waiting = waiting;
+        let mut claim = self.claim(&waiting)?;
         self.are_free(&waiting).await?;
         let is_named = asked.account.is_some();
         let asked = asked.account.map(AccountId::new);
         let own = waiting.records[0].provider;
         let mut places = Vec::with_capacity(waiting.records.len());
-        for (record, chat) in waiting.records.iter_mut().zip(&waiting.manifest.chats) {
+        let chats = waiting.records.iter_mut().zip(&waiting.manifest.chats);
+        for (at, (record, chat)) in chats.enumerate() {
             if let Some(account) = asked.as_ref().filter(|_| record.provider == own)
                 && record.account.as_ref() != Some(account)
             {
-                self.is_not_put(record, &chat.agent_session).await?;
+                let mut files = waiting.manifest.files.iter();
+                let main = files.find(|entry| entry.chat == at && entry.place == Place::Transcript);
+                self.is_not_put(record, main).await?;
                 record.account = Some(account.clone());
             }
-            let launch = self
-                .inner
-                .accounts
-                .resolve(&self.owner, record.provider, record.account.as_ref())
-                .await
-                .map_err(from_host)?;
-            let history = self
-                .inner
-                .provider
-                .history(record.provider, &launch)
-                .ok_or_else(|| cannot_move(record.provider))?;
-            record.account = Some(launch.account_id);
+            let (account, history) = self.history_of(record).await?;
+            record.account = Some(account);
             places.push((history, self.workspace(&chat.session)));
         }
         if is_named {
@@ -1483,8 +1834,9 @@ where
             put_all(&from, &there, &theirs, &places)?;
             // It may have left from here once. Before the session is listed:
             // with that note the next move would take it for gone.
-            let left = read_json::<Left>(&note)?
-                .filter(|left| left.agent_session == there.chats[0].agent_session);
+            // Also under another agent session, which going back to an earlier
+            // point gives it.
+            let left = read_json::<Left>(&note)?;
             if left.is_some() {
                 std::fs::remove_file(&note).map_err(|error| {
                     format!("could not forget an earlier move: {}", error.kind())
@@ -1493,15 +1845,24 @@ where
             Ok(left)
         })
         .await?;
+        {
+            let mut gone = self.inner.moves.gone.lock().await;
+            for record in &records {
+                gone.remove(&record.id);
+            }
+        }
         self.inner
             .store
             .put_sessions(&records)
             .await
             .map_err(from_host)?;
+        // They stay claimed, as those that a client resumed do: who read the
+        // index before this looks there next.
+        claim.keys.clear();
         drop(crate::remove_tree(&folder).await);
         // They are back, so what was kept of them is out of date.
         for chat in &manifest.chats {
-            drop(crate::remove_tree(&self.kept_files(&chat.session)?).await);
+            drop(crate::remove_tree(&kept_files(self.inner, &chat.session)?).await);
         }
         for (id, from) in old.into_iter().flat_map(|left| left.histories) {
             if manifest.chats.iter().any(|chat| chat.agent_session == id) {
@@ -1524,23 +1885,61 @@ where
 
     /// Refuse another account when an earlier `finish` got as far as putting
     /// the history in place for the first one, or two would have it.
-    async fn is_not_put(&self, record: &SessionRecord, id: &str) -> Result<(), RpcError> {
-        let accounts = &self.inner.accounts;
-        let Ok(launch) = accounts
-            .resolve(&self.owner, record.provider, record.account.as_ref())
-            .await
-        else {
+    async fn is_not_put(
+        &self,
+        record: &SessionRecord,
+        main: Option<&Entry>,
+    ) -> Result<(), RpcError> {
+        let (Ok((_, history)), Some(main)) = (self.history_of(record).await, main.cloned()) else {
             return Ok(());
         };
-        let Some(history) = self.inner.provider.history(record.provider, &launch) else {
-            return Ok(());
-        };
-        let id = id.to_owned();
+        let id = record.provider_session_id.clone().unwrap_or_default();
         blocking(move || match files::find(&history, &id)? {
-            None => Ok(()),
-            Some(_) => Err("the session's history is with the first account already; finish the move without naming another".to_owned()),
+            // A shorter one was there before this move.
+            Some(there) if files::is_same(&there.main, &main) => Err("the session's history is with the first account already; finish the move without naming another".to_owned()),
+            _ => Ok(()),
         })
         .await
+    }
+
+    /// The account that a chat runs under here, and where its agent then keeps
+    /// it.
+    async fn history_of(
+        &self,
+        record: &SessionRecord,
+    ) -> Result<(AccountId, AgentHistory), RpcError> {
+        let (provider, account) = (record.provider, record.account.as_ref());
+        let accounts = &self.inner.accounts;
+        let launch = accounts
+            .resolve(&self.owner, provider, account)
+            .await
+            .map_err(from_host)?;
+        let history = self.inner.provider.history(provider, &launch);
+        let history = history.ok_or_else(|| cannot_move(provider))?;
+        Ok((launch.account_id, history))
+    }
+
+    /// Take the agent sessions of what waits, unless a client is resuming one.
+    fn claim(&self, waiting: &Waiting) -> Result<Claim<'_, S, P, A, M>, RpcError> {
+        let mut claim = Claim {
+            inner: self.inner,
+            keys: Vec::new(),
+        };
+        for (record, chat) in waiting.records.iter().zip(&waiting.manifest.chats) {
+            let key = (record.provider, chat.agent_session.clone());
+            let uri = dispatchable::session_uri(record.id.as_str());
+            let mut core = self.inner.dispatcher.lock();
+            if let Some((held, by)) = core.resumed.get(&key) {
+                let refused = resume_refused(&key.1, held, *by == self.owner);
+                // Before the claim is dropped, which locks it too.
+                drop(core);
+                return Err(refused);
+            }
+            core.resumed.insert(key.clone(), (uri, self.owner.clone()));
+            drop(core);
+            claim.keys.push(key);
+        }
+        Ok(claim)
     }
 
     /// Give up a move that is not committed, on either side.
@@ -1638,6 +2037,27 @@ fn folders_here(there: &[Folder], named: Option<Vec<PathBuf>>) -> Outcome<Vec<Pa
         .collect()
 }
 
+/// The `file:` URI of a comment, for the folder here that its folder there has
+/// become in MOVED. `None` when it is in none of them. Other URIs stay.
+fn uri_here(uri: &str, moved: &[(PathBuf, PathBuf)]) -> Option<String> {
+    if !uri.starts_with("file:") {
+        return Some(uri.to_owned());
+    }
+    let path = dispatchable::uri_path(uri)?;
+    let steps_out = |part| matches!(part, std::path::Component::ParentDir);
+    if path.components().any(steps_out) {
+        return None;
+    }
+    let (there, here) = (moved.iter())
+        .filter(|(there, _)| path.starts_with(there))
+        .max_by_key(|(there, _)| there.components().count())?;
+    // Without a slash at the end for the folder itself.
+    let here: PathBuf = (here.components())
+        .chain(path.strip_prefix(there).ok()?.components())
+        .collect();
+    Some(dispatchable::file_uri(&here))
+}
+
 /// The folder the agent works in: the first of FOLDERS, else the PRIVATE one,
 /// which is made.
 fn working_folder(folders: &[PathBuf], private: Option<&Path>) -> Outcome<PathBuf> {
@@ -1660,17 +2080,22 @@ struct ChatPlace {
 }
 
 /// The index rows of a session that comes, once it is sure that `finish` can
-/// put every history in its PLACE. NAMED are the folders the caller chose.
+/// put every history in its PLACE, and what each folder there has become. NAMED
+/// are the folders the caller chose.
 fn records_here(
     manifest: &Manifest,
     places: Vec<ChatPlace>,
     named: Option<Vec<PathBuf>>,
     owner: &OwnerId,
-) -> Outcome<Vec<SessionRecord>> {
-    check_names(manifest)?;
+) -> Outcome<(Vec<SessionRecord>, Vec<(PathBuf, PathBuf)>)> {
+    check_files(manifest)?;
     let own = &manifest.chats[0];
     let private = places[0].private.clone();
     let session_folders = folders_here(&own.folders, named)?;
+    let mut moved: Vec<_> = (own.folders.iter())
+        .map(|folder| PathBuf::from(&folder.path))
+        .zip(session_folders.iter().cloned())
+        .collect();
     let mut records = Vec::with_capacity(places.len());
     for (at, (chat, place)) in manifest.chats.iter().zip(places).enumerate() {
         let mut folders = if at == 0 {
@@ -1686,13 +2111,16 @@ fn records_here(
                 // The caller can have named fewer.
                 session_folders[nth.min(session_folders.len() - 1)].clone()
             } else {
-                folders_here(std::slice::from_ref(folder), None)?.remove(0)
+                let here = folders_here(std::slice::from_ref(folder), None)?.remove(0);
+                moved.push((PathBuf::from(&folder.path), here.clone()));
+                here
             };
             if !folders.contains(&here) {
                 folders.push(here);
             }
         }
         let cwd = working_folder(&folders, place.private.as_deref())?;
+        moved.extend(chat.workspace.clone().map(|there| (there, cwd.clone())));
         check_place(manifest, at, &place.history, &cwd, folders.is_empty())?;
         records.push(SessionRecord {
             id: chat.session.clone(),
@@ -1706,7 +2134,7 @@ fn records_here(
             updated_at: chat.updated_at,
         });
     }
-    Ok(records)
+    Ok((records, moved))
 }
 
 /// Put the files that wait in FROM where they belong. PLACES has each chat's
@@ -1730,6 +2158,12 @@ fn put_all(
         for (nth, entry) in &files {
             let target = match (entry.place, &there) {
                 (Place::Transcript, _) => continue,
+                (Place::Original, _) => {
+                    let id = files::rollout_id(&entry.name)?;
+                    let there = files::place(history, &id, &entry.name, &cwd)?;
+                    put_transcript(&from.join(nth.to_string()), entry, history, &there.main)?;
+                    continue;
+                }
                 (Place::Beside, Some(there)) => there.beside.join(files::inside(&entry.name)?),
                 (Place::Beside, None) => return Err("a chat came without its history".to_owned()),
                 (Place::Workspace, _) => cwd.join(files::inside(&entry.name)?),
@@ -1737,37 +2171,39 @@ fn put_all(
             files::put(&from.join(nth.to_string()), entry, &target)?;
         }
         if let Some(((nth, main), there)) = main.zip(there) {
-            transcripts.push((*nth, *main, there.main));
+            transcripts.push((*nth, *main, history, there.main));
         }
     }
     // Last: with them the agents have the session.
-    for (nth, main, target) in transcripts {
-        files::put(&from.join(nth.to_string()), main, &target)?;
+    for (nth, main, history, target) in transcripts {
+        put_transcript(&from.join(nth.to_string()), main, history, &target)?;
     }
     Ok(())
 }
 
-/// Refuse more than one move copies, and names that would clash.
-fn check_names(manifest: &Manifest) -> Outcome<()> {
+/// Put a transcript in place, or what the agent lacks of it.
+fn put_transcript(
+    received: &Path,
+    entry: &Entry,
+    history: &AgentHistory,
+    target: &Path,
+) -> Outcome<()> {
+    match files::there(history, entry, received)? {
+        There::Nothing => files::put(received, entry, target),
+        There::Enough => Ok(()),
+        There::Less(there) => files::put_over(received, entry, &there),
+    }
+}
+
+/// Refuse more than one move copies, and files of no chat.
+fn check_files(manifest: &Manifest) -> Outcome<()> {
     let bytes = manifest
         .files
         .iter()
         .fold(0_u64, |sum, entry| sum.saturating_add(entry.size));
     files::within_limits(manifest.files.len(), bytes)?;
-    let mut seen = HashSet::new();
-    for entry in &manifest.files {
-        // Most disks of these systems do not tell such names apart.
-        let name = if cfg!(any(target_os = "macos", windows)) {
-            entry.name.to_lowercase()
-        } else {
-            entry.name.clone()
-        };
-        if !seen.insert((entry.chat, entry.place == Place::Workspace, name)) {
-            return Err("the session has two files with one name".to_owned());
-        }
-        if entry.chat >= manifest.chats.len() {
-            return Err("the session has a file of no chat".to_owned());
-        }
+    if (manifest.files.iter()).any(|entry| entry.chat >= manifest.chats.len()) {
+        return Err("the session has a file of no chat".to_owned());
     }
     let is_history = |entry: &Entry| entry.place == Place::Transcript;
     if !manifest.files.iter().any(is_history) {
@@ -1790,7 +2226,20 @@ fn check_place(
     let mut beside = 0;
     for entry in manifest.files.iter().filter(|entry| entry.chat == at) {
         match entry.place {
-            Place::Transcript => transcripts.push(files::place(history, id, &entry.name, cwd)?),
+            Place::Transcript | Place::Original if entry.folder => {
+                return Err("the session's history has an unexpected file name".to_owned());
+            }
+            Place::Transcript => {
+                let there = files::place(history, id, &entry.name, cwd)?;
+                transcripts.push((there, entry.size));
+            }
+            Place::Original => {
+                if !matches!(history, AgentHistory::Codex(_)) {
+                    return Err("only a Codex chat can come with its original".to_owned());
+                }
+                let id = files::rollout_id(&entry.name)?;
+                files::place(history, &id, &entry.name, cwd)?;
+            }
             Place::Workspace if !is_private => {
                 return Err("the session's own files have no folder here".to_owned());
             }
@@ -1801,13 +2250,20 @@ fn check_place(
             Place::Workspace => drop(files::inside(&entry.name)?),
         }
     }
-    let is_there = match transcripts.as_slice() {
+    let known = files::find(history, id)?;
+    let is_there = match (transcripts.as_slice(), history) {
         // It has no message yet.
-        [] if beside == 0 => false,
-        [there] => there.is_taken()?,
+        ([], _) if beside == 0 => known.is_some(),
+        // A fork that came before can have brought its beginning. Whether it
+        // did shows once all is here.
+        ([(_, size)], AgentHistory::Codex(_)) => known.is_some_and(|known| {
+            let about = std::fs::metadata(known.main);
+            about.map_or(true, |about| about.len() > *size)
+        }),
+        ([(there, _)], AgentHistory::Claude(_)) => there.is_taken()? || known.is_some(),
         _ => return Err("the session must come with its history".to_owned()),
     };
-    if is_there || files::find(history, id)?.is_some() {
+    if is_there {
         return Err("this machine's agent already has the session".to_owned());
     }
     Ok(())

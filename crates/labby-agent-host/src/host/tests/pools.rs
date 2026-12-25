@@ -507,6 +507,7 @@ async fn a_moving_session_is_deleted_from_every_account_once_it_moved() {
             provider: ProviderKind,
             account: &AccountId,
             _: &str,
+            _: &[String],
         ) -> Result<Vec<AccountLaunch>> {
             assert_eq!(account.as_str(), "personal");
             let work = AccountId::new("work");

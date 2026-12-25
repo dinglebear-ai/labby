@@ -893,13 +893,15 @@ pub trait AccountResolver: Send + Sync {
 
     /// The owner's other accounts that hold a copy of `session`, the agent's
     /// own id, that nothing there needs any more. An error when a fork needs
-    /// the one with `account`, where it is now.
+    /// the one with `account`, where it is now. Forks that are `going` with it
+    /// do not count.
     fn copies(
         &self,
         _owner: &OwnerId,
         _provider: ProviderKind,
         _account: &AccountId,
         _session: &str,
+        _going: &[String],
     ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
         async { Ok(Vec::new()) }
     }
@@ -962,8 +964,9 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         provider: ProviderKind,
         account: &AccountId,
         session: &str,
+        going: &[String],
     ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
-        (**self).copies(owner, provider, account, session)
+        (**self).copies(owner, provider, account, session, going)
     }
 
     fn copy_session(
