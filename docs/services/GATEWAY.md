@@ -229,6 +229,28 @@ Configuration mutations wait at most two minutes for the shared mutation lease
 and then fail with `service_unavailable`; retry once the running change
 finishes.
 
+### Servers In The Web Console
+
+The Servers page (`/gateways/`) opens on **All**: every configured server,
+disabled ones included, so a server that was just disabled stays in the list as
+Disabled and can be enabled again from its row menu. Each status chip opens
+exactly the servers that its number counts:
+
+| Chip | Servers |
+| --- | --- |
+| All | every configured server, enabled or not |
+| Connected | connected, with nothing that needs attention |
+| Degraded | connected, but a warning, failed discovery or health check needs attention |
+| Offline | enabled and not connected |
+
+A server that is still discovering its catalog, is idle or is disabled is
+counted under All only. The filter finds a server by its identifier, by that
+identifier spelled out ("Github MCP" for `github-mcp`), by its display name, and
+by its address, command, source and transport. **Reload all** restarts the
+enabled servers that are on screen; a disabled server has no connection to
+restart. The note that capability totals are incomplete counts enabled servers
+only. `/` moves to the filter field.
+
 ### Stdio Gateways
 
 Stdio upstreams run a configured command on the local host running `labby` when
