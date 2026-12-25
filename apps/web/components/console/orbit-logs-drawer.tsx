@@ -89,7 +89,7 @@ function LogsDrawerPanel({ onClose }: { onClose: () => void }) {
             </SelectContent>
           </Select>
         ) : null}
-        <span className="orbit-logs-drawer-live" title="Polling every 5 s"><OrbitBadge tone="accent" pulse>Live</OrbitBadge></span>
+        {tab === 'logs' ? <span className="orbit-logs-drawer-live" title="Polling every 5 s"><OrbitBadge tone="accent" pulse>Live</OrbitBadge></span> : null}
         <button type="button" className="orbit-icon-btn" aria-label="Close logs" title="Close — Ctrl+`" onClick={onClose}>
           <ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
