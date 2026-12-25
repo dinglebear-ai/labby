@@ -459,6 +459,23 @@ fn generated_client_plugin_inputs_route_to_drift_check() {
 }
 
 #[test]
+fn plugin_manifests_route_to_the_docs_check_that_validates_them() {
+    for path in [
+        "plugins/install-labby/.claude-plugin/plugin.json",
+        "plugins/labby/.claude-plugin/plugin.json",
+        "plugins/labby/codex/plugin.json",
+        "plugins/labby/apm.yml",
+        "apm.yml",
+    ] {
+        let out = classify("pull_request", &[path]);
+        assert_eq!(out["docs_check"], "true", "{path}");
+        assert_eq!(out["rust_compile"], "false", "{path}");
+    }
+    let connection = classify("pull_request", &["plugins/labby/codex/mcp.json"]);
+    assert_eq!(connection["docs_check"], "false");
+}
+
+#[test]
 fn native_plugin_ci_regenerates_checkout_and_catches_new_files() {
     let workflow: serde_json::Value =
         serde_saphyr::from_str(include_str!("../../../.github/workflows/ci.yml"))

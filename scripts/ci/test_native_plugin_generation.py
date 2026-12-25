@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Keep local Python caches out of portable Skill packages."""
+"""Check generated Skill packages and the metadata every plugin declares."""
 
 import importlib.util
+import json
 import pathlib
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -35,6 +37,31 @@ class NativePluginGenerationTest(unittest.TestCase):
                 self.assertEqual((package / "example/scripts/helper.py").read_text(), "print('example')\n")
                 self.assertFalse((package / "example/scripts/__pycache__").exists())
                 self.assertFalse((package / "example/scripts/legacy.pyc").exists())
+
+    def test_plugins_and_packages_declare_the_repository_license(self):
+        license = re.search(
+            r'^license = "([^"]+)"$', (ROOT / "Cargo.toml").read_text(), re.MULTILINE
+        ).group(1)
+        plugins = sorted((ROOT / "plugins").glob("**/plugin.json"))
+        self.assertIn(ROOT / "plugins/install-labby/.claude-plugin/plugin.json", plugins)
+        self.assertIn(ROOT / "plugins/labby/.claude-plugin/plugin.json", plugins)
+        packages = [ROOT / "packages/labby-mcp/package.json", ROOT / "apps/web/package.json"]
+        declared = {path: json.loads(path.read_text()).get("license") for path in plugins + packages}
+        for path in [ROOT / "apm.yml", ROOT / "plugins/labby/apm.yml"]:
+            found = re.search(r"^license: (\S+)$", path.read_text(), re.MULTILINE)
+            declared[path] = found and found.group(1)
+        for path, value in declared.items():
+            with self.subTest(manifest=str(path.relative_to(ROOT))):
+                self.assertEqual(value, license)
+
+    def test_installer_plugin_suggests_the_address_a_fresh_setup_uses(self):
+        setup = (ROOT / "crates/labby/src/cli/setup/onboarding.rs").read_text()
+        port = re.search(r"^const DEFAULT_PORT: u16 = (\d+);$", setup, re.MULTILINE).group(1)
+        address = f"http://localhost:{port}"
+        plugin = ROOT / "plugins/install-labby"
+        manifest = json.loads((plugin / ".claude-plugin/plugin.json").read_text())
+        self.assertEqual(manifest["userConfig"]["server_url"]["default"], address)
+        self.assertIn(f"`{address}`", (plugin / "README.md").read_text())
 
 
 if __name__ == "__main__":
