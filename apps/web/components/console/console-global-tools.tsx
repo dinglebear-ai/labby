@@ -432,14 +432,15 @@ export function PhoenixAvailability() {
   }
 
   const copyMessage = async (text: string, index: number) => {
-    setError(undefined)
+    const refusal = 'Your browser did not let Phoenix copy this message. Select its text to copy it yourself.'
     try {
       // Browsers have no clipboard on a page that came over plain HTTP.
       await navigator.clipboard.writeText(text)
     } catch {
-      setError('Your browser did not let Phoenix copy this message. Select its text to copy it yourself.')
+      setError(refusal)
       return
     }
+    setError((current) => current === refusal ? undefined : current)
     setCopiedIndex(index)
     window.setTimeout(() => setCopiedIndex((current) => current === index ? undefined : current), 1_500)
   }
