@@ -355,6 +355,29 @@ test('Shift+Tab leaves the content editor for the control before it, and Tab sti
   } finally { await view.unmount(); window.localStorage.clear() }
 })
 
+test('keys pressed in the content editor before the next frame keep the caret and the focus where they belong', async () => {
+  const window = installTestDom()
+  Object.defineProperty(globalThis, 'self', { value: window, configurable: true })
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: window.ResizeObserver ?? class { observe() {} unobserve() {} disconnect() {} } })
+  window.localStorage.clear()
+  const view = await renderClient(<ArtifactComposer />)
+  try {
+    const content = view.container.querySelector<HTMLTextAreaElement>('[aria-label="Artifact content"]')!
+    const tab = () => { content.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }) as unknown as Event) }
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve))
+    const before = content.value
+    await act(async () => { content.focus(); content.setSelectionRange(3, 3) })
+    await act(async () => { tab(); tab(); await nextFrame() })
+    assert.equal(content.value, `${before.slice(0, 3)}    ${before.slice(3)}`)
+    assert.equal(content.selectionStart, 7)
+    assert.equal(content.selectionEnd, 7)
+
+    const section = view.container.querySelector<HTMLElement>('[aria-label="Insert a section"]')!
+    await act(async () => { tab(); section.focus(); await nextFrame() })
+    assert.equal(document.activeElement?.getAttribute('aria-label'), 'Insert a section')
+  } finally { await view.unmount(); window.localStorage.clear() }
+})
+
 test('a validation row opens the part of the draft it is about and focuses the field', async () => {
   const window = installTestDom()
   Object.defineProperty(globalThis, 'self', { value: window, configurable: true })

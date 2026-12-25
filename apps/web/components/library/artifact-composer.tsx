@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import {
   Clipboard, Download, Save, CirclePlus,
   MoreHorizontal, RotateCcw, Settings2, CircleHelp, X, Code2, Eye,
@@ -520,11 +521,12 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
               <textarea ref={contentRef} aria-label="Artifact content" wrap="off" spellCheck={false} placeholder="Write the instructions…" value={content} onScroll={event => { if (gutterRef.current) gutterRef.current.style.transform = `translateY(-${event.currentTarget.scrollTop}px)`; if (highlightRef.current) highlightRef.current.style.transform = `translate(${-event.currentTarget.scrollLeft}px, ${-event.currentTarget.scrollTop}px)` }} onKeyDown={event => {
                 if (event.key !== 'Tab' || event.shiftKey || isComposing(event)) return
                 event.preventDefault()
-                const start = event.currentTarget.selectionStart
-                const end = event.currentTarget.selectionEnd
-                markDraftDirty()
-                setContent(`${content.slice(0, start)}  ${content.slice(end)}`)
-                requestAnimationFrame(() => { contentRef.current?.focus(); contentRef.current?.setSelectionRange(start + 2, start + 2) })
+                const editor = event.currentTarget
+                const start = editor.selectionStart
+                const end = editor.selectionEnd
+                // Render now: a caret set in a later frame would move under the next key, or pull focus back.
+                flushSync(() => { markDraftDirty(); setContent(`${content.slice(0, start)}  ${content.slice(end)}`) })
+                editor.setSelectionRange(start + 2, start + 2)
               }} onChange={(event)=>{ markDraftDirty(); setContent(event.target.value) }} className="aurora-scrollbar relative block min-h-[360px] w-full resize-y overflow-x-auto whitespace-pre bg-transparent pb-[18px] pl-3.5 pr-[18px] pt-3.5 font-mono text-[12.5px] leading-[1.7] text-transparent caret-aurora-text-primary outline-none [tab-size:2] selection:bg-aurora-accent-primary/30"/>
             </div>
             </div>
