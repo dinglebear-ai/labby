@@ -219,6 +219,7 @@ impl Core {
         if provider == agent.provider {
             // They are one agent's, and can be what it must not do.
             extras.agent_options = agent.extras.agent_options.clone();
+            extras.approve_mcp_servers = agent.extras.approve_mcp_servers.clone();
         }
         match (&p.source, from) {
             (Some(ChatSource::Fork(source)), Some(from)) => {
@@ -228,6 +229,7 @@ impl Core {
                 extras.mcp_servers = copied.extras.mcp_servers;
                 extras.system_prompt = copied.extras.system_prompt;
                 extras.agent_options = copied.extras.agent_options;
+                extras.approve_mcp_servers = copied.extras.approve_mcp_servers;
                 extras.context = copied.extras.context;
                 extras.instructions_delivered = copied.extras.instructions_delivered;
                 config = copied.extras.settings;
