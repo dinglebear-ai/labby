@@ -227,6 +227,11 @@ Actions:
 Symptoms:
 
 - Code Mode calls queue behind long-running snippets.
+- One caller (one credential subject; the trusted local operator counts as one)
+  holds at most four fifths of the runners, 8 of 10 by default. Its further
+  executions queue behind its own, so other callers still start. Clients that
+  share a credential share that limit. A pool of fewer than five runners has no
+  such limit.
 - The `pool.saturated` warning and retryable `queue_saturated` error identify requests that exhausted their admission deadline before starting. Execution timeouts and runner start failures are reported separately.
 
 Actions:

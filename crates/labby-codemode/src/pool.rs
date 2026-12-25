@@ -11,16 +11,18 @@
 //! Concurrency model: a bounded set of long-lived runners, one execution per
 //! runner at a time. `size` permits gate access to pooled runners; when all are
 //! busy the caller spawns a bounded ephemeral (overflow) runner instead of
-//! queueing unboundedly. A runner that reports Error/unqualified Done, crashes, times out, or reaches the
+//! queueing unboundedly. One caller can hold only part of that capacity
+//! ([`PoolConfig::caller_limit`]); its further executions queue behind its own. A runner that reports Error/unqualified Done, crashes, times out, or reaches the
 //! recycle-after-K threshold is evicted and a fresh one is spawned.
 //!
 //! Kill switch: `LABBY_CODE_MODE_POOL_SIZE=0` disables pooling entirely and the
 //! drive layer falls back to the historical spawn-per-execution path.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
+use std::sync::Weak;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -97,6 +99,18 @@ pub(crate) async fn spawn_before_deadline(
     Ok(runner)
 }
 
+tokio::task_local! {
+    /// Set while an execution holds a runner, for the calls it makes.
+    static HOLDS_RUNNER: ();
+}
+
+/// Drive EXECUTION, which holds a runner already. An execution it starts and
+/// waits for is not made to wait for the same caller's share: the share could
+/// be held entirely by executions waiting like that.
+pub(crate) fn holding_runner<F: Future>(execution: F) -> impl Future<Output = F::Output> {
+    HOLDS_RUNNER.scope((), execution)
+}
+
 struct PoolState {
     free_slots: VecDeque<usize>,
     refilling: std::collections::BTreeSet<usize>,
@@ -171,6 +185,8 @@ pub struct RunnerPool {
     drained: Arc<Notify>,
     /// Bounds simultaneous ephemeral (overflow) runners when the pool is saturated.
     overflow_permits: Arc<Semaphore>,
+    /// Admission of each caller with an execution running or waiting.
+    caller_shares: StdMutex<HashMap<Option<String>, Weak<Semaphore>>>,
 }
 
 impl RunnerPool {
@@ -231,6 +247,7 @@ impl RunnerPool {
             active_leases: Arc::new(AtomicUsize::new(0)),
             drained: Arc::new(Notify::new()),
             overflow_permits: Arc::new(Semaphore::new(overflow)),
+            caller_shares: StdMutex::default(),
         }
     }
 
@@ -242,6 +259,41 @@ impl RunnerPool {
     #[cfg(test)]
     pub(crate) fn available_overflow_permits(&self) -> usize {
         self.overflow_permits.available_permits()
+    }
+
+    /// Check out a runner for one execution of the caller with SUBJECT.
+    ///
+    /// The caller's share is taken before anything else, so executions over it
+    /// wait for that caller's own and never ahead of another caller's. Callers
+    /// without a subject (the trusted local operator) are one caller.
+    pub(crate) async fn checkout_for(
+        &self,
+        subject: Option<&str>,
+        deadline: tokio::time::Instant,
+    ) -> Result<RunnerLease, ToolError> {
+        if HOLDS_RUNNER.try_with(|()| ()).is_ok() {
+            return self.checkout(deadline).await;
+        }
+        let share = self.caller_share(subject);
+        let share = tokio::time::timeout_at(deadline, share.acquire_owned())
+            .await
+            .map_err(|_| admission_timeout())?
+            .expect("a caller share is never closed");
+        let mut lease = self.checkout(deadline).await?;
+        lease.caller_share = Some(share);
+        Ok(lease)
+    }
+
+    fn caller_share(&self, subject: Option<&str>) -> Arc<Semaphore> {
+        let key = subject.map(ToOwned::to_owned);
+        let mut shares = self.caller_shares.lock().expect("caller share lock");
+        if let Some(share) = shares.get(&key).and_then(Weak::upgrade) {
+            return share;
+        }
+        shares.retain(|_, share| share.strong_count() > 0);
+        let share = Arc::new(Semaphore::new(self.config.caller_limit()));
+        shares.insert(key, Arc::downgrade(&share));
+        share
     }
 
     /// Check out a runner for one execution.

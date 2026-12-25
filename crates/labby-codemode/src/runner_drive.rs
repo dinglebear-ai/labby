@@ -42,8 +42,8 @@ use super::config::{
     MAX_INTERNAL_CALLS_PER_RUN, MAX_SNIPPET_RESOLVED_BYTES_PER_RUN, MAX_SNIPPET_RESOLVES_PER_RUN,
     calltool_result_max_bytes, max_calltool_per_run,
 };
-use super::pool::RunnerPool;
 use super::pool::runner_handle::PooledRunner;
+use super::pool::{RunnerLease, RunnerPool};
 use super::protocol::{CodeModeRunnerInput, CodeModeRunnerOutput};
 use super::runner_io::{terminate_code_mode_runner, write_runner_input};
 use super::truncate::apply_log_caps;

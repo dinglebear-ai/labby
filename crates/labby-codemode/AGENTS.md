@@ -158,6 +158,12 @@ stdio frames: a fresh heap does not remove replies already in the pipes.
 - **Backpressure.** When all pooled slots are busy, a checkout spawns a bounded
   ephemeral (overflow) runner (`max_overflow` cap) — never unbounded growth, never
   an indefinite queue. Overflow is logged at `action = "pool.overflow"`.
+- **Caller share.** `RunnerPool::checkout_for` admits a caller to its own share
+  (`PoolConfig::caller_limit`, four fifths of `size + max_overflow`, no limit
+  below five) before it takes a slot, so one caller's queue never occupies every
+  runner. The lease holds the share until the runner is available again. An
+  execution started by one that holds a runner skips the share, which its
+  waiting parents may be holding.
 - **Config + kill switch** (env, read at manager construction):
   - `LABBY_CODE_MODE_POOL_SIZE` — pooled runners (default 2, clamped to 16).
     **`0` disables pooling** → the drive layer falls back to spawn-per-execution

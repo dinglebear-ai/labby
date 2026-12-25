@@ -65,6 +65,13 @@ impl PoolConfig {
         }
     }
 
+    /// Runners one caller may hold at a time. A fifth of the capacity stays
+    /// free for other callers; a pool of fewer than five has none to spare.
+    pub(crate) fn caller_limit(&self) -> usize {
+        let capacity = self.size + self.max_overflow.max(1);
+        capacity - capacity / 5
+    }
+
     /// True when pooling is disabled (kill switch): every execution spawns a
     /// fresh one-shot runner exactly as before this feature landed.
     pub(crate) fn is_disabled(&self) -> bool {
@@ -111,6 +118,25 @@ mod tests {
             max_overflow: 0,
         };
         assert!(cfg.is_disabled());
+    }
+
+    #[test]
+    fn one_caller_leaves_runners_for_others_when_there_are_some_to_spare() {
+        for (size, max_overflow, limit) in [
+            (2, 8, 8),
+            (0, 8, 7),
+            (16, 64, 64),
+            (1, 4, 4),
+            (1, 1, 2),
+            (0, 0, 1),
+        ] {
+            let cfg = PoolConfig {
+                size,
+                recycle_after: 1,
+                max_overflow,
+            };
+            assert_eq!(cfg.caller_limit(), limit, "{size}+{max_overflow}");
+        }
     }
 
     #[test]

@@ -409,3 +409,73 @@ async fn replaced_external_runner_must_confirm_the_protocol_before_receiving_sou
     pool.checkout(deadline()).await.unwrap().release().await;
     pool.shutdown().await;
 }
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn one_callers_waiting_executions_leave_runners_for_other_callers() {
+    let pool = Arc::new(RunnerPool::with_config_and_spawn(
+        cfg(1, 100, 4),
+        RunnerSpawn {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"read hello; echo '{"type":"protocol_version","version":2}'; cat"#.into(),
+            ],
+        },
+        None,
+    ));
+    let deadline = || tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(pool.checkout_for(Some("busy"), deadline()).await.unwrap());
+    }
+    let waiting: Vec<_> = (0..8)
+        .map(|_| {
+            let pool = Arc::clone(&pool);
+            tokio::spawn(async move {
+                let lease = pool.checkout_for(Some("busy"), deadline()).await?;
+                lease.release().await;
+                Ok::<_, ToolError>(())
+            })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let bystander = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        pool.checkout_for(None, deadline()),
+    )
+    .await
+    .expect("another caller gets a runner while the busy caller queues")
+    .unwrap();
+    assert!(waiting.iter().all(|task| !task.is_finished()));
+    bystander.release().await;
+
+    // An execution started by one that holds a runner does not queue with them.
+    let nested = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        holding_runner(pool.checkout_for(Some("busy"), deadline())),
+    )
+    .await
+    .expect("a nested execution uses the free capacity")
+    .unwrap();
+    nested.release().await;
+    for lease in held {
+        lease.release().await;
+    }
+    for task in waiting {
+        task.await.unwrap().expect("queued executions run in turn");
+    }
+    pool.shutdown().await;
+    drop(
+        pool.checkout_for(Some("late"), deadline())
+            .await
+            .err()
+            .unwrap(),
+    );
+    assert_eq!(
+        pool.caller_shares.lock().unwrap().len(),
+        1,
+        "callers that have finished are forgotten"
+    );
+}

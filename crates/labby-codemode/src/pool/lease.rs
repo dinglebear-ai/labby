@@ -56,6 +56,8 @@ impl RunnerPool {
 pub(crate) struct RunnerLease {
     kind: LeaseKind,
     pub(super) runner: Option<PooledRunner>,
+    /// The caller's admission, held until the runner is available again.
+    pub(super) caller_share: Option<OwnedSemaphorePermit>,
 }
 
 enum LeaseKind {
@@ -99,6 +101,7 @@ impl RunnerLease {
                 returned: false,
             },
             runner,
+            caller_share: None,
         }
     }
 
@@ -116,6 +119,7 @@ impl RunnerLease {
                 returned: false,
             },
             runner,
+            caller_share: None,
         }
     }
 
