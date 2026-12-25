@@ -81,6 +81,16 @@ export function useAgentChoices(host: PhoenixHost | undefined, provider: string,
   }
 }
 
+const unsetText = (live: boolean) => live ? 'Not reported' : 'Agent’s default'
+
+/** The mode the chat runs in, in the agent's words. An agent without modes says nothing about its access. */
+export function accessMode({ settings, live }: Pick<AgentChoices, 'settings' | 'live'>): string | undefined {
+  const mode = settings.find((setting) => setting.id === 'mode')
+  if (!mode) return undefined
+  if (mode.value === undefined) return unsetText(live)
+  return mode.choices.find((choice) => choice.value === mode.value)?.label ?? String(mode.value)
+}
+
 /** More choices than this get a list to scroll and search. */
 const MANY_CHOICES = 8
 
@@ -117,7 +127,7 @@ function Setting({ setting, live, picked, onChoose }: { setting: PhoenixSetting;
   const field = useRef<HTMLElement>(null)
   const selected = setting.choices.findIndex((choice) => choice.value === setting.value)
   const pick = (index: number) => { if (index !== selected) onChoose(setting.choices[index]?.value) }
-  const unset = setting.id === 'account' ? 'Choose an account' : live ? 'Not reported' : 'Agent’s default'
+  const unset = setting.id === 'account' ? 'Choose an account' : unsetText(live)
   const reset = () => {
     // The button goes away, so focus moves on to the choices.
     field.current?.querySelector<HTMLElement>('[role=radio]')?.focus()
