@@ -742,6 +742,12 @@ export const gatewayApi = {
     ))
   },
 
+  /** The public MCP address clients reach this Labby at, from env or config. Administrators only. */
+  async getPublicMcpUrl(signal?: AbortSignal): Promise<string | null> {
+    const urls = await gatewayAction<{ effective_mcp_gateway?: string | null }>('gateway.public_urls.get', {}, signal)
+    return urls.effective_mcp_gateway ?? null
+  },
+
   async listProtectedRoutes(signal?: AbortSignal): Promise<ProtectedMcpRoute[]> {
     return gatewayAction<ProtectedMcpRoute[]>('gateway.protected_route.list_state', {}, signal)
   },
