@@ -947,8 +947,10 @@ mod tests {
 
     const EXTENSION_ID: &str = "abcdefghijklmnopabcdefghijklmnop";
 
+    type CapturedEvents = Arc<Mutex<Vec<BTreeMap<String, String>>>>;
+
     #[derive(Clone, Default)]
-    struct EventCapture(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+    struct EventCapture(CapturedEvents);
 
     struct FieldCapture(BTreeMap<String, String>);
 
@@ -986,11 +988,25 @@ mod tests {
         fn exit(&self, _: &span::Id) {}
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn lifecycle_events_are_authoritative_ordered_and_redacted() {
+    /// Record this thread's lifecycle events until the guard drops.
+    ///
+    /// `tracing` caches, for the whole process, whether an event has a listener.
+    /// While only one subscriber exists it asks just the thread that reaches the
+    /// event first, so a test on another thread could switch the event off here.
+    /// A process-wide subscriber that listens to everything prevents that.
+    fn capture_events() -> (CapturedEvents, tracing::subscriber::DefaultGuard) {
+        static LISTENER: std::sync::Once = std::sync::Once::new();
+        LISTENER.call_once(|| {
+            tracing::subscriber::set_global_default(EventCapture::default()).unwrap();
+        });
         let capture = EventCapture::default();
         let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        (events, tracing::subscriber::set_default(capture))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lifecycle_events_are_authoritative_ordered_and_redacted() {
+        let (events, _subscriber) = capture_events();
         let bridge = BrowserBridge::memory().await.unwrap();
         let mut connection = pair_and_authenticate(&bridge).await;
         let browser_id = connection.browser_id.clone();
@@ -1125,9 +1141,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_events_cover_each_terminal_transition() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
         let bridge = BrowserBridge::memory().await.unwrap();
         let mut connection = pair_and_authenticate(&bridge).await;
         let browser_id = connection.browser_id.clone();
@@ -1333,9 +1347,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn pre_dispatch_failures_are_not_reported_as_dispatch_or_cancellation() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
 
         for expected in ["persistence_failed", "revalidation_failed"] {
             let bridge = BrowserBridge::memory().await.unwrap();
@@ -1444,9 +1456,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn disconnect_is_the_only_terminal_event_for_its_pending_generation() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
         let bridge = BrowserBridge::memory().await.unwrap();
         let mut connection = pair_and_authenticate(&bridge).await;
         enable_tool(
@@ -1500,9 +1510,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn administrative_generation_end_emits_one_authoritative_disconnect() {
         for approve_replacement in [false, true] {
-            let capture = EventCapture::default();
-            let events = capture.0.clone();
-            let _subscriber = tracing::subscriber::set_default(capture);
+            let (events, _subscriber) = capture_events();
             let bridge = BrowserBridge::memory().await.unwrap();
             let mut connection = pair_and_authenticate(&bridge).await;
             enable_tool(
