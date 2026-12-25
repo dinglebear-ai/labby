@@ -13,6 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use ahp_types::state::{ActiveTurn, ResponsePart};
 use serde_json::{Map, Value, json};
 
+use super::proposed;
 use crate::client_tools;
 use crate::provider::MARK;
 
@@ -135,6 +136,8 @@ struct Call {
     started_at: Option<i64>,
     ended_at: Option<i64>,
     content: Vec<Value>,
+    /// The same as the agent sent it, for a question that does not repeat it.
+    told: Vec<Value>,
     /// The latest `rawOutput`, for a completion that omits it.
     raw_output: Option<Value>,
     terminal_output: Option<String>,
@@ -1048,6 +1051,10 @@ impl ChatMapper {
             "rawInput",
             input.and_then(|raw| serde_json::from_str(raw).ok()),
         );
+        fill(
+            "content",
+            Some(json!(proposed::describing(&call.told, call.readied))),
+        );
         described
     }
 
@@ -1220,15 +1227,29 @@ impl ChatMapper {
         if !runs && let Some(input) = told_input(call, tool_call) {
             call.input = Some(input);
         }
+        let content = match proposed::content_of(tool_call) {
+            Some(content) => {
+                call.told.clone_from(content);
+                content.clone()
+            }
+            None => proposed::describing(&call.told, call.readied),
+        };
         call.asked = true;
         call.put = true;
         call.by_setting = false;
         // A fresh confirmation waits on its own answer.
         call.readied = false;
-        let invocation = match asked.description.filter(|more| !more.trim().is_empty()) {
-            Some(more) => format!("{}\n\n{more}", call.display_name),
-            None => call.display_name.clone(),
-        };
+        let described = asked.description.filter(|more| !more.trim().is_empty());
+        let mut invocation = call.display_name.clone();
+        let shown = [call.display_name.as_str(), described.unwrap_or_default()];
+        let texts = proposed::texts(&content, &shown, parsed_input(call).as_ref());
+        for more in described
+            .into_iter()
+            .chain(texts.iter().map(String::as_str))
+        {
+            invocation.push_str("\n\n");
+            invocation.push_str(more);
+        }
         let mut ready = json!({
             "type": "chat/toolCallReady",
             "turnId": turn_id,
@@ -1242,6 +1263,10 @@ impl ChatMapper {
             ready["toolInput"] = json!(input);
         }
         extend(&mut ready, intention_of(call));
+        let edits = proposed::edits(&content);
+        if !edits.is_empty() {
+            ready["edits"] = json!({"items": edits});
+        }
         if !options.is_empty() {
             ready["options"] = Value::Array(options);
         }
@@ -1639,9 +1664,13 @@ impl ChatMapper {
                 None => self.unmapped = true,
             }
         }
-        if update.get("content").is_some_and(Value::is_array) {
+        if let Some(content) = proposed::content_of(update) {
             // But a chat's origin names its call for good, so the link stays.
             let adds = field(update, MARK)["adds"] == true;
+            if !adds {
+                call.told.clear();
+            }
+            call.told.extend(content.iter().cloned());
             let mut kept = std::mem::take(&mut call.content);
             kept.retain(|block| adds || text(block, "type") == Some("subagent"));
             kept.retain(|link| {
@@ -2300,7 +2329,7 @@ fn diff_text(path: &str, old_text: &str, new_text: &str) -> String {
     lines.join("\n")
 }
 
-fn count_lines(value: &str) -> usize {
+pub(super) fn count_lines(value: &str) -> usize {
     if value.is_empty() {
         return 0;
     }
@@ -2308,7 +2337,7 @@ fn count_lines(value: &str) -> usize {
 }
 
 /// A local path as a `file://` URI.
-fn file_uri(path: &str) -> String {
+pub(super) fn file_uri(path: &str) -> String {
     if path.starts_with("file:") {
         path.to_owned()
     } else {

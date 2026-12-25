@@ -4218,6 +4218,8 @@ mod activity;
 mod approvals;
 /// Orderings that once left a question unseen or a turn open.
 mod edges;
+/// What a question about a call shows of the change it is for.
+mod proposed;
 mod reports;
 mod usage;
 
