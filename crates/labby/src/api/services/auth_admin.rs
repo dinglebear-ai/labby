@@ -594,6 +594,20 @@ async fn delete_allowed_email(
     let mut invalidated_runtime_sessions = 0;
     #[cfg(feature = "gateway")]
     if let Some(manager) = &gateway_manager {
+        let removed = |_: &str, filed: &crate::dispatch::agent_host::peers::Filed| {
+            revocation.subjects.contains(&filed.subject)
+        };
+        // The person is already removed, so a failure here is only reported.
+        if let Err(error) = crate::dispatch::agent_host::peers::forget(manager, removed).await {
+            tracing::error!(
+                surface = "api",
+                service = "auth",
+                action,
+                email_fp,
+                kind = error.kind(),
+                "a removed person's sign-ins to linked Labbys are still stored"
+            );
+        }
         for subject in &revocation.subjects {
             invalidated_runtime_sessions += manager
                 .invalidate_google_provider_subject_runtime_guarded(

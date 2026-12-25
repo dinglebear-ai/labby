@@ -34,8 +34,12 @@ use crate::dispatch::helpers::{
     action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
 };
 
+pub mod devices;
 pub mod mcp_tokens;
+pub mod peers;
 pub mod relay;
+
+use devices::sharing;
 
 /// Service name.
 pub const SERVICE: &str = "agent_host";
@@ -61,7 +65,28 @@ const POOL_ID: ParamSpec = ParamSpec {
     description: "Pool id from agent_host.pools.list",
 };
 
-/// Action catalog for the agent host's accounts.
+const LINKED_LABBY: ParamSpec = ParamSpec {
+    name: "upstream",
+    ty: "string",
+    required: true,
+    description: "Name of the linked Labby in gateway.list",
+};
+
+const DEVICE_SSH: ParamSpec = ParamSpec {
+    name: "ssh",
+    ty: "string",
+    required: true,
+    description: "Host from gateway.ssh_hosts.list, a host name or user@host. This Labby signs in with its own SSH key",
+};
+
+const DEVICE_NAME: ParamSpec = ParamSpec {
+    name: "name",
+    ty: "string",
+    required: true,
+    description: "Your name for the device: lower case letters, digits, - and _",
+};
+
+/// Action catalog for the agent host's accounts, linked Labbys and devices.
 pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         name: "help",
@@ -405,6 +430,100 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "RelayStatus",
         output_schema: None,
     },
+    ActionSpec {
+        name: "agent_host.peers.sign_in",
+        description: "Start your own sign-in to a linked Labby and return the link to approve it on, in a browser signed in to this Labby as you. Its agent host then opens your sessions there",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "BeginAuthorization",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.peers.sign_out",
+        description: "Forget your own sign-in to a linked Labby. Your sessions there stay",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "{ signed_out }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.check",
+        description: "Say whether this Labby can sign in to a machine over SSH, or the fingerprint of its host key to confirm first",
+        destructive: false,
+        requires_admin: true,
+        params: &[DEVICE_SSH],
+        returns: "{ host_key, signed_in, os?, arch?, user? }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.add",
+        description: "Install Labby on a machine over SSH, as a service of the SSH user, and add it as your device. Answers at once; follow it with agent_host.devices.list",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            DEVICE_SSH,
+            ParamSpec {
+                name: "host_key_fingerprint",
+                ty: "string",
+                required: false,
+                description: "For a machine this Labby does not know yet: the fingerprint from agent_host.devices.check, once you compared it",
+            },
+        ],
+        returns: "Device",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.list",
+        description: "List your devices: installing, ready, removing or failed, and whether they are online",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "{ devices: Device[] }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.share",
+        description: "Let a device borrow the accounts and pools you share with your machines, or stop that. Whoever uses that machine as the SSH user, and the agents there, can then use them",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            ParamSpec {
+                name: "shared",
+                ty: "boolean",
+                required: false,
+                description: "false ends it at once. Default true",
+            },
+            ParamSpec {
+                name: "url",
+                ty: "string",
+                required: false,
+                description: "The https:// address the device reaches this Labby at, when that is not its public one",
+            },
+        ],
+        returns: "{ name, sharing }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.remove",
+        description: "Close your connections to a device and remove the Labby installed there. Chats and accounts on it stay",
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            ParamSpec {
+                name: "forget",
+                ty: "boolean",
+                required: false,
+                description: "Only forget it here, for a machine that is gone",
+            },
+        ],
+        returns: "Device",
+        output_schema: None,
+    },
 ];
 
 const MACHINE: ParamSpec = ParamSpec {
@@ -414,7 +533,8 @@ const MACHINE: ParamSpec = ParamSpec {
     description: "The machine's name: letters, digits, dots, dashes and underscores",
 };
 
-/// What a bound surface supplies: the verified owner and the account store.
+/// What a bound surface supplies: the verified owner, the account store and
+/// the linked Labbys the owner can reach, or why they cannot reach any.
 #[derive(Clone, Debug)]
 pub struct AgentHostDispatchContext {
     /// The verified principal acting.
@@ -425,6 +545,10 @@ pub struct AgentHostDispatchContext {
     pub made_by: Option<MadeBy>,
     /// The installation's relay, once it started.
     pub relay: Option<Arc<relay::Relay>>,
+    /// The caller's way to linked Labbys.
+    pub links: Result<peers::Links, ToolError>,
+    /// The machines this Labby installed itself on.
+    pub devices: Result<devices::Devices, ToolError>,
 }
 
 /// Dispatch an account action for a bound owner.
@@ -559,8 +683,76 @@ pub async fn dispatch(
         shared if shared.starts_with("agent_host.relay.") => {
             relay::dispatch(context, shared, &params).await
         }
+        "agent_host.peers.sign_in" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_in(name).await
+        }
+        "agent_host.peers.sign_out" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_out(name).await
+        }
+        device if device.starts_with("agent_host.devices.") => {
+            let taken = async |name: &str| match &context.links {
+                Ok(links) => links.has(name).await,
+                Err(_) => false,
+            };
+            let devices = context.devices.clone()?;
+            if device == "agent_host.devices.share" {
+                return share_with_device(context, &devices, &params).await;
+            }
+            let labby = |name: &str| devices.labbys(owner).remove(name);
+            let before = params["name"].as_str().and_then(labby);
+            let mut answer = devices.dispatch(owner, device, &params, taken).await?;
+            let Some(relay) = &context.relay else {
+                return Ok(answer);
+            };
+            match device {
+                "agent_host.devices.list" => {
+                    // The devices are worth showing without it.
+                    let told = sharing::describe(&devices, relay, owner, &mut answer).await;
+                    if let Err(error) = told {
+                        tracing::warn!(
+                            service = SERVICE,
+                            kind = error.kind(),
+                            "cannot tell which devices borrow accounts"
+                        );
+                    }
+                }
+                "agent_host.devices.remove" => {
+                    let name = require_str(&params, "name")?;
+                    sharing::stop(relay, owner, name, before.as_deref())
+                        .await
+                        .map_err(|error| ToolError::Sdk {
+                            sdk_kind: error.kind().to_owned(),
+                            message: format!(
+                                "`{name}` is being removed, but it may still borrow accounts: remove it with agent_host.relay.remove as well ({})",
+                                error.user_message()
+                            ),
+                        })?;
+                }
+                _ => {}
+            }
+            Ok(answer)
+        }
         unknown => Err(unknown_action(unknown)),
     }
+}
+
+/// `agent_host.devices.share`: let a device borrow, or stop that.
+async fn share_with_device(
+    context: &AgentHostDispatchContext,
+    devices: &devices::Devices,
+    params: &Value,
+) -> Result<Value, ToolError> {
+    let (owner, name) = (&context.owner, require_str(params, "name")?);
+    let relay = relay::started(context)?;
+    if optional_bool(params, "shared")?.unwrap_or(true) {
+        let (made_by, url) = (context.made_by.clone(), optional_str(params, "url")?);
+        return sharing::start(devices, relay, owner, made_by, name, url).await;
+    }
+    let labby = devices.labbys(owner).remove(name);
+    let was = sharing::stop(relay, owner, name, labby.as_deref()).await?;
+    Ok(json!({ "name": name, "sharing": null, "stopped": was }))
 }
 
 fn pool_id(params: &Value) -> Result<AccountId, ToolError> {
@@ -631,6 +823,8 @@ pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
 
 /// Provider events the host has not read yet; adapters wait when it is full.
 const PROVIDER_EVENT_BUFFER: usize = 256;
+/// How long a shutdown waits for the replies it cuts off to be written down.
+const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The installation's agent host, its agents' Labby MCP tokens, the runtime
 /// that owns its adapters, and the handle that closes its terminals.
@@ -717,12 +911,22 @@ pub async fn installation_host(
 }
 
 /// Stop the installation host's adapters, its terminals and what either
-/// started, if the host was started. Serve calls this on shutdown: each adapter runs in its
-/// own process group, so the signal that stops Labby does not reach it. Each
-/// adapter gets the runtime's shutdown grace to exit before it is killed.
+/// started, if the host was started. Serve calls this on shutdown, also because
+/// each adapter runs in its own process group: a signal sent to Labby alone or
+/// from a terminal does not reach it. Each adapter gets the runtime's shutdown
+/// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
     if let Some((_, _, runtime, dispatcher)) = HOST.get() {
-        tokio::join!(runtime.shutdown(), dispatcher.close_terminals());
+        // First, while the replies can still say why they end.
+        let written = tokio::time::timeout(SAVE_GRACE, dispatcher.end_sessions());
+        let ((), (), written) =
+            tokio::join!(runtime.shutdown(), dispatcher.close_terminals(), written);
+        if written.is_err() {
+            tracing::warn!(
+                surface = "agent_host",
+                "stopped before every reply that was cut off was written down"
+            );
+        }
     }
 }
 
@@ -905,6 +1109,8 @@ mod tests {
             accounts: Arc::new(accounts),
             made_by: None,
             relay: None,
+            links: peers::Links::new(None, "user-test", None),
+            devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
         }
     }
 
@@ -1126,6 +1332,8 @@ mod tests {
             accounts: Arc::clone(&context.accounts),
             made_by: None,
             relay: None,
+            links: context.links.clone(),
+            devices: context.devices.clone(),
         };
         let error = dispatch(
             &other,

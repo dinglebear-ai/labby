@@ -105,6 +105,8 @@ impl Labby {
                 subject: "jake".into(),
             }),
             relay: Some(Arc::clone(&self.relay)),
+            links: agent_host::peers::Links::new(None, "", None),
+            devices: Err(ToolError::internal_message("no devices here")),
         };
         agent_host::dispatch(&context, &format!("agent_host.{action}"), params).await
     }

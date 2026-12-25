@@ -210,6 +210,11 @@ labby auth account relay status
 What you share there is now in this machine's own list, so its chats can pick it.
 Sharing or unsharing later reaches every joined machine by itself.
 
+The web UI does the same under Settings › Agent accounts: **Share** on an account or
+a pool, and **Your other machines** for the codes, what each machine uses, when it was
+last seen, and removing one. For a [device](#devices) nobody copies a code: turn on
+**Share my accounts with it** when you add it, or **Share accounts** later.
+
 - **Claude** works at once. The main Labby sends the login when a chat starts, and
   the machine keeps it in memory only.
 - **Codex** needs one sign-in on each machine, with the same ChatGPT account:
@@ -287,9 +292,13 @@ code:
   (the scheme is not compared). A reverse proxy that rewrites `Host` must pass
   the original one through.
 - **`agent_host_peer_refused` (HTTP 401, 403 or 404)**: the linked Labby has no
-  agent host, or the link token lacks `lab:admin` there. The relay sends the
-  bearer token from `bearer_token_env` and the link's `headers` and
+  agent host, or your sign-in there lacks `lab:admin`: you must be an
+  administrator there. The relay also sends the link's `headers` and
   `headers_env`; it does not check the link's `enabled` setting.
+- **`oauth_needs_reauth` from a linked Labby**: you have not signed in to it, or
+  that sign-in ended; see [Linked Labbys](#linked-labbys).
+- **`reaches that Labby with one credential for everybody`**: change the link to
+  OAuth sign-in, as shown there.
 - **`the path ... does not say where the linked Labby's agent host is`**: set
   `agent_host_url` on that upstream; see [Linked Labbys](#linked-labbys).
 
@@ -333,8 +342,50 @@ followed, and commands are not detected (`terminal/commandExecuted`).
 
 Labbys link to each other as ordinary MCP upstreams. `GET /v1/agent-host/peers/{name}`
 (a WebSocket, `lab:admin`) reaches a linked Labby's agent host through this one: Labby
-opens that Labby's `/v1/agent-host` with the link's own bearer token and copies text
-frames both ways, unchanged. A link URL ending in `/mcp` keeps what
+opens that Labby's `/v1/agent-host` as you and copies text frames both ways, unchanged.
+You see the same sessions and accounts as when you connect to that Labby directly, and
+nobody else's.
+
+For that, the link signs people in with OAuth at the other Labby's `/mcp`:
+
+```toml
+[[upstream]]
+name = "den"
+url = "https://den.example/mcp"
+
+[upstream.oauth]
+mode = "authorization_code_pkce"
+scopes = ["lab"]
+
+[upstream.oauth.registration]
+strategy = "dynamic"
+```
+
+Each person signs in to it once, with two more actions of `POST /v1/agent-host`:
+
+| Action | Params | Does |
+| --- | --- | --- |
+| `agent_host.peers.sign_in` | `upstream`: the link's name | returns `authorization_url`; open it in a browser that is signed in to this Labby as you |
+| `agent_host.peers.sign_out` | `upstream` | forgets your sign-in here and, within a few seconds, closes connections that use it; your sessions there stay |
+
+This sign-in always asks for `lab:admin`, which the agent host needs, and is only for your
+sessions: no tool call uses it, so an agent working for you here does not get it. `scopes`
+is for the link's tools, which such an agent does call with your own tool sign-in, so leave
+`lab:admin` out unless it should have that there. Without `scopes`, Labby asks for all the
+other Labby offers, `lab:admin` included. The operator's shared sign-in (`gateway.oauth.start`),
+which administrators use for the linked Labby's tools, never opens anybody's sessions, so
+an administrator who wants both signs in twice. The other Labby must allow this one's
+callback, `https://<this labby>/auth/upstream/callback`, in
+`LABBY_AUTH_ALLOWED_REDIRECT_URIS`. Sign in to the link again if you move to another login
+here, or if the link's `url` changes: a sign-in is never sent to another address. Removing
+somebody's access here (`auth.allowed_user.remove`) also forgets their sign-ins.
+
+A link with one credential for everybody (`bearer_token_env`, a machine grant or the
+central Google login) opens no person's sessions. Only a caller that uses this Labby's
+static token can relay over a `bearer_token_env` link: it names nobody, and gets the
+sessions of the link's token.
+
+A link URL ending in `/mcp` keeps what
 comes before it, so `https://proxy/labby-a/mcp` relays to
 `wss://proxy/labby-a/v1/agent-host`. A path under `/mcp/` is taken as a protected route,
 so `https://labby/mcp/team-skills` relays to `wss://labby/v1/agent-host`; if your proxy
@@ -347,20 +398,80 @@ on that upstream:
 agent_host_url = "wss://proxy/labby-b/v1/agent-host"
 ```
 
-It replaces the worked-out address. Because the relay sends the link token there, it must
+It replaces the worked-out address. Because the relay sends a token there, it must
 have the same host, port and security as `url`, and a path of `PREFIX/v1/agent-host` where
 `url` is `PREFIX` or under `PREFIX/`. Set it in `config.toml`, in `gateway.add`'s `spec`, or with
 `gateway.update`'s `patch.agent_host_url` (`null` removes it). When `gateway.update` moves
 `url`, the address stays only if the new `url` is `PREFIX/mcp` or under `PREFIX/mcp/`;
 otherwise it is removed, and you set it again.
 
-The peer checks its own scopes, owners and limits, so the
-link token needs `lab:admin` there. The peer sees only the link token, so every caller
-relayed through one link is the same owner there: they share that owner's sessions and
-accounts on the peer. Only an upstream that named itself `labby` when the
-gateway connected, reached over HTTP with `bearer_token_env`, is relayed; an OAuth
-link's token is never handed out this way. Clients find linked Labbys in
-`gateway.status`, whose `server_name` is `labby` for each.
+A sign-in is for the link's own address, and the agent host takes only one for `/mcp`. So a
+link that signs people in must be at the other Labby's `/mcp`, not at a protected route.
+
+The peer checks its own scopes, owners and limits. Only an upstream reached over HTTP is
+relayed, and none that named itself anything but `labby` when the gateway connected.
+Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` for each
+one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
+
+## Devices
+
+A device is another machine that this Labby installed itself on over SSH. An
+administrator adds it from the web UI. Beforehand, the machine only has to
+accept an SSH key of the OS user this Labby runs as. The
+[design](../design/AGENT_HOST_DEVICES.md) has the actions and the reasons.
+
+- **What it does there.** Labby runs as a service of the SSH user and listens
+  on loopback only. Agents and terminals see that user's files.
+- **What it needs.** Linux with systemd (x86_64 or arm64) or macOS on Apple
+  silicon, `curl`, about 1.3 GB, and access to github.com, nodejs.org and npm.
+  It never uses `sudo`. Signing in as `root` is refused. On Linux without
+  polkit, an administrator first runs `sudo loginctl enable-linger USER`; on
+  macOS that user must be logged in at the Mac.
+- **A Labby already there.** If the SSH user already runs a Labby with an agent
+  host, that one is used. It is not changed, and removing the device leaves it.
+- **Opening it.** `GET /v1/agent-host/peers/{name}` relays its agent host, as
+  for a linked Labby, and `POST` on that path takes the
+  `agent_host.accounts.*` actions for the accounts there. Every connection is
+  an `ssh` of its own, so there is nothing to repair after sleep or a restart:
+  open it again.
+- **Accounts.** It has its own logins. It can also use the ones you share here,
+  once you turn that on for it (`agent_host.devices.share`). Then anybody who uses
+  that machine as the SSH user can use them too. This Labby needs a public
+  `https://` address for it. Removing the device ends it.
+- **Whose it is.** A device belongs to who added it, and nobody else sees or
+  opens it. That is not a wall between administrators: the SSH key is this
+  Labby's, so another administrator can add the same machine, and gets the
+  same chats there.
+- **Host keys.** Labby shows the fingerprint of a machine it does not know and
+  keeps the key only once you confirm it, in
+  `agent-host/device_known_hosts`. It also trusts the keys its OS user already
+  knows. A machine whose key changed is refused (`device_host_key_changed`).
+- **What is stored.** `agent-host/devices.json` holds names, hosts and ports.
+  Each connection reads the token of the Labby there over SSH and forgets it.
+- **SSH configuration.** `~/.ssh/config` of the OS user applies. A jump host
+  must already be in that user's `~/.ssh/known_hosts`, since Labby only
+  confirms the key of the machine itself. Do not set
+  `ForkAfterAuthentication`, `StdinNull` or `SessionType` for a device.
+- **When it is away.** The page says why. Labby asks it again after 15
+  seconds, then after longer, up to about a minute. After three failures in a
+  row a new connection is refused at once until the next try is due. This
+  Labby's own chats do not depend on it. A connection that is lost closes with
+  code 1012, which tells the client to open it again, or 1008 when the device
+  was removed. Labby's log has each change, each connection and each step of a
+  setup.
+- **Open connections.** Removing a device closes them. Signing out here, or
+  losing `lab:admin`, does not: as with this host's own socket, an open one
+  lasts until it is closed.
+- **Removing it** closes its connections and removes the programs and the
+  service. Chats, accounts, settings and the token in `~/.labby-device` stay,
+  and so do systemd's linger setting and the confirmed host key here. If
+  another administrator here has the same machine, only your entry goes. For a machine that is gone, `forget` only
+  drops it here. From the machine's side, delete this Labby's key from
+  `authorized_keys` and stop its open `sshd` sessions.
+
+**Whoever controls this Labby as an administrator controls every machine its
+SSH keys reach**, added as a device or not. Give the OS user of a Labby on the
+internet no key for a machine you would not open to it.
 
 ## Why this is not the retired ACP service
 
@@ -503,9 +614,10 @@ Labby on Windows.
 A client that reconnects and missed a change gets a snapshot. There are no
 changesets for one chat, one turn or a whole branch.
 
-On a [linked Labby](#linked-labbys), the peer applies these rules to the link
-token's one identity: everyone who comes through one link reaches the files of
-all sessions started through it.
+Through a [linked Labby](#linked-labbys) you are the same owner as when you connect
+directly, so these rules hold there too: two people on one link do not reach each
+other's files, changesets, watches or terminals. Callers with this Labby's static token share the
+link token's one identity, and the files of all sessions started with it.
 
 ## Mapping
 
@@ -731,6 +843,7 @@ A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
 | `_meta.acp.agentOptions` | the agent's own options, under its adapter's names. Claude: the Claude Agent SDK's `additionalDirectories`, `allowedTools`, `disallowedTools`, `plugins`, `settingSources` and `strictMcpConfig`, `enabledPlugins` and `fastMode` in `settings`, and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and `CLAUDE_CODE_PROMPT_CACHE_TTL` in `env`. Codex: the `config.toml` tables `features`, `mcp_servers`, `memories`, `plugins`, `projects`, `sandbox_workspace_write` and `skills`, and `compact_prompt`, `model_auto_compact_token_limit`, `model_post_turn_compact_threshold_percent` and `tool_output_token_limit`. Any other option, and any at all for another agent, is refused with invalid params, since it could pick another session, login or program than the host's. Codex's replace the same top-level keys of a `CODEX_CONFIG` in the provider's `env`. codex-acp reads them once, so sessions with different options run in processes of their own. They are in that process's environment, where the agent and other programs of the same user can read them, so put no secret there. A fork that gives none, or an empty object, takes over the original's |
+| `_meta.acp.approveMcpServers` | names of MCP servers whose tool calls the host approves itself, Codex only; see [Tool calls without a client](#tool-calls-without-a-client). Each must be `labby`, which has no effect while Labby gives the session no such server, or one of the session's `mcpServers`; any other name, and any at all for another agent, is refused with invalid params. A fork that does not give the field takes over the original's, but not for a server it replaces with its own `mcpServers`; an empty list takes over none |
 
 The servers, the system prompt and the options are sent on every reattach. A server's
 headers or environment, or an option, can hold secrets, so they are never in the session
@@ -759,6 +872,29 @@ none when no session of theirs has run. Another folder,
 account or model can offer others: starting values go in `createSession`'s
 `config` unchanged, `resolveSessionConfig` echoes them, and the new session's
 own config and `_meta.refusedConfig` say what took.
+
+### Tool calls without a client
+
+Codex asks before it calls a tool that its MCP server marks as changing
+something, Labby's `codemode` included. The question waits for a client, so a
+session whose client is closed stops there. A client that would always answer
+yes can say so when it creates the session, with
+`"_meta": {"acp": {"approveMcpServers": ["labby"]}}`. The host then allows those
+calls itself, one at a time, with or without a client connected, in the
+session's subagents and after Labby restarts too. Clients see such a call as
+running with `confirmed: "setting"`.
+
+The host still asks clients:
+
+- in every mode but `workspace-write` and `agent`, from the moment a client
+  picks it, and in Codex's plan mode. A permission profile of the person's Codex
+  configuration is a mode too, and the host can't tell whether it may write;
+- about anything else: commands, file changes, other servers' tools, and what a
+  server itself asks during a call.
+
+Claude has `allowedTools` in `_meta.acp.agentOptions` for the same purpose.
+Codex's own `default_tools_approval_mode` for a server also stops the questions,
+but in `read-only` as well. The list is fixed for the session.
 
 ### A Claude session open elsewhere
 
@@ -824,7 +960,22 @@ signs for the session's owner:
 A restored session's messages are with its agent. When a client first subscribes
 to the session's chat, Labby starts the agent, shows them, and stops it again.
 At most two sessions are read at a time, each in one of the running slots.
-Reading leaves the session's settings and its place in the list alone. A message
+Reading leaves the session's settings and its place in the list alone.
+The agent's replay does not say when a reply ran, so replayed replies have no
+start and no duration. A reply that runs while Labby stops ends with the error
+`hostStopped`, which clients see before their connection closes.
+The agent does not give back the words it had not finished, and its replay shows
+such a reply as a finished one. Codex also leaves out the words of a reply that
+the person stopped. So Labby keeps, with the session's extras, what it needs to
+give those back: while a reply runs its turn id, its start and the last 64
+characters of the message it answers, and once Labby or the person stops it the
+text after its last tool call. That is at most 256 KiB for a session, the oldest
+dropped first, and goes with `disposeSession`. Nothing is kept of a reply that
+finished, or of one that the person stopped in Claude, which has the words.
+After a restart the replayed reply shows that text and its start, and either
+`hostStopped`, with which it can be resumed, or that it was stopped. Words that
+the replay has are not shown twice. After a kill there is no text, and the error
+says that the last words are lost. A message
 sent meanwhile goes out after it, to an agent started again with those settings.
 If there is nothing to show, the reason reaches `_meta.acp`
 (`{"method": "session/load", "error"}`), and when the agent did not start, the
@@ -881,9 +1032,10 @@ agents' own history.
   customizations or MCP servers in AHP state, so `session/customizationToggled`
   and `session/mcpServer*Requested` have no effect. Working-directory actions
   change AHP state only; a running agent is not told.
-- **The host never auto-approves.** Permission requests and elicitations go to
-  clients and wait for an answer. Full-access modes are something a client
-  asks for.
+- **The host approves nothing by its own choice.** Permission requests and
+  elicitations go to clients and wait for an answer. Full-access modes, and
+  [tool calls approved without a client](#tool-calls-without-a-client), are
+  something a client asks for.
 - **Admin only.** An agent session is a shell on a real machine, and so is a
   [terminal](#terminals). The route
   requires Labby authentication with `lab:admin`, and it is never
@@ -896,8 +1048,7 @@ agents' own history.
   config folder share one `claude-agent-acp` process, all sessions of a custom
   agent share one process of it, and an agent can read
   any file that user can, including other owners' Codex logins and session
-  transcripts. Through the linked-Labby relay, every caller acts on the peer
-  as the link token's one identity there. Give `lab:admin` only to principals
+  transcripts and sign-ins to linked Labbys. Give `lab:admin` only to principals
   you would trust with a shell as Labby's OS user.
 - **Credentials.** A Claude token is sealed in
   `<root>/agent-host/accounts.sqlite3` with `account-encryption.key` from the

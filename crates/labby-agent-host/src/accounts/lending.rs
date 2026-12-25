@@ -295,6 +295,19 @@ impl Accounts {
         Ok(invite)
     }
 
+    /// Void a code for the machine `name` that is still open.
+    pub async fn withdraw_code(&self, owner: &OwnerId, name: &str) -> Result<()> {
+        let (owner, name) = (owner.clone(), name.to_owned());
+        self.blocking(move |connection| {
+            connection.execute(
+                "DELETE FROM invites WHERE owner = ?1 AND name = ?2",
+                params![owner.as_str(), name],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Take a machine in for `code` and give it its relay key. The machine
     /// that used the code may use it again while it lasts, because it may have
     /// stopped before it kept the key; it then gets a new one.

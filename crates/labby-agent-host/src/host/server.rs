@@ -85,6 +85,32 @@ impl Dispatcher {
         self.lock().sessions.contains_key(uri)
     }
 
+    /// Whether a client had the host approve the calls to an MCP server that
+    /// the host gave the agent. One of the same name in the agent's own
+    /// configuration is another.
+    pub(crate) fn approves_mcp_server(&self, uri: &str, server: &str) -> bool {
+        let core = self.lock();
+        let Some(entry) = core.sessions.get(uri) else {
+            return false;
+        };
+        let extras = &entry.extras;
+        let given = (entry.labby_given && server == crate::mcp_token::LABBY_MCP_SERVER)
+            || extras
+                .mcp_servers
+                .iter()
+                .any(|given| given["name"] == *server);
+        let names = extras.approve_mcp_servers.as_deref().unwrap_or_default();
+        given && names.iter().any(|name| name == server)
+    }
+
+    /// Whether the agent about to start gets Labby's own MCP server.
+    fn labby_given(&self, session: &SessionId, given: bool) {
+        let uri = self.session_uri(session);
+        if let Some(entry) = self.lock().sessions.get_mut(&uri) {
+            entry.labby_given = given;
+        }
+    }
+
     /// Whether a chat shows a turn, running or ended.
     pub(crate) fn has_turn(&self, chat: &str, turn_id: &str) -> bool {
         self.lock().has_turn(chat, turn_id)
@@ -141,6 +167,23 @@ impl Dispatcher {
     /// The agent no longer has the prompt with the session's instructions.
     pub(crate) fn instructions_due(&self, uri: &str) {
         self.lock().instructions_due(uri);
+    }
+
+    /// Labby is stopping: end every running reply, saying so. Call it before
+    /// the agents are stopped. The future ends once those are written down.
+    pub fn end_sessions(&self) -> impl Future<Output = ()> + use<> {
+        let ended = self.lock().end_all();
+        async move {
+            for written in ended {
+                // A failure was reported, and an error means the session is gone.
+                drop(written.await);
+            }
+        }
+    }
+
+    /// Give a session's replayed turns the words that its agent does not have.
+    pub(crate) fn restore_replies(&self, uri: &str, turns: &mut [ahp_types::state::Turn]) {
+        self.lock().restore_replies(uri, turns);
     }
 
     /// A copy of a chat's state.
@@ -954,6 +997,15 @@ where
         }
         account = source.account;
         directories = source.directories;
+        if extras.approve_mcp_servers.is_none() {
+            extras.approve_mcp_servers = source.extras.approve_mcp_servers;
+            // Another server of the same name was never the one approved.
+            if !extras.mcp_servers.is_empty()
+                && let Some(names) = &mut extras.approve_mcp_servers
+            {
+                names.retain(|name| name == crate::mcp_token::LABBY_MCP_SERVER);
+            }
+        }
         if extras.mcp_servers.is_empty() {
             extras.mcp_servers = source.extras.mcp_servers;
         }
@@ -972,6 +1024,7 @@ where
     } else {
         None
     };
+    check_approved_servers(provider, &extras)?;
     inner
         .storm
         .admit(&inner.limits)
@@ -1185,7 +1238,7 @@ struct ClientAcp {
 /// What a client asks of the agent's ACP session under `createSession`'s
 /// `_meta.acp`: `sessionId` resumes that session instead of starting one, and
 /// `mcpServers` and `systemPrompt` go to the agent as ACP defines them, and
-/// `agentOptions` as its adapter does.
+/// `agentOptions` as its adapter does. `approveMcpServers` is for the host.
 fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp, RpcError> {
     let invalid = |message: &str| rpc_error(rpc_codes::INVALID_PARAMS, message);
     let Some(acp) = meta.and_then(|meta| meta.get("acp")) else {
@@ -1244,6 +1297,13 @@ fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp
         Some(Value::Object(options)) => options.clone(),
         Some(_) => return Err(invalid("_meta.acp.agentOptions must be an object")),
     };
+    let approve_mcp_servers = match acp.get("approveMcpServers") {
+        None | Some(Value::Null) => None,
+        Some(names) => Some(
+            serde_json::from_value::<Vec<String>>(names.clone())
+                .map_err(|_| invalid("_meta.acp.approveMcpServers must be a list of names"))?,
+        ),
+    };
     Ok(ClientAcp {
         resume,
         fork,
@@ -1251,9 +1311,37 @@ fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp
             mcp_servers,
             system_prompt,
             agent_options,
+            approve_mcp_servers,
             ..SessionExtras::default()
         },
     })
+}
+
+/// Refuse to approve calls to a server that is neither the client's nor
+/// Labby's, which could be one that a project names, or for an agent that asks
+/// in another way.
+fn check_approved_servers(provider: ProviderKind, extras: &SessionExtras) -> Result<(), RpcError> {
+    let names = extras.approve_mcp_servers.as_deref().unwrap_or_default();
+    if !names.is_empty() && provider != ProviderKind::Codex {
+        return Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            "_meta.acp.approveMcpServers is for Codex sessions only",
+        ));
+    }
+    let labby = |name: &str| name == crate::mcp_token::LABBY_MCP_SERVER;
+    let given = |name: &String| {
+        extras
+            .mcp_servers
+            .iter()
+            .any(|server| server["name"] == **name)
+    };
+    match names.iter().find(|name| !labby(name) && !given(name)) {
+        None => Ok(()),
+        Some(name) => Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            format!("_meta.acp.approveMcpServers names {name:?}, which the session does not get"),
+        )),
+    }
 }
 
 /// Set the values a client gave `createSession` before the session is ready,
@@ -1463,12 +1551,12 @@ where
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
-            "could not keep a session's MCP servers, instructions, settings, offered choices and archive state"
+            "could not keep a session's MCP servers, instructions, settings, offered choices, archive state and cut off replies"
         );
         crate::map::pass_through(
             &inner.dispatcher,
             session,
-            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings and archive state could not be saved, so a Labby restart loses them"}),
+            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings, archive state and cut off replies could not be saved, so a Labby restart loses them"}),
         );
         return false;
     }
@@ -2832,6 +2920,8 @@ where
         keep_extras(inner, &id, &extras).await;
     }
     let kept = (!extras.is_empty()).then(|| extras.clone());
+    // Nothing to do with its agent.
+    extras.replies.clear();
     // The folder this start makes. Without an index row nothing else would
     // remove it after a restart, so a failed start does.
     let new_folder = (created_at.is_none() && directories.is_empty())
@@ -3032,6 +3122,7 @@ where
         }
         None => Vec::new(),
     };
+    inner.dispatcher.labby_given(id, !mcp_servers.is_empty());
     let started = inner
         .provider
         .start(StartSession {

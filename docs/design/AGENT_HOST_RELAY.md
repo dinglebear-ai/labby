@@ -21,6 +21,9 @@ What an operator does is in [AGENT_HOST.md](../services/AGENT_HOST.md#share-acco
 | Device over SSH | the device's agent host | SSH from this Labby to it |
 | Relay | the main Labby's accounts, and every joined agent host, in both directions | the main Labby's address only |
 
+A device over SSH can use the relay for accounts, without a code to copy: see
+[Accounts for a device](AGENT_HOST_DEVICES.md#accounts-for-a-device).
+
 They can stand beside each other. An upstream or device with the same name as a
 joined machine wins in `/v1/agent-host/peers/{name}`.
 

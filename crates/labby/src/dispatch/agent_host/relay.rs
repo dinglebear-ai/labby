@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use labby_agent_host::accounts::{Accounts, Asking, Catalog, Joined, Lender, Machine, UsageWindow};
+use labby_agent_host::accounts::{
+    Accounts, Asking, Catalog, Joined, Lender, Machine, MadeBy, UsageWindow,
+};
 use labby_agent_host::host::Connection;
 use labby_agent_host::{AccountId, AgentHostError, OwnerId, SecretValue};
 use serde::{Deserialize, Serialize};
@@ -579,6 +581,60 @@ impl Relay {
         Ok(json!({ "left": joined.labby_name, "told": told, "message": message }))
     }
 
+    /// OWNER's machines that joined this Labby.
+    pub(super) async fn machines(&self, owner: &OwnerId) -> Result<Vec<Machine>, ToolError> {
+        self.accounts.machines(owner).await.map_err(tool_error)
+    }
+
+    /// OWNER's machine NAME, if it joined this Labby.
+    pub(super) async fn machine(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+    ) -> Result<Option<Machine>, ToolError> {
+        let machines = self.machines(owner).await?;
+        Ok(machines.into_iter().find(|machine| machine.name == name))
+    }
+
+    /// What OWNER's device NAME needs to join this Labby at URL, or at its own
+    /// public address, and only borrow.
+    pub(super) async fn code_for(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        made_by: Option<MadeBy>,
+        url: Option<&str>,
+    ) -> Result<Value, ToolError> {
+        let url = url.or(self.public_url.as_deref()).ok_or_else(|| {
+            invalid(
+                "url",
+                "this Labby has no public address, so the device cannot find it: set LABBY_PUBLIC_URL, or give the https:// address the device reaches it at",
+            )
+        })?;
+        if name == self.name {
+            return Err(invalid(
+                "name",
+                "this Labby has that name itself: add the device under another one",
+            ));
+        }
+        // Checked here, where the person can put it right.
+        link::address_and_code(Some(url), "x")?;
+        let invite = self
+            .accounts
+            .invite(owner, name, true, made_by)
+            .await
+            .map_err(tool_error)?;
+        Ok(json!({ "url": url, "code": invite.code.expose(), "accounts_only": true }))
+    }
+
+    /// Void a code for NAME that was not used.
+    pub(super) async fn withdraw_code(&self, owner: &OwnerId, name: &str) -> Result<(), ToolError> {
+        self.accounts
+            .withdraw_code(owner, name)
+            .await
+            .map_err(tool_error)
+    }
+
     async fn status(&self, owner: &OwnerId) -> Result<Value, ToolError> {
         let machines = self.accounts.machines(owner).await.map_err(tool_error)?;
         let machines = machines
@@ -636,6 +692,14 @@ impl Lender for Links {
     }
 }
 
+/// The relay, or what to do when there is none.
+pub(super) fn started(context: &AgentHostDispatchContext) -> Result<&Arc<Relay>, ToolError> {
+    context.relay.as_ref().ok_or_else(|| ToolError::Sdk {
+        sdk_kind: "service_unavailable".into(),
+        message: "this Labby's relay did not start; its log says why (relay.start)".into(),
+    })
+}
+
 /// `agent_host.relay.*`, for a bound owner.
 pub(super) async fn dispatch(
     context: &AgentHostDispatchContext,
@@ -643,10 +707,7 @@ pub(super) async fn dispatch(
     params: &Value,
 ) -> Result<Value, ToolError> {
     let (accounts, owner) = (&context.accounts, &context.owner);
-    let relay = context.relay.as_ref().ok_or_else(|| ToolError::Sdk {
-        sdk_kind: "service_unavailable".into(),
-        message: "this Labby's relay did not start; its log says why (relay.start)".into(),
-    })?;
+    let relay = started(context)?;
     match action {
         "agent_host.relay.status" => relay.status(owner).await,
         "agent_host.relay.invite" => {

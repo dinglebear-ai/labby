@@ -10,7 +10,8 @@
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
 //! Codex accounts, pick defaults, group them in pools, and share them with the
-//! caller's other machines), bound to the caller as owner.
+//! caller's other machines) and the caller's own sign-in to a linked Labby,
+//! bound to the caller as owner.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use std::net::SocketAddr;
@@ -19,7 +20,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::{
     Extension, Json,
     http::HeaderMap,
-    response::Response,
+    response::{IntoResponse as _, Response},
     routing::{get, post},
 };
 use futures::{SinkExt as _, StreamExt as _};
@@ -36,12 +37,12 @@ use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::state::AppState;
+use crate::dispatch::agent_host::peers::Links;
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
 use crate::dispatch::error::ToolError;
 
 const MAX_MESSAGE_BYTES: usize = 4 << 20;
 
-#[cfg(feature = "gateway")]
 mod peers;
 pub(crate) mod relay;
 
@@ -60,6 +61,10 @@ pub fn routes(_state: AppState) -> RouteGroup {
             descriptors.next().expect("agent host peer descriptor"),
             get(peer_upgrade),
         )
+        .route(
+            descriptors.next().expect("agent host device descriptor"),
+            post(device_action),
+        )
 }
 
 pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
@@ -72,7 +77,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use",
+                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use; installs or removes Labby on the caller's devices over SSH",
             ),
         RouteDescriptor::new(
             "GET",
@@ -83,7 +88,21 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         )
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
-        .side_effects("AHP WebSocket relayed to a linked Labby's agent host with the link's token, or to one of the caller's machines over the relay"),
+        .side_effects(
+            "AHP WebSocket relayed to a linked Labby's agent host as the caller, to the caller's device over SSH, or to one of the caller's machines over the relay",
+        ),
+        RouteDescriptor::new(
+            "POST",
+            "/peers/{name}",
+            "agent_host_device_call",
+            "agent_host",
+            RouteAuth::V1,
+        )
+        .private_no_store()
+        .when("mounted only when API authentication is configured on a standalone host")
+        .side_effects(
+            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device",
+        ),
     ]
 }
 
@@ -155,13 +174,19 @@ async fn handle_action(
     let withdrawable = identity.as_ref().is_some_and(|identity| {
         identity.authenticator() == labby_auth::Authenticator::ProductCredential
     }) || (auth.via_session && made_by(identity.as_ref()).is_none());
-    if withdrawable && request.action == "agent_host.relay.invite" {
+    let makes_key = match request.action.as_str() {
+        "agent_host.relay.invite" => true,
+        "agent_host.devices.share" => request.params["shared"] != false,
+        _ => false,
+    };
+    if withdrawable && makes_key {
         return Err(ApiError::new(ToolError::Forbidden {
-            message: "a join code is made by a person who signed in, or with this Labby's own token, not with an access credential".into(),
+            message: "another machine is let in by a person who signed in, or with this Labby's own token, not with an access credential".into(),
             required_scopes: vec!["lab:admin".into()],
         }));
     }
     let made_by = made_by(identity.as_ref());
+    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     handle_action_with_meta(
         accounts::SERVICE,
@@ -175,6 +200,8 @@ async fn handle_action(
                 accounts: accounts::installation_accounts().await?,
                 made_by,
                 relay: accounts::relay::installation_relay(),
+                links,
+                devices: accounts::devices::installation_devices().await,
             };
             accounts::dispatch(&context, &action, params).await
         },
@@ -231,10 +258,10 @@ async fn upgrade(
         .on_upgrade(move |socket| pump(socket, connection)))
 }
 
-/// A linked Labby's agent host, relayed with the link's token (`peers.rs`).
-/// The caller needs `lab:admin` here as for this host's own socket. A machine
-/// that joined this Labby, or one reached through the Labby this one joined, is
-/// opened over that connection instead.
+/// A linked Labby's agent host, relayed as the caller (`peers.rs`). The
+/// caller needs `lab:admin` here as for this host's own socket. A name that is
+/// neither a device's nor a link's can be a machine that joined this Labby, or
+/// one reached through the Labby this one joined.
 async fn peer_upgrade(
     State(state): State<AppState>,
     Path(upstream): Path<String>,
@@ -251,50 +278,116 @@ async fn peer_upgrade(
             required_scopes: Vec::new(),
         }));
     }
-    #[cfg(feature = "gateway")]
+    let upgrade = upgrade
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES);
+    let identity = identity.map(|Extension(identity)| identity);
+    let owner = agent_owner(&state.access_runtime, &auth.sub, identity.clone()).await?;
+    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
+    // Linked Labbys do not depend on the devices.
+    let devices = accounts::devices::installation_devices()
+        .await
+        .inspect_err(|error| {
+            tracing::error!(service = accounts::SERVICE, %error, "the devices cannot be read");
+        });
+    if let Ok(devices) = devices
+        && devices.has(&owner, &upstream)
     {
-        // A machine of the caller's own that the relay reaches, unless an
-        // upstream has that name.
-        let upstream_has_it = match &state.gateway_manager {
-            Some(manager) => manager.upstream_config(&upstream).await.is_some(),
-            None => false,
-        };
-        if !upstream_has_it && let Some(relay) = accounts::relay::installation_relay() {
-            let identity = identity.map(|Extension(identity)| identity);
-            let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
-            let opened = relay.open(&owner, &upstream).await.map_err(ApiError::new)?;
-            if let Some(connection) = opened {
-                return Ok(upgrade
-                    .max_message_size(MAX_MESSAGE_BYTES)
-                    .max_frame_size(MAX_MESSAGE_BYTES)
-                    .on_upgrade(move |socket| pump(socket, connection)));
-            }
+        // A server can be linked under a device's name later on.
+        if let Ok(links) = &links
+            && links.has(&upstream).await
+        {
+            return Err(ApiError::new(ToolError::Conflict {
+                message: format!(
+                    "`{upstream}` is both a device of yours and a linked server: remove one of them"
+                ),
+                existing_id: upstream,
+            }));
         }
-        let manager = state.gateway_manager.clone().ok_or_else(|| {
-            ApiError::new(ToolError::Sdk {
-                sdk_kind: "gateway_unavailable".to_string(),
-                message: "this Labby has no gateway, so it links no other Labby".to_string(),
-            })
-        })?;
-        let request = peers::peer_request(&manager, &upstream)
+        let device = devices
+            .open_socket(&owner, &upstream)
             .await
             .map_err(ApiError::new)?;
-        let peer = peers::open_peer(&upstream, request)
+        return Ok(upgrade.on_upgrade(move |socket| async move {
+            let opened = std::time::Instant::now();
+            let ended_by = peers::relay(socket, device.socket, device.gone.cancelled()).await;
+            tracing::info!(
+                surface = "api",
+                service = accounts::SERVICE,
+                device = upstream,
+                ended_by,
+                seconds = opened.elapsed().as_secs(),
+                "a device's agent host closed"
+            );
+            // Closes the connection to the device.
+            drop(device.ssh);
+        }));
+    }
+    let linked = match &links {
+        Ok(links) => links.has(&upstream).await,
+        Err(_) => false,
+    };
+    if !linked && let Some(relay) = accounts::relay::installation_relay() {
+        let opened = relay.open(&owner, &upstream).await.map_err(ApiError::new)?;
+        if let Some(connection) = opened {
+            return Ok(upgrade.on_upgrade(move |socket| pump(socket, connection)));
+        }
+    }
+    let links = links.map_err(ApiError::new)?;
+    let (request, sign_in) = links.request(&upstream).await.map_err(ApiError::new)?;
+    let peer = peers::open_peer(&upstream, request)
+        .await
+        .map_err(ApiError::new)?;
+    Ok(upgrade.on_upgrade(move |socket| async move {
+        let signed_out = async {
+            match &sign_in {
+                Some(sign_in) => sign_in.ended().await,
+                None => std::future::pending().await,
+            }
+        };
+        let opened = std::time::Instant::now();
+        let ended_by = peers::relay(socket, peer, signed_out).await;
+        tracing::info!(
+            surface = "api",
+            service = accounts::SERVICE,
+            upstream,
+            ended_by,
+            seconds = opened.elapsed().as_secs(),
+            "a linked Labby's agent host closed"
+        );
+    }))
+}
+
+/// An account action for the agent host of the caller's own device, answered
+/// as that Labby answers it.
+async fn device_action(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    auth: Option<Extension<AuthContext>>,
+    identity: Option<Extension<VerifiedIdentity>>,
+    Json(request): Json<ActionRequest>,
+) -> Result<Response, ApiError> {
+    let auth = require_admin(auth)?;
+    let identity = identity.map(|Extension(identity)| identity);
+    let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let answer = async {
+        accounts::devices::installation_devices()
+            .await?
+            .call(&owner, &name, &request.action, &request.params)
             .await
-            .map_err(ApiError::new)?;
-        Ok(upgrade
-            .max_message_size(MAX_MESSAGE_BYTES)
-            .max_frame_size(MAX_MESSAGE_BYTES)
-            .on_upgrade(move |socket| peers::relay(socket, peer)))
-    }
-    #[cfg(not(feature = "gateway"))]
-    {
-        let _ = (state, auth, identity, upstream, upgrade);
-        Err(ApiError::new(ToolError::Sdk {
-            sdk_kind: "gateway_unavailable".to_string(),
-            message: "this Labby has no gateway, so it links no other Labby".to_string(),
-        }))
-    }
+    };
+    let answer = answer.await;
+    tracing::info!(
+        surface = "api",
+        service = accounts::SERVICE,
+        action = request.action,
+        device = name,
+        status = answer.as_ref().ok().map(|(status, _)| status.as_u16()),
+        kind = answer.as_ref().err().map(ToolError::kind),
+        "account action on a device"
+    );
+    let (status, body) = answer.map_err(ApiError::new)?;
+    Ok((status, Json(body)).into_response())
 }
 
 /// Copy text frames both ways until either side closes.

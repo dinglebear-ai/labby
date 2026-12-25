@@ -76,6 +76,7 @@ async fn recorded(
         conn: host.connect(OwnerId::new("alice")),
         next_id: 0,
         seen: Vec::new(),
+        patience: Duration::from_secs(5),
     };
     alice.initialize("c1").await;
     let params = json!({

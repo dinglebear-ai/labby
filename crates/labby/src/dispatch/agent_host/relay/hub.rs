@@ -147,7 +147,7 @@ impl Hub {
         }
     }
 
-    pub(super) fn is_connected(&self, machine: &str) -> bool {
+    pub fn is_connected(&self, machine: &str) -> bool {
         self.state().online.contains_key(machine)
     }
 
