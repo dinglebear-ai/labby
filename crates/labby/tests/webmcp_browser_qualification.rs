@@ -80,11 +80,19 @@ fn evidence_root(repository: &std::path::Path) -> PathBuf {
         .join(format!("run-{}", uuid::Uuid::new_v4()))
 }
 
+/// How to make the profile and run this: docs/dev/TESTING.md, "Tests that need
+/// an operator's setup".
 #[tokio::test]
+#[ignore = "needs a Chromium profile in which a person granted the extension all-tabs access: set LABBY_Q4_CHROMIUM_PROFILE_TEMPLATE, see docs/dev/TESTING.md"]
 async fn installed_chromium_extension_qualifies_webmcp_lifecycle() {
-    if std::env::var_os("LABBY_LIVE_WEBMCP_RUN").is_none() {
-        return;
-    }
+    let profile = std::env::var_os("LABBY_Q4_CHROMIUM_PROFILE_TEMPLATE")
+        .map(PathBuf::from)
+        .expect("LABBY_Q4_CHROMIUM_PROFILE_TEMPLATE must name a stopped Chromium profile");
+    assert!(
+        profile.is_dir(),
+        "LABBY_Q4_CHROMIUM_PROFILE_TEMPLATE is no directory: {}",
+        profile.display()
+    );
 
     let token = uuid::Uuid::new_v4().to_string();
     let mut gateway = live_labby::LiveLabbyBuilder::new()

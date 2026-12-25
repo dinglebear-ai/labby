@@ -1909,6 +1909,8 @@ checker, `client-requirements.json` or the host's Rust sources change.
 ACP v2 has no such roster yet. `provider/v2_tests.rs`, `rewind_tests.rs` and
 `session_tests.rs` run the host against a scripted v2 agent (`mock_acp_v2_agent.py`). The
 first reads what the host sends with the v2 types of `agent-client-protocol`.
+Its one test with a real agent needs one you supply: see
+[tests that need an operator's setup](../dev/TESTING.md#tests-that-need-an-operators-setup).
 
 ## AHP shared test cases
 
