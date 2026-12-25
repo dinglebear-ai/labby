@@ -75,6 +75,7 @@ impl Fixture {
                 title: Some(title.into()),
                 created_at: at,
                 updated_at: at,
+                read_only: false,
             };
             index.put_session(&record).await.unwrap();
         }
@@ -90,6 +91,8 @@ impl Fixture {
                     people: people.into(),
                     agents: Arc::default(),
                 },
+                made_by: None,
+                relay: None,
             },
             sources: Sources {
                 usage,
@@ -476,6 +479,7 @@ async fn thirty_four_thousand_sessions_answer_at_once() {
             title: Some(format!("Imported chat number {id}")),
             created_at: at,
             updated_at: at,
+            read_only: false,
         };
         index.put_session(&record).await.unwrap();
     }
