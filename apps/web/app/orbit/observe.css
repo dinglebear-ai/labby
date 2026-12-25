@@ -39,7 +39,8 @@
   min-height: 36px;
   border-top: 0;
   border-bottom: 1px solid var(--aurora-border-default);
-  background: var(--aurora-panel-medium);
+  /* Opaque: lines scroll under this header, and the dark sheet makes panel tokens translucent. */
+  background: linear-gradient(var(--aurora-panel-medium), var(--aurora-panel-medium)) var(--aurora-page-bg);
   font: 700 10.5px/1 var(--font-sans);
   letter-spacing: 0.14em;
   text-transform: uppercase;

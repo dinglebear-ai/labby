@@ -277,3 +277,12 @@ test('map connections, packets, note dots and one-colour client logos stand out 
     assert.match(body, /--orbit-logo-ink: var\(--aurora-text-primary\)/)
   }
 })
+
+test('log column headers are opaque, so scrolled lines never show through', () => {
+  // The dark sheet makes panel tokens translucent, so the tint sits on the solid page colour.
+  assert.match(rule(read('./orbit/observe.css'), '[data-observe-page] .observe-log-head'), /background: linear-gradient\([^;]*\) var\(--aurora-page-bg\)/)
+  const embedded = readFileSync(new URL('../components/logs/logs-page-content.tsx', import.meta.url), 'utf8')
+  const header = embedded.match(/data-log-header="1" className="([^"]*)"/)?.[1] ?? ''
+  assert.match(header, /(^| )bg-aurora-page-bg( |$)/)
+  assert.doesNotMatch(globals, /html:not\(\.light\) \.orbit-sheet \{[^}]*--aurora-page-bg/)
+})
