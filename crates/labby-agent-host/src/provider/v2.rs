@@ -96,7 +96,14 @@ pub(super) fn v1_view(result: &Value) -> Value {
         // `session: {}` promises these.
         capabilities["loadSession"] = json!(true);
         let mut offered = json!({"resume": {}, "close": {}, "list": {}});
-        for name in ["archive", "delete", "fork", "systemPrompt", "title"] {
+        for name in [
+            "additionalDirectories",
+            "archive",
+            "delete",
+            "fork",
+            "systemPrompt",
+            "title",
+        ] {
             if let Some(value) = session.get(name).filter(|value| value.is_object()) {
                 offered[name] = value.clone();
             }

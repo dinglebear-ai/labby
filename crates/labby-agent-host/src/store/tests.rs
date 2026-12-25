@@ -208,6 +208,7 @@ fn extras() -> SessionExtras {
         mcp_servers: vec![
             serde_json::json!({"name": "browser", "command": "agent-browser", "args": [], "env": [{"name": "TOKEN", "value": "made-up-secret"}]}),
         ],
+        stopped_mcp_servers: vec!["browser".to_owned()],
         system_prompt: Some(
             serde_json::json!({"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]}),
         ),

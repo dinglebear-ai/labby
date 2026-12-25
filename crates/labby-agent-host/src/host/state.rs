@@ -17,8 +17,8 @@ use ahp::reducers::{
 use ahp_types::actions::StateAction;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, ChatInteractivity, ChatState, ResponsePart, RootState, SessionLifecycle,
-    SessionState, SessionSummary, ToolCallState,
+    AgentInfo, ChatInteractivity, ChatState, MessageKind, ResponsePart, RootState,
+    SessionLifecycle, SessionState, SessionSummary, ToolCallState,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -27,7 +27,7 @@ use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
-use super::{Job, Limits, Rewind, Unset};
+use super::{Job, Limits, Reopen, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 /// Bits of `status` that carry activity rather than flags.
@@ -1428,6 +1428,9 @@ impl Core {
                     .session_of(channel)
                     .and_then(|uri| self.sessions.get(&uri))
                     .is_some_and(|entry| entry.rewinding),
+                reopen_refusal: self
+                    .session_of(channel)
+                    .and_then(|uri| self.reopen_refusal(&uri)),
             };
             dispatchable::validate(kind, &env, &parsed)
         };
@@ -1436,6 +1439,7 @@ impl Core {
             return;
         }
         let rewind = self.rewind_of(channel, &parsed);
+        let reopen = self.reopen_of(channel, &parsed);
         match self.commit(
             channel,
             parsed,
@@ -1462,9 +1466,154 @@ impl Core {
                     entry.rewinding = true;
                     self.enqueue(&uri, Job::Rewind(rewind));
                 }
+                if let Some(reopen) = reopen {
+                    self.reopen(channel, reopen);
+                }
             }
             Err(reason) => self.reject(conn, channel, canon, &origin, &reason),
         }
+    }
+
+    /// Whether the session's agent does nothing, not even in the background.
+    fn is_quiet(&self, entry: &SessionEntry) -> bool {
+        entry.state.chats.iter().all(|c| {
+            self.chats.get(&c.resource).is_none_or(|chat| {
+                chat.state.active_turn.is_none()
+                    && chat.state.background_work.iter().flatten().next().is_none()
+            })
+        })
+    }
+
+    /// Why the session's agent cannot be stopped and started again now.
+    fn reopen_refusal(&self, uri: &str) -> Option<&'static str> {
+        let entry = self.sessions.get(uri)?;
+        if entry.state.lifecycle != SessionLifecycle::Ready {
+            Some("session is not ready")
+        } else if entry.rewinding {
+            Some("the agent is still going back to an earlier point")
+        } else if entry.attached && !entry.reopens {
+            Some("this takes a restart of the agent, which cannot open a session again")
+        } else if !self.is_quiet(entry) {
+            Some("this takes a restart of the agent, which is working; stop it or wait first")
+        } else {
+            None
+        }
+    }
+
+    /// What a client's action asks of the agent that it takes only when it
+    /// opens a session, read before the action applies.
+    fn reopen_of(&self, channel: &str, action: &StateAction) -> Option<Reopen> {
+        let entry = self.sessions.get(channel)?;
+        let listed = |folder: &String| {
+            let mut folders = entry.state.working_directories.iter().flatten();
+            folders.any(|one| one == folder)
+        };
+        let server = match action {
+            StateAction::SessionWorkingDirectorySet(set) if !listed(&set.directory) => None,
+            StateAction::SessionWorkingDirectoryRemoved(gone) if listed(&gone.directory) => None,
+            StateAction::SessionWorkingDirectoryReplaced(replace)
+                if replace.directory != replace.replacement =>
+            {
+                None
+            }
+            StateAction::SessionMcpServerStartRequested(start) => Some((start.id.clone(), true)),
+            StateAction::SessionMcpServerStopRequested(stop) => Some((stop.id.clone(), false)),
+            _ => return None,
+        };
+        Some(Reopen {
+            method: type_of(action),
+            server,
+        })
+    }
+
+    fn reopen(&mut self, uri: &str, reopen: Reopen) {
+        if let Some((id, start)) = &reopen.server
+            && let Some(name) = dispatchable::server_name(id)
+            && let Some(entry) = self.sessions.get_mut(uri)
+        {
+            let stopped = &mut entry.extras.stopped_mcp_servers;
+            stopped.retain(|one| one != name);
+            if !start {
+                stopped.push(name.to_owned());
+            }
+            self.enqueue(uri, Job::PersistExtras);
+        }
+        self.enqueue(uri, Job::Reopen(reopen));
+    }
+
+    /// List the MCP servers the agent was started with, and those a client
+    /// stopped.
+    pub(super) fn list_servers(&mut self, uri: &str, given: &[String]) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let stopped = entry.extras.stopped_mcp_servers.iter();
+        let servers: BTreeMap<&String, &str> = stopped
+            .map(|name| (name, "stopped"))
+            .chain(given.iter().map(|name| (name, "ready")))
+            .collect();
+        let list: Vec<Value> = servers
+            .into_iter()
+            .map(|(name, state)| {
+                json!({
+                    "type": "mcpServer",
+                    "id": dispatchable::server_id(name),
+                    // The session itself names it, not a file.
+                    "uri": uri,
+                    "name": name,
+                    "state": {"kind": state},
+                })
+            })
+            .collect();
+        let listed = entry.state.customizations.as_deref().unwrap_or_default();
+        if to_value(&listed) != json!(list) {
+            self.commit_internal(
+                uri,
+                action(json!({"type": "session/customizationsChanged", "customizations": list})),
+            );
+        }
+    }
+
+    /// Say what became of an MCP server a client started or stopped.
+    pub(super) fn show_server(&mut self, uri: &str, id: &str, start: bool, failed: Option<&str>) {
+        let state = match failed {
+            Some(why) if start => {
+                json!({"kind": "error", "error": {"errorType": "startFailed", "message": why}})
+            }
+            _ => json!({"kind": if start { "ready" } else { "stopped" }}),
+        };
+        self.commit_internal(
+            uri,
+            action(json!({"type": "session/mcpServerStateChanged", "id": id, "state": state})),
+        );
+    }
+
+    /// The agent said whether it takes more than one folder.
+    pub(super) fn takes_directories(&mut self, provider: ProviderKind, takes: bool) {
+        let mut agents = self.root.agents.clone();
+        let Some(agent) = agents
+            .iter_mut()
+            .find(|agent| agent.provider == provider.as_str())
+        else {
+            return;
+        };
+        let can = agent.capabilities.get_or_insert_default();
+        if can.multiple_working_directories.is_some() == takes {
+            return;
+        }
+        can.multiple_working_directories = takes.then(super::server::fixed_first_folder);
+        self.commit_internal(
+            ahp_types::common::ROOT_RESOURCE_URI,
+            action(json!({"type": "root/agentsChanged", "agents": to_value(&agents)})),
+        );
+    }
+
+    /// The chat with a turn the agent did not begin itself, which waits for its
+    /// start.
+    pub(super) fn waiting_chat(&self, uri: &str) -> Option<String> {
+        let chat = self.sessions.get(uri)?.state.default_chat.clone()?;
+        let turn = self.chats.get(&chat)?.state.active_turn.as_ref()?;
+        (turn.message.origin.kind != MessageKind::Agent).then_some(chat)
     }
 
     /// What a client's `chat/truncated` asks of the agent, read before it cuts
@@ -1715,6 +1864,20 @@ impl Core {
                             if set.kind != ahp_types::state::PendingMessageKind::Steering));
                 if consume {
                     self.consume_queued(channel);
+                }
+                // AHP: archiving the default chat archives the session.
+                if let StateAction::ChatIsArchivedChanged(change) = action
+                    && source == Source::Client
+                    && let Some(uri) = self.session_of(channel)
+                    && self.sessions[&uri].state.default_chat.as_deref() == Some(channel)
+                {
+                    let archived = change.is_archived;
+                    self.commit_internal(
+                        &uri,
+                        self::action(
+                            json!({"type": "session/isArchivedChanged", "isArchived": archived}),
+                        ),
+                    );
                 }
                 self.sync_chat(channel);
             }
@@ -2521,12 +2684,10 @@ impl Core {
             && s.reopens
             && s.subs.is_empty()
             && s.last_activity.elapsed() >= timeout
+            && self.is_quiet(s)
             && s.state.chats.iter().all(|c| {
-                self.chats.get(&c.resource).is_none_or(|chat| {
-                    chat.state.active_turn.is_none()
-                        && chat.subs.is_empty()
-                        && chat.state.background_work.iter().flatten().next().is_none()
-                })
+                let chat = self.chats.get(&c.resource);
+                chat.is_none_or(|chat| chat.subs.is_empty())
             })
     }
 

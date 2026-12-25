@@ -12,7 +12,7 @@ use ahp_types::commands::{
     ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
-use ahp_types::state::{AgentInfo, ChatState, SessionState};
+use ahp_types::state::{AgentInfo, ChatState, MultipleWorkingDirectoriesCapability, SessionState};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use super::dispatchable::{self, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
-use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted};
+use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, Reopen};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -256,13 +256,27 @@ pub fn agent_info(
     display_name: &str,
     description: &str,
 ) -> Option<AgentInfo> {
-    serde_json::from_value(json!({
+    let mut info: AgentInfo = serde_json::from_value(json!({
         "provider": provider.as_str(),
         "displayName": display_name,
         "description": description,
         "models": [],
     }))
-    .ok()
+    .ok()?;
+    // Another agent says so once it runs.
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        let can = info.capabilities.get_or_insert_default();
+        can.multiple_working_directories = Some(fixed_first_folder());
+    }
+    Some(info)
+}
+
+/// An agent that takes more folders keeps the first one, as ACP has it.
+pub(super) fn fixed_first_folder() -> MultipleWorkingDirectoriesCapability {
+    MultipleWorkingDirectoriesCapability {
+        immutable_primary: Some(true),
+        primary_replacement: None,
+    }
 }
 
 impl<S, P, A, M> Host<S, P, A, M>
@@ -780,6 +794,9 @@ where
                     "activeClient.clientId must be the caller's clientId",
                 ));
             }
+            if let Some(why) = dispatchable::client_offer_refusal(&client) {
+                return Err(rpc_error(rpc_codes::INVALID_PARAMS, why));
+            }
             Some(serde_json::to_value(client).unwrap_or_default())
         }
     };
@@ -804,6 +821,7 @@ where
         directories = source.directories;
         if extras.mcp_servers.is_empty() {
             extras.mcp_servers = source.extras.mcp_servers;
+            extras.stopped_mcp_servers = source.extras.stopped_mcp_servers;
         }
         if extras.system_prompt.is_none() {
             extras.system_prompt = source.extras.system_prompt;
@@ -1469,6 +1487,7 @@ async fn run_session<S, P, A, M>(
                 };
                 inner.mapper.rewind(context, rewind, attached).await;
             }
+            Job::Reopen(reopen) => reopen_agent(&inner, &uri, &session, reopen).await,
             // The agent hears of it through its own job.
             Job::Action { action, .. } if matches!(*action, StateAction::ChatTruncated(_)) => {}
             Job::Action { channel, action } => {
@@ -1888,19 +1907,79 @@ where
     if !inner.provider.is_held_elsewhere(&session).await || !inner.dispatcher.lock().let_go(uri) {
         return;
     }
-    if let Err(error) = inner.provider.close(&session).await {
-        tracing::warn!(
-            surface = "agent_host",
-            kind = error.kind(),
-            "could not let go of a session that another process has open"
-        );
-    }
-    inner.revoke_mcp(&session);
+    close_agent(inner, &session).await;
     let mut core = inner.dispatcher.lock();
     // Such as a subagent still at work, which nothing reports on any more.
     let reason = crate::AgentHostError::HeldElsewhere.to_string();
     core.end_work(uri, Some(channel), HELD_ELSEWHERE, &reason);
     core.stopped();
+}
+
+/// Close the adapter of a session that was let go of.
+async fn close_agent<S, P, A, M>(inner: &Inner<S, P, A, M>, session: &SessionId)
+where
+    P: ProviderRuntime,
+{
+    if let Err(error) = inner.provider.close(session).await {
+        tracing::warn!(
+            surface = "agent_host",
+            kind = error.kind(),
+            "could not close a session to open it again"
+        );
+    }
+    inner.revoke_mcp(session);
+}
+
+/// Have a running agent open its session again, with the folders and MCP
+/// servers the session has now. One that does not run gets them at its next
+/// start, which a client that starts an MCP server asks for.
+async fn reopen_agent<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    session: &SessionId,
+    Reopen { method, server }: Reopen,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let ran = inner.dispatcher.lock().let_go(uri);
+    if ran {
+        close_agent(inner, session).await;
+        let mut core = inner.dispatcher.lock();
+        // A message can have come in meanwhile, for the agent started next.
+        let waiting = core.waiting_chat(uri);
+        let reason = "the agent was restarted for a change of its folders or MCP servers";
+        core.end_work(uri, waiting.as_deref(), "restarted", reason);
+        core.stopped();
+    }
+    let mut failed = None;
+    if ran || matches!(server, Some((_, true))) {
+        let record = {
+            let core = inner.dispatcher.lock();
+            core.sessions
+                .get(uri)
+                .and_then(|entry| entry.record.clone())
+        };
+        let Some(record) = record else {
+            return;
+        };
+        match attach(inner, uri, record.account, record.provider_session_id, None).await {
+            Ok((_, asked)) => restore_settings(inner, uri, asked).await,
+            Err(NotStarted { message, .. }) => {
+                // The start may have taken it out of the agent's archive.
+                inner.dispatcher.lock().settle_archive(uri);
+                let acp = json!({"method": method, "error": message});
+                crate::map::pass_through(&inner.dispatcher, session, acp);
+                failed = Some(message);
+            }
+        }
+    }
+    if let Some((id, start)) = server {
+        let mut core = inner.dispatcher.lock();
+        core.show_server(uri, &id, start, failed.as_deref());
+    }
 }
 
 /// A message ended before it got to its agent.
@@ -2207,6 +2286,8 @@ where
     // The attached count takes the reserved slot over under the same lock the
     // cap check takes, so no other start sees it free in between.
     core.set_attached(uri, Some(record.clone()), started.reopens);
+    core.takes_directories(record.provider, started.takes_directories);
+    core.list_servers(uri, &started.mcp_servers);
     inner.starting.fetch_sub(1, Ordering::SeqCst);
     // Its modes and config options become the session config clients change,
     // and the values it reports are the ones a refused change goes back to.
@@ -2242,7 +2323,7 @@ async fn launch<S, P, A, M>(
     account: Option<AccountId>,
     resume: Option<String>,
     fork: Option<ForkPoint>,
-    extras: SessionExtras,
+    mut extras: SessionExtras,
     fresh: bool,
 ) -> Result<(AccountId, crate::StartedSession), NotStarted>
 where
@@ -2275,7 +2356,14 @@ where
         .resolve(owner, provider, account.as_ref())
         .await?;
     let account_id = launch.account_id.clone();
-    let mcp_servers = match inner.mcp_tokens.get().map(|tokens| tokens.issue(owner, id)) {
+    let stopped = std::mem::take(&mut extras.stopped_mcp_servers);
+    let runs = |name: &str| !stopped.iter().any(|one| one == name);
+    extras
+        .mcp_servers
+        .retain(|server| server["name"].as_str().is_none_or(runs));
+    let tokens = inner.mcp_tokens.get();
+    let tokens = tokens.filter(|_| runs(crate::mcp_token::LABBY_MCP_SERVER));
+    let mcp_servers = match tokens.map(|tokens| tokens.issue(owner, id)) {
         Some(Ok(endpoint)) => vec![endpoint],
         Some(Err(reason)) => {
             crate::map::pass_through(
@@ -2295,6 +2383,7 @@ where
             provider,
             account: launch,
             cwd,
+            additional_directories: directories.iter().skip(1).cloned().collect(),
             mcp_servers,
             resume,
             fork,

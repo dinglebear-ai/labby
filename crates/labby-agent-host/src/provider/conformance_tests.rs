@@ -134,6 +134,7 @@ impl Mock {
                     env: BTreeMap::new(),
                 },
                 cwd: PathBuf::from("/tmp"),
+                additional_directories: Vec::new(),
                 mcp_servers: vec![McpEndpoint {
                     name: "labby-session".into(),
                     url: "http://127.0.0.1:1/mcp".into(),
@@ -247,6 +248,7 @@ async fn refuses_a_relative_working_directory() {
                 env: BTreeMap::new(),
             },
             cwd: PathBuf::from("relative/dir"),
+            additional_directories: Vec::new(),
             mcp_servers: Vec::new(),
             resume: None,
             fork: None,
@@ -691,6 +693,15 @@ impl CustomAgent {
         let dir = tempfile::tempdir().unwrap();
         let (spec, transcript) = scripted_agent(dir.path(), script, &profile);
         Self::run(dir, spec, transcript, acp_v2).await
+    }
+
+    /// [`Self::start_as`] for ACP v1, with a session that brings `acp` of its
+    /// own.
+    pub(super) async fn start_v1(script: &str, profile: Value, acp: Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, transcript) = scripted_agent(dir.path(), script, &profile);
+        let limit = Duration::from_mins(1);
+        Self::run_with(dir, spec, transcript, false, acp, limit).await
     }
 
     /// [`Self::start_as`] for ACP v2, with a session that brings `acp` of its
@@ -1210,6 +1221,7 @@ fn start_for(session: &str, owner: &str, provider: ProviderKind) -> StartSession
             env: BTreeMap::new(),
         },
         cwd: PathBuf::from("/tmp"),
+        additional_directories: Vec::new(),
         mcp_servers: vec![],
         resume: None,
         fork: None,

@@ -172,6 +172,8 @@ impl ProviderRuntime for Adapter {
             provider_session_id: format!("acp-{}", request.session_id),
             result: result.unwrap_or(Value::Null),
             reopens: true,
+            takes_directories: true,
+            mcp_servers: Vec::new(),
         })
     }
     async fn request(&self, _: &SessionId, method: &str, params: Value) -> Result<Value> {

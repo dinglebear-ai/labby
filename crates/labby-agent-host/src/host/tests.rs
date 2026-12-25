@@ -173,6 +173,8 @@ impl ProviderRuntime for Provider {
                 .unwrap_or_else(|| format!("acp-{}", request.session_id)),
             result: modes_result(&request.session_id),
             reopens: !request.session_id.as_str().starts_with("once"),
+            takes_directories: true,
+            mcp_servers: Vec::new(),
         })
     }
     async fn request(&self, _: &SessionId, _: &str, _: Value) -> Result<Value> {

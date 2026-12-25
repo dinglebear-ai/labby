@@ -214,6 +214,9 @@ const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
 const DELETE_CAPABILITY: &str = "/sessionCapabilities/delete";
 const TITLE_CAPABILITY: &str = "/sessionCapabilities/title";
 
+/// Where an agent says that it takes more folders than its working directory.
+const DIRECTORIES_CAPABILITY: &str = "/sessionCapabilities/additionalDirectories";
+
 /// How long an agent may take to archive, rename or delete a session.
 const MANAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1010,10 +1013,14 @@ impl ProviderRuntime for AcpProviderRuntime {
             session_id: &request.session_id,
             armed: true,
         };
+        let mut mcp_servers = Vec::new();
         let opened = match session_params(&request, &session_env, |pointer| {
             process.advertises(pointer)
         }) {
             Ok((params, pending)) => {
+                let given = params.get("mcpServers").and_then(Value::as_array);
+                let names = given.into_iter().flatten();
+                mcp_servers.extend(names.filter_map(|one| Some(one["name"].as_str()?.to_owned())));
                 // Only a prompt that carried them counts as delivery, not a
                 // resume: an agent session resumed from outside never had them.
                 if let Some(text) = pending {
@@ -1070,6 +1077,8 @@ impl ProviderRuntime for AcpProviderRuntime {
                     result,
                     reopens: process.advertises("/loadSession")
                         || process.advertises("/sessionCapabilities/resume"),
+                    takes_directories: process.advertises(DIRECTORIES_CAPABILITY),
+                    mcp_servers,
                 });
             }
         }
@@ -1557,6 +1566,17 @@ fn session_params(
         "cwd".to_owned(),
         Value::String(request.cwd.to_string_lossy().into_owned()),
     );
+    if !request.additional_directories.is_empty() {
+        if !advertises(DIRECTORIES_CAPABILITY) {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "the {} agent works in one folder only; remove the others from the session",
+                request.provider.as_str()
+            )));
+        }
+        let folders = request.additional_directories.iter();
+        let folders: Vec<_> = folders.map(|folder| folder.to_string_lossy()).collect();
+        params.insert("additionalDirectories".to_owned(), json!(folders));
+    }
     let servers: Vec<McpServer> = if advertises("/mcpCapabilities/http") {
         request.mcp_servers.iter().map(mcp_server).collect()
     } else {
@@ -1739,6 +1759,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[cfg(all(test, unix))]
+mod client_action_tests;
 #[cfg(all(test, unix))]
 mod conformance_tests;
 #[cfg(test)]

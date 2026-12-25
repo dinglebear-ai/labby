@@ -2874,6 +2874,20 @@ where
                 let message = serde_json::to_value(&pending.message).unwrap_or_default();
                 self.steer(&context, channel, &pending.id, &message).await;
             }
+            // ACP cannot take one back.
+            StateAction::ChatPendingMessageRemoved(removed)
+                if removed.kind == PendingMessageKind::Steering
+                    && self.with(context.session, |live| {
+                        live.steering.contains_key(&removed.id)
+                    }) =>
+            {
+                pass_through(
+                    context.dispatcher,
+                    context.session,
+                    json!({"method": "chat/pendingMessageRemoved", "pendingId": removed.id,
+                        "error": "the agent already has this message"}),
+                );
+            }
             _ => {}
         }
     }

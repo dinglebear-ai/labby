@@ -10,8 +10,9 @@
 
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
-    ChatInteractivity, ChatState, PendingMessage, PendingMessageKind, ResponsePart, RootState,
-    SessionLifecycle, SessionState, ToolCallContributor, ToolCallState, TurnState,
+    ChatInteractivity, ChatState, ConfirmationOptionKind, Customization, Message, PendingMessage,
+    PendingMessageKind, ResponsePart, RootState, SessionActiveClient, SessionLifecycle,
+    SessionState, ToolCallContributor, ToolCallState, TurnState,
 };
 
 use serde_json::Value;
@@ -188,6 +189,8 @@ pub(super) struct Env<'a> {
     pub(super) cancellable: bool,
     /// The session's agent is still going back to an earlier point.
     pub(super) rewinding: bool,
+    /// Why the session's agent cannot be stopped and started again now.
+    pub(super) reopen_refusal: Option<&'static str>,
 }
 
 /// The agent's cursor for a cut of `chat` that keeps the turns up to `kept`:
@@ -260,6 +263,39 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
         StateAction::SessionActiveClientRemoved(removed) if removed.client_id != env.client_id => {
             Some("a client can only remove its own active-client entry".to_owned())
         }
+        StateAction::SessionActiveClientSet(set) => client_offer_refusal(&set.active_client),
+        StateAction::SessionWorkingDirectorySet(set) => {
+            folder_refusal(env, session, &set.directory)
+        }
+        StateAction::SessionWorkingDirectoryReplaced(replace) => {
+            match folder_index(session, &replace.directory) {
+                None => Some("the session has no such working directory".to_owned()),
+                Some(0) => Some(PRIMARY_STAYS.to_owned()),
+                Some(_) => folder_refusal(env, session, &replace.replacement),
+            }
+        }
+        StateAction::SessionWorkingDirectoryRemoved(removed) => {
+            match folder_index(session, &removed.directory) {
+                // Nothing to take from the agent.
+                None => None,
+                Some(0) => Some(PRIMARY_STAYS.to_owned()),
+                Some(_) => env.reopen_refusal.map(str::to_owned),
+            }
+        }
+        StateAction::SessionMcpServerStartRequested(start) => {
+            server_refusal(env, session, &start.id)
+        }
+        StateAction::SessionMcpServerStopRequested(stop) => server_refusal(env, session, &stop.id),
+        StateAction::SessionMcpServerBackgroundRequested(_) => {
+            Some("no MCP server holds up this session's messages".to_owned())
+        }
+        StateAction::SessionCustomizationToggled(toggle) => {
+            Some(if lists_server(session, &toggle.id) {
+                "an MCP server is turned on and off with session/mcpServerStartRequested and session/mcpServerStopRequested".to_owned()
+            } else {
+                format!("the session has no customization {:?}", toggle.id)
+            })
+        }
         StateAction::SessionConfigChanged(change) => {
             let Some(config) = session.config.as_ref() else {
                 return Some("the session has no configuration".to_owned());
@@ -283,6 +319,92 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
         }
         _ => None,
     }
+}
+
+/// ACP has an agent keep the folder its session started in.
+const PRIMARY_STAYS: &str =
+    "the agent keeps the folder its session started in; start or fork a session to work in another";
+
+fn folder_index(session: &SessionState, directory: &str) -> Option<usize> {
+    let mut folders = session.working_directories.iter().flatten();
+    folders.position(|folder| folder == directory)
+}
+
+/// Why the session's agent cannot get this folder too.
+fn folder_refusal(env: &Env<'_>, session: &SessionState, directory: &str) -> Option<String> {
+    let agent = env.root.agents.iter();
+    let takes_more = agent
+        .filter(|agent| agent.provider == session.provider)
+        .filter_map(|agent| agent.capabilities.as_ref())
+        .any(|can| can.multiple_working_directories.is_some());
+    if !takes_more {
+        return Some("the agent works in one folder only, as far as this host knows".to_owned());
+    }
+    if session
+        .working_directories
+        .iter()
+        .flatten()
+        .next()
+        .is_none()
+    {
+        return Some("the session runs in a private folder and takes no other".to_owned());
+    }
+    if uri_path(directory).is_none() {
+        return Some("a working directory must be a local file: URI".to_owned());
+    }
+    env.reopen_refusal.map(str::to_owned)
+}
+
+const SERVER_PREFIX: &str = "mcp:";
+
+/// The customization id of an MCP server, by its name.
+pub(super) fn server_id(name: &str) -> String {
+    format!("{SERVER_PREFIX}{name}")
+}
+
+/// The name of the MCP server with this customization id.
+pub(super) fn server_name(id: &str) -> Option<&str> {
+    id.strip_prefix(SERVER_PREFIX)
+}
+
+fn lists_server(session: &SessionState, id: &str) -> bool {
+    let mut listed = session.customizations.iter().flatten();
+    listed.any(|one| matches!(one, Customization::McpServer(server) if server.id == id))
+}
+
+fn server_refusal(env: &Env<'_>, session: &SessionState, id: &str) -> Option<String> {
+    if !lists_server(session, id) {
+        return Some(format!("the session lists no MCP server {id:?}"));
+    }
+    env.reopen_refusal.map(str::to_owned)
+}
+
+/// Why a client cannot bring what it offers to a session: nothing would hand
+/// it to the agent.
+pub(super) fn client_offer_refusal(client: &SessionActiveClient) -> Option<String> {
+    if !client.tools.is_empty() {
+        return Some("this host cannot give a client's tools to the agent; offer them as an MCP server in createSession's _meta.acp.mcpServers".to_owned());
+    }
+    (client.customizations.iter().flatten().next().is_some())
+        .then(|| "this host cannot give a client's customizations to the agent".to_owned())
+}
+
+/// Why a message cannot go out as it says: the agent answers with the model it
+/// is set to, whatever a message names.
+fn message_refusal(env: &Env<'_>, message: &Message) -> Option<String> {
+    if message.agent.is_some() {
+        return Some("this host cannot pick a custom agent for a message".to_owned());
+    }
+    let model = message.model.as_ref()?;
+    let config = env.session.and_then(|session| session.config.as_ref());
+    let current = config.and_then(|config| config.values.get("model"));
+    let plain = model.config.iter().flatten().next().is_none();
+    (!plain || current.and_then(Value::as_str) != Some(model.id.as_str())).then(|| {
+        format!(
+            "the agent is not set to model {:?} with these settings; change them with session/configChanged first",
+            model.id
+        )
+    })
 }
 
 /// Whether a turn can start at this time: an RFC 3339 timestamp that any turn's
@@ -357,7 +479,7 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             {
                 return Some(format!("no pending message {id}"));
             }
-            None
+            message_refusal(env, &start.message)
         }
         StateAction::ChatTurnCancelled(cancel) => (active.map(|turn| turn.id.as_str())
             != Some(cancel.turn_id.as_str()))
@@ -371,7 +493,24 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         }
         StateAction::ChatToolCallConfirmed(confirm) => {
             match tool_call(chat, &confirm.turn_id, &confirm.tool_call_id) {
-                Some(ToolCallState::PendingConfirmation(_)) => None,
+                Some(ToolCallState::PendingConfirmation(_)) if confirm.edited_tool_input.is_some() => {
+                    // Approving would run what the person had changed.
+                    Some("the agent takes no edited tool input; deny the call and say what to change in a message".to_owned())
+                }
+                Some(ToolCallState::PendingConfirmation(_)) if confirm.user_suggestion.is_some() => {
+                    Some("the agent takes no suggestion with an answer; send it as a message".to_owned())
+                }
+                Some(ToolCallState::PendingConfirmation(call)) => {
+                    let wanted = if confirm.approved {
+                        ConfirmationOptionKind::Approve
+                    } else {
+                        ConfirmationOptionKind::Deny
+                    };
+                    let picked = confirm.selected_option_id.as_ref()?;
+                    let mut offered = call.options.iter().flatten();
+                    (!offered.any(|option| option.id == *picked && option.kind == wanted))
+                        .then(|| format!("the agent offers no such answer {picked:?}"))
+                }
                 Some(_) => Some("tool call not pending confirmation".to_owned()),
                 None => Some("tool call not found in the active turn".to_owned()),
             }
@@ -392,23 +531,13 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         StateAction::ChatToolCallContentChanged(change) => {
             client_tool(chat, env.client_id, &change.turn_id, &change.tool_call_id)
         }
-        StateAction::ChatWorkingDirectorySet(set) => env
-            .session
-            .filter(|session| {
-                !session
-                    .working_directories
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains(&set.directory)
-            })
-            .map(|_| {
-                "a chat working directory must be one of the session's working directories"
-                    .to_owned()
-            }),
-        StateAction::ChatPendingMessageSet(set) => set
-            .id
-            .is_empty()
-            .then(|| "pending message id is required".to_owned()),
+        StateAction::ChatWorkingDirectorySet(_) | StateAction::ChatWorkingDirectoryRemoved(_) => {
+            Some("the agent works in all of the session's folders; change those instead".to_owned())
+        }
+        StateAction::ChatPendingMessageSet(set) if set.id.is_empty() => {
+            Some("pending message id is required".to_owned())
+        }
+        StateAction::ChatPendingMessageSet(set) => message_refusal(env, &set.message),
         StateAction::ChatPendingMessageRemoved(removed) => {
             pending(chat, &removed.id, Some(&removed.kind))
                 .is_none()
@@ -588,6 +717,7 @@ mod tests {
             chat: None,
             cancellable: false,
             rewinding: false,
+            reopen_refusal: None,
         };
         let action: StateAction = serde_json::from_value(
             serde_json::json!({"type":"root/activeSessionsChanged","activeSessions":3}),
@@ -631,6 +761,7 @@ mod tests {
             chat: Some(&chat),
             cancellable: false,
             rewinding: false,
+            reopen_refusal: None,
         };
         for truncate in [
             serde_json::json!({"type": "chat/truncated"}),
