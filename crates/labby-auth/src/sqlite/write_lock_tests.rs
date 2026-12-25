@@ -108,36 +108,77 @@ async fn binding_the_login_provider_waits_for_another_writer() {
     assert_eq!(state.config_fingerprint, "one");
 }
 
-/// Each version is the one before a migration step that inspects the schema
-/// before it changes it.
+/// Every version from the one before the first transactional step. The tables
+/// and indexes exist already, so `CREATE ... IF NOT EXISTS` only reads, too.
 #[tokio::test]
 async fn auth_database_upgrades_wait_for_another_writer() {
-    let mut refused = Vec::new();
-    for version in [9, 11, 17, 18, 19] {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("auth.db");
-        drop(SqliteStore::open(path.clone()).await.unwrap());
-        let conn = Connection::open(&path).unwrap();
-        conn.busy_timeout(Duration::from_secs(5)).unwrap();
-        conn.pragma_update(None, "user_version", version).unwrap();
+    let mut upgrades = tokio::task::JoinSet::new();
+    for version in 3..migrations::SCHEMA_VERSION {
+        upgrades.spawn(async move {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("auth.db");
+            drop(SqliteStore::open(path.clone()).await.unwrap());
+            let conn = Connection::open(&path).unwrap();
+            conn.busy_timeout(Duration::from_secs(5)).unwrap();
+            conn.pragma_update(None, "user_version", version).unwrap();
 
-        let upgraded = while_another_writer_is_busy(
-            &path,
-            |conn| insert_session(conn, "other", "other@example.com"),
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    migrations::run_migrations(&conn)?;
-                    conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                        .map_err(super::sqlite_error)
-                })
-                .await
-                .unwrap()
-            },
-        )
-        .await;
-        if !matches!(upgraded, Ok(migrations::SCHEMA_VERSION)) {
-            refused.push((version, upgraded));
-        }
+            let upgraded = while_another_writer_is_busy(
+                &path,
+                |conn| insert_session(conn, "other", "other@example.com"),
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        migrations::run_migrations(&conn)?;
+                        conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                            .map_err(super::sqlite_error)
+                    })
+                    .await
+                    .unwrap()
+                },
+            )
+            .await;
+            (version, upgraded)
+        });
     }
+    let mut refused = upgrades.join_all().await;
+    refused.retain(|(_, upgraded)| !matches!(upgraded, Ok(migrations::SCHEMA_VERSION)));
     assert!(refused.is_empty(), "{refused:?}");
+}
+
+/// A database stamped v8 without its v6 columns is repaired in a transaction
+/// that inspects the schema before it changes it.
+#[tokio::test]
+async fn auth_database_repair_waits_for_another_writer() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("auth.db");
+    drop(SqliteStore::open(path.clone()).await.unwrap());
+    let conn = Connection::open(&path).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE refresh_tokens DROP COLUMN refresh_claim_id;
+         PRAGMA user_version = 8;",
+    )
+    .unwrap();
+
+    let (version, repaired) = while_another_writer_is_busy(
+        &path,
+        |conn| insert_session(conn, "other", "other@example.com"),
+        async move {
+            tokio::task::spawn_blocking(move || {
+                migrations::run_migrations(&conn)?;
+                conn.query_row(
+                    "SELECT (SELECT user_version FROM pragma_user_version),
+                            (SELECT count(*) FROM pragma_table_info('refresh_tokens')
+                             WHERE name = 'refresh_claim_id')",
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .map_err(super::sqlite_error)
+            })
+            .await
+            .unwrap()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!((version, repaired), (migrations::SCHEMA_VERSION, 1));
 }

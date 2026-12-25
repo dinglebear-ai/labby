@@ -176,7 +176,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         repair_falsely_stamped_v8(conn)?;
     }
     if current < 9 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS google_provider_revocations (
@@ -231,7 +231,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 11 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS refresh_token_replays (
@@ -297,7 +297,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
     // migration even if the binding column was not durably installed.
     add_column_if_missing(conn, "browser_sessions", "project_binding_json", "TEXT")?;
     if current < 13 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction.execute_batch(
             "CREATE TABLE IF NOT EXISTS reauth_proofs (
                nonce_hash BLOB PRIMARY KEY NOT NULL CHECK(length(nonce_hash) = 32),
@@ -323,7 +323,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 14 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction.execute_batch(
             "CREATE TABLE IF NOT EXISTS browser_reauth_challenges (
                state TEXT PRIMARY KEY NOT NULL,
@@ -352,7 +352,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         migrate_v15(conn, current, fault)?;
     }
     if current < 16 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE INDEX IF NOT EXISTS idx_authorization_requests_expiry
@@ -380,7 +380,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 17 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS desktop_login_states (
@@ -733,7 +733,7 @@ fn repair_falsely_stamped_v8(conn: &Connection) -> Result<(), AuthError> {
         "repairing legacy falsely stamped auth schema"
     );
     let repair_result = (|| {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         if assertion_jtis_missing {
             transaction
                 .execute_batch(
@@ -861,7 +861,7 @@ pub(super) fn migrate_v4(conn: &Connection) -> Result<(), AuthError> {
     conn.execute_batch("PRAGMA foreign_keys = OFF;")
         .map_err(sqlite_error)?;
     let result = (|| {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE TABLE refresh_tokens_new (

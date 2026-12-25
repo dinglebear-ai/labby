@@ -1362,10 +1362,10 @@ fn validate_or_reopen_connection(conn: &mut Connection, path: &Path) -> Result<(
         .map_err(sqlite_error)
 }
 
-#[allow(clippy::needless_pass_by_value)]
 /// Begin a transaction that holds the write lock from the start.
 ///
-/// Use it for any transaction that reads before it writes. A deferred one takes
+/// Use it for any transaction that reads before it writes, and for schema steps:
+/// `CREATE ... IF NOT EXISTS` only reads when the object exists. A deferred one takes
 /// its snapshot at the read, and SQLite then refuses the first write at once,
 /// without `busy_timeout`, if another connection holds the write lock or has
 /// committed since. Taking the lock up front waits for its turn instead.
@@ -1375,6 +1375,7 @@ fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, AuthError> {
     Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sqlite_error)
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn sqlite_error(error: rusqlite::Error) -> AuthError {
     AuthError::Storage(format!("sqlite error: {error}"))
 }
