@@ -293,6 +293,17 @@ pub(crate) fn values(result: &Value) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// Whether the agent's `answer` to setting `key` to `asked` says that it took
+/// it; `before` is what it had. An answer that names no value for a setting it
+/// has took it, and so did one with a value that is new: what the agent settled
+/// on, such as its own name for the one asked for.
+pub(crate) fn took(answer: &Value, key: &str, asked: &Value, before: Option<&Value>) -> bool {
+    match values(answer).get(key) {
+        Some(now) => now == asked || before != Some(now),
+        None => key == MODE_KEY || !answer["configOptions"].is_array() || lists(answer, key),
+    }
+}
+
 /// The ACP request that sets one changed property; `result` is the agent's
 /// session result, which says whether `mode` is its modes or an option.
 pub(crate) fn set_request(result: &Value, key: &str, value: &Value) -> (&'static str, Value) {

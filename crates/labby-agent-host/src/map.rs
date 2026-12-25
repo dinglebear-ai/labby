@@ -173,6 +173,8 @@ struct Change {
     id: String,
     key: String,
     value: Value,
+    /// What the agent had when it was asked.
+    before: Option<Value>,
     /// Who waits for the answer, for one set on a just-started agent.
     done: Option<oneshot::Sender<Result<(), Unsettled>>>,
 }
@@ -302,6 +304,9 @@ struct Live {
     /// has taken them all: one can reset another, which is then set `again`.
     together: Map<String, Value>,
     again: bool,
+    /// The setting changed by itself that the agent answered with the value it
+    /// had and is asked for once more, with what it had before the change.
+    retried: Option<(String, Option<Value>)>,
     /// Changes counted as refused because the agent was slow. A late answer
     /// still says what the agent has now.
     overdue: HashMap<String, (String, Value)>,
@@ -1624,6 +1629,7 @@ impl AcpMapper {
             for (key, value) in in_order(change) {
                 live.changes.retain(|(waiting, _)| *waiting != key);
                 live.lost.remove(&key);
+                live.retried.take_if(|(retried, _)| *retried == key);
                 live.changes.push_back((key, value));
             }
             if change.len() > 1 {
@@ -1653,6 +1659,7 @@ impl AcpMapper {
             let tag = json!({"id": id, "method": method});
             live.changing = Some(Change {
                 id,
+                before: live.config.get(&key).cloned(),
                 key,
                 value,
                 done: None,
@@ -1694,17 +1701,19 @@ impl AcpMapper {
             // and goes back to this value if the agent refuses it.
             let late = self.with(session, |live| {
                 let (key, value) = live.overdue.remove(id).filter(|_| error.is_none())?;
+                let took = config::took(result, &key, &value, live.config.get(&key));
                 // The waiting message need not fail, unless a newer change of
                 // the setting did.
-                if !live.overdue.values().any(|(newer, _)| *newer == key)
+                if took
+                    && !live.overdue.values().any(|(newer, _)| *newer == key)
                     && live.refused.get(&key).is_some_and(|why| why == NO_ANSWER)
                 {
                     live.refused.remove(&key);
                 }
-                Some((key, value))
+                Some((key, value, took))
             });
-            if let Some((key, value)) = late {
-                self.change_taken(dispatcher, session, &key, &value, result);
+            if let Some((key, value, took)) = late {
+                self.change_taken(dispatcher, session, &key, &value, result, took);
             }
             return;
         }
@@ -1727,6 +1736,9 @@ impl AcpMapper {
         let change = self.with(session, |live| {
             let change = live.changing.take_if(|change| change.id == id)?;
             let mut taken = Map::new();
+            let mut took = error.is_none();
+            let mut kept = None;
+            let retried = live.retried.take_if(|(key, _)| *key == change.key);
             if params.get("timedOut").is_some() {
                 live.overdue
                     .insert(id.to_owned(), (change.key.clone(), change.value.clone()));
@@ -1746,11 +1758,6 @@ impl AcpMapper {
                 None => {
                     // A newer change to the same setting took after all.
                     live.refused.remove(&change.key);
-                    if !live.together.contains_key(&change.key)
-                        && let Some(deferred) = &mut live.deferred
-                    {
-                        deferred.after.remove(&change.key);
-                    }
                     // A setting the agent does not list now has no value, also
                     // when it is the one it says it took.
                     let has = |key: &str| {
@@ -1765,16 +1772,43 @@ impl AcpMapper {
                             .entry(change.key.clone())
                             .or_insert_with(|| change.value.clone());
                     }
+                    let again = retried.is_some();
+                    let before = retried.map_or_else(|| change.before.clone(), |(_, had)| had);
+                    let now = taken.get(&change.key);
+                    took = config::took(result, &change.key, &change.value, before.as_ref());
+                    let newer = live.changes.iter().any(|(key, _)| *key == change.key);
+                    if live.together.contains_key(&change.key) {
+                        // `recheck` looks at it once they all are answered.
+                    } else if took || newer || change.done.is_some() {
+                        if let Some(deferred) = &mut live.deferred {
+                            deferred.after.remove(&change.key);
+                        }
+                    } else if again {
+                        let why = set_instead(now);
+                        if let Some(deferred) = &live.deferred
+                            && deferred.after.contains(&change.key)
+                        {
+                            live.refused.insert(change.key.clone(), why.clone());
+                        }
+                        kept = Some((change.key.clone(), why));
+                    } else {
+                        // Once more, ahead of newer changes: its answer can be
+                        // older than the value the agent then reports.
+                        live.retried = Some((change.key.clone(), before));
+                        let retry = (change.key.clone(), change.value.clone());
+                        live.changes.push_front(retry);
+                    }
                 }
             }
-            let lost = live.recheck(&taken);
+            let mut lost = live.recheck(&taken);
+            lost.extend(kept);
             if !live.is_changing() {
                 match &mut live.deferred {
                     Some(deferred) => deferred.after.clear(),
                     None => live.refused.clear(),
                 }
             }
-            Some((change, lost))
+            Some((change, lost, took))
         });
         // An adapter that stopped meanwhile was settled then.
         let Some((
@@ -1782,14 +1816,16 @@ impl AcpMapper {
                 key, value, done, ..
             },
             lost,
+            took,
         )) = change
         else {
             return;
         };
         if error.is_none() {
-            self.change_taken(dispatcher, session, &key, &value, result);
+            self.change_taken(dispatcher, session, &key, &value, result, took);
         }
         for (key, why) in lost {
+            dispatcher.change_answered(&dispatcher.session_uri(session), &key, false);
             pass_through(
                 dispatcher,
                 session,
@@ -1842,7 +1878,8 @@ impl AcpMapper {
     }
 
     /// The agent took a settings change: its answer lists every option it has
-    /// now, which can include new ones.
+    /// now, which can include new ones. `took` is false when the setting
+    /// is as it was.
     fn change_taken(
         &self,
         dispatcher: &Dispatcher,
@@ -1850,6 +1887,7 @@ impl AcpMapper {
         key: &str,
         value: &Value,
         answer: &Value,
+        took: bool,
     ) {
         let pending = self.with(session, |live| live.pending_keys());
         self.options_listed(dispatcher, session, answer, &pending);
@@ -1857,8 +1895,10 @@ impl AcpMapper {
         confirmed
             .entry(key.to_owned())
             .or_insert_with(|| value.clone());
-        self.config_confirmed(dispatcher, session, confirmed, Some(key));
-        dispatcher.change_answered(&dispatcher.session_uri(session), key, true);
+        self.config_confirmed(dispatcher, session, confirmed, took.then_some(key));
+        if took {
+            dispatcher.change_answered(&dispatcher.session_uri(session), key, true);
+        }
     }
 
     /// The agent refused a settings change: the setting goes back to the value
@@ -1978,6 +2018,7 @@ impl AcpMapper {
         self.with(session, |live| {
             live.changing = Some(Change {
                 id: id.clone(),
+                before: live.config.get(key).cloned(),
                 key: key.to_owned(),
                 value: value.clone(),
                 done: Some(done),
