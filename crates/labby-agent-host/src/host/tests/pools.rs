@@ -24,6 +24,10 @@ impl AccountResolver for Pool {
         Accounts.resolve(owner, provider, account.as_ref()).await
     }
 
+    async fn login_refused(&self, _: &OwnerId, account: &AccountId, why: &str) -> Option<String> {
+        Some(format!("{why}: sign in to {account} again"))
+    }
+
     async fn after_limit(
         &self,
         _: &OwnerId,
@@ -211,6 +215,72 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
     alice.dispatch(chat.as_str().unwrap(), 2, turn("t1")).await;
     provider_saw(&provider, "start s1 /tmp/work Some(\"acp-s1\") personal").await;
     provider_saw(&provider, "title acp-s1 Mine personal").await;
+}
+
+/// The running agent read the old login, so only a new one takes the next.
+#[tokio::test]
+async fn a_refused_login_is_named_in_the_chat_and_the_next_message_starts_the_agent_again() {
+    let (host, _, provider, _, mut alice, recorder) = recorded(Some("work"), "s1").await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    let answer = |params: Value| ProviderEvent::Notification {
+        session_id: SessionId::new("s1"),
+        method: crate::map::PROMPT_RESULT_METHOD.into(),
+        params,
+    };
+    let settle = || tokio::time::sleep(Duration::from_millis(200));
+    let closes = || {
+        let calls = provider.calls();
+        calls.iter().filter(|call| *call == "close s1").count()
+    };
+    let last = || recorder.0.lock().unwrap().last().cloned().unwrap();
+
+    // Another error stays as it is.
+    let other = "agent provider failed: not now";
+    events
+        .send(answer(json!({"turnId": "t0", "error": other})))
+        .await
+        .unwrap();
+    settle().await;
+    assert!(last().contains("not now"), "{}", last());
+    assert_eq!(closes(), 0);
+
+    let v1 = "agent provider failed: Authentication required";
+    events
+        .send(answer(
+            json!({"turnId": "t0", "error": v1, "loginRefused": "revoked"}),
+        ))
+        .await
+        .unwrap();
+    provider_saw(&provider, "close s1").await;
+    settle().await;
+    assert!(
+        last().contains("revoked: sign in to work again"),
+        "{}",
+        last()
+    );
+    assert!(provider.calls().contains(&"retire s1".to_owned()));
+    assert!(!last().contains("Authentication required"), "{}", last());
+
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
+    alice.dispatch(chat.as_str().unwrap(), 1, turn("t1")).await;
+    provider_saw(&provider, "start s1 /tmp/work Some(\"acp-s1\") work").await;
+    settle().await;
+
+    // ACP v2 has it in an answer that is no error itself.
+    let v2 = json!({"stopReason": "error",
+        "error": {"code": -32000, "message": "Authentication required"}});
+    events
+        .send(answer(json!({"turnId": "t1", "result": v2})))
+        .await
+        .unwrap();
+    settle().await;
+    assert!(last().contains("sign in to work again"), "{}", last());
+    assert_eq!(closes(), 2);
 }
 
 fn quota(session: &str, of: Option<&str>) -> ProviderEvent {

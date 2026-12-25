@@ -169,6 +169,9 @@ struct StartControl {
 }
 
 impl ProviderRuntime for Provider {
+    fn retire_login(&self, id: &SessionId) {
+        self.0.lock().unwrap().push(format!("retire {id}"));
+    }
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         self.0.lock().unwrap().push(format!(
             "start {} {} {:?} {}",

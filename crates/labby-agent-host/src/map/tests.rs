@@ -3877,6 +3877,31 @@ async fn a_user_message_that_starts_with_a_picture_is_the_users_after_an_agents(
     assert_eq!(from(chat), "user");
 }
 
+/// The text for people leaves the code out, so the answer carries what it says.
+#[tokio::test]
+async fn a_prompt_refused_for_its_login_is_marked() {
+    for (error, marked) in [
+        (
+            r#"{"code":-32603,"message":"Internal error","data":{"codex_error_info":"unauthorized","message":"no"}}"#,
+            true,
+        ),
+        (
+            r#"{"code":-32000,"message":"Authentication required"}"#,
+            true,
+        ),
+        (r#"{"code":-32000,"message":"not now"}"#, false),
+    ] {
+        let mut f = Fixture::new().await;
+        f.adapter.answer("session/prompt", json!({"refuse": error}));
+        f.start_turn("t1").await;
+        assert!(Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t1"));
+        assert!(!Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t0"));
+        let answer = f.feed_answer(PROMPT_RESULT_METHOD).await;
+        assert!(!Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t1"));
+        assert_eq!(answer.get(LOGIN_REFUSED).is_some(), marked, "{answer}");
+    }
+}
+
 #[tokio::test]
 async fn a_subagent_that_outlives_the_turn_is_background_work() {
     let mut f = Fixture::new().await;

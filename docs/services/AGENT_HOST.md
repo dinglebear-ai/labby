@@ -129,11 +129,15 @@ so a command they run there can still reach `~/.claude` and `~/.codex`. Give
 - It is an account to pick by name. It becomes the default only with
   `labby auth account default`, and no session falls back to it.
 - Labby never reads, copies, replaces or removes the login. Of the folder it
-  reads only Claude Code's list of open chats, so that no chat is opened twice.
+  reads only Claude Code's list of open chats, so that no chat is opened twice,
+  and the file of a Codex chat that a pool moves on to its next account.
   Removing the account leaves the machine signed in, and signing in again is
   done on the machine, with `claude auth login` or `codex login`.
 - The agent program refreshes the login in place, as it does for two terminals
   open at once.
+- Labby does not notice when somebody signs in again on the machine. After a
+  limit, the time at which a pool says this login can be tried again can then be
+  too late, by about 5 hours at most.
 - `usage` does not ask Codex on this login, because that starts one more Codex
   which could be stopped while it refreshes. Claude's limits show as usual.
 - Labby follows `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when its own environment
@@ -147,6 +151,24 @@ so a command they run there can still reach `~/.claude` and `~/.codex`. Give
   account.
 - Remove such an account before you go back to a Labby without this feature. The
   older one never runs it, but cannot remove a Codex one.
+
+### Logins that stop working
+
+A login can expire or be revoked while chats run on it. The next message then
+fails, and its error names the account and says how to sign in to it again: in
+Settings, Agent accounts, or with `labby auth account login NAME`; for the
+machine's own login, on that machine. Labby also stops that chat's agent, which
+read the old login when it started. So once you have signed in again, send the
+message again: it starts the agent with the new login, and the chat goes on
+where it was.
+Other chats that already run on the account keep the old login until they are
+refused too, and then do the same.
+
+A sign-in that fails says what failed and what to do next, on the page and in
+the terminal. Labby's log has each step of a sign-in (started, link shown, code
+given, finished, failed or stopped), each account that is added, checked, made
+the default or removed, and each login a provider refused. Those lines have the
+account's name and provider, never a token, a one-time code or a sign-in link.
 
 ### Account actions
 
@@ -196,8 +218,9 @@ Codex cannot be asked, Labby shows its last answer without the limits that have
 started over since, and `message` says that this is the last known use.
 
 Labby logs which account each session gets and why, each account of a pool that
-is passed over with the reason, and each move. The logs have the ids of accounts,
-pools and sessions, never their names or logins.
+is passed over with the reason, and each move. Those lines have the ids of
+accounts, pools and sessions. [Logins that stop working](#logins-that-stop-working)
+says what is logged of a sign-in.
 
 ### Pools
 

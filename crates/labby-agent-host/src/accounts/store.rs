@@ -91,7 +91,7 @@ pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Ac
             if error.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
             return Err(AgentHostError::Conflict(format!(
-                "a {} account named `{}` already exists",
+                "a {} account named `{}` already exists; pick another name, or sign in to that one again",
                 row.provider.as_str(),
                 row.label
             )));
@@ -206,6 +206,12 @@ pub(super) fn remove(
     Ok(account)
 }
 
+pub(super) fn no_account(id: &AccountId) -> AgentHostError {
+    AgentHostError::NotFound(format!(
+        "account {id}; it may have been removed, and `labby auth account list` shows the ones you have"
+    ))
+}
+
 pub(super) fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Account> {
     let record = connection
         .query_row(
@@ -215,7 +221,7 @@ pub(super) fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) ->
         )
         .optional()?
         .transpose()?
-        .ok_or_else(|| AgentHostError::NotFound(format!("account {id}")))?;
+        .ok_or_else(|| no_account(id))?;
     if &record.account.owner != owner {
         return Err(AgentHostError::Forbidden);
     }

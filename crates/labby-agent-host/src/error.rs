@@ -110,6 +110,8 @@ impl AgentHostError {
         const ACCESS: &str = "check that Labby may write in its data folder";
         const DISK: &str = "check the disk that holds Labby's data";
         let advice = match self {
+            // Whole sentences for the person already.
+            Self::InvalidRequest(why) | Self::Conflict(why) => return why.clone(),
             Self::Provider(error) => {
                 let said = said(error);
                 return match self.details() {
@@ -208,6 +210,6 @@ mod tests {
             assert!(said.starts_with(&error.to_string()), "{said}");
         }
         let other = AgentHostError::Conflict("busy".into());
-        assert_eq!(other.with_advice(), other.to_string());
+        assert_eq!(other.with_advice(), "busy");
     }
 }

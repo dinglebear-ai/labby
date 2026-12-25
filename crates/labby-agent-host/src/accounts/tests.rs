@@ -294,6 +294,72 @@ async fn missing_codex_program_is_reported_not_raised() {
 }
 
 #[tokio::test]
+async fn a_token_that_cannot_be_opened_names_the_account_and_the_next_step() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let added = accounts
+        .add_claude(&jake, "my work", token("tok"))
+        .await
+        .unwrap();
+    let id = added.id.clone();
+    accounts
+        .blocking(move |connection| store::reseal(connection, &added.owner, &id, b"other key"))
+        .await
+        .unwrap();
+    let refused = accounts
+        .resolve(&jake, ProviderKind::Claude, Some(&added.id))
+        .await
+        .unwrap_err()
+        .to_string();
+    let health = accounts.check(&jake, &added.id).await.unwrap();
+    assert!(!health.ready);
+    for said in [refused, health.message] {
+        assert!(
+            said.contains("Claude account `my work`")
+                && said.contains("labby auth account login --provider claude 'my work'"),
+            "{said}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_login_is_explained_to_its_owner_only() {
+    let (_dir, accounts) = fixture();
+    let (jake, ada) = (owner("user-jake"), owner("user-ada"));
+    let (account, _) = accounts.add_codex(&jake, "work").await.unwrap();
+    let told = accounts
+        .login_refused(&jake, &account.id, "Your plan has ended.")
+        .await
+        .unwrap();
+    assert!(
+        told.contains(
+            "Codex did not accept the login of the account `work`: Your plan has ended. "
+        ) && told.contains("labby auth account login --provider codex work"),
+        "{told}"
+    );
+    assert_eq!(accounts.login_refused(&ada, &account.id, "").await, None);
+
+    let of_the_machine = Account {
+        machine_login: true,
+        ..account.clone()
+    };
+    let told = login::refused(&of_the_machine, "");
+    assert!(
+        told.contains("run `codex login` on the machine") && !told.contains("labby auth"),
+        "{told}"
+    );
+
+    // Else it would be read as an option.
+    let dashed = Account {
+        label: "-x".into(),
+        ..account
+    };
+    assert!(login::sign_in_again(&dashed).contains(" --provider codex -- -x`"));
+    let secret = accounts.add_codex(&jake, "sk-ant-oat01-made-up").await;
+    assert!(!secret.unwrap_err().to_string().contains("made-up"));
+}
+
+#[tokio::test]
 async fn claude_check_opens_the_sealed_token_only() {
     let (_dir, accounts) = fixture();
     let jake = owner("user-jake");

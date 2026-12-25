@@ -275,7 +275,7 @@ pub(super) async fn codex(
     account: &AccountId,
 ) -> Result<(Reading, bool), &'static str> {
     if !home.join(super::codex::LOGIN_FILE).is_file() {
-        return Err("not signed in");
+        return Err("not signed in; sign in to it again, then ask again");
     }
     match ask_codex(program, home).await {
         Ok(Ok(answer)) => Ok(codex_reading(&answer)),
@@ -285,7 +285,7 @@ pub(super) async fn codex(
             Err("Codex could not say; check that the account is still signed in")
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err("`codex` is not installed or not on PATH")
+            Err("`codex` is not installed, or not on the PATH of the user Labby runs as")
         }
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
             Err("Codex did not answer in time")
