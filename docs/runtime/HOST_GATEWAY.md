@@ -43,7 +43,11 @@ Provisioning runs as root. Root actions are limited to:
   `jq`, `ripgrep`, `lsof`, `rsync`, `xz-utils`, `python3`, `zsh`, `ffmpeg`, and
   `libcap-ng0`);
 - creating the `labby` user, its home directories, and the managed `PATH` block in
-  its `.zprofile`, and giving that user ownership of everything in `/home/labby`;
+  its `.zprofile`, and giving that user ownership of everything in `/home/labby`.
+  The user logs in with zsh when `/usr/bin/zsh` exists, and otherwise with
+  `/bin/bash` or `/bin/sh`: `--skip-deps` and `labby setup --deployment native`
+  do not install zsh. An existing `labby` user keeps its login shell, unless that
+  is `/usr/bin/zsh` and zsh is not installed; it then gets the same fallback;
 - installing Go: `/usr/local/go` is deleted and replaced, and `go` and `gofmt` are
   linked into `/usr/local/bin`. The plan prints this step as `[labby]` together
   with Rust;

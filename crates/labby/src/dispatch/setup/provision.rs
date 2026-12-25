@@ -29,6 +29,7 @@ const TS_AUTHKEY_ENV: &str = "TS_AUTHKEY";
 const TS_HOSTNAME_ENV: &str = "LABBY_TAILSCALE_HOSTNAME";
 const TS_AUTHKEY_PATH: &str = "/run/labby-ts-authkey";
 const LABBY_ZPROFILE: &str = "/home/labby/.zprofile";
+const LABBY_ZSH: &str = "/usr/bin/zsh";
 const LABBY_HOST_YAML: &str = include_str!("../../../../../.config/provision/labby-host.yaml");
 const LABBY_USER_DIRS: &[&str] = &[
     "/home/labby/.labby",
@@ -486,7 +487,24 @@ async fn lab_user_ready() -> Result<bool, ToolError> {
     if !zprofile_ok {
         return Ok(false);
     }
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    if zsh_login_shell_missing(&passwd, Path::new(LABBY_ZSH)) {
+        return Ok(false);
+    }
     lab_command_success("test -w \"$HOME/.labby\" && test -w \"$HOME/.local/bin\"").await
+}
+
+/// Whether the local `labby` account logs in with the zsh that provisioning
+/// selects while `zsh` is not there. The `labby-user` action replaces exactly
+/// this shell; it leaves any other login shell, or an account kept outside
+/// `/etc/passwd`, alone.
+fn zsh_login_shell_missing(passwd: &str, zsh: &Path) -> bool {
+    let uses_zsh = passwd.lines().any(|line| {
+        line.strip_prefix("labby:")
+            .and_then(|fields| fields.rsplit(':').next())
+            == Some(LABBY_ZSH)
+    });
+    uses_zsh && !zsh.exists()
 }
 
 async fn apt_floor_installed() -> Result<bool, ToolError> {
@@ -1022,6 +1040,133 @@ files:
         assert!(parse_install_packages("packages: &shared\n  sets: []\ncopy: *shared\n").is_err());
         let deep = format!("{} value\n", "- ".repeat(40));
         assert!(parse_install_packages(&deep).is_err());
+    }
+
+    /// Runs the `labby-user` action against a temporary root with stub account
+    /// commands. Returns the account commands it called, one per line.
+    #[cfg(unix)]
+    fn run_labby_user_action(shells: &[&str], passwd: Option<&str>) -> String {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write_program = |path: PathBuf, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        for shell in shells {
+            write_program(root.join(&shell[1..]), "#!/bin/sh\n");
+        }
+        for name in ["useradd", "usermod", "chown"] {
+            write_program(
+                root.join("stubs").join(name),
+                "#!/bin/sh\nprintf '%s %s\\n' \"${0##*/}\" \"$*\" >> \"$CALLS\"\n",
+            );
+        }
+        let id = if passwd.is_some() { "exit 0" } else { "exit 1" };
+        write_program(root.join("stubs/id"), &format!("#!/bin/sh\n{id}\n"));
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/passwd"), passwd.unwrap_or_default()).unwrap();
+
+        // The passwd entry keeps the real shell path, so only the checks for
+        // existing files move into the temporary root.
+        let at_root = |path: &str| format!("{}{path}", root.display());
+        let script = provision_action_script("labby-user")
+            .unwrap()
+            .replace("[ -x \"$candidate\" ]", "[ -x \"$ROOT$candidate\" ]")
+            .replace("[ ! -x /usr/bin/zsh ]", "[ ! -x \"$ROOT/usr/bin/zsh\" ]")
+            .replace("/etc/passwd", &at_root("/etc/passwd"))
+            .replace("/home/labby", &at_root("/home/labby"));
+        let calls = root.join("calls");
+        let output = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", &script])
+            .env("PATH", format!("{}:/usr/bin:/bin", at_root("/stubs")))
+            .env("ROOT", root)
+            .env("CALLS", &calls)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(root.join("home/labby/.zprofile").is_file());
+        std::fs::read_to_string(calls)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("chown "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn labby_user_is_created_with_a_login_shell_that_exists() {
+        for (shells, expected) in [
+            (
+                &["/usr/bin/zsh", "/bin/bash", "/bin/sh"][..],
+                "/usr/bin/zsh",
+            ),
+            (&["/bin/bash", "/bin/sh"][..], "/bin/bash"),
+            (&["/bin/sh"][..], "/bin/sh"),
+        ] {
+            assert_eq!(
+                run_labby_user_action(shells, None),
+                format!("useradd --create-home --shell {expected} labby"),
+                "{shells:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn labby_user_keeps_its_login_shell_unless_that_is_a_missing_zsh() {
+        let entry = |shell: &str| {
+            format!(
+                "root:x:0:0::/root:/bin/bash\nlabby:x:1001:1001::/home/labby:{shell}\nlabby2:x:1002:1002::/home/labby2:/usr/bin/zsh\n"
+            )
+        };
+        let without_zsh = &["/bin/bash", "/bin/sh"][..];
+        let with_zsh = &["/usr/bin/zsh", "/bin/bash", "/bin/sh"][..];
+        for (shells, shell, expected) in [
+            (
+                without_zsh,
+                "/usr/bin/zsh",
+                "usermod --shell /bin/bash labby",
+            ),
+            (with_zsh, "/usr/bin/zsh", ""),
+            (with_zsh, "/bin/bash", ""),
+            (without_zsh, "/usr/sbin/nologin", ""),
+            (without_zsh, "/opt/custom/shell", ""),
+            (without_zsh, "", ""),
+        ] {
+            assert_eq!(
+                run_labby_user_action(shells, Some(&entry(shell))),
+                expected,
+                "{shells:?} {shell}"
+            );
+        }
+        // An account from another user database has no local entry to change.
+        assert_eq!(run_labby_user_action(without_zsh, Some("")), "");
+    }
+
+    #[test]
+    fn labby_user_is_not_ready_while_its_zsh_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("zsh");
+        std::fs::write(&present, "").unwrap();
+        let missing = dir.path().join("missing");
+        let entry = |shell: &str| format!("labby:x:1001:1001::/home/labby:{shell}\n");
+
+        assert!(zsh_login_shell_missing(&entry("/usr/bin/zsh"), &missing));
+        assert!(!zsh_login_shell_missing(&entry("/usr/bin/zsh"), &present));
+        assert!(!zsh_login_shell_missing(&entry("/bin/bash"), &missing));
+        assert!(!zsh_login_shell_missing(
+            &entry("/usr/sbin/nologin"),
+            &missing
+        ));
+        assert!(!zsh_login_shell_missing(
+            "labby2:x:1002:1002::/home/labby2:/usr/bin/zsh\n",
+            &missing
+        ));
+        assert!(!zsh_login_shell_missing("", &missing));
     }
 
     #[test]

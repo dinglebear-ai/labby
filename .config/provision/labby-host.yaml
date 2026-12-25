@@ -31,8 +31,20 @@ actions:
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: labby-user
+      # zsh is present only when the package step above ran or the host already
+      # had it, so fall back to a shell that exists.
+      login_shell=/bin/sh
+      for candidate in /usr/bin/zsh /bin/bash; do
+        if [ -x "$candidate" ]; then
+          login_shell="$candidate"
+          break
+        fi
+      done
       if ! id -u labby >/dev/null 2>&1; then
-        useradd --create-home --shell /usr/bin/zsh labby
+        useradd --create-home --shell "$login_shell" labby
+      elif [ ! -x /usr/bin/zsh ] && grep -q '^labby:.*:/usr/bin/zsh$' /etc/passwd; then
+        # Any other shell is the operator's choice and stays as it is.
+        usermod --shell "$login_shell" labby
       fi
       mkdir -p \
         /home/labby/.labby \
