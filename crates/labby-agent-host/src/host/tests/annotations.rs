@@ -281,7 +281,7 @@ async fn a_comment_with_very_many_entries_is_checked_at_once() {
     let mut alice = alice(&host).await;
     let ids: Vec<String> = (0..15_000).map(|n| n.to_string()).collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     assert_eq!(act(&mut alice, 1, set(note("n1", &ids))).await, Value::Null);
     let took = started.elapsed();
     assert!(took < Duration::from_secs(4), "{took:?}");
