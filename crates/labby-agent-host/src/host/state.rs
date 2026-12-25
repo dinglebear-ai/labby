@@ -2156,6 +2156,16 @@ impl Core {
                 }
             }
             Kind::Chat => {
+                if source == Source::Client
+                    && matches!(
+                        action,
+                        StateAction::ChatTurnStarted(_)
+                            | StateAction::ChatTurnResume(_)
+                            | StateAction::ChatPendingMessageSet(_)
+                    )
+                {
+                    self.leave_archive(channel);
+                }
                 let held = match (action, source) {
                     (StateAction::ChatTurnCancelled(_), Source::Client) => Some(true),
                     // The host starts a turn for what a client queued.
@@ -2548,6 +2558,23 @@ impl Core {
         entry.attached = false;
         self.stopping += 1;
         true
+    }
+
+    /// Take a chat's session out of the archive, since a client goes on with it.
+    pub(super) fn leave_archive(&mut self, chat: &str) {
+        let Some(session) = self.session_of(chat).map(|own| self.shown_in(&own)) else {
+            return;
+        };
+        if self
+            .sessions
+            .get(&session)
+            .is_some_and(|entry| entry.extras.archived)
+        {
+            self.commit_internal(
+                &session,
+                action(json!({"type": "session/isArchivedChanged", "isArchived": false})),
+            );
+        }
     }
 
     /// Tell a stopped session's agent that its clients archived or unarchived

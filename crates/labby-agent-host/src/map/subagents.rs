@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use super::turns::{ChatMapper, field, iso, now_ms, sessions_named, text};
 use super::{AcpMapper, History, Lane, Live, pass_through, prompt_usage};
 use crate::host::{Dispatcher, MapContext, WorkerChat, file_uri, new_chat_uri};
-use crate::provider::MAX_SUBAGENTS;
+use crate::provider::{MARK, MAX_SUBAGENTS};
 use crate::{ProviderRuntime, SessionId};
 
 /// What a subagent without a title is called.
@@ -44,6 +44,8 @@ pub(super) struct Child {
     background: bool,
     /// The tool call that first named it, as the chat's AHP origin.
     origin: Option<Value>,
+    /// Its owner sent it a message, so a later one did not start it.
+    told: bool,
 }
 
 impl Child {
@@ -106,9 +108,9 @@ fn patch_text(update: &Value, key: &str, slot: &mut Option<String>) {
 #[derive(Default)]
 pub(super) struct Children {
     list: Vec<Child>,
-    /// Chats of subagents announced to an agent process that is gone, so one
-    /// it announces again goes on in its chat.
-    chats: HashMap<String, String>,
+    /// Chats of subagents announced to an agent process that is gone, with
+    /// their origins, so one it announces again goes on in its chat.
+    chats: HashMap<String, (String, Option<Value>)>,
 }
 
 impl Children {
@@ -120,7 +122,7 @@ impl Children {
     pub(super) fn chat(&self, id: &str) -> Option<String> {
         self.get(id)
             .map(|child| &child.chat)
-            .or_else(|| self.chats.get(id))
+            .or_else(|| self.chats.get(id).map(|(chat, _)| chat))
             .cloned()
     }
 
@@ -140,7 +142,8 @@ impl Children {
     /// drop every child's state and capabilities.
     pub(super) fn stopped(&mut self) -> Self {
         let mut chats = std::mem::take(&mut self.chats);
-        chats.extend(self.list.drain(..).map(|child| (child.id, child.chat)));
+        let gone = self.list.drain(..);
+        chats.extend(gone.map(|child| (child.id, (child.chat, child.origin))));
         Self {
             list: Vec::new(),
             chats,
@@ -148,7 +151,10 @@ impl Children {
     }
 
     fn announce(&mut self, id: &str, parent: Option<&str>, replayed: bool) {
-        let chat = self.chats.remove(id).unwrap_or_else(new_chat_uri);
+        let known = self.chats.remove(id);
+        // Without a replay, no message to a known one is its first.
+        let told = known.is_some() && !replayed;
+        let (chat, origin) = known.unwrap_or_else(|| (new_chat_uri(), None));
         let mut lane = Lane {
             mapper: Some(ChatMapper::child(id, true)),
             ..Lane::default()
@@ -170,7 +176,8 @@ impl Children {
             state: Value::Null,
             working_since: 0,
             background: false,
-            origin: None,
+            origin,
+            told,
         });
     }
 
@@ -207,10 +214,62 @@ impl Children {
 }
 
 impl Live {
+    /// AHP links a worker chat to the tool call that started it. Agents that
+    /// report subagents hide that call, or show it without naming the subagent,
+    /// and send its prompt as a message from the owner to the subagent. So the
+    /// first such message shows as that call. Claude's has the call's own id.
+    pub(super) fn spawn_call(&mut self, lane: Option<&str>, params: &Value) -> Option<Value> {
+        let update = field(params, "update");
+        if text(update, "sessionUpdate") != Some("session_message") {
+            return None;
+        }
+        let call = text(update, "messageId")?;
+        let child = self
+            .children
+            .get_mut(text(update, "recipientSessionId")?)
+            .filter(|child| child.parent.as_deref() == lane)?;
+        let first = !std::mem::replace(&mut child.told, true);
+        let origin = child.origin.as_ref();
+        let (id, title) = (child.id.clone(), child.title().to_owned());
+        // A replay shows again the call that is known to have started it.
+        let known = origin.map(|origin| text(origin, "toolCallId") == Some(call));
+        let lane = self.lane(lane)?;
+        let (mapper, replayed) = match &mut lane.history {
+            Some(history) => (&mut history.mapper, true),
+            None => (lane.mapper(), false),
+        };
+        if !known.map_or(first, |same| same && replayed) || !mapper.takes_link(call) {
+            return None;
+        }
+        let mut shown = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call,
+            "content": [{"type": "session", "sessionId": id}],
+            MARK: {"adds": true},
+        });
+        if !mapper.has_call(call) {
+            shown["sessionUpdate"] = json!("tool_call");
+            shown["title"] = json!(title);
+            shown["name"] = json!("subagent");
+            // Nothing else is said of this call. The subagent's own chat shows
+            // how its work goes on.
+            shown["status"] = json!("completed");
+            let prompt: String = field(update, "content")
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|block| text(block, "text"))
+                .collect();
+            if !prompt.is_empty() {
+                shown["rawInput"] = json!({"prompt": prompt});
+            }
+        }
+        Some(json!({"update": shown}))
+    }
+
     /// Get a conversation ready for an update whose tool call names
     /// subagents: returns the ones whose spawning call this is.
-    pub(super) fn refer(&mut self, lane: Option<&str>, params: &Value) -> Vec<String> {
-        let update = field(params, "update");
+    pub(super) fn refer(&mut self, lane: Option<&str>, update: &Value) -> Vec<String> {
         let named: Vec<&str> = sessions_named(update).collect();
         if named.is_empty() {
             return Vec::new();
@@ -363,17 +422,15 @@ impl AcpMapper {
     fn child_state(&self, dispatcher: &Dispatcher, session: &SessionId, id: &str, state: &Value) {
         // Read without the mapper's lock, which a starting session takes while
         // it holds the host's.
-        let usage = field(state, "usage");
         let ended = self.with(session, |live| {
             let child = live.children.get_mut(id)?;
             let mapper = child.lane.mapper();
             let turn = mapper.active_turn_id()?.to_owned();
             Some((child.chat.clone(), turn, mapper.is_counted()))
         });
-        let used = ended.filter(|_| usage.is_object()).map(|ended| {
-            let (chat, turn, counted) = ended;
-            let usage = prompt_usage(dispatcher, Some(&chat), &turn, usage, counted);
-            (turn, usage)
+        let used = ended.and_then(|(chat, turn, counted)| {
+            let usage = prompt_usage(dispatcher, Some(&chat), &turn, state, counted)?;
+            Some((turn, usage))
         });
         let actions = self.with(session, |live| {
             let Some(child) = live.children.get_mut(id) else {
