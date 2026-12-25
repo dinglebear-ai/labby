@@ -279,6 +279,8 @@ Sequential chart ramps should use a five-step Aurora ramp from control surface t
 | `--aurora-chart-ramp-4` | high value |
 | `--aurora-chart-ramp-5` | highest value, near `--aurora-accent-strong` |
 
+Of these names only `--aurora-chart-grid` has a value in `app/globals.css` so far; give the others one, for both themes, before the first chart that uses them.
+
 Do not use `--aurora-success` / `--aurora-error` for chart fills unless the chart is explicitly a status indicator rather than a data visualization.
 
 ### Interaction Helper Tokens
@@ -301,7 +303,7 @@ These utility names stand for a token above and follow its theme:
 | `aurora-text-secondary`, `aurora-text-dim`, `aurora-text-subtle` | `--aurora-text-muted` |
 | `shadow-aurora-panel` | `--aurora-shadow-strong` |
 
-A utility or variable that no theme defines paints nothing and raises no build error. `apps/web/app/theme-names.test.ts` compiles every Aurora class used in the web code and checks every variable it reads, so a new name has to be added to `app/globals.css` first. Prefer the token's own name in new code.
+A utility or variable that no theme defines paints nothing and raises no build error. `apps/web/app/theme-names.test.ts` compiles every Aurora class used in the web code and checks every variable it reads, so a new name has to be added to `app/globals.css` first. A token mixed from another token is also declared again under `.light [data-dark-island]`, or an island inherits its light colour. Prefer the token's own name in new code.
 
 ### Live-Preview Tokens (restricted scope)
 

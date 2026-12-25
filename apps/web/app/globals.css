@@ -454,10 +454,16 @@
   --aurora-panel-medium-top: #112a3e;
   --aurora-control-surface: #0e2536;
   --aurora-hover-bg: rgba(41, 182, 246, 0.1);
+  /* A token mixed from another is resolved where it is declared, so an island declares it again. */
+  --aurora-border-subtle: color-mix(in srgb, var(--aurora-border-default) 70%, transparent);
+  --aurora-chart-grid: var(--aurora-border-subtle);
+  --aurora-focus-ring-strong: color-mix(in srgb, var(--aurora-accent-primary) 52%, transparent);
+  --aurora-selected-bg: color-mix(in srgb, var(--aurora-accent-primary) 14%, transparent);
   --gw0-0_30: rgba(7, 17, 26, 0.3);
   --gw0-0_38: rgba(7, 17, 26, 0.38);
   --gw0-0_40: rgba(7, 17, 26, 0.4);
   --gw0-0_44: rgba(7, 17, 26, 0.44);
+  --gw0-0_46: rgba(7, 17, 26, 0.46);
   --gw0-0_48: rgba(7, 17, 26, 0.48);
   --gw0-0_6: rgba(7, 17, 26, 0.6);
   --gw1-0_62: rgba(15, 33, 46, 0.62);

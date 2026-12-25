@@ -29,6 +29,7 @@ function tokens(selector: string): Record<string, string> {
 
 const dark = { ...tokens(':root'), ...tokens('.dark') }
 const light = { ...dark, ...tokens('.light') }
+const island = tokens('.light [data-dark-island]')
 
 async function tailwind() {
   return compile(globals, {
@@ -83,6 +84,13 @@ test('every variable the web code reads is defined', () => {
   assert.deepEqual([...new Set(missing)], [])
 })
 
+test('a dark island in light mode declares again what is mixed from its colours', () => {
+  // A variable that reads another is resolved on the element that declares it: inherited, these would stay light.
+  for (const name of ['--aurora-border-subtle', '--aurora-chart-grid', '--aurora-focus-ring-strong', '--aurora-selected-bg', '--gw0-0_46']) {
+    assert.equal(island[name], dark[name], name)
+  }
+})
+
 test('a shadow made of one variable takes a whole shadow, not a colour', () => {
   for (const [path, source] of sources) {
     for (const [, name] of source.matchAll(/shadow-\[var\((--[\w-]+)\)\]/g)) {
@@ -125,7 +133,9 @@ function utility(name: string): string {
 const BLACK: Rgb = [0, 0, 0]
 const SURFACES = ['aurora-page-bg', 'aurora-panel-medium', 'aurora-panel-strong', 'aurora-control-surface']
 
-for (const [themeName, theme] of Object.entries({ dark, light })) {
+for (const [themeName, theme] of Object.entries({ dark, light, 'dark island in light': { ...light, ...island } })) {
+  // An island has panels and controls of its own, and no page behind them.
+  const surfaces = theme === dark || theme === light ? SURFACES : SURFACES.filter((name) => `--${name}` in island)
   const solid = (name: string, behind: Rgb = BLACK) => paint(theme, utility(name), behind)
 
   test(`${themeName}: text reads at 4.5:1 on selected, tinted and lowered fills, on every surface`, () => {
@@ -136,7 +146,7 @@ for (const [themeName, theme] of Object.entries({ dark, light })) {
       ['aurora-success-surface', ['aurora-success']],
       ...['aurora-panel', 'aurora-panel-low', 'aurora-raised', 'aurora-surface-muted'].map((fill): [string, string[]] => [fill, ['aurora-text-primary', 'aurora-text-muted', 'aurora-text-secondary', 'aurora-text-subtle', 'aurora-status-error', 'aurora-status-success']]),
     ]
-    for (const surface of SURFACES) {
+    for (const surface of surfaces) {
       for (const [fill, texts] of pairs) {
         const behind = solid(fill, solid(surface))
         for (const text of texts) {
