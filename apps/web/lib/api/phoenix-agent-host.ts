@@ -204,9 +204,10 @@ export class PhoenixAgentHost {
   }
 
   private applyAction(envelope: ActionEnvelope) {
-    const action = envelope.action as StateAction & { turnId?: string }
+    const action = envelope.action as StateAction & { turnId?: string; requestId?: string }
     if (envelope.rejectionReason) {
       if (action.type === 'chat/turnStarted' && action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
+      if (action.type === 'chat/inputCompleted' && action.requestId) this.rejected.set(action.requestId, envelope.rejectionReason)
       if (action.type === 'session/configChanged') this.settingErrors.set(envelope.channel, envelope.rejectionReason)
       this.changed()
       return
@@ -541,11 +542,17 @@ export class PhoenixAgentHost {
     client.dispatch(chat, action as unknown as StateAction)
   }
 
-  /** Answers a question, says that a link was opened, or declines either. */
+  /** Answers a question, says that a link was opened, or declines either. Rejects with the reason when the agent host refuses the answer. */
   async answerInput(sessionId: string, requestId: string, response: 'accept' | 'decline', answers?: PhoenixAnswers): Promise<void> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
+    this.rejected.delete(requestId)
     client.dispatch(chat, { type: 'chat/inputCompleted', requestId, response, ...(answers ? { answers } : {}) } as unknown as StateAction)
+    await this.waitFor(() => {
+      const reason = this.rejected.get(requestId)
+      if (reason) { this.rejected.delete(requestId); throw new Error(reason) }
+      return this.view(chat).inputs.some((request) => request.requestId === requestId) ? undefined : true
+    })
   }
 
   async shutdown(): Promise<void> {
