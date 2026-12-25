@@ -132,6 +132,7 @@ The limits are fixed in code:
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
 | Terminals | 16 for one owner, with exited ones | `N terminals are open, the limit; close one before opening another` |
+| Terminal title, terminal claim | 4,096 bytes each | the request or action is refused |
 | Terminal size | 1 to 2,000 columns and rows | the request or resize is refused |
 | Terminal output kept | 256 to 512 KiB | the oldest lines go; a client that opens the terminal later does not see them |
 | Terminal input nobody reads | 1 MiB | `the program in the terminal is not reading its input` |
@@ -163,7 +164,8 @@ reads and resizes on its `ahp-terminal:/<id>` channel. This works when Labby
 runs on Linux or macOS.
 
 - **Whose it is.** A terminal belongs to the owner who opened it. Another
-  owner cannot list, read, use or close it. The `claim` says which of the
+  owner cannot list, read, use or close it, and learns only that the id is
+  taken when it asks for the same one. The `claim` says which of the
   owner's clients or chats uses it: another client of the same owner can take
   it over only once the client that holds it lets go or disconnects.
 - **What runs.** The login shell (`SHELL`, else `/bin/sh`) of the OS user that
@@ -182,7 +184,8 @@ runs on Linux or macOS.
   Labby shuts down. Everything started from the shell is stopped with it: a
   hangup first, then by force after a second. A program that makes an OS
   session of its own, such as with `setsid`, or tmux, is not found and goes
-  on; under systemd it ends with the Labby service. A disconnected client's
+  on; so does one that runs as another user, such as with `sudo`, if it ignores
+  the hangup. Under systemd both end with the Labby service. A disconnected client's
   terminals stay for it to come back to. Terminals do not survive a restart of
   Labby. An exited terminal stays listed, with its exit code, until it is
   closed.

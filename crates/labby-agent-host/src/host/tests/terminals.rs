@@ -224,13 +224,18 @@ async fn a_claim_names_the_owners_own() {
     alice.dispatch(T1, 1, give).await;
     assert!(refused(&mut alice, 1).await.contains("no client"));
     drop(alice);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    other.dispatch(T1, 2, take).await;
-    let taken = other.wait(|m| action_of(m, "terminal/claimed")).await;
-    assert!(
-        taken["params"].get("rejectionReason").is_some()
-            || taken["params"]["origin"]["clientSeq"] == 2
-    );
+    // The host notices in a moment.
+    for seq in 2.. {
+        assert!(seq < 100, "the terminal stays held");
+        other.dispatch(T1, seq, take.clone()).await;
+        let answer = other
+            .wait(|m| m["params"]["origin"]["clientSeq"] == seq)
+            .await;
+        if answer["params"]["rejectionReason"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     other
         .wait(|m| {
             action_of(m, "root/terminalsChanged")
@@ -253,6 +258,7 @@ async fn bad_requests_open_nothing() {
         json!({"cols": 0}),
         json!({"rows": 1_000_000}),
         json!({"claim": {"kind": "robot"}}),
+        json!({"name": "x".repeat(5000)}),
     ];
     for change in bad {
         let mut params = json!({"channel": T1, "claim": by_client("c1"), "cwd": "file:///tmp"});
@@ -281,6 +287,10 @@ async fn bad_requests_open_nothing() {
             .await
             .contains("not client-dispatchable")
     );
+
+    let title = json!({"type": "terminal/titleChanged", "title": "x".repeat(5000)});
+    alice.dispatch(T1, 3, title).await;
+    assert!(refused(&mut alice, 3).await.contains("title"));
 
     // The number of terminals is bounded, whatever their state.
     for n in 2..=16 {
@@ -332,6 +342,51 @@ async fn closing_a_terminal_stops_all_it_started() {
     stops(job).await;
 }
 
+/// A name cut in the middle of a character hides no process.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_program_with_an_odd_name_is_stopped_too() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = with_terminal(&host, "alice").await;
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("длинноеимя");
+    std::fs::copy("/bin/sleep", &program).unwrap();
+    let start = format!(
+        "nohup '{}' 300 >/dev/null 2>&1 & echo \"job=$!.\"\r",
+        program.display()
+    );
+    alice.dispatch(T1, 1, input(&start)).await;
+    let job = number(&mut alice, T1, "job").await;
+    while std::fs::read(format!("/proc/{job}/comm"))
+        .unwrap()
+        .is_ascii()
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    alice.call("disposeTerminal", json!({"channel": T1})).await;
+    stops(job).await;
+}
+
+#[tokio::test]
+async fn the_last_output_is_never_lost() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    for n in 1..=30 {
+        let uri = format!("ahp-terminal:/n{n}");
+        open(&mut alice, &uri, by_client("c1")).await;
+        alice
+            .dispatch(&uri, n, input("exec printf re''sult\r"))
+            .await;
+        alice
+            .wait(|m| action_of(m, "terminal/exited") && m["params"]["channel"] == uri)
+            .await;
+        let shown = output(&alice, &uri);
+        assert!(shown.contains("result"), "{n}: {shown:?}");
+        alice.call("disposeTerminal", json!({"channel": uri})).await;
+    }
+}
+
 #[tokio::test]
 async fn a_chats_terminals_end_with_it() {
     let (host, ..) = host(Limits::default());
@@ -377,7 +432,7 @@ async fn shutdown_waits_until_every_shell_has_stopped() {
 #[tokio::test]
 async fn a_terminal_nobody_watches_is_closed_in_time() {
     let limits = Limits {
-        idle_timeout: Duration::from_millis(600),
+        idle_timeout: Duration::from_secs(2),
         reap_interval: Duration::from_millis(100),
         ..Limits::default()
     };
@@ -386,11 +441,11 @@ async fn a_terminal_nobody_watches_is_closed_in_time() {
     let mut alice = with_terminal(&host, "alice").await;
     let (shell, job) = stubborn_job(&mut alice, T1, 1).await;
     // Watched, it stays.
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    tokio::time::sleep(Duration::from_millis(2600)).await;
     assert!(runs(shell));
     // Disconnected for a moment, it stays too.
     drop(alice);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(runs(shell));
     stops(shell).await;
     stops(job).await;
@@ -500,8 +555,11 @@ async fn a_reconnect_brings_back_what_was_missed() {
         .filter_map(|m| m["params"]["serverSeq"].as_i64())
         .max()
         .unwrap();
+    let mut other = Client::new(&host, "alice");
+    other.initialize("c2").await;
+    other.call("subscribe", json!({"channel": T1})).await;
     drop(alice);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    shows(&mut other, T1, "later").await;
     let mut alice = Client::new(&host, "alice");
     let back = alice
         .call(

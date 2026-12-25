@@ -24,6 +24,7 @@ use ahp_types::state::{
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminals;
 
 use terminals::TerminalEntry;
@@ -373,7 +374,7 @@ impl Core {
             Kind::Root => Some(&mut self.root_subs),
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
-            Kind::Terminal => self.terminals.get_mut(uri).map(|t| &mut t.subs),
+            Kind::Terminal => self.terminals.get_mut(uri).map(TerminalEntry::subs_mut),
         }
     }
 

@@ -41,6 +41,9 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const DEFAULT_SIZE: (u16, u16) = (80, 24);
 /// Most columns or rows.
 const MAX_SIDE: u16 = 2000;
+/// Longest title, and longest claim as JSON, in bytes. Every change to a
+/// terminal sends the owner's clients those of all the owner's terminals.
+const MAX_LABEL: usize = 4096;
 
 pub(super) struct TerminalEntry {
     pub(super) inc: u64,
@@ -49,10 +52,18 @@ pub(super) struct TerminalEntry {
     pub(super) subs: HashSet<ConnId>,
     /// The serverSeq of its last change.
     changed: u64,
-    /// When the reaper last saw a client watch it.
+    /// When a client last watched it or took it over, as far as seen.
     watched: Instant,
     /// `None` once the shell has exited.
     shell: Option<Shell>,
+}
+
+impl TerminalEntry {
+    /// The clients that watch it, to add or remove one.
+    pub(super) fn subs_mut(&mut self) -> &mut HashSet<ConnId> {
+        self.watched = Instant::now();
+        &mut self.subs
+    }
 }
 
 /// A terminal about to open.
@@ -83,6 +94,10 @@ fn is_running(state: &TerminalState) -> bool {
     matches!(state.lifecycle, TerminalLifecycleState::Running(_))
 }
 
+fn title_refusal(title: &str) -> Option<String> {
+    (title.len() > MAX_LABEL).then(|| format!("the title is longer than {MAX_LABEL} bytes"))
+}
+
 fn size(columns: i64, rows: i64) -> Result<(u16, u16), String> {
     let side = |side| {
         u16::try_from(side)
@@ -105,6 +120,9 @@ impl Core {
             return Err(invalid("channel must be an ahp-terminal URI".to_owned()));
         }
         let owner = self.room_for_terminal(conn, &params.channel, &params.claim)?;
+        if let Some(reason) = params.name.as_deref().and_then(title_refusal) {
+            return Err(invalid(reason));
+        }
         let size = size(
             params.cols.unwrap_or(i64::from(DEFAULT_SIZE.0)),
             params.rows.unwrap_or(i64::from(DEFAULT_SIZE.1)),
@@ -274,6 +292,9 @@ impl Core {
     /// Why `owner` may not have a terminal held by `claim`. A client names one
     /// of the owner's clients, and a session one of the owner's chats.
     fn claim_refusal(&self, owner: &OwnerId, claim: &TerminalClaim) -> Option<String> {
+        if super::to_value(claim).to_string().len() > MAX_LABEL {
+            return Some(format!("the claim is longer than {MAX_LABEL} bytes"));
+        }
         match claim {
             TerminalClaim::Client(client) => (!self
                 .clients
@@ -310,6 +331,7 @@ impl Core {
                 .is_none_or(|shell| !shell.takes(&input.data))
                 .then(|| "the program in the terminal is not reading its input".to_owned()),
             StateAction::TerminalResized(resized) => size(resized.cols, resized.rows).err(),
+            StateAction::TerminalTitleChanged(changed) => title_refusal(&changed.title),
             StateAction::TerminalClaimed(claimed) => {
                 // Another client keeps it only while it is there.
                 if let TerminalClaim::Client(holder) = &terminal.state.claim
@@ -317,7 +339,8 @@ impl Core {
                     && self
                         .clients
                         .get(&(terminal.owner.clone(), holder.client_id.clone()))
-                        .is_some_and(|client| client.conn.is_some())
+                        .and_then(|client| client.conn)
+                        .is_some_and(|conn| self.is_open(conn))
                 {
                     return Some("another client holds the terminal".to_owned());
                 }
@@ -339,6 +362,9 @@ impl Core {
             return;
         }
         terminal.changed = seq;
+        if matches!(action, StateAction::TerminalClaimed(_)) {
+            terminal.watched = Instant::now();
+        }
         match action {
             StateAction::TerminalData(_) => trim(&mut terminal.state.content),
             StateAction::TerminalResized(resized) => {
@@ -450,7 +476,7 @@ impl Core {
 }
 
 /// Cut the oldest output once there is twice the scrollback, at a line's end
-/// where there is one.
+/// where there is one near.
 fn trim(content: &mut [TerminalContentPart]) {
     // The host announces no commands, so all output is in one part.
     let [TerminalContentPart::Unclassified(part)] = content else {
@@ -460,7 +486,11 @@ fn trim(content: &mut [TerminalContentPart]) {
         return;
     }
     let from = part.value.ceil_char_boundary(part.value.len() - SCROLLBACK);
-    let line = part.value[from..].find('\n').map_or(0, |at| at + 1);
+    let near = part.value[from..].bytes().take(4096);
+    let line = near
+        .enumerate()
+        .find_map(|(at, byte)| (byte == b'\n').then_some(at + 1))
+        .unwrap_or(0);
     part.value.drain(..from + line);
 }
 

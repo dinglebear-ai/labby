@@ -74,9 +74,6 @@ struct Decoder {
 }
 
 impl Decoder {
-    /// A longer mark is not one.
-    const MAX_MARK: usize = 8 * 1024;
-
     fn text(&mut self, bytes: &[u8]) -> String {
         self.held.extend_from_slice(bytes);
         let held = std::mem::take(&mut self.held);
@@ -87,11 +84,15 @@ impl Decoder {
             rest = &rest[at..];
             match mark(rest) {
                 Mark::Whole(length) => rest = &rest[length..],
-                Mark::Started if rest.len() <= Self::MAX_MARK => {
-                    self.held = rest.to_vec();
+                Mark::Started => {
+                    // What a mark says is not needed, only how it goes on.
+                    self.held = rest[..rest.len().min(MARK_START)].to_vec();
+                    if rest.len() > MARK_START && rest.ends_with(b"\x1b") {
+                        self.held.push(0x1b);
+                    }
                     rest = &[];
                 }
-                Mark::Started | Mark::No => {
+                Mark::No => {
                     kept.push(rest[0]);
                     rest = &rest[1..];
                 }
@@ -105,11 +106,18 @@ impl Decoder {
         String::from_utf8_lossy(&kept).into_owned()
     }
 
-    /// What was held back when the output ended.
+    /// What was held back when the output ended, but for a mark.
     fn end(&mut self) -> String {
-        String::from_utf8_lossy(&std::mem::take(&mut self.held)).into_owned()
+        let held = std::mem::take(&mut self.held);
+        if held.len() >= MARK_START {
+            return String::new();
+        }
+        String::from_utf8_lossy(&held).into_owned()
     }
 }
+
+/// How many bytes tell a mark from other sequences.
+const MARK_START: usize = 6;
 
 enum Mark {
     No,
@@ -119,11 +127,11 @@ enum Mark {
 
 /// Whether `bytes`, which start with an escape, start with a shell mark.
 fn mark(bytes: &[u8]) -> Mark {
-    const MARKS: [&[u8]; 2] = [b"\x1b]133;", b"\x1b]633;"];
+    const MARKS: [&[u8; MARK_START]; 2] = [b"\x1b]133;", b"\x1b]633;"];
     if MARKS.iter().any(|mark| mark.starts_with(bytes)) {
         return Mark::Started;
     }
-    if !MARKS.iter().any(|mark| bytes.starts_with(mark)) {
+    if !MARKS.iter().any(|mark| bytes.starts_with(*mark)) {
         return Mark::No;
     }
     let end = bytes.iter().enumerate().skip(1).find_map(|(at, byte)| {
@@ -210,7 +218,8 @@ mod unix {
             (columns, rows): (u16, u16),
         ) -> Result<(Self, Follower), String> {
             let program = std::env::var_os("SHELL")
-                .filter(|shell| !shell.is_empty())
+                // The tests need a shell whose language they know.
+                .filter(|shell| !shell.is_empty() && !cfg!(test))
                 .unwrap_or_else(|| "/bin/sh".into());
             let failed = |error: pty_process::Error| error.to_string();
             let (terminal, inside) = pty_process::open().map_err(failed)?;
@@ -261,6 +270,9 @@ mod unix {
         }
 
         pub(in crate::host) fn type_in(&self, keys: &str) {
+            if keys.is_empty() {
+                return;
+            }
             self.unread.fetch_add(keys.len(), Ordering::AcqRel);
             drop(self.input.send(keys.as_bytes().to_vec()));
         }
@@ -357,10 +369,15 @@ mod unix {
         // Linux ends a closed terminal with an error, macOS with 0.
         let mut filled = output.read(frame).await.unwrap_or(0);
         while filled > 0 && filled < frame.len() {
-            let more = output.read(&mut frame[filled..]);
-            match tokio::time::timeout(Duration::ZERO, more).await {
-                Ok(Ok(read @ 1..)) => filled += read,
-                _ => break,
+            // Never waits here: a caller that stops waiting would lose what is
+            // in the frame.
+            tokio::select! {
+                biased;
+                more = output.read(&mut frame[filled..]) => match more {
+                    Ok(read @ 1..) => filled += read,
+                    _ => break,
+                },
+                () = std::future::ready(()) => break,
             }
         }
         filled
@@ -406,76 +423,91 @@ mod unix {
     /// session of its own is no longer in this one, and goes on.
     fn end_session(leader: Pid) {
         const LOOK: Duration = Duration::from_millis(20);
-        let signal = |members: &[Pid], signal| {
-            for member in members {
-                // It may be gone already.
-                let _ = rustix::process::kill_process(*member, signal);
+        let start = std::time::Instant::now();
+        let mut asked = false;
+        loop {
+            let waited = start.elapsed();
+            let members = members(leader);
+            let signals: &[Signal] = match &members {
+                Some(members) if members.is_empty() => return,
+                // A stopped job acts on the first signal once it goes on.
+                Some(_) if !asked => &[Signal::HUP, Signal::CONT],
+                Some(_) if waited > GRACE => &[Signal::KILL],
+                _ => &[],
+            };
+            asked |= members.is_some();
+            for signal in signals {
+                for member in members.iter().flatten() {
+                    // It may be gone already.
+                    let _ = rustix::process::kill_process(*member, *signal);
+                }
             }
-        };
-        let mut members = members(leader);
-        signal(&members, Signal::HUP);
-        // A stopped job acts on the first signal once it goes on.
-        signal(&members, Signal::CONT);
-        let deadline = std::time::Instant::now() + GRACE;
-        while !members.is_empty() {
-            std::thread::sleep(LOOK);
-            members = self::members(leader);
-            if std::time::Instant::now() > deadline + GRACE {
-                tracing::warn!(
-                    left = members.len(),
-                    "a closed terminal left programs running"
-                );
+            if waited > 2 * GRACE {
+                let left = members.map(|members| members.len());
+                tracing::warn!(?left, "a closed terminal may have left programs running");
                 return;
             }
-            if std::time::Instant::now() > deadline {
-                signal(&members, Signal::KILL);
-            }
+            std::thread::sleep(LOOK);
         }
     }
 
-    /// The live processes of the session that `leader` leads.
-    fn members(leader: Pid) -> Vec<Pid> {
-        processes()
-            .into_iter()
-            .filter(|pid| {
-                rustix::process::getsid(Some(*pid)).is_ok_and(|session| session == leader)
-            })
-            .collect()
+    /// The live processes of the session that `leader` leads. `None` when the
+    /// system did not list its processes.
+    fn members(leader: Pid) -> Option<Vec<Pid>> {
+        let mut members = processes().ok()?;
+        members.retain(|pid| {
+            rustix::process::getsid(Some(*pid)).is_ok_and(|session| session == leader)
+        });
+        Some(members)
     }
 
     /// Every process that has not ended.
     #[cfg(target_os = "linux")]
-    fn processes() -> Vec<Pid> {
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return Vec::new();
-        };
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let pid = entry.file_name().to_str()?.parse().ok()?;
-                let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-                // The command's name comes first, in parentheses, and can hold
-                // any text.
-                let (_, state) = stat.rsplit_once(") ")?;
-                (!state.starts_with(['Z', 'X'])).then(|| Pid::from_raw(pid))?
-            })
-            .collect()
+    fn processes() -> std::io::Result<Vec<Pid>> {
+        let live = std::fs::read_dir("/proc")?.flatten().filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = match std::fs::read(entry.path().join("stat")) {
+                Ok(stat) => stat,
+                Err(error) if out_of_files(&error) => return Some(Err(error)),
+                // It has ended.
+                Err(_) => return None,
+            };
+            // The command's name comes first, in parentheses, and can hold
+            // any bytes.
+            let stat = String::from_utf8_lossy(&stat);
+            let (_, state) = stat.rsplit_once(") ")?;
+            (!state.starts_with(['Z', 'X']))
+                .then(|| Pid::from_raw(pid))?
+                .map(Ok)
+        });
+        live.collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn out_of_files(error: &std::io::Error) -> bool {
+        use rustix::io::Errno;
+        [Errno::MFILE, Errno::NFILE]
+            .iter()
+            .any(|errno| error.raw_os_error() == Some(errno.raw_os_error()))
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn processes() -> Vec<Pid> {
+    fn processes() -> std::io::Result<Vec<Pid>> {
         let listed = std::process::Command::new("/bin/ps")
             .args(["-axo", "pid=,stat="])
             .env_clear()
-            .output();
-        let listed = listed.map(|listed| listed.stdout).unwrap_or_default();
-        String::from_utf8_lossy(&listed)
+            .output()?;
+        if !listed.status.success() {
+            return Err(std::io::Error::other("ps failed"));
+        }
+        let live = String::from_utf8_lossy(&listed.stdout)
             .lines()
             .filter_map(|line| {
                 let (pid, state) = line.trim().split_once(' ')?;
                 (!state.trim().starts_with('Z')).then(|| Pid::from_raw(pid.parse().ok()?))?
             })
-            .collect()
+            .collect();
+        Ok(live)
     }
 }
 
@@ -557,10 +589,16 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_that_never_ends_does_not_hold_the_output() {
+    fn a_long_mark_is_left_out_and_not_kept() {
         let mut decoder = Decoder::default();
-        let mut long = b"\x1b]133;".to_vec();
-        long.resize(Decoder::MAX_MARK + 1, b'x');
-        assert_eq!(decoder.text(&long).len(), long.len());
+        assert_eq!(decoder.text(b"a\x1b]633;E;"), "a");
+        for _ in 0..100 {
+            assert_eq!(decoder.text(&[b'x'; 1024]), "");
+            assert!(decoder.held.len() <= 7);
+        }
+        assert_eq!(decoder.text(b"\x1b"), "");
+        assert_eq!(decoder.text(b"\\b"), "b");
+        assert_eq!(decoder.text(b"\x1b]133;D"), "");
+        assert_eq!(decoder.end(), "");
     }
 }

@@ -23,6 +23,7 @@ mod owners;
 mod replay;
 mod server;
 mod state;
+#[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminal;
 
 use std::future::Future;
