@@ -296,6 +296,7 @@ export function AgentUsageSettingsPage(): React.ReactElement {
           <p className="orbit-muted m-0 text-xs">
             {report.more_groups > 0 ? `${report.more_groups.toLocaleString()} smaller lines are not listed, but the totals count them. ` : null}
             {totals.cost_usd !== null ? 'Costs are the agents’ own estimates at API prices, which a Claude or Codex plan does not charge. ' : null}
+            {report.by === 'model' && totals.cost_usd !== null && report.groups.some((group) => group.turns_without_cost > totals.turns_without_cost) ? 'A turn that used several models has one cost, which counts in the total and for none of them. ' : null}
             {report.recorded_from ? `Labby records token use since ${new Date(report.recorded_from).toLocaleDateString(undefined, { dateStyle: 'medium' })}. ` : null}
             A subagent’s tokens count for the chat that started it.
           </p>

@@ -919,9 +919,13 @@ impl AcpMapper {
                         return None;
                     }
                     let turn = live.mapper().active_turn_id().map(str::to_owned);
-                    Some((turn, live.mapper().is_counted()))
+                    let said = turn
+                        .as_deref()
+                        .and_then(|id| live.mapper().last_message(id));
+                    let said = said.map(str::to_owned);
+                    Some((turn, live.mapper().is_counted(), said))
                 });
-                let Some((turn, counted)) = open else {
+                let Some((turn, counted, said)) = open else {
                     return;
                 };
                 // Read without the mapper's lock, which a starting session
@@ -934,6 +938,9 @@ impl AcpMapper {
                         let stopped = text(params, "stopReason") != Some("end_turn");
                         dispatcher.record_usage(chat, Some(turn), |record, at| {
                             record.answered(at, params, stopped);
+                            if let Some(said) = &said {
+                                record.said(at, said);
+                            }
                         });
                     }
                     let usage = prompt_usage(dispatcher, chat.as_deref(), turn, usage, counted);

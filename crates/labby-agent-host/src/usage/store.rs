@@ -4,7 +4,7 @@
 //! itself, so what a crash or a failed save left half known can be saved again
 //! and counts once.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -425,13 +425,14 @@ fn model_of(row: &Row<'_>) -> Result<Option<ModelUse>> {
     }))
 }
 
-/// When the first turn on record started, and turns lost in a time span.
+/// When the first turn on record started, and the turns lost in a time span,
+/// each with its id.
 pub(super) fn extent(
     connection: &Connection,
     owner: Option<&OwnerId>,
     since_ms: i64,
     until_ms: i64,
-) -> Result<(Option<i64>, i64)> {
+) -> Result<(Option<i64>, HashMap<String, i64>)> {
     let owner = owner.map(OwnerId::as_str);
     let first = connection.query_row(
         "SELECT min(started_ms) FROM usage_turns
@@ -439,11 +440,12 @@ pub(super) fn extent(
         [owner],
         |row| row.get(0),
     )?;
-    let lost = connection.query_row(
-        "SELECT coalesce(sum(turns), 0) FROM usage_lost
+    let mut query = connection.prepare(
+        "SELECT id, turns FROM usage_lost
          WHERE at_ms >= ?1 AND at_ms < ?2 AND (?3 IS NULL OR owner = ?3)",
-        params![since_ms, until_ms, owner],
-        |row| row.get(0),
     )?;
-    Ok((first, lost))
+    let lost = query.query_map(params![since_ms, until_ms, owner], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok((first, lost.collect::<rusqlite::Result<_>>()?))
 }

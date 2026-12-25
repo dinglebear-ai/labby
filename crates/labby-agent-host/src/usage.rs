@@ -635,6 +635,13 @@ fn write(
     };
     if !saver.begun {
         saver.costs = store::begin(connection, machine, &saver.left_behind, live)?;
+        if !saver.left_behind.is_empty() {
+            tracing::info!(
+                surface = "agent_host",
+                rows = saver.left_behind.rows.len(),
+                "token use that an earlier run could not save is saved now"
+            );
+        }
         saver.begun = true;
         saver.left_behind = Batch::default();
     }
@@ -664,9 +671,12 @@ fn build(database: &Path, query: &Query, waiting: Batch, recording: Recording) -
     }
     for gone in &waiting.lost {
         if is_theirs(&gone.owner) && (since..until).contains(&gone.at_ms) {
-            lost = lost.saturating_add(gone.turns);
+            // It can have been saved since `waiting` was taken.
+            let turns = lost.entry(gone.id.clone()).or_default();
+            *turns = gone.turns.max(*turns);
         }
     }
+    let lost = lost.into_values().fold(0, i64::saturating_add);
     Ok(builder.finish(first, lost, recording))
 }
 
@@ -698,8 +708,8 @@ fn read_aside(path: &Path) -> Result<Option<Batch>> {
 fn explain(error: &AgentHostError) -> (String, &'static str) {
     use rusqlite::ErrorCode;
     const BY_ITSELF: &str = "Labby tries again by itself, and chats go on";
-    const DAMAGED: &str = "Stop Labby, move agent-host/usage.sqlite3 out of its folder and start \
-         Labby again; the totals then start over, and chats are not affected";
+    const DAMAGED: &str = "Stop Labby, move the files in agent-host whose names begin with \
+         usage.sqlite3 to another folder and start Labby again; the totals then start over, and chats are not affected";
     let is_full = |io: &std::io::Error| io.kind() == std::io::ErrorKind::StorageFull;
     const NO_ROOM: &str = "Free some space; Labby then saves what waits by itself";
     const NOT_ALLOWED: &str = "Check that Labby's user owns the agent-host folder and may write in it; Labby then goes on by itself";

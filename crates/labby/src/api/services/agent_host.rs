@@ -343,7 +343,7 @@ mod tests {
     /// A host that cannot look anybody up, and an administrator who signs in.
     fn unreadable() -> (AppState, AuthContext) {
         let access = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
-        let state = AppState::new().with_access_runtime(std::sync::Arc::new(access));
+        let state = AppState::new().with_access_runtime(Arc::new(access));
         let auth = AuthContext {
             sub: "owner-subject".into(),
             actor_key: None,

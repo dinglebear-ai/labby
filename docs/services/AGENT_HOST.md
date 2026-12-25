@@ -93,7 +93,7 @@ server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
 a person who signs in does not see it, and says so.
 
 Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
-`lab:admin`, and acts only on the caller's own accounts:
+`lab:admin` (but for a person's own token use), and acts only on the caller's own accounts:
 
 | Action | Params | Does |
 | --- | --- | --- |
@@ -111,6 +111,7 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
 | `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
+| `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). The one action here that needs no `lab:admin`, except for `everyone` |
 
 `help` and `schema` describe these actions. A token is never returned.
 
@@ -189,6 +190,40 @@ subagents stay behind. Codex can refuse to go on with a
 session of another login; the turn then fails with what it says, and a new
 session is the way on.
 
+### Token use
+
+Settings, Agent usage, and `labby auth account tokens` show how many tokens
+agent chats used, over time and split by person, machine, account, pool, agent,
+model or chat. This is not [plan usage](#plan-usage): it counts what ran through
+Labby, and a plan's limits count more than that.
+
+A person sees their own use. `--everyone` adds the others' and needs
+`lab:admin`. An administrator then sees which person used what, but not how
+another person named an account, a pool or a chat.
+
+- **What is counted.** New input, input read from and written to the provider's
+  cache, and output with its reasoning, as the agent reports them. A
+  subagent's use counts for the chat that started it. Codex reports each model
+  call and gives no cost. Claude reports each prompt with its subagents, by
+  model, and an estimate of the cost at API prices, which a plan does not
+  charge.
+- **What is not known is not zero.** A turn whose agent did not say what it used
+  is counted as a turn, and its tokens are `null` in the API and `unknown`
+  elsewhere. `turns_unknown`, `turns_partial`, `turns_without_cost` and
+  `turns_lost` say how much a total leaves out. Codex does not always name its
+  model; the chat's setting stands in where there is one.
+- **Each turn counts once,** also after a restart, when an agent reads a chat's
+  history out again, and when rows are saved a second time. A chat that moves to
+  another account in a turn gets a row for each.
+- **What is stored.** Counts, times and ids, with the agent's own id of the
+  turn's last message. No prompt, reply, title or path.
+- **When saving fails,** chats go on. Labby keeps the rows in memory and in
+  `usage-waiting.json`, tries again after 1 second and then after up to a minute,
+  and saves them once. Reports count the rows that wait, and say that saving
+  fails, why, and what to do. The log has one warning for each new cause and one
+  line when saving works again. After 10,000 waiting rows the oldest are
+  given up and counted as lost.
+
 ## Files and limits
 
 Everything lives under `<root>/agent-host/`:
@@ -197,6 +232,8 @@ Everything lives under `<root>/agent-host/`:
 | --- | --- |
 | `sessions.sqlite3` | the session index |
 | `accounts.sqlite3` | accounts, pools and the sealed Claude tokens |
+| `usage.sqlite3` | what each turn used, see [Token use](#token-use) |
+| `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
@@ -233,6 +270,11 @@ code:
 
 ### Troubleshooting
 
+- **Token use shows as unknown**: the log has a warning for each such turn,
+  `a turn's token use is not known`, with the chat's id and why. A turn stopped
+  before the agent answered, or an agent that reports no use, are the usual ones.
+- **`Labby cannot save token use right now`**: the message names the cause, such as
+  a full disk. Nothing has to be repeated afterwards; Labby catches up.
 - **404 on `/v1/agent-host`**: the route is not mounted; see
   [Availability](#availability).
 - **`the agent host accepts browser connections only from this host's origin`**:
