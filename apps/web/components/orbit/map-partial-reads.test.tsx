@@ -260,3 +260,21 @@ test('the Overview sheet gives the reason the server list could not be read', as
   }, () => undefined)
   assert.match(page.text(), /The server list could not be read\. gateway API is failing/)
 })
+
+test('the Activity sheet does not count calls it could not read', async () => {
+  const page = await mount(async () => {
+    const { ActivityPage } = await import('./pages/observe/activity-page.tsx')
+    const { SearchParamsContext } = await import('next/dist/shared/lib/hooks-client-context.shared-runtime')
+    return <SearchParamsContext.Provider value={new URLSearchParams()}><ActivityPage /></SearchParamsContext.Provider>
+  }, () => undefined)
+  assert.match(page.text(), /Calls could not be read/)
+  assert.doesNotMatch(page.text(), /\b0 matching calls/)
+})
+
+test('a dropped connection is unknown too', async () => {
+  for (const map of [homeMap, devicesMap, activityMap]) {
+    const page = await mount(map, () => { throw new TypeError('fetch failed') })
+    assert.match(page.query('[role="alert"]')?.textContent ?? '', /server list.*could not be read/)
+    assert.doesNotMatch(page.text(), /No servers configured|No clients in the last hour|\b0 (of|servers|agents|calls)/)
+  }
+})
