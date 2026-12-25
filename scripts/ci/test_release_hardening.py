@@ -1036,14 +1036,14 @@ class ReleaseHelperTests(unittest.TestCase):
             (
                 "update exact issue",
                 "false",
-                '[{"number":9,"title":"Release publication is incomplete soon"}]\n[{"number":17,"title":"Release publication is incomplete"}]',
+                '[{"number":9,"title":"Release publication is incomplete soon"}]\n[{"number":17,"title":"Release publication is incomplete","user":{"login":"github-actions[bot]"}}]',
                 ("api|--method|PATCH|repos/acme/labby/issues/17", "FIELD|body=The aggregate release reconciler found a mismatch."),
                 ("api|--method|POST|repos/acme/labby/issues",),
             ),
             (
                 "close exact issue",
                 "true",
-                '[{"number":17,"title":"Release publication is incomplete"}]',
+                '[{"number":17,"title":"Release publication is incomplete","user":{"login":"github-actions[bot]"}}]',
                 (
                     "api|--method|POST|repos/acme/labby/issues/17/comments",
                     "api|--method|PATCH|repos/acme/labby/issues/17",
@@ -1055,7 +1055,7 @@ class ReleaseHelperTests(unittest.TestCase):
             (
                 "create when only fuzzy issue and exact-title pull request exist",
                 "false",
-                '[{"number":21,"title":"Release publication is incomplete soon"},{"number":22,"title":"Release publication is incomplete","pull_request":{"url":"https://example.test/pr/22"}}]',
+                '[{"number":21,"title":"Release publication is incomplete soon"},{"number":22,"title":"Release publication is incomplete","user":{"login":"github-actions[bot]"},"pull_request":{"url":"https://example.test/pr/22"}}]',
                 (
                     "api|--method|POST|repos/acme/labby/issues",
                     "FIELD|title=Release publication is incomplete",
