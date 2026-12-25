@@ -805,14 +805,22 @@ impl AcpProviderRuntime {
             }
             _ => None,
         };
-        let process = AdapterProcess::spawn(
+        let process = match AdapterProcess::spawn(
             key.provider,
             &spec,
             &key.env,
             grace,
             events,
             Arc::clone(&self.client_tools),
-        )?;
+        ) {
+            Ok(process) => process,
+            Err(error) => {
+                if let Some(home) = home {
+                    home.end().await;
+                }
+                return Err(error);
+            }
+        };
         if let Some(home) = home {
             let exited = process.exited();
             let mut stopping = lock(&self.stopping);

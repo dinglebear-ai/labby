@@ -487,3 +487,61 @@ async fn use_recorded_while_the_accounts_cannot_be_read_still_names_their_lender
     let unsent = start().await.not_copied(HUB, &jake, 9).await.unwrap();
     assert_eq!(lenders(&unsent.rows), [hub(), hub()]);
 }
+
+/// What a start of this Labby clears.
+fn start_again(dir: &tempfile::TempDir, accounts: &Accounts) {
+    let connection = accounts.connection.lock().unwrap();
+    super::super::homes::clear_at_start(&connection, &dir.path().join("codex"));
+}
+
+#[tokio::test]
+async fn a_start_keeps_the_codex_homes_of_borrowed_and_shared_accounts() {
+    let (dir, accounts, _) = joined().await;
+    let (borrowed, withdrawn) = (id(), id());
+    let list = [borrowed.clone(), withdrawn.clone()];
+    let list = list.map(|id| account(&id, CODEX, id.as_str()));
+    mirror(&accounts, &list, &[]).await;
+    mirror(&accounts, &list[..1], &[]).await;
+    let jake = owner("jake");
+    let (own, _) = accounts.add_codex(&jake, "own").await.unwrap();
+    accounts.share(&jake, &own.id, true).await.unwrap();
+    for id in [&borrowed, &withdrawn, &own.id] {
+        sign_in(&dir, id, "me");
+    }
+
+    start_again(&dir, &accounts);
+    // Also once this machine has left the Labby that shared them.
+    accounts.forget_joined(&jake).await.unwrap();
+    start_again(&dir, &accounts);
+    for id in [&borrowed, &withdrawn, &own.id] {
+        let home = dir.path().join("codex").join(id.as_str());
+        assert!(home.join("auth.json").is_file(), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn an_account_shared_again_after_it_was_removed_keeps_its_new_login() {
+    let (dir, accounts, _) = joined().await;
+    let (jake, work) = (owner("jake"), id());
+    let list = [account(&work, CODEX, "work")];
+    let home = dir.path().join("codex").join(work.as_str());
+    mirror(&accounts, &list, &[]).await;
+    sign_in(&dir, &work, "me");
+    let agent = accounts.use_home(&work);
+    mirror(&accounts, &[], &[]).await;
+    accounts.remove(&jake, &work).await.unwrap();
+    assert!(!home.exists());
+
+    // The same account, with the id it had.
+    mirror(&accounts, &list, &[]).await;
+    sign_in(&dir, &work, "me");
+    agent.end().await;
+    start_again(&dir, &accounts);
+    assert!(home.join("auth.json").is_file());
+
+    mirror(&accounts, &[], &[]).await;
+    accounts.remove(&jake, &work).await.unwrap();
+    sign_in(&dir, &work, "me");
+    start_again(&dir, &accounts);
+    assert!(!home.exists());
+}

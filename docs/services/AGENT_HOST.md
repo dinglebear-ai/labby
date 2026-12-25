@@ -117,8 +117,16 @@ stops. After that none of the account's chats can go on:
 At its start Labby also looks for folders in `codex/` that belong to no account and to
 none it remembers removing, such as one that an older Labby left. It deletes the login
 in them, `auth.json`, and keeps the rest, which can be the chats of accounts that a
-lost `accounts.sqlite3` had. It deletes nothing there when it cannot read that file or
-has just made a new one.
+lost `accounts.sqlite3` had. It deletes nothing there when it cannot read that file. When
+the file is missing, Labby makes a new one, says so in the log, and leaves the folders it
+finds then as they are, at later starts too: put the file back to have their accounts
+again, or delete the folders. An older copy of the file does not know the accounts that
+were added after it, so their logins go.
+
+An account that is [shared with your other machines](#share-accounts-with-your-other-machines)
+stops being shared when you remove it. Chats that run there go on in the same way. A Codex
+login that was made on such a machine stays there until you remove the account there too.
+Shared again after that, the account needs a new sign-in there.
 
 ### This machine's own login
 
@@ -502,7 +510,7 @@ Everything lives under `<root>/agent-host/`:
 | Path | Holds |
 | --- | --- |
 | `sessions.sqlite3` | the session index, and the [automations](#automations) and their runs |
-| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens; what is shared, hashes of join codes and relay keys, a joined machine's own sealed relay key, and the ids of removed Codex accounts, whose folders must not come back |
+| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens; what is shared, hashes of join codes and relay keys, a joined machine's own sealed relay key, and the ids of removed Codex accounts, whose folders must not come back, and of folders that a new file found |
 | `usage.sqlite3` | what each turn used and how it went, see [Token use](#token-use) and [Session activity](#session-activity) |
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
