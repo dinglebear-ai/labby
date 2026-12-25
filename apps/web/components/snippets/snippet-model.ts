@@ -75,21 +75,24 @@ export function withSnippetDescription(body: string, description: string): strin
   return withTopLevelField(body, 'description', description)
 }
 
+/** The key a frontmatter line declares; the native parser skips two-space-indented lines. */
+function topLevelKey(line: string): string | undefined {
+  const colon = line.indexOf(':')
+  if (line.startsWith('  ') || colon < 0) return undefined
+  // Rust trim accepts NEL; JavaScript trim needs it mapped explicitly.
+  return line.slice(0, colon).replaceAll('\u0085', ' ').trim()
+}
+
 function withTopLevelField(body: string, field: 'name' | 'description', value: string): string {
   const match = FRONTMATTER_RE.exec(body)
   if (!match) return body // Bare source uses the create action's fields.
   const newline = match[0].includes('\r\n') ? '\r\n' : '\n'
   let found = false
-  // The native parser skips two-space-indented fields and lets the last
-  // top-level duplicate win. Update all accepted declarations consistently.
+  // The last top-level duplicate wins, so update all accepted declarations.
   const replaced = match[0].replace(/^[^\r\n]+/gm, line => {
-    const colon = line.indexOf(':')
-    if (line.startsWith('  ') || colon < 0) return line
-    // Rust trim accepts NEL; JavaScript trim needs it mapped explicitly.
-    const key = line.slice(0, colon).replaceAll('\u0085', ' ').trim()
-    if (key !== field) return line
+    if (topLevelKey(line) !== field) return line
     found = true
-    return `${line.slice(0, colon + 1)} ${value}`
+    return `${line.slice(0, line.indexOf(':') + 1)} ${value}`
   })
   const header = found ? replaced
     : replaced.replace(/^(---\r?\n)/, prefix => `${prefix}${field}: ${value}${newline}`)
@@ -112,28 +115,33 @@ export function workflowIntroduction({ name, description }: Pick<WorkflowDraft, 
 /**
  * Put a rebuilt workflow into its saved source. Only the name, description,
  * inputs, tools, builder introduction and code block are generated; tags, other
- * metadata and prose stay as saved. Returns null for source without
- * frontmatter and a code block, which has no such content to keep.
+ * metadata, comments and prose stay as saved. Returns null for bare source
+ * without a code block, which has no such content to keep.
  */
 export function withWorkflowDraft(saved: { name: string; description?: string | null; body: string }, draft: WorkflowDraft): string | null {
   let body = saved.body
+  if (!FRONTMATTER_RE.test(body)) body = `---\nname: ${draft.name}\ndescription: ${draft.description}\n---\n\n${body}`
   if (draft.name !== saved.name) body = withTopLevelField(body, 'name', draft.name)
   if (draft.description !== saved.description) body = withSnippetDescription(body, draft.description)
-  const header = FRONTMATTER_RE.exec(body)?.[0]
+  const header = FRONTMATTER_RE.exec(body)![0]
   const fence = /^(```(?:js|javascript)\s*\r?\n)[\s\S]*?(\r?\n```)/m
-  if (!header || !fence.test(body.slice(header.length))) return null
+  if (!fence.test(body.slice(header.length))) return null
 
   const kept: string[] = []
+  const comments: string[] = []
   let generated = false
   for (const line of header.trimEnd().split(/\r?\n/).slice(0, -1)) {
     // Like the native parser: indented, blank and comment lines continue a declaration.
-    if (!(generated && /^(?: {2}|\s*(?:#|$))/.test(line))) generated = /^\s?(?:inputs|tools)\s*:/.test(line)
+    if (!(generated && /^(?: {2}|\s*(?:#|$))/.test(line))) generated = ['inputs', 'tools'].includes(topLevelKey(line) ?? '')
     if (!generated) kept.push(line)
+    else if (/^\s*#/.test(line)) comments.push(line) // Always valid after the tools list.
   }
+  const newline = header.includes('\r\n') ? '\r\n' : '\n'
+  const introduction = (of: Pick<WorkflowDraft, 'name' | 'description'>) => workflowIntroduction(of).replaceAll('\n', newline)
   const rest = body.slice(header.length)
-    .replace(workflowIntroduction({ name: saved.name, description: saved.description ?? '' }), () => workflowIntroduction(draft))
+    .replace(introduction({ name: saved.name, description: saved.description ?? '' }), () => introduction(draft))
     .replace(fence, (_match, open: string, close: string) => `${open}${draft.code}${close}`)
-  return `${[...kept, ...draft.declarations, '---'].join('\n')}${/\s*$/.exec(header)![0]}${rest}`
+  return `${[...kept, ...draft.declarations, ...comments, '---'].join('\n')}${/\s*$/.exec(header)![0]}${rest}`
 }
 
 function extractToolIds(code: string): string[] {
