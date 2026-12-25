@@ -594,3 +594,25 @@ test('the sign-in methods in a newer server answer replace the retained ones', a
   sessionAnswer({ authenticated: false, login_available: false })
   assert.deepEqual(await loadBrowserSession(), { status: 'unauthenticated', loginAvailable: false })
 })
+
+test('signing out after a failed session check retains the advertised sign-in methods', async () => {
+  __setBrowserSessionStateForTests({ status: 'unauthenticated', loginAvailable: true, bearerLoginAvailable: false })
+  sessionAnswer(null, 503)
+  assert.equal((await loadBrowserSession()).status, 'auth_error')
+  sessionAnswer(null, 204)
+  await logoutBrowserSession()
+  assert.deepEqual(getBrowserSessionState(), {
+    status: 'unauthenticated', loginAvailable: true, bearerLoginAvailable: false,
+  })
+})
+
+for (const user of [undefined, null, {}]) {
+  test(`an authenticated answer whose user is ${JSON.stringify(user)} is an error instead of an endless session check`, async () => {
+    __setBrowserSessionStateForTests({ status: 'loading' })
+    sessionAnswer({ authenticated: true, user, csrf_token: 'csrf', expires_at: 123 })
+    const state = await loadBrowserSession()
+    assert.equal(state.status, 'auth_error')
+    assert.equal(state.status === 'auth_error' ? state.kind : undefined, 'incompatible_authority')
+    assert.equal(getBrowserSessionState(), state)
+  })
+}
