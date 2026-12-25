@@ -72,8 +72,9 @@ Use the preview's configured sign-in provider or enter its operator bearer token
 once on the sign-in screen. The UI exchanges that token through
 `POST /auth/bearer-session` for a Rust-owned browser session and clears the token
 input. A failed sign-in is announced to screen readers, and the message describes
-the token field. Subsequent `/v1/*` requests use the session cookie and CSRF headers. Do
-not embed operator tokens in public frontend environment variables.
+the token field. The field is marked invalid only when the server refused the
+token itself. Subsequent `/v1/*` requests use the session cookie and CSRF
+headers. Do not embed operator tokens in public frontend environment variables.
 
 Open the Rust origin (`http://127.0.0.1:8765`) so `/auth/*` and `/v1/*` share
 cookies and CSRF state. Rebuild the export after frontend changes. A standalone

@@ -5,6 +5,7 @@ import { useSyncExternalStore } from 'react'
 export {
   __setBrowserSessionStateForTests,
   AUTHORITY_WORKSPACE_CHANGED_EVENT,
+  BearerTokenRefusedError,
   LogoutRevocationError,
   exchangeBearerBrowserSession,
   getBrowserSessionContextIdentity,

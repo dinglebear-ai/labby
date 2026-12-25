@@ -310,6 +310,9 @@ export async function loadBrowserSession() {
   return next
 }
 
+/** The server judged the submitted token and refused it. Every other failure leaves the token unjudged. */
+export class BearerTokenRefusedError extends Error {}
+
 export async function exchangeBearerBrowserSession(token: string) {
   const credential = token.trim()
   if (!credential) throw new Error('Enter the bearer token generated during Labby setup.')
@@ -321,10 +324,11 @@ export async function exchangeBearerBrowserSession(token: string) {
       authorization: `Bearer ${credential}`,
       accept: 'application/json',
     },
-  })
+  }).catch(() => { throw new Error(SESSION_ERROR_MESSAGE) })
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as SessionErrorPayload | null
-    throw new Error(payload?.message || 'Labby rejected that bearer token.')
+    if (response.status === 401) throw new BearerTokenRefusedError(payload?.message || 'Labby rejected that bearer token.')
+    throw new Error(payload?.message || `Labby could not complete the token sign-in (HTTP ${response.status}). Try again.`)
   }
   return loadBrowserSession()
 }
@@ -336,7 +340,7 @@ export async function redeemSetupBrowserHandoff(token: string) {
     method: 'POST', cache: 'no-store', credentials: 'include',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ token }),
-  })
+  }).catch(() => { throw new Error(SESSION_ERROR_MESSAGE) })
   if (!response.ok) throw new Error('This local setup link expired or could not be verified. Run setup again.')
   return loadBrowserSession()
 }

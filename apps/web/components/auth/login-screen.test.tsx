@@ -183,3 +183,90 @@ test('announces a session check that fails after the token was accepted', async 
     globalThis.fetch = originalFetch
   }
 })
+
+async function renderSignIn(options: {
+  url?: string
+  loginAvailable?: boolean
+  bearerLoginAvailable?: boolean
+  fetch: (url: string) => Promise<Response>
+}) {
+  installTestDom().happyDOM.setURL(options.url ?? 'http://127.0.0.1/')
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = ((input: RequestInfo | URL) => options.fetch(String(input))) as typeof globalThis.fetch
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
+  const { __setBrowserSessionStateForTests } = await import('../../lib/auth/session-store.ts')
+  const { AuthBootstrap } = await import('./auth-bootstrap.tsx')
+  __setBrowserSessionStateForTests({
+    status: 'unauthenticated',
+    loginAvailable: options.loginAvailable ?? false,
+    bearerLoginAvailable: options.bearerLoginAvailable ?? true,
+  })
+  const view = await renderClient(<AuthBootstrap>signed in</AuthBootstrap>)
+  return {
+    unmount: async () => {
+      await view.unmount()
+      globalThis.fetch = originalFetch
+    },
+  }
+}
+
+const alertTexts = () => [...document.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent)
+const accepted = (session: () => Response) => async (url: string) =>
+  url === '/auth/session' ? session() : Response.json({ ok: true })
+
+for (const [name, fetch, message] of [
+  [
+    'another session is open',
+    async () => Response.json({ message: 'Sign out of the current browser session first.' }, { status: 409 }),
+    'Sign out of the current browser session first.',
+  ],
+  [
+    'a proxy answers for the server',
+    async () => new Response('<html>bad gateway</html>', { status: 502 }),
+    'Labby could not complete the token sign-in (HTTP 502). Try again.',
+  ],
+  [
+    'the server cannot be reached',
+    async () => { throw new TypeError('Failed to fetch') },
+    'Unable to reach the authentication service. Try again.',
+  ],
+  [
+    'the accepted token yields no session',
+    accepted(() => Response.json({ authenticated: false, login_available: false, bearer_login_available: true })),
+    'Labby accepted the exchange but did not create a browser session.',
+  ],
+] as Array<[string, (url: string) => Promise<Response>, string]>) {
+  test(`announces the failure without marking the token invalid when ${name}`, async () => {
+    const view = await renderSignIn({ fetch })
+    try {
+      await submitToken('operator-token')
+      await waitFor(() => assert.deepEqual(alertTexts(), [message]))
+      assert.equal(tokenField().invalid, null)
+      assert.equal(tokenField().description, message)
+    } finally {
+      await view.unmount()
+    }
+  })
+}
+
+test('marks the token invalid when a refusal carries no message', async () => {
+  const view = await renderSignIn({ fetch: async () => new Response('', { status: 401 }) })
+  try {
+    await submitToken('wrongtoken')
+    await waitFor(() => assert.deepEqual(alertTexts(), ['Labby rejected that bearer token.']))
+    assert.equal(tokenField().invalid, 'true')
+  } finally {
+    await view.unmount()
+  }
+})
+
+const setupLink = `http://127.0.0.1/settings/?tab=core#setup_handoff=${'a'.repeat(43)}`
+
+test('says that the server is unreachable when a setup link cannot be checked', async () => {
+  const view = await renderSignIn({ url: setupLink, fetch: async () => { throw new TypeError('Failed to fetch') } })
+  try {
+    await waitFor(() => assert.deepEqual(alertTexts(), ['Unable to reach the authentication service. Try again.']))
+  } finally {
+    await view.unmount()
+  }
+})

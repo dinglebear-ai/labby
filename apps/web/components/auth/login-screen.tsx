@@ -12,7 +12,7 @@ import {
 } from '../aurora/tokens.ts'
 import { cn } from '../../lib/utils.ts'
 import { redeemSetupBrowserHandoff } from '../../lib/auth/session-store.ts'
-import { exchangeBearerBrowserSession, useBrowserSession } from '../../lib/auth/session.ts'
+import { BearerTokenRefusedError, exchangeBearerBrowserSession, useBrowserSession } from '../../lib/auth/session.ts'
 
 type LoginScreenProps = {
   errorMessage?: string
@@ -24,7 +24,8 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
   const session = useBrowserSession()
   const [token, setToken] = useState('')
   const [bearerError, setBearerError] = useState<string>()
-  // Only a submitted token makes the field invalid; a refused setup link does not.
+  // Only a token the server refused makes the field invalid. A refused setup
+  // link, a conflict or an unreachable server says nothing about the token.
   const [tokenRefused, setTokenRefused] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   useEffect(() => {
@@ -64,7 +65,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
       }
     } catch (error) {
       setBearerError(error instanceof Error ? error.message : 'Labby rejected that bearer token.')
-      setTokenRefused(true)
+      setTokenRefused(error instanceof BearerTokenRefusedError)
     } finally {
       // The setup token is a long-lived operator credential; whether the
       // exchange succeeded or was refused, it must not linger in the form.
