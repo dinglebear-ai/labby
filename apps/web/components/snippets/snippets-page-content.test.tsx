@@ -1347,3 +1347,56 @@ for (const kind of ['new', 'edited'] as const) test(`the save of a ${kind} snipp
     await waitFor(() => assert.equal(draftDialogs(), 0))
   } finally { finish(); await view.unmount() }
 })
+
+async function editedWorkflow(body: (code: string) => string, change: () => Promise<void>) {
+  const { generateWorkflowCode } = await import('./workflow-model')
+  const code = generateWorkflowCode({ version: 1, steps: [{ id: 'read', tool: 'host::read', mapping: {}, dependsOn: [] }] })
+  const snippet = { ...await draftSnippet(), tags: ['builder', 'fanout', 'prod'], body: body(code) }
+  let saved: string | undefined
+  const view = await remediationPage((async (_url, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse(snippet)
+    if (action === 'snippets.create') { saved = params.body; return jsonResponse(snippet) }
+    return jsonResponse({ valid: true, receipts: [] })
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+    await change()
+    await press('Validate and save')
+    await waitFor(() => assert.ok(saved))
+    return { saved: saved!, code }
+  } finally { await view.unmount() }
+}
+const setField = (id: string, value: string) => act(async () => reactChange(document.body.querySelector<HTMLInputElement>(`#${id}`)!, value))
+
+test('a guided edit keeps the saved tags, metadata and notes', async () => {
+  const body = (code: string) => `---\nname: flow\ndescription: "Flow"\ntags: [builder, fanout, prod]\nowner: ops\ntools:\n  - "host::read"\n---\n\n# Flow\n\nMy notes cost $& here.\n\n\`\`\`js\n${code}\n\`\`\`\n\nAfter the code.\n`
+  const { saved, code } = await editedWorkflow(body, () => press('Build draft'))
+  assert.equal(saved, body(code))
+})
+
+test('a guided edit changes only the generated parts of the saved source', async () => {
+  const stock = (description: string) => `# flow\n\n${description}. Review each selected tool's schema before running.`
+  const body = (description: string, generated: string) => (code: string) => `---\nname: flow\ndescription: ${description}\ntags: [prod]\n${generated}---\n\n${stock(description)}\n\nMy notes.\n\n\`\`\`js\n${code}\n\`\`\``
+  const { saved, code } = await editedWorkflow(body('Flow', 'inputs:\n  old:\n    type: string\n\ntools: []\n'), async () => {
+    await setField('snippet-description', 'Costs $& now')
+    await press('Build draft')
+    await press('Back')
+    await press('Build draft')
+  })
+  assert.equal(saved, body('Costs $& now', 'tools:\n  - "host::read"\n')(code))
+})
+
+test('choosing the source editor during a guided edit starts from the saved source', async () => {
+  const body = (code: string) => `---\nname: flow\ndescription: Flow\ntags: [prod]\n---\n\nMy notes.\n\n\`\`\`js\n${code}\n\`\`\``
+  const { saved, code } = await editedWorkflow(body, async () => {
+    await press('Back')
+    const custom = Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!
+    await act(async () => custom.click())
+    await press('Use this pattern')
+    await press('Review code')
+  })
+  assert.equal(saved, body(code))
+})

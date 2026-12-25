@@ -72,24 +72,68 @@ export function parseSnippetBody(body: string | null | undefined): ParsedSnippet
 export function withSnippetDescription(body: string, description: string): string {
   if (!description.trim() || /[\r\n]/.test(description) || description.startsWith('"') || description.endsWith('"'))
     throw new Error('Description must fit on one line without boundary quotes.')
+  return withTopLevelField(body, 'description', description)
+}
+
+function withTopLevelField(body: string, field: 'name' | 'description', value: string): string {
   const match = FRONTMATTER_RE.exec(body)
-  if (!match) return body // Bare source uses the create action's description field.
+  if (!match) return body // Bare source uses the create action's fields.
   const newline = match[0].includes('\r\n') ? '\r\n' : '\n'
   let found = false
   // The native parser skips two-space-indented fields and lets the last
-  // top-level duplicate win. Update all accepted descriptions consistently.
+  // top-level duplicate win. Update all accepted declarations consistently.
   const replaced = match[0].replace(/^[^\r\n]+/gm, line => {
     const colon = line.indexOf(':')
     if (line.startsWith('  ') || colon < 0) return line
     // Rust trim accepts NEL; JavaScript trim needs it mapped explicitly.
     const key = line.slice(0, colon).replaceAll('\u0085', ' ').trim()
-    if (key !== 'description') return line
+    if (key !== field) return line
     found = true
-    return `${line.slice(0, colon + 1)} ${description}`
+    return `${line.slice(0, colon + 1)} ${value}`
   })
   const header = found ? replaced
-    : replaced.replace(/^(---\r?\n)/, prefix => `${prefix}description: ${description}${newline}`)
+    : replaced.replace(/^(---\r?\n)/, prefix => `${prefix}${field}: ${value}${newline}`)
   return header + body.slice(match[0].length)
+}
+
+export interface WorkflowDraft {
+  name: string
+  description: string
+  /** Generated `inputs:` and `tools:` frontmatter lines. */
+  declarations: string[]
+  code: string
+}
+
+/** The introduction the builder writes for a new workflow. */
+export function workflowIntroduction({ name, description }: Pick<WorkflowDraft, 'name' | 'description'>): string {
+  return `# ${name}\n\n${description}. Review each selected tool's schema before running.`
+}
+
+/**
+ * Put a rebuilt workflow into its saved source. Only the name, description,
+ * inputs, tools, builder introduction and code block are generated; tags, other
+ * metadata and prose stay as saved. Returns null for source without
+ * frontmatter and a code block, which has no such content to keep.
+ */
+export function withWorkflowDraft(saved: { name: string; description?: string | null; body: string }, draft: WorkflowDraft): string | null {
+  let body = saved.body
+  if (draft.name !== saved.name) body = withTopLevelField(body, 'name', draft.name)
+  if (draft.description !== saved.description) body = withSnippetDescription(body, draft.description)
+  const header = FRONTMATTER_RE.exec(body)?.[0]
+  const fence = /^(```(?:js|javascript)\s*\r?\n)[\s\S]*?(\r?\n```)/m
+  if (!header || !fence.test(body.slice(header.length))) return null
+
+  const kept: string[] = []
+  let generated = false
+  for (const line of header.trimEnd().split(/\r?\n/).slice(0, -1)) {
+    // Like the native parser: indented, blank and comment lines continue a declaration.
+    if (!(generated && /^(?: {2}|\s*(?:#|$))/.test(line))) generated = /^\s?(?:inputs|tools)\s*:/.test(line)
+    if (!generated) kept.push(line)
+  }
+  const rest = body.slice(header.length)
+    .replace(workflowIntroduction({ name: saved.name, description: saved.description ?? '' }), () => workflowIntroduction(draft))
+    .replace(fence, (_match, open: string, close: string) => `${open}${draft.code}${close}`)
+  return `${[...kept, ...draft.declarations, '---'].join('\n')}${/\s*$/.exec(header)![0]}${rest}`
 }
 
 function extractToolIds(code: string): string[] {
