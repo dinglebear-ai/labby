@@ -124,6 +124,12 @@ check_machine() {
     case "$HOME" in
         [!/]* | *[!A-Za-z0-9._/@+-]*) stop "unsupported the home directory's path has characters Labby's service files cannot hold" ;;
     esac
+    # Labby itself keeps no data below these (path_safety.rs).
+    home=$(cd "$HOME" && pwd -P) || home=$HOME
+    case "$home/" in
+        /etc/* | /usr/* | /var/* | /run/* | /root/* | /opt/* | /srv/* | /app/* | /data/* | /config/* | /mnt/* | /media/* | /storage/*)
+            stop "unsupported Labby does not keep its data below $home, the home directory of $(id -un); sign in over SSH as a user with a home in /home" ;;
+    esac
     case "$OS/$(uname -m)" in
         Linux/x86_64) platform=linux-x64 node_digest=dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937 ;;
         Linux/aarch64 | Linux/arm64) platform=linux-arm64 node_digest=b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8 ;;
