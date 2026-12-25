@@ -4,29 +4,41 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import sys
-import urllib.error
 import urllib.parse
 import urllib.request
 
 PROTECTED_PREFIXES = ("docs/sessions/", "docs/superpowers/")
 DEFAULT_APPROVAL_LABEL = "protected-docs-approved"
 MAX_PR_FILES = 3000
+PAGE_SIZE = 100
 
 
 def protected_paths(paths: list[str]) -> list[str]:
-    return sorted(path for path in paths if path.startswith(PROTECTED_PREFIXES))
+    return sorted({path for path in paths if path.startswith(PROTECTED_PREFIXES)})
+
+
+def entry_paths(entry: object) -> list[str]:
+    """Return the path of a listed file and, for a moved file, the path it left."""
+    if not isinstance(entry, dict):
+        raise RuntimeError("GitHub pull-request file entry was not an object")
+    paths = [entry.get("filename")]
+    if entry.get("status") == "renamed" or entry.get("previous_filename") is not None:
+        paths.append(entry.get("previous_filename"))
+    if not all(isinstance(path, str) and path for path in paths):
+        raise RuntimeError("GitHub pull-request file entry had a missing or invalid path")
+    return paths
 
 
 def fetch_pull_request_files(repo: str, pr_number: int, token: str) -> list[str]:
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     repo_path = urllib.parse.quote(repo, safe="/")
-    files: list[str] = []
-    page = 1
-    while True:
-        url = f"{api}/repos/{repo_path}/pulls/{pr_number}/files?per_page=100&page={page}"
+    paths: list[str] = []
+    for page in range(1, MAX_PR_FILES // PAGE_SIZE + 1):
+        url = f"{api}/repos/{repo_path}/pulls/{pr_number}/files?per_page={PAGE_SIZE}&page={page}"
         request = urllib.request.Request(
             url,
             headers={
@@ -38,18 +50,17 @@ def fetch_pull_request_files(repo: str, pr_number: int, token: str) -> list[str]
         )
         with urllib.request.urlopen(request, timeout=30) as response:
             payload = json.load(response)
+            has_next_page = 'rel="next"' in response.headers.get("Link", "")
         if not isinstance(payload, list):
             raise RuntimeError("GitHub pull-request files response was not a list")
-        page_files = [item.get("filename") for item in payload if isinstance(item, dict)]
-        files.extend(path for path in page_files if isinstance(path, str))
-        if len(files) >= MAX_PR_FILES:
-            raise RuntimeError(
-                f"pull request reaches GitHub's {MAX_PR_FILES}-file API cap; "
-                "cannot prove protected paths are absent"
-            )
-        if len(payload) < 100:
-            return files
-        page += 1
+        for entry in payload:
+            paths.extend(entry_paths(entry))
+        if len(payload) < PAGE_SIZE and not has_next_page:
+            return paths
+    raise RuntimeError(
+        f"pull request reaches GitHub's {MAX_PR_FILES}-file API cap; "
+        "cannot prove protected paths are absent"
+    )
 
 
 def main() -> int:
@@ -71,7 +82,7 @@ def main() -> int:
 
     try:
         protected = protected_paths(fetch_pull_request_files(args.repo, args.pr_number, token))
-    except (OSError, RuntimeError, urllib.error.URLError) as exc:
+    except (OSError, RuntimeError, ValueError, http.client.HTTPException) as exc:
         print(f"protected-docs: failed to inspect pull request files: {exc}", file=sys.stderr)
         return 2
 
