@@ -117,6 +117,25 @@ impl UpstreamPool {
         }
     }
 
+    /// Leave why a probe of CONFIG could not connect as its `last_error`, so a
+    /// server that was tried and failed is not reported as connected.
+    ///
+    /// Status only: the circuit breaker counts failed calls and heartbeats, and
+    /// a probe that found no connection is neither.
+    pub(super) async fn note_failed_connect(&self, config: &UpstreamConfig, error: &anyhow::Error) {
+        if !self.upstream_config_matches(config) {
+            return;
+        }
+        let message = labby_runtime::redact::sanitize_error_text(&format!("{error:#}"), 512);
+        let mut catalog = self.catalog_health_write(&config.name).await;
+        if let Some(entry) = catalog.get_mut(&config.name) {
+            entry.set_last_error_for(
+                UpstreamCapability::Tools,
+                Some(format!("upstream connect failed: {message}")),
+            );
+        }
+    }
+
     pub(super) async fn lazy_connect_gate_is_current(
         &self,
         upstream: &str,
