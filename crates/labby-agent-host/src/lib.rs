@@ -23,6 +23,7 @@ pub mod provider;
 pub mod store;
 
 mod error;
+mod side_chat;
 mod types;
 
 pub use error::{AgentHostError, Result};

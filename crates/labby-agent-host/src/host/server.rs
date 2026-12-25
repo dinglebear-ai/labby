@@ -1,7 +1,7 @@
 //! The host's connections, JSON-RPC commands, per-session queues, the
 //! provider event pump and the idle reaper.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -10,10 +10,11 @@ use std::time::Instant;
 use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
     CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, FetchTurnsParams,
-    InitializeParams, ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
+    InitializeParams, MoveChatParams, ReconnectParams, ResolveSessionConfigParams,
+    ResolveSessionConfigResult, SessionConfigCompletionsParams,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
-use ahp_types::state::{AgentInfo, ChatState, SessionState};
+use ahp_types::state::{AgentInfo, ChatState, SessionConfigPropertySchema, SessionState};
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -21,7 +22,7 @@ use tokio::task::JoinHandle;
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
-use super::{GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, Rewind};
+use super::{GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Rewind};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -235,7 +236,7 @@ struct Inner<S, P, A, M> {
     /// For each owner, held by a file request that looks at a file and then
     /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
-    file_writes: Mutex<std::collections::HashMap<OwnerId, Arc<Mutex<()>>>>,
+    file_writes: Mutex<HashMap<OwnerId, Arc<Mutex<()>>>>,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {
@@ -288,6 +289,7 @@ pub fn agent_info(
         "displayName": display_name,
         "description": description,
         "models": [],
+        "capabilities": {"multipleChats": {"fork": true, "sideChat": true}},
     }))
     .ok()
 }
@@ -354,6 +356,8 @@ where
     /// except for a session's own folder in it. Set once; a later call is
     /// ignored.
     pub fn set_private_folder(&self, folder: PathBuf) {
+        #[cfg(unix)]
+        super::resources::changesets::git::clear_left_behind(&folder);
         drop(self.inner.private.set(folder));
     }
 
@@ -404,7 +408,7 @@ where
                 if matches!(&event, ProviderEvent::Notification { method, .. }
                     if method == crate::provider::INSTRUCTIONS_IN_PROMPT_METHOD)
                 {
-                    instructions_delivered(&inner, &uri, &session).await;
+                    instructions_delivered(&inner, &uri);
                 }
                 if let ProviderEvent::Notification { method, params, .. } = &event
                     && [
@@ -542,11 +546,13 @@ async fn run_connection<S, P, A, M>(
 pub(super) fn reply(id: &Value, outcome: Result<Value, RpcError>) -> String {
     match outcome {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(error) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {"code": error.code, "message": error.message},
-        }),
+        Err(error) => {
+            let mut body = json!({"code": error.code, "message": error.message});
+            if let Some(data) = error.data {
+                body["data"] = data;
+            }
+            json!({"jsonrpc": "2.0", "id": id, "error": body})
+        }
     }
     .to_string()
 }
@@ -611,7 +617,9 @@ where
         );
         return;
     }
-    if method == "disposeSession" && (wants(&raw, "delete") || wants(&raw, "wait")) {
+    if matches!(method.as_str(), "createChat" | "moveChat")
+        || (method == "disposeSession" && (wants(&raw, "delete") || wants(&raw, "wait")))
+    {
         // The agent may take a while, or have to start for it. The client's
         // other messages do not wait behind that.
         let inner = Arc::clone(inner);
@@ -652,8 +660,11 @@ where
             let p: InitializeParams = params(raw)?;
             let version = ahp_types::negotiate_protocol_version(&p.protocol_versions)
                 .map_err(|error| rpc_error(rpc_codes::INVALID_PARAMS, error))?
-                .ok_or_else(|| {
-                    rpc_error(
+                .ok_or_else(|| RpcError {
+                    data: Some(json!({
+                        "supportedVersions": ahp_types::version::SUPPORTED_PROTOCOL_VERSIONS,
+                    })),
+                    ..rpc_error(
                         ahp_codes::UNSUPPORTED_PROTOCOL_VERSION,
                         "none of the offered protocol versions is supported",
                     )
@@ -687,6 +698,9 @@ where
             if method == "resolveSessionConfig" {
                 return resolve_session_config(inner, conn, raw).await;
             }
+            if method == "sessionConfigCompletions" {
+                return complete_session_config(inner, conn, raw).await;
+            }
             if method == "disposeSession" && wants(raw, "delete") {
                 let channel = raw["channel"].as_str().unwrap_or_default();
                 return delete_session(inner, conn, channel)
@@ -698,6 +712,21 @@ where
                 return dispose_and_wait(inner, conn, channel)
                     .await
                     .map(|()| Value::Null);
+            }
+            if method == "createChat" {
+                return create_chat(inner, conn, raw).await.map(|()| Value::Null);
+            }
+            if method == "moveChat" {
+                let p: MoveChatParams = params(raw)?;
+                let folders = inner.workspaces.get().map(PathBuf::as_path);
+                let (session, kept) = inner.dispatcher.lock().move_chat(conn, &p, folders)?;
+                if !kept.await.unwrap_or(false) {
+                    return Err(rpc_error(
+                        rpc_codes::INTERNAL_ERROR,
+                        "the chat has moved, but Labby could not save that, so a restart puts it back",
+                    ));
+                }
+                return Ok(json!({"session": session}));
             }
             if method == "createTerminal" {
                 let workspace =
@@ -756,27 +785,8 @@ where
         "disposeSession" => inner
             .dispatcher
             .lock()
-            .dispose_session(conn, channel, None)
-            .map(|()| Value::Null),
-        "createChat" => {
-            let p: CreateChatParams = params(raw)?;
-            let message = p
-                .initial_message
-                .as_ref()
-                .map(|m| serde_json::to_value(m).unwrap_or_default());
-            inner
-                .dispatcher
-                .lock()
-                .create_chat(
-                    conn,
-                    &p.channel,
-                    &p.chat,
-                    p.title,
-                    message,
-                    p.source.is_some(),
-                )
-                .map(|()| Value::Null)
-        }
+            .dispose_session(conn, channel)
+            .map(|_| Value::Null),
         "disposeChat" => inner
             .dispatcher
             .lock()
@@ -793,6 +803,7 @@ where
             raw["cursor"].as_str(),
         ),
         "completions" => completions(inner, conn, raw),
+        "authenticate" => Err(super::authenticate::refusal(raw)),
         "fetchTurns" => {
             let p: FetchTurnsParams = params(raw)?;
             inner
@@ -950,6 +961,7 @@ where
             extras.system_prompt = source.extras.system_prompt;
             extras.instructions_delivered = source.extras.instructions_delivered;
         }
+        extras.context = source.extras.context;
         if extras.agent_options.is_empty() {
             extras.agent_options = source.extras.agent_options;
         }
@@ -976,10 +988,63 @@ where
             resume,
             fork,
             config,
+            chat: None,
         },
     )?;
     tokio::spawn(run_session(Arc::downgrade(inner), p.channel, jobs));
     Ok(())
+}
+
+/// AHP `createChat`: answers once the chat's own agent runs, since a chat that
+/// is listed can be written to.
+async fn create_chat<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let p: CreateChatParams = params(raw)?;
+    let source = inner.dispatcher.lock().source_agent(&p);
+    let instructed = source.and_then(|agent| inner.provider.instructed_in(&agent));
+    let folder = inner.workspaces.get().and_then(|root| {
+        let session = SessionId::new(session_id_of(&p.channel)?);
+        workspace_of(root, &session)
+    });
+    let (opened, answer) = oneshot::channel();
+    let (uri, jobs) = {
+        let mut core = inner.dispatcher.lock();
+        let chat = core.plan_chat(conn, &p, instructed.as_deref(), folder.as_deref())?;
+        if let Some(provider) = chat.copies()
+            && inner.provider.cannot_fork(provider)
+        {
+            return Err(rpc_error(
+                rpc_codes::INVALID_PARAMS,
+                format!("the {} agent cannot copy a chat", provider.as_str()),
+            ));
+        }
+        inner
+            .storm
+            .admit(&inner.limits)
+            .map_err(|message| rpc_error(ahp_codes::CONFLICT, message))?;
+        core.start_chat(p, chat, opened)
+    };
+    tokio::spawn(run_session(Arc::downgrade(inner), uri, jobs));
+    match answer.await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(why)) => Err(rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            format!("the chat did not start: {why}"),
+        )),
+        Err(_) => Err(rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            "the host stopped first",
+        )),
+    }
 }
 
 /// AHP `resolveSessionConfig`: what a new session can be configured with
@@ -1000,28 +1065,10 @@ where
     M: Mapper<P>,
 {
     let p: ResolveSessionConfigParams = params(raw)?;
-    let (agents, owner) = {
-        let core = inner.dispatcher.lock();
-        (core.agents(), core.owner_of(conn))
-    };
-    let owner = owner.ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
-    let (_, provider) = pick_agent(&agents, p.provider.as_deref())?;
-    let account = inner
-        .accounts
-        .session_config(&owner, provider)
-        .await
-        .map_err(|error| {
-            rpc_error(
-                rpc_codes::INTERNAL_ERROR,
-                format!("could not read the accounts: {}", error.kind()),
-            )
-        })?;
+    let (_, _, properties) = start_settings(inner, conn, p.provider.as_deref()).await?;
     let mut values = p.config.unwrap_or_default();
-    let mut properties = inner.dispatcher.lock().offered_settings(&owner, provider);
     let key = crate::accounts::ACCOUNT_CONFIG_KEY;
-    // An agent's own option of that name never stands for the account.
-    properties.remove(key);
-    if let Some(account) = account {
+    if let Some(account) = properties.get(key) {
         let allowed = |value: &Value| {
             account
                 .r#enum
@@ -1034,7 +1081,6 @@ where
                 None => values.remove(key),
             };
         }
-        properties.insert(key.to_owned(), account);
     } else {
         // No account to pick: one named anyway would only fail at start.
         values.remove(key);
@@ -1049,6 +1095,81 @@ where
     };
     serde_json::to_value(result)
         .map_err(|error| rpc_error(rpc_codes::INTERNAL_ERROR, error.to_string()))
+}
+
+/// The properties a new session of an agent can be configured with, the
+/// account under [`crate::accounts::ACCOUNT_CONFIG_KEY`] among them.
+async fn start_settings<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    provider: Option<&str>,
+) -> Result<
+    (
+        OwnerId,
+        ProviderKind,
+        HashMap<String, SessionConfigPropertySchema>,
+    ),
+    RpcError,
+>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let (agents, owner) = {
+        let core = inner.dispatcher.lock();
+        (core.agents(), core.owner_of(conn))
+    };
+    let owner = owner.ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
+    let (_, provider) = pick_agent(&agents, provider)?;
+    let account = inner
+        .accounts
+        .session_config(&owner, provider)
+        .await
+        .map_err(|error| {
+            rpc_error(
+                rpc_codes::INTERNAL_ERROR,
+                format!("could not read the accounts: {}", error.kind()),
+            )
+        })?;
+    let mut properties = inner.dispatcher.lock().offered_settings(&owner, provider);
+    let key = crate::accounts::ACCOUNT_CONFIG_KEY;
+    // An agent's own option of that name never stands for the account.
+    properties.remove(key);
+    if let Some(account) = account {
+        properties.insert(key.to_owned(), account);
+    }
+    Ok((owner, provider, properties))
+}
+
+/// AHP `sessionConfigCompletions`: the values of one property that
+/// [`resolve_session_config`] offers.
+async fn complete_session_config<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<Value, RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let p: SessionConfigCompletionsParams = params(raw)?;
+    let (owner, provider, mut properties) =
+        start_settings(inner, conn, p.provider.as_deref()).await?;
+    let mut property = properties.remove(&p.property);
+    if property
+        .as_ref()
+        .is_some_and(|property| property.enum_dynamic == Some(true))
+    {
+        let core = inner.dispatcher.lock();
+        property = core
+            .whole_setting(&owner, provider, &p.property)
+            .or(property);
+    }
+    super::settings_search::search(&p, property.as_ref())
 }
 
 /// What a client's `_meta.acp` asks of a new session.
@@ -1138,18 +1259,20 @@ fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp
 /// Set the values a client gave `createSession` before the session is ready,
 /// so its first prompt already runs under them. One the agent does not take
 /// reaches clients under `_meta.acp`, and all of them stay under
-/// `_meta.refusedConfig`, each with why.
+/// `_meta.refusedConfig`, each with why. Returns those.
 async fn apply_start_config<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
     session: &SessionId,
     config: &serde_json::Map<String, Value>,
-) where
+) -> serde_json::Map<String, Value>
+where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    let mut unset_config = serde_json::Map::new();
     if !config.is_empty() {
         let context = MapContext {
             provider: &inner.provider,
@@ -1169,6 +1292,7 @@ async fn apply_start_config<S, P, A, M>(
                 .into_iter()
                 .map(|unset| (unset.key, json!(unset.why)))
                 .collect();
+            unset_config.clone_from(&refused);
             drop(inner.dispatcher.update_meta(uri, |meta| {
                 meta.insert("refusedConfig".to_owned(), Value::Object(refused));
             }));
@@ -1181,6 +1305,7 @@ async fn apply_start_config<S, P, A, M>(
         .map(|config| config.values)
         .unwrap_or_default();
     publish_values(&mut core, uri, &values);
+    unset_config
 }
 
 /// How long a resume waits for a session disposed just before it to go.
@@ -1231,12 +1356,17 @@ where
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     };
-    let caller = inner.dispatcher.lock().owner_of(conn);
-    Err(resume_refused(
-        id,
-        &dispatchable::session_uri(record.id.as_str()),
-        caller.as_ref() == Some(&record.owner),
-    ))
+    let core = inner.dispatcher.lock();
+    if core.is_disposing(&dispatchable::session_uri(record.id.as_str())) {
+        return Err(rpc_error(
+            ahp_codes::CONFLICT,
+            format!("agent session {id} is still closing; try again"),
+        ));
+    }
+    // For a chat beside a session's first, the session that has it.
+    let held = core.shown_in(&dispatchable::session_uri(record.id.as_str()));
+    let own = core.owner_of(conn).as_ref() == Some(&record.owner);
+    Err(resume_refused(id, &held, own))
 }
 
 /// Refuse resuming agent session ID, which HELD already has. Another owner
@@ -1283,38 +1413,32 @@ where
 
 /// A prompt carried a session's instructions: keep that, so a restarted host
 /// does not send them again.
-async fn instructions_delivered<S, P, A, M>(
-    inner: &Arc<Inner<S, P, A, M>>,
-    uri: &str,
-    session: &SessionId,
-) where
+fn instructions_delivered<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str)
+where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let extras = {
-        let mut core = inner.dispatcher.lock();
-        let Some(entry) = core.sessions.get_mut(uri) else {
-            return;
-        };
-        if entry.extras.instructions_delivered {
-            return;
-        }
-        entry.extras.instructions_delivered = true;
-        entry.extras.clone()
+    let mut core = inner.dispatcher.lock();
+    let Some(entry) = core.sessions.get_mut(uri) else {
+        return;
     };
-    keep_extras(inner, session, &extras).await;
+    if !std::mem::replace(&mut entry.extras.instructions_delivered, true) {
+        // In the queue, where no older copy is written after a newer one.
+        core.enqueue(uri, Job::PersistExtras(None));
+    }
 }
 
 /// Write a session's extras beside the index. A failure costs only a
 /// restart's copy, so it is logged and reaches clients, never fatal. A stored
-/// copy that could not be read back is left as it is.
+/// copy that could not be read back is left as it is. Returns whether it did.
 async fn keep_extras<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     session: &SessionId,
     extras: &SessionExtras,
-) where
+) -> bool
+where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
@@ -1333,7 +1457,7 @@ async fn keep_extras<S, P, A, M>(
             kind = "extras_unread",
             "did not save a session's settings over a copy that could not be read"
         );
-        return;
+        return false;
     }
     if let Err(error) = inner.store.put_extras(session, extras).await {
         tracing::warn!(
@@ -1346,7 +1470,9 @@ async fn keep_extras<S, P, A, M>(
             session,
             json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings and archive state could not be saved, so a Labby restart loses them"}),
         );
+        return false;
     }
+    true
 }
 
 /// Add the owner's stored sessions that this process does not hold yet.
@@ -1462,16 +1588,47 @@ async fn run_session<S, P, A, M>(
                 resume,
                 fork,
                 config,
+                chat,
             } => {
+                let copied = fork.is_some();
+                let whole = fork.as_ref().is_some_and(|fork| fork.cursor_id.is_none());
                 if resume.is_some() || fork.is_some() {
                     inner.dispatcher.lock().set_partial(&uri, true);
                 }
                 let outcome = attach(&inner, &uri, account, resume, fork, false).await;
-                let outcome = outcome.map(|(record, _)| record);
-                if outcome.is_ok() {
-                    apply_start_config(&inner, &uri, &session, &config).await;
+                let mut outcome = outcome.map(|(record, _)| record);
+                if chat.is_some() && whole && !inner.dispatcher.lock().source_is_unchanged(&uri) {
+                    outcome = outcome.and(Err(
+                        "the source chat went on while its agent copied it; try again".into(),
+                    ));
                 }
-                inner.dispatcher.lock().finish_create(&uri, outcome);
+                if outcome.is_ok() {
+                    let refused = apply_start_config(&inner, &uri, &session, &config).await;
+                    if chat.is_some() && !refused.is_empty() {
+                        // They can be what holds the source chat's agent back.
+                        let refused = Value::Object(refused);
+                        outcome = Err(format!(
+                            "its agent did not take the source chat's settings: {refused}"
+                        )
+                        .into());
+                    }
+                }
+                if chat.is_some() && copied {
+                    // The history it copied comes before the first message.
+                    while !inner.mapper.caught_up(&session).await {}
+                }
+                let failed = outcome.as_ref().err().map(|why| why.message.clone());
+                let mut core = inner.dispatcher.lock();
+                core.finish_create(&uri, outcome);
+                if let Some(OpenChat { opened, message }) = chat {
+                    let answer = match failed {
+                        Some(why) => Err(why),
+                        None if core.open_chat(&uri, message) => Ok(()),
+                        None => Err("its session was removed".to_owned()),
+                    };
+                    // The client may have gone.
+                    drop(opened.send(answer));
+                }
             }
             Job::Dispose { attached, closed } => {
                 inner.mapper.session_disposed(&session);
@@ -1489,10 +1646,8 @@ async fn run_session<S, P, A, M>(
                         Err(error.to_string())
                     }
                 };
-                if let Some(closed) = closed {
-                    // The client may have gone.
-                    drop(closed.send(outcome));
-                }
+                // No client may wait for it.
+                drop(closed.send(outcome));
                 if attached {
                     inner.dispatcher.lock().stopped();
                 }
@@ -1540,13 +1695,18 @@ async fn run_session<S, P, A, M>(
                     );
                 }
             }
-            Job::PersistExtras => {
+            Job::PersistExtras(kept) => {
                 let extras = {
                     let core = inner.dispatcher.lock();
                     core.sessions.get(&uri).map(|entry| entry.extras.clone())
                 };
-                if let Some(extras) = extras {
-                    keep_extras(&inner, &session, &extras).await;
+                let written = match extras {
+                    Some(extras) => keep_extras(&inner, &session, &extras).await,
+                    None => false,
+                };
+                if let Some(kept) = kept {
+                    // The client may have gone.
+                    let _gone = kept.send(written);
                 }
             }
             Job::EndHold => inner.dispatcher.lock().end_hold(&uri),
@@ -1704,7 +1864,8 @@ async fn read_history<S, P, A, M>(
             entry.reading = false;
             return;
         }
-        entry.kept_settings = entry.state.config.clone().map(|config| config.values);
+        let config = entry.state.config.clone();
+        entry.kept_settings = Some(config.map(|config| config.values).unwrap_or_default());
         entry.record.clone()
     };
     let failed = match record {
@@ -1736,7 +1897,7 @@ async fn read_history<S, P, A, M>(
         let mut core = inner.dispatcher.lock();
         let kept = core.sessions.get_mut(uri).and_then(|entry| {
             entry.reading = false;
-            entry.kept_settings.take()
+            entry.kept_settings.take().filter(|kept| !kept.is_empty())
         });
         // What the agent started with is not what the session goes on with.
         let now = core.session_state(uri).and_then(|state| state.config);
@@ -1850,15 +2011,18 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (closed, answer) = oneshot::channel();
-    inner
-        .dispatcher
-        .lock()
-        .dispose_session(conn, uri, Some(closed))?;
-    let why = match tokio::time::timeout(CLOSE_WAIT, answer).await {
-        Ok(Ok(Ok(()))) => return Ok(()),
-        Ok(Ok(Err(why))) => why,
-        Ok(Err(_)) => "the host stopped first".to_owned(),
+    let closing = inner.dispatcher.lock().dispose_session(conn, uri)?;
+    let all = async {
+        for answer in closing {
+            answer
+                .await
+                .unwrap_or_else(|_| Err("the host stopped first".to_owned()))?;
+        }
+        Ok(())
+    };
+    let why = match tokio::time::timeout(CLOSE_WAIT, all).await {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(why)) => why,
         Err(_) => format!("it took over {} seconds", CLOSE_WAIT.as_secs()),
     };
     Err(rpc_error(
@@ -1868,7 +2032,7 @@ where
 }
 
 /// Delete a session from its agent's own history, then here. One the agent
-/// cannot delete stays as it is.
+/// cannot delete stays as it is; the other chats deleted before it are gone.
 async fn delete_session<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -1880,23 +2044,20 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (inc, record) = {
-        let mut core = inner.dispatcher.lock();
-        let found = core.deletable(conn, uri)?;
-        core.set_deleting(uri, found.0, true);
-        found
-    };
-    let deleted = delete_with_agent(inner, uri, record).await;
-    let mut core = inner.dispatcher.lock();
-    match deleted {
-        Ok(()) => core.dispose_deleted(uri, inc),
-        Err(_) => core.set_deleting(uri, inc, false),
+    let entries = inner.dispatcher.lock().deletable(conn, uri)?;
+    // Until it is done, or an agent refuses, no chat comes or goes.
+    for (entry, inc, record) in entries {
+        if let Err(error) = delete_entry(inner, &entry, record).await {
+            inner.dispatcher.lock().set_deleting(uri, false);
+            return Err(error);
+        }
+        inner.dispatcher.lock().dispose_deleted(&entry, inc);
     }
-    deleted
+    Ok(())
 }
 
-/// Delete the agent's session of an index row, if it has one.
-async fn delete_with_agent<S, P, A, M>(
+/// Have an agent delete the session of this index row, if there is one.
+async fn delete_entry<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
     record: Option<SessionRecord>,
@@ -2457,7 +2618,7 @@ where
         // What a copy that did not last told goes before its cursors do.
         inner.mapper.caught_up(&session).await;
         if due.is_some() {
-            instructions_delivered(inner, uri, &session).await;
+            instructions_delivered(inner, uri);
         }
         inner.dispatcher.lock().settle_archive(uri);
         return started;

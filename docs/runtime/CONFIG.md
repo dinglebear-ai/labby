@@ -188,6 +188,18 @@ environment is an external override and stays authoritative until restart.
 - `[agent_host]` `acp_v2` (`false` by default): offer the agents above the
   draft ACP v2, and go on with version 1 for those that do not speak it (see
   [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time.
+- `[agent_host]` `max_running_sessions` (100 by default),
+  `max_new_sessions_per_minute` (60) and `idle_stop_minutes` (30): how many
+  agents run at once, how many sessions may be created in a minute, and how long
+  after its last activity an agent with no running turn and no client is stopped
+  (see [Files and limits](../services/AGENT_HOST.md#files-and-limits)). Whole
+  numbers from 1 up, for the whole host and not for each owner. The agents run
+  inside Labby's service and share its `MemoryMax` and `TasksMax`, 4 GiB and
+  1,000 in the stock unit. A Claude session takes about 200 to 350 MB, so 4 GiB
+  fills up at about 10 of them, while Codex sessions with the same account and
+  options share a process. Raise the unit's limits or lower
+  `max_running_sessions` to fit the machine: running out of memory can stop Labby
+  and every session. Read at the same time.
 
 Top-level gateway timeouts, import mode, tombstones, and pending imports are
 serialized alongside those sections.

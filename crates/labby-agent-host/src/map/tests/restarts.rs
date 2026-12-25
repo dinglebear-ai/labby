@@ -1189,3 +1189,63 @@ async fn a_message_after_a_stopped_one_still_waits_for_the_whole_change() {
     f.eventually(|f| ended_with(f, "was not sent")).await;
     assert_eq!(f.adapter.calls("session/prompt").len(), 0);
 }
+
+/// A chat removed while its history is read lets go of its agent, and of its
+/// turn to be read.
+#[tokio::test]
+async fn a_chat_removed_while_it_is_read_lets_its_agent_go() {
+    let mut f = Fixture::restored().await;
+    let chat = f.chat.clone();
+    // Nothing reads the agent's events yet, as when a long replay is queued.
+    f.call("subscribe", json!({"channel": chat})).await;
+    f.eventually(|f| f.adapter.calls("start").len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let gone = f.call("disposeSession", json!({"channel": SESSION})).await;
+    assert!(gone.get("error").is_none(), "{gone}");
+    f.pump();
+    f.eventually(|f| f.adapter.calls("close").len() == 1).await;
+}
+
+/// A message sent while a chat is read never got to the agent that read it, so
+/// it does not end with that agent.
+#[tokio::test]
+async fn a_message_outlives_the_agent_that_only_read_the_chat() {
+    let mut f = Fixture::restored().await;
+    let chat = f.chat.clone();
+    f.call("subscribe", json!({"channel": chat})).await;
+    f.eventually(|f| f.adapter.calls("start").len() == 1).await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.chat_state().active_turn.is_some()).await;
+    f.mapper.events.send(exit(&f)).await.unwrap();
+    f.pump();
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+}
+
+/// Each agent ends, the copy's too, though nobody waits for its history.
+#[tokio::test]
+async fn a_session_removed_while_a_chat_is_copied_lets_both_agents_go() {
+    let mut f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    for (kind, id, text) in [
+        ("user_message_chunk", "u1", "hello"),
+        ("agent_message_chunk", "m1", "hi"),
+    ] {
+        let content = json!({"type": "text", "text": text});
+        f.update(json!({"sessionUpdate": kind, "messageId": id, "content": content}))
+            .await;
+    }
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let last = f.chat_state().turns[0].id.clone();
+    let source = json!({"kind": "fork", "chat": f.chat, "turnId": last});
+    let copy = json!({"channel": SESSION, "chat": "ahp-chat:/copy", "source": source});
+    let ask = json!({"jsonrpc": "2.0", "id": 900, "method": "createChat", "params": copy});
+    f.conn.inbound.send(ask.to_string()).await.unwrap();
+    f.eventually(|f| f.adapter.calls("start").len() + f.adapter.calls("fork").len() > 0)
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let gone = f.call("disposeSession", json!({"channel": SESSION})).await;
+    assert!(gone.get("error").is_none(), "{gone}");
+    f.pump();
+    f.eventually(|f| f.adapter.calls("close").len() == 2).await;
+}
