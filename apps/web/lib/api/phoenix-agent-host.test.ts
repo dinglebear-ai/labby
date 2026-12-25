@@ -37,6 +37,14 @@ test('a finished turn reads as the user message, its streamed answer and its too
   assert.deepEqual(view.approvals, [])
 })
 
+test('turns without a start time keep their place and claim no time', () => {
+  const turn = (id: string, startedAt?: string) => ({ id, ...(startedAt ? { startedAt } : {}), state: 'complete', message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: `${id} done` }] })
+  const view = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('old'), turn('now', startedAt), turn('elsewhere')] })
+  const inOrder = [...view.messages].sort((a, b) => (a.created_at_ms ?? 0) - (b.created_at_ms ?? 0))
+  assert.deepEqual(inOrder.map((message) => message.text), ['old', 'old done', 'now', 'now done', 'elsewhere', 'elsewhere done'])
+  assert.deepEqual(view.messages.map((message) => message.time_unknown ?? false), [true, true, false, false, true, true])
+})
+
 test('a running turn exposes its pending approval and question, and no final answer', () => {
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',

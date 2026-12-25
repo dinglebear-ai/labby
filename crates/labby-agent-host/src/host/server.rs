@@ -143,6 +143,12 @@ impl Dispatcher {
         self.lock().instructions_due(uri);
     }
 
+    /// Labby is stopping: end every running reply, saying so. Call it before
+    /// the agents are stopped.
+    pub fn end_sessions(&self) {
+        self.lock().end_all();
+    }
+
     /// A copy of a chat's state.
     #[must_use]
     pub fn chat_state(&self, uri: &str) -> Option<ChatState> {
