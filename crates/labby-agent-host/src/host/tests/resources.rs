@@ -995,7 +995,10 @@ async fn very_deep_folders_are_survived() {
         assert_eq!(code, rpc::INVALID_PARAMS, "{method}");
     }
     let work = desk.uri("work");
-    desk.watch(json!({"uri": work, "recursive": true})).await;
+    // The OS takes no path that long, so nobody could watch the end of it.
+    let params = json!({"uri": work, "recursive": true});
+    let code = desk.code("createResourceWatch", params).await;
+    assert_eq!(code, rpc::INVALID_PARAMS);
     desk.read("work/a.txt").await;
     // `tempfile` would recurse as deep.
     std::process::Command::new("rm")
@@ -1301,6 +1304,8 @@ async fn a_watch_does_not_look_through_a_link_put_in_place_of_a_new_folder() {
     desk.alice
         .call("subscribe", json!({"channel": channel}))
         .await;
+    // The rest may come as one change of the whole folder.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     desk.write("work/last", "");
     let mut heard = desk.changes(&channel, ("last", "added")).await;
     heard.retain(|(path, _)| path.contains("secret") || path.contains("workspaces"));
@@ -1349,4 +1354,125 @@ async fn a_watch_ends_when_its_folder_is_deleted_and_made_again() {
         desk.changes(&channel, ("src", "deleted")).await;
         desk.no_watches().await;
     }
+}
+
+#[tokio::test]
+async fn a_watch_does_not_follow_a_folder_that_is_moved_out() {
+    let mut desk = Desk::new().await;
+    for folder in ["work/a/gone", "work/a/live"] {
+        std::fs::create_dir_all(desk.top.join(folder)).unwrap();
+    }
+    for n in 0..8 {
+        std::fs::create_dir(desk.top.join(format!("work/a/live{n}"))).unwrap();
+    }
+    let work = desk.uri("work");
+    let channel = desk.watch(json!({"uri": work, "recursive": true})).await;
+    std::fs::remove_dir(desk.top.join("work/a/gone")).unwrap();
+    desk.changes(&channel, ("a/gone", "deleted")).await;
+    std::fs::rename(desk.top.join("work/a"), desk.top.join("outside/a")).unwrap();
+    desk.changes(&channel, ("a", "deleted")).await;
+    for n in 0..8 {
+        desk.write(&format!("outside/a/live{n}/secret"), "1");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    desk.write("work/last", "");
+    let heard = desk.changes(&channel, ("last", "added")).await;
+    assert_eq!(heard, [("last".to_owned(), "added".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_watch_ends_when_its_path_leads_elsewhere() {
+    let mut desk = Desk::new().await;
+    std::fs::create_dir_all(desk.top.join("work/p/src")).unwrap();
+    std::fs::create_dir_all(desk.top.join("work/q/src")).unwrap();
+    desk.write("work/p/src/f", "");
+    symlink("p", desk.top.join("work/link")).unwrap();
+    let parent_moved = |top: &std::path::Path| {
+        std::fs::rename(top.join("work/p"), top.join("work/old")).unwrap();
+    };
+    let parent_back = |top: &std::path::Path| {
+        std::fs::rename(top.join("work/old"), top.join("work/p")).unwrap();
+    };
+    let link_moved = |top: &std::path::Path| {
+        std::fs::remove_file(top.join("work/link")).unwrap();
+        symlink("q", top.join("work/link")).unwrap();
+    };
+    for path in ["p/src", "p/src/f", "link/src"] {
+        let uri = desk.uri(&format!("work/{path}"));
+        let channel = desk.watch(json!({"uri": uri})).await;
+        if path.starts_with("link") {
+            link_moved(&desk.top);
+        } else {
+            parent_moved(&desk.top);
+        }
+        let heard = desk.batch(&channel).await;
+        assert_eq!(heard, [(path.to_owned(), "deleted".to_owned())]);
+        desk.no_watches().await;
+        if !path.starts_with("link") {
+            parent_back(&desk.top);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_was_away_for_a_moment_is_not_deleted() {
+    let mut desk = Desk::new().await;
+    let src = desk.uri("work/src");
+    let channel = desk.watch(json!({"uri": src, "recursive": true})).await;
+    let (here, away) = (desk.top.join("work/src"), desk.top.join("work/away"));
+    std::fs::rename(&here, &away).unwrap();
+    std::fs::rename(&away, &here).unwrap();
+    let heard = desk.batch(&channel).await;
+    assert_eq!(heard, [("src".to_owned(), "updated".to_owned())]);
+    desk.write("work/src/after", "");
+    desk.changes(&channel, ("src/after", "added")).await;
+}
+
+/// Files made in a big new tree while its folders are still being added.
+#[tokio::test]
+async fn a_big_new_tree_is_reported_whole() {
+    let mut desk = Desk::new().await;
+    for n in 0..12_000 {
+        let folder = desk.top.join(format!("outside/big/{}/{n}", n / 100));
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let work = desk.uri("work");
+    let params = json!({"uri": work, "recursive": true, "includes": {"items": ["**/*.txt"]}});
+    let channel = desk.watch(params).await;
+    std::fs::rename(desk.top.join("outside/big"), desk.top.join("work/big")).unwrap();
+    let mut made = Vec::new();
+    for n in (0..12_000).step_by(100) {
+        let path = format!("big/{}/{n}/x.txt", n / 100);
+        desk.write(&format!("work/{path}"), "");
+        made.push(path);
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    desk.write("work/last.txt", "");
+    let heard = desk.changes(&channel, ("last.txt", "added")).await;
+    let told = |path: &String| heard.iter().any(|(p, _)| p == path || p.is_empty());
+    made.retain(|path| !told(path));
+    assert_eq!(made, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_new_folder_labby_cannot_read_does_not_hide_the_rest() {
+    let mut desk = Desk::new().await;
+    if rustix::process::getuid().is_root() {
+        return;
+    }
+    let work = desk.uri("work");
+    let channel = desk.watch(json!({"uri": work, "recursive": true})).await;
+    let new = desk.top.join("outside/new");
+    std::fs::create_dir_all(new.join("locked")).unwrap();
+    std::fs::set_permissions(new.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::rename(&new, desk.top.join("work/new")).unwrap();
+    // Again and again, since it may be anything that is not seen.
+    for _ in 0..3 {
+        desk.changes(&channel, ("", "updated")).await;
+    }
+    std::fs::remove_dir(desk.top.join("work/new/locked")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    desk.write("work/new/f", "");
+    desk.changes(&channel, ("new/f", "added")).await;
 }
