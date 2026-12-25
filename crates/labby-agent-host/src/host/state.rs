@@ -36,6 +36,10 @@ use super::replay::{DedupeWindow, ReplayRing};
 use super::{Job, Limits, Rewind, Unset};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
+mod watches;
+#[cfg(unix)]
+pub(super) use watches::Grant;
+
 /// Bits of `status` that carry activity rather than flags.
 const ACTIVITY_MASK: u32 = (1 << 5) - 1;
 const STATUS_ERROR: u32 = 2;
@@ -208,6 +212,7 @@ pub(super) struct Core {
     root_subs: HashSet<ConnId>,
     pub(super) sessions: HashMap<String, SessionEntry>,
     chats: HashMap<String, ChatEntry>,
+    watches: HashMap<String, watches::Watch>,
     terminals: HashMap<String, TerminalEntry>,
     /// The serverSeq of the last change to each owner's list of terminals.
     terminals_changed: HashMap<OwnerId, u64>,
@@ -268,6 +273,7 @@ impl Core {
             root_subs: HashSet::new(),
             sessions: HashMap::new(),
             chats: HashMap::new(),
+            watches: HashMap::new(),
             terminals: HashMap::new(),
             terminals_changed: HashMap::new(),
             shells: Some(mpsc::channel(1)),
@@ -372,6 +378,7 @@ impl Core {
                 set.remove(&conn);
             }
         }
+        self.release_watches(Some(conn));
     }
 
     fn subscribers_mut(&mut self, uri: &str) -> Option<&mut HashSet<ConnId>> {
@@ -379,6 +386,7 @@ impl Core {
             Kind::Root => Some(&mut self.root_subs),
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
+            Kind::Watch => self.watches.get_mut(uri).map(|w| &mut w.subs),
             Kind::Terminal => self.terminals.get_mut(uri).map(TerminalEntry::subs_mut),
         }
     }
@@ -395,6 +403,11 @@ impl Core {
                 .chats
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
+                .unwrap_or_default(),
+            Some(Kind::Watch) => self
+                .watches
+                .get(uri)
+                .map(|w| w.subs.iter().copied().collect())
                 .unwrap_or_default(),
             Some(Kind::Terminal) => self
                 .terminals
@@ -414,6 +427,7 @@ impl Core {
                 let chat = self.chats.get(uri)?;
                 self.sessions.get(&chat.session).map(|s| &s.owner)
             }
+            Kind::Watch => self.watches.get(uri).map(|w| &w.owner),
             Kind::Terminal => self.terminals.get(uri).map(|t| &t.owner),
         }
     }
@@ -433,6 +447,8 @@ impl Core {
                 let chat = self.chats.get(uri)?;
                 (self.channel_owner(uri) == Some(owner)).then_some(chat.inc)
             }
+            // Each watch has a URI of its own, so there is only one.
+            Kind::Watch => (self.channel_owner(uri) == Some(owner)).then_some(1),
             Kind::Terminal => self
                 .terminals
                 .get(uri)
@@ -644,6 +660,15 @@ impl Core {
             Kind::Root => to_value(&self.root_for(&self.owner_of(conn)?)),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
             Kind::Chat => to_value(&self.chats.get(uri)?.state),
+            Kind::Watch => {
+                // Its actions are not kept for replay, so the client's record
+                // leaves it out and a reconnect takes a snapshot.
+                let watch = self.watches.get_mut(uri)?;
+                watch.subscribed = true;
+                return Some(json!({
+                    "resource": uri, "state": watch.state, "fromSeq": self.seq,
+                }));
+            }
             Kind::Terminal => to_value(&self.terminals.get(uri)?.state),
         };
         let floor = self.seq;
@@ -693,6 +718,7 @@ impl Core {
         {
             record.subs.remove(uri);
         }
+        self.release_watches(None);
         if let Some(client_id) = client_id
             && self.sessions.contains_key(uri)
         {
@@ -1239,6 +1265,7 @@ impl Core {
                 }
             }
         }
+        self.release_watches(None);
     }
 
     fn drop_chat(&mut self, uri: &str) {
@@ -1466,7 +1493,7 @@ impl Core {
         }
         let reason = {
             let (session, chat) = match kind {
-                Kind::Root | Kind::Terminal => (None, None),
+                Kind::Root | Kind::Watch | Kind::Terminal => (None, None),
                 Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1646,6 +1673,8 @@ impl Core {
                 &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
                 &action,
             ),
+            // `watch_changed` sends these.
+            Kind::Watch => ReduceOutcome::OutOfScope,
             Kind::Terminal => apply_action_to_terminal(
                 &mut self
                     .terminals
@@ -1711,7 +1740,7 @@ impl Core {
             );
         }
         match kind {
-            Kind::Root | Kind::Terminal => {}
+            Kind::Root | Kind::Watch | Kind::Terminal => {}
             Kind::Session => {
                 if matches!(action, StateAction::SessionReady(_)) {
                     let chats: Vec<String> = self.sessions[channel]
@@ -1806,7 +1835,7 @@ impl Core {
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
         match kind_of(channel)? {
-            Kind::Root | Kind::Terminal => None,
+            Kind::Root | Kind::Watch | Kind::Terminal => None,
             Kind::Session => self
                 .sessions
                 .contains_key(channel)
@@ -2770,6 +2799,7 @@ impl Core {
                 ));
                 self.chats.get_mut(channel).ok_or("no default chat")?.state = from_fixture(state)?;
             }
+            Kind::Watch => return Err("watches have no fixtures".to_owned()),
             Kind::Terminal => self.seed_terminal_for_test(channel, from_fixture(state)?),
         }
         Ok(())
