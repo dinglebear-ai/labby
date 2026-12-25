@@ -39,7 +39,7 @@ labby-runtime = { path = "../labby-runtime", optional = true }
 labby-primitives = { path = "../labby-primitives" }
 reqwest.workspace = true
 uuid.workspace = true
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 rustls.workspace = true
 ed25519-dalek.workspace = true
 rusqlite.workspace = true
