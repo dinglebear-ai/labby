@@ -26,7 +26,7 @@ use ahp_types::state::{
     RootState, SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 mod automations;
@@ -212,6 +212,8 @@ pub(super) struct SessionEntry {
     unanswered: Option<String>,
     pub(super) unsaved: Unsaved,
     jobs: mpsc::UnboundedSender<Job>,
+    /// Closes when the session is removed.
+    pub(super) here: watch::Sender<()>,
 }
 
 /// What the store did not take, to be tried again.
@@ -1326,6 +1328,7 @@ impl Core {
                 unanswered: None,
                 unsaved: Unsaved::default(),
                 jobs,
+                here: watch::Sender::new(()),
             },
         );
         self.announce(uri);

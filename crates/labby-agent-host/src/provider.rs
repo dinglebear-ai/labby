@@ -230,6 +230,10 @@ const DIRECTORIES_CAPABILITY: &str = "/sessionCapabilities/additionalDirectories
 /// How long an agent may take to archive, rename or delete a session.
 const MANAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// An agent that opens a session is asked whether it hangs each time it was
+/// silent for this many times [`ProviderConfig::answer_timeout`].
+const SILENT_TIMES: u32 = 4;
+
 /// How long an agent may take to say whether it has a session.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -246,6 +250,9 @@ pub struct ProviderConfig {
     pub initialize_timeout: Duration,
     /// How long an adapter may take to open a session, with its history.
     pub open_timeout: Duration,
+    /// How long an adapter that went silent may take to answer anything, before
+    /// it counts as hanging.
+    pub answer_timeout: Duration,
     /// How long an adapter may take to close a session, whose agent it may have
     /// to stop first.
     pub close_timeout: Duration,
@@ -264,6 +271,7 @@ impl Default for ProviderConfig {
             custom: BTreeMap::new(),
             initialize_timeout: Duration::from_secs(60),
             open_timeout: Duration::from_mins(5),
+            answer_timeout: Duration::from_secs(5),
             close_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(3),
             acp_v2: false,
@@ -847,21 +855,61 @@ impl AcpProviderRuntime {
     }
 
     /// Have later starts use another process than this one, which still ends
-    /// with its last session.
-    fn take_out(&self, process: &Arc<AdapterProcess>) {
-        without(&mut lock(&self.processes), process);
+    /// with its last session. Returns whether they would have used it.
+    fn take_out(&self, process: &Arc<AdapterProcess>) -> bool {
+        without(&mut lock(&self.processes), process)
+    }
+
+    /// [`Self::take_out`] a process that hangs. Its sessions keep it, as it may
+    /// go on: nothing tells one that is stuck for good.
+    async fn set_aside_if_hung(&self, process: &Arc<AdapterProcess>) -> bool {
+        let waited = self.config.answer_timeout;
+        if !process.is_hung(waited).await {
+            return false;
+        }
+        if self.take_out(process) {
+            tracing::warn!(
+                surface = "agent_host",
+                action = "agent_hangs",
+                provider = process.provider().as_str(),
+                sessions = process.sessions().len(),
+                waited_ms = waited.as_millis(),
+                "an agent answers nothing; the next session gets a new process"
+            );
+        }
+        true
+    }
+
+    /// See to it, while an agent opens a session, that no later one waits for it
+    /// as well if it hangs. This one still gets its whole time: opening can be
+    /// all that the agent is busy with.
+    async fn watch_opening(&self, process: &Arc<AdapterProcess>) -> std::convert::Infallible {
+        let mut heard = process.listen();
+        loop {
+            tokio::time::sleep(self.config.answer_timeout * SILENT_TIMES).await;
+            let silent = !heard.has_changed().unwrap_or(false);
+            heard.mark_unchanged();
+            if silent && self.set_aside_if_hung(process).await {
+                return std::future::pending().await;
+            }
+        }
     }
 
     /// [`Self::open_session`], unless the agent takes too long over it.
     async fn open(
         &self,
-        process: &AdapterProcess,
+        process: &Arc<AdapterProcess>,
         request: &StartSession,
         params: Map<String, Value>,
     ) -> Result<(String, Value)> {
         let limit = self.config.open_timeout;
         let opening = self.open_session(process, request, params);
-        if let Ok(opened) = tokio::time::timeout(limit, opening).await {
+        let opened = tokio::select! {
+            biased;
+            opened = tokio::time::timeout(limit, opening) => opened,
+            never = self.watch_opening(process) => match never {},
+        };
+        if let Ok(opened) = opened {
             return opened;
         }
         // The part of a history that came is dropped.
@@ -1556,6 +1604,7 @@ impl AcpProviderRuntime {
         let grace = self.config.shutdown_grace;
         let mut kept = false;
         let mut unclosed = None;
+        let mut silent = false;
         if process.is_alive() {
             // Stop any running turn even when the adapter can't close sessions.
             // One that hangs may take nothing at all.
@@ -1586,7 +1635,10 @@ impl AcpProviderRuntime {
                     // One it no longer has is closed.
                     Ok(Err(AgentHostError::Provider(error))) if is_unknown_session(&error) => {}
                     Ok(Err(error)) => unclosed = Some(error.to_string()),
-                    Err(_) => unclosed = Some("it did not answer in time".to_owned()),
+                    Err(_) => {
+                        unclosed = Some("it did not answer in time".to_owned());
+                        silent = true;
+                    }
                 }
             } else {
                 unclosed = Some("it cannot close one session by itself".to_owned());
@@ -1603,6 +1655,10 @@ impl AcpProviderRuntime {
         }
         drop(reservation);
         self.stop_if_idle(&process).await;
+        if silent {
+            // This session's next start is not to wait for it.
+            self.set_aside_if_hung(&process).await;
+        }
         // Other sessions keep the adapter running, and so maybe this one.
         let failed = unclosed.filter(|_| process.is_alive()).map(|why| {
             let agent = process.provider().as_str();
@@ -1616,13 +1672,19 @@ impl AcpProviderRuntime {
     }
 }
 
-/// Take `process` out of the ones that starts can use.
-fn without(processes: &mut HashMap<ProcessKey, ProcessSlot>, process: &Arc<AdapterProcess>) {
+/// Take `process` out of the ones that starts can use. Returns whether it was
+/// one.
+fn without(
+    processes: &mut HashMap<ProcessKey, ProcessSlot>,
+    process: &Arc<AdapterProcess>,
+) -> bool {
+    let before = processes.len();
     processes.retain(|_, slot| {
         !slot
             .get()
             .is_some_and(|running| Arc::ptr_eq(running, process))
     });
+    processes.len() < before
 }
 
 /// Open a session the agent names in its answer: `session/new` or

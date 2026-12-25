@@ -19,7 +19,7 @@ use ahp_types::state::{
     SessionState,
 };
 use serde_json::{Value, json};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 mod automations;
@@ -2383,6 +2383,11 @@ async fn rename<S, P, A, M>(
 /// its agent, which may first have to finish starting.
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long the agent of a session that was removed may go on starting, so that
+/// it can still close the session. Longer than [`CLOSE_WAIT`]: a client that
+/// waits is told that the agent may have the session, not that it closed it.
+const LATE_START: std::time::Duration = std::time::Duration::from_secs(35);
+
 /// Remove a session and answer once its agent has closed it, so that something
 /// else can go on with the agent's session.
 async fn dispose_and_wait<S, P, A, M>(
@@ -3565,7 +3570,7 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (id, owner, provider, directories, title, created_at, updated_at, exits, extras) = {
+    let (id, owner, provider, directories, title, created_at, updated_at, exits, extras, here) = {
         let core = inner.dispatcher.lock();
         let Some(entry) = core.sessions.get(uri) else {
             if has_slot {
@@ -3607,6 +3612,7 @@ where
             updated_at.filter(|_| reading),
             exits,
             entry.extras.clone(),
+            entry.here.subscribe(),
         )
     };
     let mut extras = extras;
@@ -3639,7 +3645,7 @@ where
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
     let asked_for = resume.clone();
-    let outcome = launch(
+    let launching = launch(
         inner,
         &id,
         &owner,
@@ -3650,8 +3656,15 @@ where
         fork,
         extras,
         created_at.is_none(),
-    )
-    .await;
+    );
+    let outcome = tokio::select! {
+        biased;
+        outcome = launching => outcome,
+        () = removed_for(here, LATE_START) => {
+            inner.revoke_mcp(&id);
+            Err("the session was removed while its agent started".into())
+        }
+    };
     let (account_id, started) = match outcome {
         Ok(started) => started,
         Err(message) => {
@@ -3724,6 +3737,12 @@ where
         entry.extras.unprompted = true;
     }
     Ok((record, asked))
+}
+
+/// Wait until a session has been gone for this long.
+async fn removed_for(mut here: watch::Receiver<()>, long: std::time::Duration) {
+    while here.changed().await.is_ok() {}
+    tokio::time::sleep(long).await;
 }
 
 /// Most turns of a chat whose use is shown again.

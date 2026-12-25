@@ -53,6 +53,8 @@ pub const STRAY_RESPONSE_METHOD: &str = "_labby/stray_response";
 /// Notification method telling clients the host answered an agent request
 /// itself, as ACP requires on cancel and close.
 pub const REQUEST_SETTLED_METHOD: &str = "_labby/request_settled";
+/// Request that no agent has to know: any answer shows that it still reads.
+const ARE_YOU_THERE_METHOD: &str = "_labby/are_you_there";
 /// Notification method sent before `session/load` starts replaying history.
 pub const HISTORY_STARTED_METHOD: &str = "_labby/history_started";
 /// Notification method sent once `session/load` has answered, after every
@@ -217,6 +219,8 @@ pub(super) struct AdapterProcess {
     pending: Arc<Mutex<Pending>>,
     routing: Arc<Mutex<Routing>>,
     alive: Arc<AtomicBool>,
+    /// Marked at each line that it writes to stdout.
+    heard: watch::Sender<()>,
     initialize: Mutex<Option<Value>>,
     /// Operations in flight. Taking a lease and retiring an idle process both
     /// hold this lock, so a process is never retired under a new lease.
@@ -355,6 +359,7 @@ impl AdapterProcess {
             pending: Arc::default(),
             routing: Arc::default(),
             alive: Arc::new(AtomicBool::new(true)),
+            heard: watch::Sender::new(()),
             initialize: Mutex::new(None),
             leases: Mutex::new(0),
             v2: Mutex::default(),
@@ -396,6 +401,24 @@ impl AdapterProcess {
 
     pub(super) fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    /// Tells of each line that it writes from now on.
+    pub(super) fn listen(&self) -> watch::Receiver<()> {
+        self.heard.subscribe()
+    }
+
+    /// Whether it runs but does nothing any more, not even refuse a request that
+    /// it does not know within `limit`, as JSON-RPC has it.
+    pub(super) async fn is_hung(&self, limit: Duration) -> bool {
+        let mut heard = self.listen();
+        let sign = async {
+            tokio::select! {
+                _ = heard.changed() => {}
+                _ = self.request(ARE_YOU_THERE_METHOD, json!({}), Follow::Nothing) => {}
+            }
+        };
+        tokio::time::timeout(limit, sign).await.is_err() && self.is_alive()
     }
 
     /// The adapter's `initialize` result, once it has answered.
@@ -1045,6 +1068,7 @@ async fn read_stdout(
                 break;
             }
         };
+        process.heard.send_replace(());
         if line.trim().is_empty() {
             continue;
         }

@@ -399,6 +399,8 @@ code:
 | Index of a repository | 128 MiB | the changeset shows an error |
 | File that a changeset puts back or shows as it was | 64 MiB | the operation or read is refused |
 | Opening a session | 5 minutes in all, with its history | the start fails and says so; an agent that nothing else uses is stopped |
+| Session removed while its agent starts | 35 seconds more | the start is given up and its slot is free; a session that the agent opens later is closed |
+| Agent that hangs | silent for 20 seconds while it opens a session, or for the 10 that it has to close one, and then no answer to anything for 5. It is asked with the ACP extension request `_labby/are_you_there`, which an agent may refuse like any method it does not know | the next session or message starts a new process. The sessions that use the old one keep it, in case it goes on, and it is stopped with the last of them |
 | Ending a stopped turn | 30 seconds | an agent that has not ended it hangs: its session is closed as if the agent had exited, and the next message starts it again |
 | Agent that does not start | 3 tries in a row for one agent and account | it is left alone for about 1 second, then longer after each failed try, up to about a minute; until then a message fails at once, with the last reason |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
@@ -436,7 +438,7 @@ a message again by itself, because the agent may already have acted on it.
 
 | What fails | What happens |
 | --- | --- |
-| An agent exits or hangs | the reply ends with the reason; the next message starts the agent again |
+| An agent exits or hangs | the reply ends with the reason, with an agent that hangs once you stop it; the next message starts the agent again |
 | The disk is full, or the session database refuses a change | running sessions go on, but no agent starts or starts again; Labby saves again after about 1 second, then waits longer each time, up to about a minute. A restart before that loses the change |
 | The session index cannot be read | listing fails with the reason instead of showing no sessions, and so does `reconnect` for a session Labby does not hold (use `initialize`); running sessions go on, and the next listing reads it again |
 | A client does not keep up | its connection closes with WebSocket code 1013 and the reason; it can connect again |
@@ -808,7 +810,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/titleChanged` from the host, so without an `origin` in its envelope | `session_info_update` title, and the title the agent stored when it differs from the one it was given |
 | `session/titleChanged` from a client | `session/set_title`, when the agent offers it, one at a time so that the last title stays. The host keeps the title for every agent. When no agent of that kind has run since Labby started, the host cannot know what it offers, so the title waits for the session's next start. A title that the agent gave before a client's, or that it gives while the client's is on its way, does not come back; a new one after that shows. When the host knew of no title from the agent, one that a replay tells before the agent has the client's counts as given before. A refusal reaches clients under `_meta.acp` with `method` `session/titleChanged` |
 | `disposeSession` with `_meta.acp.delete` `true` | `session/delete`: the agent removes its own history of the session too. A plain `disposeSession` only takes the session out of Labby. If the agent cannot delete, refuses or takes over 10 seconds, for a moved Codex chat with each account, the command fails with that reason and the session stays. Asking again is safe: a session the agent no longer has counts as deleted. A client that disconnects meanwhile does not stop it |
-| `disposeSession` with `_meta.acp.wait` `true` | `session/close`: a plain `disposeSession` is answered at once, and with this it is answered once the agent has closed the session, so that something else can go on with it. The session leaves Labby either way. If the agent refuses or does not answer `session/close` within 10 seconds, or all of it takes over 30 seconds, as when the agent is still starting, the command fails and says that the agent may still have the session open |
+| `disposeSession` with `_meta.acp.wait` `true` | `session/close`: a plain `disposeSession` is answered at once, and with this it is answered once the agent has closed the session, so that something else can go on with it. The session leaves Labby either way. If the agent refuses or does not answer `session/close` within 10 seconds, or all of it takes over 30 seconds, as when the agent is still starting (which is given up 35 seconds after the session was removed), the command fails and says that the agent may still have the session open |
 | `session/metaChanged` `_meta.acpOffers` | which of `fork`, `delete` and `title` this session's agent takes, so a client can show only what works. Missing means none, or not known yet: the host learns it when the session starts, and again after Labby restarts |
 | `session/metaChanged` `_meta.acpAuth` | the answer to `auth/status`, asked at each start when the agent offers it, then `auth/status_update`. Not asked for a Claude account whose token Labby gives each session: the process's own login says nothing about it. An agent process that sessions of several owners share is not asked either, and what its first owner was shown goes away when a second one joins |
 | `session/metaChanged` `_meta.acpQuota` | `quota/status` and `quota/status_update`, the same way |
@@ -1131,6 +1133,10 @@ each turn and before it goes back in the session:
   session is free, the agent opens it anew and knows what was written
   meanwhile. Those turns are not added to the chat that clients already have;
   a new host session on the same agent session shows them.
+
+The same goes for a Claude Code in an agent process of this host that
+[hangs](#files-and-limits) and still runs for other sessions: its session is
+free once the last of those closes and the process ends.
 
 The host reads this from the records that Claude Code keeps of its running
 processes in `sessions/` under its config folder. It cannot tell when Claude
