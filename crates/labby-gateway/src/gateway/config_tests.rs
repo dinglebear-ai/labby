@@ -251,6 +251,23 @@ fn load_gateway_config_errors_name_the_place_and_never_the_contents() {
 }
 
 #[test]
+fn load_gateway_config_refuses_a_file_a_failed_save_emptied() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "").unwrap();
+    load_gateway_config(&path).expect("an empty first config is valid");
+    std::fs::write(
+        labby_runtime::gateway_config::last_good_config_path(&path),
+        "config_version = 1\n",
+    )
+    .unwrap();
+    assert_eq!(
+        load_gateway_config(&path).unwrap_err().kind(),
+        "invalid_param"
+    );
+}
+
+#[test]
 fn load_gateway_config_reads_existing_upstreams() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
