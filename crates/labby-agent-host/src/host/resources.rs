@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use self::place::{Closed, Fence, Last, Place, failed, id_of, step};
-use super::dispatchable::file_uri;
+use super::dispatchable::{file_uri, text_in};
 use super::server::{Dispatcher, params, reply};
 use super::state::{ConnId, Grant, RpcError, canvases, rpc_error};
 
@@ -179,6 +179,10 @@ impl Files {
                 let p: ResourceReadParams = params(raw)?;
                 if changesets::is_blob(&p.uri) {
                     let data = changesets::read_blob(self, conn, &p.uri)?;
+                    let size = data.len() as u64;
+                    return read_out(io::Cursor::new(data), size, &p);
+                }
+                if let Some(data) = text_in(&p.uri) {
                     let size = data.len() as u64;
                     return read_out(io::Cursor::new(data), size, &p);
                 }

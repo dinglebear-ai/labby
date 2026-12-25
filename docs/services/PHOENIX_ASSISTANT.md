@@ -22,8 +22,8 @@ command, a path, the old and new text of an edit, each field in full. Long input
 scrolls inside the card, which then gives its length, and the answers stay below
 it. Input that its fields cannot show exactly, such as text that is not JSON or a
 number too large for the browser, shows as it was sent. The card also lists the
-file changes that a host announces for the call, and says so when no input came at
-all. Everything on it is the agent's text and is never read as markup. Characters
+file changes that a host announces for the call, with their old and new text when
+the announcement holds it, and says so when no input came at all. Everything on it is the agent's text and is never read as markup. Characters
 that draw nothing or change the direction of text show by their code, such as
 `[U+202E]`. The row of the call in the timeline stays a one-line summary.
 

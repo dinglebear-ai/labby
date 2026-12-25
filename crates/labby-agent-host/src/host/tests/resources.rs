@@ -1798,3 +1798,24 @@ async fn a_saved_file_swapped_for_a_link_opens_nothing_else() {
         ahp::NOT_FOUND
     );
 }
+
+/// An approval refers to the text of a file change this way.
+#[tokio::test]
+async fn text_in_its_own_address_reads_as_that_text() {
+    let mut desk = Desk::new().await;
+    let uri = crate::host::text_uri("one\ntwo é");
+    let read = desk.ok("resourceRead", json!({"uri": uri})).await;
+    assert_eq!(read["data"], "one\ntwo é");
+    assert_eq!(read["encoding"], "utf-8");
+    let part = desk
+        .ok(
+            "resourceRead",
+            json!({"uri": uri, "position": 4, "length": 3}),
+        )
+        .await;
+    assert_eq!(part["data"], "two");
+    for bad in ["data:text/plain;charset=utf-8;base64,%", "data:,x"] {
+        let refused = desk.ask("resourceRead", json!({"uri": bad})).await;
+        assert!(refused.get("error").is_some(), "{refused}");
+    }
+}
