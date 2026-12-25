@@ -184,7 +184,7 @@ impl VerifiedOAuthGrant {
 
     /// The person's address if Labby would still renew the grant on what it
     /// knows now, without asking the provider. The product's own sign-in gate
-    /// is not asked.
+    /// is asked only who is an administrator, not whether it still admits them.
     pub async fn renewable_email(&self) -> Result<Option<String>, crate::error::AuthError> {
         let state = &self.state;
         let kind = state.inbound_provider.kind();
@@ -193,7 +193,8 @@ impl VerifiedOAuthGrant {
             let Some(email) = credential.await?.and_then(|row| row.email) else {
                 return Ok(None);
             };
-            let allowed = state.is_email_explicitly_allowed(&email).await?;
+            let allowed = state.is_email_explicitly_allowed(&email).await?
+                && self.keeps_scope(&email).await?;
             return Ok(allowed.then_some(email));
         }
         let identity = state
@@ -206,8 +207,12 @@ impl VerifiedOAuthGrant {
         let lasts = state.config.inbound_identity_ttl(kind).as_secs();
         let until = verified_at.saturating_add(i64::try_from(lasts).unwrap_or(i64::MAX));
         let allowed = until > crate::util::now_unix()
-            && state.config.scope_allowed(kind, &email, &self.scope)
-            && state.is_email_authorized(&email).await?;
+            && state.is_email_authorized(&email).await?
+            && self.keeps_scope(&email).await?;
         Ok(allowed.then_some(email))
+    }
+
+    async fn keeps_scope(&self, email: &str) -> Result<bool, crate::error::AuthError> {
+        crate::authorize::may_hold_scope(&self.state, &self.subject, Some(email), &self.scope).await
     }
 }

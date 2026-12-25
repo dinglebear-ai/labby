@@ -432,7 +432,7 @@ fn has_admin_scope(scope: &str) -> bool {
 /// Whether today's policy lets an admitted person hold `scope`. An `:admin`
 /// scope is for the configured administrators and, where the login allows it,
 /// for people the product made administrators itself.
-async fn may_hold_scope(
+pub(crate) async fn may_hold_scope(
     state: &AuthState,
     subject: &str,
     email: Option<&str>,

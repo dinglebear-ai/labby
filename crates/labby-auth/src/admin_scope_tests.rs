@@ -360,6 +360,33 @@ async fn an_admin_refresh_token_ends_with_the_administrator_role() {
     assert_eq!(kept.scope, "lab:read lab");
 }
 
+/// What stays open for a client asks whether its grant would still be renewed.
+#[tokio::test]
+async fn an_admin_grant_stops_being_renewable_with_the_role() {
+    let person = Fixture::new(&["admin@example.com"], Some(true)).await;
+    let state = Arc::new(person.state.clone());
+    let mut grants = Vec::new();
+    for scope in [ADMIN_SCOPES, "lab"] {
+        let code = person.sign_in(scope).await["code"].clone();
+        let token = person.redeem(&code).await.unwrap().access_token;
+        let claims =
+            jsonwebtoken::dangerous::insecure_decode::<crate::jwt::AccessClaims>(&token).unwrap();
+        grants.push(
+            crate::auth_context::VerifiedOAuthGrant::from_claims(&state, &claims.claims).unwrap(),
+        );
+    }
+    let [admin, member] = &grants[..] else {
+        unreachable!()
+    };
+    assert!(admin.renewable_email().await.unwrap().is_some());
+    let gate = person.durable.as_ref().unwrap();
+    gate.answers(Err(AuthError::Server("the store cannot tell".into())));
+    assert!(admin.renewable_email().await.is_err());
+    gate.answers(Ok(false));
+    assert!(admin.renewable_email().await.unwrap().is_none());
+    assert!(member.renewable_email().await.unwrap().is_some());
+}
+
 /// Repeating a refresh inside its grace window returns the stored answer, so it
 /// asks the same question.
 #[tokio::test]
