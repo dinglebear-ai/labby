@@ -312,6 +312,10 @@ function extractReqwestUrl(error: string): string | undefined {
   return error.match(/url \(([^)]+)\)/)?.[1]
 }
 
+/** The Rust type the MCP transport puts in front of the cause of a failure. */
+const TRANSPORT_TYPE_NAME = /(?:Send message error )?Transport \[[^[\]]*\] error: /g
+
+/** Product copy for a probe or connect error: never a Rust type name. */
 export function humanizeProbeError(lastError: string | undefined, config: BackendGatewayConfigView): string | undefined {
   if (!lastError) {
     return undefined
@@ -327,7 +331,9 @@ export function humanizeProbeError(lastError: string | undefined, config: Backen
     return `Authentication is required by ${target}. Configure \`bearer_token_env\` with a valid upstream token, then reload this gateway.`
   }
 
+  // The gateway leaves the address out of a failed request, so name the configured one.
   const url = extractReqwestUrl(lastError)
+    ?? (lastError.includes('Client error: error sending request') ? target : undefined)
   if (url) {
     return `Could not connect to ${url}. The upstream did not complete the MCP initialize request. Verify the server is running, reachable, and speaking MCP.`
   }
@@ -340,7 +346,7 @@ export function humanizeProbeError(lastError: string | undefined, config: Backen
     return `The gateway timed out while waiting for ${target} to respond during MCP initialization.`
   }
 
-  return lastError
+  return lastError.replace(TRANSPORT_TYPE_NAME, '')
 }
 
 function buildWarnings(probe: GatewayProbeStatus): GatewayWarning[] {
