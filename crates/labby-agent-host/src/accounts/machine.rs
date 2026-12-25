@@ -12,6 +12,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use sha2::{Digest as _, Sha256};
+
 use super::{CODEX_HOME_ENV, codex, login};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 
@@ -55,10 +59,6 @@ fn not_open_to(owner: &OwnerId) -> String {
         );
     }
     message
-}
-
-pub(super) fn new_id() -> AccountId {
-    AccountId::new(format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()))
 }
 
 pub(crate) fn is(id: &AccountId) -> bool {
@@ -109,6 +109,47 @@ impl Machine {
         Err(AgentHostError::InvalidRequest(not_open_to(owner)))
     }
 
+    /// The id of `owner`'s account for the login of `provider`: the same each
+    /// time it is added, so its chats are its own again. Another folder gets
+    /// another id, since it holds other chats.
+    pub(super) fn id(&self, owner: &OwnerId, provider: ProviderKind) -> Result<AccountId> {
+        let folder = match provider {
+            ProviderKind::Codex => self
+                .codex_home
+                .clone()
+                .ok_or_else(|| AgentHostError::InvalidRequest(NO_HOME.into()))?,
+            _ => {
+                let usual = self.claude_home()?.join(".claude");
+                self.claude_config.clone().unwrap_or(usual)
+            }
+        };
+        // No part but the last can hold a NUL.
+        let named = format!("{}\0{owner}\0{}", provider.as_str(), folder.display());
+        let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(named));
+        Ok(AccountId::new(format!("{ID_PREFIX}{digest}")))
+    }
+
+    /// Whether `owner` may use `account`, and it is the login here now. In
+    /// another folder it would have the chats of another.
+    pub(super) fn expect(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+    ) -> Result<()> {
+        self.allow(owner)?;
+        if self.id(owner, provider)? == *account {
+            return Ok(());
+        }
+        let (name, variable) = match provider {
+            ProviderKind::Codex => ("Codex", CODEX_HOME_ENV),
+            _ => ("Claude", CLAUDE_CONFIG_ENV),
+        };
+        Err(AgentHostError::InvalidRequest(format!(
+            "this account is this machine's own {name} login in another folder than Labby uses now; set {variable} and HOME for Labby back to what they were and restart it, or remove the account and add the login again, which starts without the old chats"
+        )))
+    }
+
     /// What an agent needs in its environment to run on the machine's login.
     pub(super) fn env(&self, provider: ProviderKind) -> Result<BTreeMap<String, SecretValue>> {
         let (name, folder) = match provider {
@@ -144,10 +185,11 @@ impl Machine {
     pub(super) async fn status(
         &self,
         owner: &OwnerId,
+        account: &AccountId,
         provider: ProviderKind,
         program: &std::path::Path,
     ) -> Result<(bool, String)> {
-        self.allow(owner)?;
+        self.expect(owner, provider, account)?;
         let (folder, args) = match provider {
             ProviderKind::Codex => (self.codex_home()?, ["login", "status"]),
             _ => (self.claude_home()?, ["auth", "status"]),

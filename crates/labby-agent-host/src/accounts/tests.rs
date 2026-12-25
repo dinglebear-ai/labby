@@ -555,17 +555,106 @@ fn provider_names_round_trip_and_refuse_bad_names() {
 
 /// Accounts on a made-up machine whose own logins only `user-jake` may use.
 pub(super) fn on_a_machine() -> (tempfile::TempDir, Accounts) {
-    let (dir, mut accounts) = fixture();
-    let codex_home = dir.path().join("home/.codex");
-    std::fs::create_dir_all(&codex_home).unwrap();
-    std::fs::write(codex_home.join("auth.json"), "the machine's login").unwrap();
-    accounts.machine = machine::Machine {
-        owners: vec![owner("user-jake")],
-        home: Some(dir.path().join("home")),
-        claude_config: None,
-        codex_home: Some(codex_home),
-    };
+    let (dir, accounts) = fixture();
+    let accounts = accounts.on_machine(owner("user-jake"), &dir.path().join("home"));
     (dir, accounts)
+}
+
+impl Accounts {
+    /// On a made-up machine with this home, whose logins are open to `owner`.
+    pub(crate) fn on_machine(mut self, owner: OwnerId, home: &Path) -> Self {
+        let codex_home = home.join(".codex");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::write(codex_home.join("auth.json"), "the machine's login").unwrap();
+        self.machine = machine::Machine {
+            owners: vec![owner],
+            home: Some(home.to_path_buf()),
+            claude_config: None,
+            codex_home: Some(codex_home),
+        };
+        self
+    }
+}
+
+/// Its chats name the account, so they are its own again. Nothing else that
+/// was set for it comes back by itself.
+#[tokio::test]
+async fn the_machines_login_added_again_is_the_same_account() {
+    let (_dir, accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let add = |label| accounts.add_machine_login(&jake, provider, label);
+        let before = add("machine").await.unwrap();
+        accounts.set_default(&jake, &before.id).await.unwrap();
+        let members = vec![before.id.clone()];
+        let pool = accounts.create_pool(&jake, provider.as_str(), members);
+        let pool = pool.await.unwrap();
+        let began = Instant::now();
+        accounts.remove(&jake, &before.id).await.unwrap();
+        let gone = accounts.resolve(&jake, provider, Some(&before.id)).await;
+        let gone = gone.unwrap_err();
+        assert_eq!(gone.kind(), "not_found");
+        assert!(gone.to_string().contains("--machine-login"), "{gone}");
+
+        let again = add("another name").await.unwrap();
+        assert_eq!(again.id, before.id);
+        assert!(!again.is_default);
+        let launch = accounts.resolve(&jake, provider, Some(&before.id)).await;
+        assert_eq!(launch.unwrap().account_id, before.id);
+        // Agents that run on it since before still do.
+        assert!(!accounts.claude_reports.is_old_login(&before.id, began));
+        let pools = accounts.pools(&jake).await.unwrap();
+        let left = pools.iter().find(|other| other.id == pool.id).unwrap();
+        assert_eq!((left.accounts.len(), &left.active), (0, &None));
+        // Put back, it still waits for its owner to pick it.
+        let change = PoolChange {
+            accounts: Some(vec![again.id.clone()]),
+            ..PoolChange::default()
+        };
+        let back = accounts.update_pool(&jake, &pool.id, change).await.unwrap();
+        assert_eq!((back.accounts, back.active), (vec![again.id], None));
+    }
+}
+
+/// Another person's, agent's or folder's login is never taken for it.
+#[tokio::test]
+async fn only_the_same_login_of_the_machine_is_the_same_account() {
+    let (dir, mut accounts) = on_a_machine();
+    let (jake, eli) = (owner("user-jake"), owner("user-eli"));
+    accounts.machine.owners.push(eli.clone());
+    let mut ids = Vec::new();
+    for elsewhere in [false, true] {
+        if elsewhere {
+            let folder = Some(dir.path().join("elsewhere"));
+            accounts.machine.claude_config.clone_from(&folder);
+            accounts.machine.codex_home = folder;
+        }
+        for who in [&jake, &eli] {
+            for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+                let added = accounts.add_machine_login(who, provider, "machine").await;
+                let id = added.unwrap().id;
+                assert!(is_machine_login(&id));
+                accounts.remove(who, &id).await.unwrap();
+                ids.push(id);
+            }
+        }
+    }
+    // Nor does one that stays an account when Labby gets another folder.
+    let codex = accounts.add_machine_login(&jake, ProviderKind::Codex, "machine");
+    let codex = codex.await.unwrap().id;
+    accounts.machine.codex_home = Some(dir.path().join("home/.codex"));
+    let moved = accounts.resolve(&jake, ProviderKind::Codex, Some(&codex));
+    let moved = moved.await.unwrap_err();
+    assert_eq!(moved.kind(), "invalid_param");
+    assert!(moved.to_string().contains("CODEX_HOME"), "{moved}");
+    let health = accounts.check(&jake, &codex).await.unwrap();
+    assert!(!health.ready && health.message.contains("CODEX_HOME"));
+    let different: std::collections::BTreeSet<_> = ids.iter().map(AccountId::as_str).collect();
+    assert_eq!(different.len(), 8, "{ids:?}");
+    // Naming the usual folder leads to the same chats.
+    accounts.machine.claude_config = Some(dir.path().join("home/.claude"));
+    let named = accounts.add_machine_login(&jake, ProviderKind::Claude, "machine");
+    assert_eq!(named.await.unwrap().id, ids[0]);
 }
 
 #[tokio::test]

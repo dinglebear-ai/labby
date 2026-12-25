@@ -72,6 +72,16 @@ pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Ac
     let machine_login = machine::is(&row.id);
     let is_default = !has_default && !machine_login;
     let created_at = jiff::Timestamp::now();
+    // Removing an account leaves its rows here. The machine's own login comes
+    // back with its old id, but not into a pool by itself.
+    tx.execute(
+        "DELETE FROM pool_members WHERE account_id = ?1",
+        [row.id.as_str()],
+    )?;
+    tx.execute(
+        "UPDATE pools SET active = '' WHERE active = ?1",
+        [row.id.as_str()],
+    )?;
     let inserted = tx.execute(
         "INSERT INTO accounts (id, owner, provider, label, sealed, is_default, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -207,6 +217,11 @@ pub(super) fn remove(
 }
 
 pub(super) fn no_account(id: &AccountId) -> AgentHostError {
+    if machine::is(id) {
+        return AgentHostError::NotFound(format!(
+            "account {id}, this machine's own login, which was removed; add that login again under Settings, Agent accounts, or with `labby auth account add claude|codex NAME --machine-login`, and its chats go on if it is still in the same folder"
+        ));
+    }
     AgentHostError::NotFound(format!(
         "account {id}; it may have been removed, and `labby auth account list` shows the ones you have"
     ))

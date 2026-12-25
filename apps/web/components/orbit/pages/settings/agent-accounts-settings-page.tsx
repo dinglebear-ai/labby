@@ -400,10 +400,10 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
         open={removing !== undefined}
         title={`Remove ${removing ? named(removing) : 'this account'}?`}
         description={`${removing?.machine_login
-          ? 'Sessions that use it can no longer start. The machine itself stays signed in.'
+          ? 'Its chats can no longer go on, or be deleted from the agent, until you add this login again. The machine itself stays signed in.'
           : removing?.provider === 'codex'
-          ? 'Labby deletes this Codex login. Sessions that use it can no longer start.'
-          : 'Labby deletes the stored token. Sessions that use it can no longer start. The token itself stays valid at Anthropic.'} A pool it is in goes on with its other accounts.`}
+          ? 'Labby deletes this Codex login and the chat history in its folder. Its chats can no longer go on.'
+          : 'Labby deletes the stored token. Its chats can no longer go on. Claude keeps their history, and Labby can no longer delete it there, also not after you add the login again. The token itself stays valid at Anthropic.'} A pool it is in goes on with its other accounts.`}
         confirmLabel="Remove account"
         busy={busy !== undefined}
         onOpenChange={(open) => { if (!open) setRemoving(undefined) }}

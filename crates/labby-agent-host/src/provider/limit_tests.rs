@@ -225,3 +225,58 @@ async fn a_deleted_chat_leaves_nothing_with_its_old_account() {
     assert_eq!(left(&one), Vec::<PathBuf>::new());
     agent.runtime.shutdown().await;
 }
+
+/// A chat of an account that was removed cannot be deleted from its agent, and
+/// that says what to do. The machine's own login, added again, has it back.
+#[tokio::test]
+async fn a_chat_is_deleted_once_the_machines_login_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (script, home) = (dir.path().join("agent.py"), dir.path().join("home"));
+    std::fs::write(&script, AGENT).unwrap();
+    let jake = OwnerId::new("jake");
+    let accounts = Accounts::memory(dir.path().join("codex"), Arc::new(NoSecrets))
+        .unwrap()
+        .on_machine(jake.clone(), &home);
+    let add = |label| accounts.add_machine_login(&jake, ProviderKind::Codex, label);
+    let account = add("machine").await.unwrap().id;
+    let config = ProviderConfig {
+        codex: LaunchSpec {
+            command: "python3".into(),
+            args: vec![script.to_string_lossy().into_owned()],
+            env: BTreeMap::new(),
+        },
+        shutdown_grace: Duration::from_millis(500),
+        ..ProviderConfig::default()
+    };
+    let store = SqliteSessionStore::memory().unwrap();
+    let mut agent = connect_with(dir.path(), store, config, accounts.clone(), "codex").await;
+    let params = json!({"channel": CustomAgent::SESSION, "provider": "codex",
+        "workingDirectories": ["file:///tmp"], "config": {"account": account}});
+    let created = agent.call("createSession", params).await;
+    assert!(created.get("error").is_none(), "{created}");
+    let dispatcher = agent.dispatcher.clone();
+    eventually(|| {
+        dispatcher
+            .session_state(CustomAgent::SESSION)
+            .is_some_and(|state| state.lifecycle == SessionLifecycle::Ready)
+    })
+    .await;
+    let day = home.join(".codex/sessions/2026/12/25");
+    let files = || std::fs::read_dir(&day).unwrap().count();
+    assert_eq!(files(), 1);
+
+    accounts.remove(&jake, &account).await.unwrap();
+    let delete = json!({"channel": CustomAgent::SESSION, "_meta": {"acp": {"delete": true}}});
+    let refused = agent.call("disposeSession", delete.clone()).await;
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("was removed from Labby"), "{why}");
+    assert!(why.contains("add codex NAME --machine-login"), "{why}");
+    assert_eq!(files(), 1);
+    assert!(dispatcher.session_state(CustomAgent::SESSION).is_some());
+
+    add("machine again").await.unwrap();
+    let answer = agent.call("disposeSession", delete).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(files(), 0);
+    agent.runtime.shutdown().await;
+}
