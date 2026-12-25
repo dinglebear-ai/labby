@@ -2572,6 +2572,9 @@ impl Core {
         {
             self.enqueue(uri, Job::PersistExtras(None));
         }
+        if let Some(run) = self.run_asked(uri) {
+            self.enqueue(uri, Job::Asked(run));
+        }
     }
 
     /// What to keep of a session's extras now. `None` for one that never

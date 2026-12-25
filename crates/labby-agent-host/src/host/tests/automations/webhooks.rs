@@ -813,6 +813,23 @@ async fn an_event_no_agent_was_asked_starts_again_after_a_restart() {
     drop(starts);
 }
 
+/// A turn can wait in Labby for what its agent does first.
+#[tokio::test]
+async fn an_event_whose_prompt_waits_starts_again_after_a_restart() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("wait")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "running")).await;
+    turn_of(&mut alice, &entry["runs"][0]["primarySession"]).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let later = rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default()).await;
+    later.entry("alice", runs(1, "running")).await;
+    assert_eq!(later.starts(), 1);
+}
+
 /// The turn of a conversation that goes on begins before its agent runs again.
 #[tokio::test]
 async fn an_event_waits_for_the_agent_of_its_conversation_also_over_a_restart() {

@@ -411,7 +411,15 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
     async fn client_action(&self, context: MapContext<'_, P>, channel: &str, action: &StateAction) {
         let kind = super::dispatchable::type_of(action);
         self.0.lock().unwrap().push(kind);
-        if matches!(action, StateAction::ChatTurnStarted(_)) {
+        let turn = match action {
+            StateAction::ChatTurnStarted(start) => Some(&start.message.text),
+            _ => None,
+        };
+        // As a mapper whose agent still answers a stop or a change.
+        if turn.is_some_and(|text| text.starts_with("wait\n")) {
+            return;
+        }
+        if turn.is_some() {
             let uri = context.dispatcher.session_uri(context.session);
             context.dispatcher.prompted(&uri);
         }

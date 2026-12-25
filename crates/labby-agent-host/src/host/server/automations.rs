@@ -656,22 +656,19 @@ async fn start<S, P, A, M>(
     tokio::spawn(run_session(Arc::downgrade(inner), session, jobs));
 }
 
-/// A turn is about to go to its agent. If it is an event's, a restart must not
-/// send that again.
-pub(super) async fn asking<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, chat: &str, turn: &str) {
+/// The agent is sent the message of a run. If that has an event, a restart must
+/// not send it again.
+pub(super) async fn asked<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, run: &str) {
     let Some(automations) = inner.automations.get() else {
         return;
     };
-    let Some(run) = inner.dispatcher.lock().run_of_turn(chat, turn) else {
-        return;
-    };
-    if let Err(error) = automations.store.forget_event(&run).await {
+    if let Err(error) = automations.store.forget_event(run).await {
         tracing::warn!(
             surface = "agent_host",
             action = "automation.start",
-            run = last_part(&run),
+            run = last_part(run),
             kind = error.kind(),
-            "could not store that a run's agent is asked; if Labby restarts before the run's end is stored, it is asked again"
+            "could not store that a run's agent was asked; if Labby restarts before the run's end is stored, it is asked again"
         );
     }
 }

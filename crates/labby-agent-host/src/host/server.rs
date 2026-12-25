@@ -2093,6 +2093,7 @@ async fn run_session<S, P, A, M>(
             }
             Job::ReadHistory(permit) => read_history(&inner, &uri, &session, permit).await,
             Job::Archive => sync_archive(&inner, &uri).await,
+            Job::Asked(run) => automations::asked(&inner, &run).await,
             Job::Rename => {
                 let waits = {
                     let core = inner.dispatcher.lock();
@@ -2146,9 +2147,6 @@ async fn run_session<S, P, A, M>(
                     .is_err()
                 {
                     continue;
-                }
-                if let StateAction::ChatTurnStarted(start) = &*action {
-                    automations::asking(&inner, &channel, &start.turn_id).await;
                 }
                 let context = MapContext {
                     provider: &inner.provider,

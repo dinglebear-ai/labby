@@ -747,14 +747,11 @@ impl Core {
         })
     }
 
-    /// The run whose message a turn of `chat` sends its agent.
-    pub(in crate::host) fn run_of_turn(&self, chat: &str, turn: &str) -> Option<String> {
-        let session = self.session_of(chat)?;
-        let waits = self.automations.waiting.get(&session)?;
-        let now = self.chats.get(chat)?.state.active_turn.as_ref();
-        let its = !self.is_queued(&session)
-            && self.default_chat(&session).as_deref() == Some(chat)
-            && now.is_some_and(|now| now.id == turn);
+    /// The run whose message the agent of `session` is sent, while its turn goes on.
+    pub(super) fn run_asked(&self, session: &str) -> Option<String> {
+        let waits = self.automations.waiting.get(session)?;
+        let chat = self.chats.get(&self.default_chat(session)?)?;
+        let its = !self.is_queued(session) && chat.state.active_turn.is_some();
         its.then(|| waits.run.clone())
     }
 

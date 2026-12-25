@@ -1290,9 +1290,10 @@ both. A sender that fixes the key itself cannot be used.
   again, and turn it on once the waiting runs have failed. An event is stored as it came,
   unsealed, until its agent is asked, and then stands in the session's history.
 - **After a restart** an event whose agent was not asked yet starts again. One
-  whose agent was asked fails as `hostRestarted` and is not repeated. When the disk
-  is full, Labby may be unable to store which it was, and then asks again; the log
-  says so.
+  whose agent was asked fails as `hostRestarted` and is not repeated. Labby
+  notes this right after it happens, so an event can start again when Labby stops
+  in the moment before the note, or when the disk is full. The same goes for a run
+  that you cancel just as Labby stops.
 - **A run that fails is not tried again,** also when the account has reached a
   limit or has to be signed in to again. The events that wait then each fail the
   same way, so turn the automation off until the account works.
