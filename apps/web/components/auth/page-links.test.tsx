@@ -256,3 +256,23 @@ test('a session bound to a project without a workspace projection is linked to S
   assert.equal(mayOpenPage(bound, '/no-such-page'), false)
   assert.equal(mayOpenPage({ status: 'loading' } as never, '/gateways'), true, 'nothing is refused before the session is known')
 })
+
+test('in the console, a session that may not open them can still inspect Needs attention and Agent requests rows', async () => {
+  const [{ AttentionPage }, { RequestsPage }, { ConsoleShellProvider, useConsoleShell }] = await Promise.all([
+    import('@/components/orbit/pages/home/attention-page'), import('@/components/orbit/pages/home/requests-page'), import('@/components/console/console-shell-context.tsx'),
+  ])
+  function Inspector() { return <aside>{useConsoleShell().inspector}</aside> }
+  for (const [page, key] of [[<AttentionPage key="attention" />, 'gateway:beta'], [<RequestsPage key="requests" />, 'pair-1']] as const) {
+    for (const [capabilities, offered] of [[MEMBER, false], [PLATFORM_ADMIN, true]] as const) {
+      const { container, pushed } = await mount(<ConsoleShellProvider>{page}<Inspector /></ConsoleShellProvider>, capabilities, [server('beta', false)])
+      await press(container.querySelector(`[data-orbit-row="${key}"]`)!)
+      const inspector = container.querySelector('aside [data-inspector]')
+      assert.ok(inspector, `${key} is inspected`)
+      const open = [...inspector.querySelectorAll('button')].find((button) => button.textContent === 'Open')
+      assert.equal(Boolean(open), offered, key)
+      if (open) await press(open)
+      assert.equal(pushed.length, offered ? 1 : 0)
+      await mounted.pop()!()
+    }
+  }
+})

@@ -172,7 +172,8 @@ export function AttentionPage(): React.ReactElement {
           rows={rows}
           rowKey={(item) => item.id}
           rowLabel={(item) => `${item.title}, ${item.severity.label}`}
-          onOpen={rows.some((item) => mayOpen(item.href)) ? (item) => { if (mayOpen(item.href)) router.push(item.href) } : undefined}
+          onOpen={(item) => router.push(item.href)}
+          canOpen={(item) => mayOpen(item.href)}
           minWidth={640}
           empty={chipRead[chip] === 'ready' ? items.length === 0 && chipRead.all === 'ready' ? 'Nothing needs attention.' : undefined
             : chipRead[chip] === 'failed' ? 'Not everything could be read, so this list may be missing something.'

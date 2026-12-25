@@ -16,7 +16,7 @@ const tabStops = (root: Element) => describe([...root.querySelectorAll<HTMLEleme
 const describe = (elements: Iterable<Element>) => [...elements].map((element) => `${element.tagName.toLowerCase()} ${element.getAttribute('aria-label') ?? element.textContent}`)
 const selected = (root: Element) => [...root.querySelectorAll('[aria-selected="true"]')].map((row) => row.getAttribute('data-orbit-row'))
 
-async function mount(withShell: boolean, props: { linked?: boolean; inspect?: false; trailing?: (row: Row) => React.ReactNode; second?: boolean } = {}) {
+async function mount(withShell: boolean, props: { linked?: boolean; inspect?: false; trailing?: (row: Row) => React.ReactNode; second?: boolean; canOpen?: (row: Row) => boolean } = {}) {
   const [{ OrbitTable }, { ConsoleShellProvider, useConsoleShell }, { renderClient }, { ShellRoute }] = await Promise.all([
     import('./orbit-page.tsx'),
     import('@/components/console/console-shell-context.tsx'),
@@ -36,6 +36,7 @@ async function mount(withShell: boolean, props: { linked?: boolean; inspect?: fa
       rowKey={(row) => `${extra.prefix ?? ''}${row.id}`}
       rowLabel={(row) => row.name}
       {...(props.linked ? { rowHref: (row: Row) => `#open-${row.id}` } : { onOpen: (row: Row) => { opened.push(row.id) } })}
+      canOpen={props.canOpen}
       inspect={props.inspect}
       trailing={props.trailing}
     />
@@ -220,5 +221,33 @@ test('a row is let go when another table or surface takes the inspector', async 
   assert.deepEqual(selected(view.container), ['second-b'])
   await act(async () => { shell()!.setInspector(<p>A server on the map</p>) })
   assert.deepEqual(selected(view.container), [])
+  await view.unmount()
+})
+
+test('a row that may not open is still selected and inspected, without a way in', async () => {
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { view, row, opened, shell } = await mount(true, { canOpen: ({ id }) => id === 'b' })
+  const inspector = () => renderToStaticMarkup(<>{shell()?.inspector}</>)
+  await fire(row('a'), 'click')
+  assert.deepEqual(selected(view.container), ['a'])
+  assert.match(inspector(), /Status/)
+  assert.doesNotMatch(inspector(), />Open</)
+  await fire(row('a'), 'keydown', { key: 'Enter' })
+  await fire(row('a'), 'dblclick')
+  assert.deepEqual(opened, [])
+  assert.equal(row('a').querySelector('.orbit-row-open'), null)
+  await fire(row('a'), 'keydown', { key: 'j' })
+  assert.deepEqual(selected(view.container), ['b'])
+  assert.match(inspector(), />Open</)
+  await fire(row('b'), 'keydown', { key: 'Enter' })
+  assert.deepEqual(opened, ['b'])
+  await view.unmount()
+})
+
+test('outside the console, a row that may not open takes no focus, click or pointer', async () => {
+  const { view, row, opened } = await mount(false, { canOpen: ({ id }) => id === 'b' })
+  for (const id of ['a', 'b']) { await fire(row(id), 'click'); await fire(row(id), 'keydown', { key: 'Enter' }) }
+  assert.deepEqual(opened, ['b', 'b'])
+  assert.deepEqual([row('a'), row('b')].map((element) => [element.getAttribute('tabindex'), element.style.cursor]), [[null, 'default'], ['0', '']])
   await view.unmount()
 })

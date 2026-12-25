@@ -78,7 +78,8 @@ export function RequestsPage(): React.ReactElement {
           rows={rows}
           rowKey={(pairing) => pairing.id}
           rowLabel={(pairing) => `Pair browser ${pairing.display_name}, ${STATUS[pairing.status].label}`}
-          onOpen={mayOpen('/browsers') ? () => router.push('/browsers') : undefined}
+          onOpen={() => router.push('/browsers')}
+          canOpen={() => mayOpen('/browsers')}
           minWidth={640}
           empty={error ? 'Requests could not be read.' : pairings === undefined ? 'Loading requests…' : all.length === 0 ? 'No agent is waiting on you.' : undefined}
         />

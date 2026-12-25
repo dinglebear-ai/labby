@@ -51,7 +51,7 @@
   text-decoration: none;
 }
 
-[data-overview-page] .hs-fleet:hover { border-color: var(--aurora-border-strong); }
+[data-overview-page] a.hs-fleet:hover { border-color: var(--aurora-border-strong); }
 [data-overview-page] .hs-fleet-label { flex: none; font: 700 10.5px/1 var(--font-sans); letter-spacing: 0.14em; text-transform: uppercase; color: var(--console-section-label); }
 [data-overview-page] .hs-fleet-squares { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(11px, 1fr)); gap: 3px; }
 [data-overview-page] .hs-fleet-squares > span { display: block; aspect-ratio: 1; border-radius: 2.5px; }

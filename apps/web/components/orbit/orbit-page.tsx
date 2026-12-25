@@ -157,6 +157,7 @@ export function OrbitTable<Row>({
   rows,
   rowKey,
   onOpen,
+  canOpen,
   rowHref,
   rowLabel,
   trailing,
@@ -170,6 +171,8 @@ export function OrbitTable<Row>({
   rows: readonly Row[]
   rowKey: (row: Row) => string
   onOpen?: (row: Row) => void
+  /** False for a row `onOpen` may not open for this session: it can still be selected, but offers no way in. */
+  canOpen?: (row: Row) => boolean
   /** Makes the whole row a link (a stretched anchor), so no router is needed. */
   rowHref?: (row: Row) => string
   rowLabel?: (row: Row) => string
@@ -198,12 +201,13 @@ export function OrbitTable<Row>({
   const inspector = shell?.inspector ?? null
   React.useEffect(() => { if (!inspector || inspector !== shown.current) setSelectedKey(null) }, [inspector])
 
+  const opens = (row: Row) => Boolean(rowHref || (onOpen && (canOpen?.(row) ?? true)))
   const openRow = (row: Row) => {
     const link = links.current.get(rowKey(row))
     if (link) {
       passThrough.current = true
       link.click()
-    } else onOpen?.(row)
+    } else if (opens(row)) onOpen?.(row)
   }
   const selectRow = (row: Row) => {
     const key = rowKey(row)
@@ -218,7 +222,7 @@ export function OrbitTable<Row>({
           meta={title}
           fields={columns.slice(1).map((column) => ({ label: column.label, value: column.render(row) }))}
           secondary={rowHref ? { label: 'Copy link', run: () => void navigator.clipboard?.writeText(new URL(rowHref(row), window.location.href).toString()) } : undefined}
-          primary={{ label: 'Open', run: () => openRow(row) }}
+          primary={opens(row) ? { label: 'Open', run: () => openRow(row) } : undefined}
           onClose={close}
         />
     shell?.setInspector(shown.current)
@@ -248,14 +252,14 @@ export function OrbitTable<Row>({
             data-orbit-row={rowKey(row)}
             // One tab stop per row. A linked row's stop is its link, which also carries the name;
             // the row itself only takes the focus of a click beside the link.
-            tabIndex={onOpen || selecting ? (rowHref ? -1 : 0) : undefined}
+            tabIndex={opens(row) || selecting ? (rowHref ? -1 : 0) : undefined}
             aria-label={rowHref ? undefined : rowLabel?.(row)}
             aria-selected={selecting ? selectedKey === rowKey(row) : undefined}
-            style={{ gridTemplateColumns: template }}
+            style={{ gridTemplateColumns: template, cursor: canOpen && !opens(row) && !selecting ? 'default' : undefined }}
             onClick={(event) => {
               if ((event.target as HTMLElement).closest('button, a:not(.orbit-tr-link), input, [role="menuitem"]')) return
               if (selecting) selectRow(row)
-              else onOpen?.(row)
+              else if (opens(row)) onOpen?.(row)
             }}
             onDoubleClick={(event) => {
               if (!selecting || (event.target as HTMLElement).closest('button, a:not(.orbit-tr-link), input, [role="menuitem"]')) return
@@ -298,7 +302,7 @@ export function OrbitTable<Row>({
               </span>
             ))}
             <span role="cell" className="orbit-td orbit-td-trail">
-              {trailing ? trailing(row) : onOpen || rowHref ? <ArrowRight size={14} className="orbit-row-open" aria-hidden="true" /> : null}
+              {trailing ? trailing(row) : opens(row) ? <ArrowRight size={14} className="orbit-row-open" aria-hidden="true" /> : null}
             </span>
           </div>
         ))}
