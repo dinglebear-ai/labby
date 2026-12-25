@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { upstreamOauthApi } from '@/lib/api/upstream-oauth-client'
+import { isComposing } from '@/lib/composing'
 import { openIsolatedOauthPopup } from '@/lib/oauth-popup'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { useUpstreamOauthStatus } from '@/lib/hooks/use-upstream-oauth'
@@ -131,7 +132,7 @@ export function ConnectUpstreamDialog({ open, onOpenChange, onConnected }: Conne
                 placeholder="https://mcp.example.com"
                 value={url}
                 onChange={e => setUrl(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') void handleProbe() }}
+                onKeyDown={e => { if (e.key === 'Enter' && !isComposing(e)) void handleProbe() }}
                 disabled={phase.kind === 'probing' || phase.kind === 'authorizing'}
               />
               <Button

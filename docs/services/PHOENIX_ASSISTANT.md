@@ -89,6 +89,8 @@ for now, after `@`. Messages over 16,384 characters are not completed.
 - Once the word is a listed item in full, nothing is marked, and Enter sends the message.
 - Enter also sends when nothing is listed: no match, no answer yet, or no connection.
 - Escape closes the list and keeps the message. Typing opens it again.
+- While an input method composes text (Japanese, Chinese, Korean), Enter, Escape and the
+  arrow keys belong to it: accepting a suggestion neither sends nor inserts anything.
 
 ## When Phoenix is not available
 

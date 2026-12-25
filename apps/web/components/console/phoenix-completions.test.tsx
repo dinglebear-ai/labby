@@ -55,9 +55,9 @@ async function openChat(commands: string[], answer = async (text: string, offset
       field().dispatchEvent(new window.InputEvent('input', { bubbles: true, data: text }) as unknown as Event)
     })
   }
-  const press = async (key: string) => {
-    const event = new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key })
-    await act(async () => { field().dispatchEvent(event as unknown as Event) })
+  const press = async (key: string, init: { isComposing?: boolean; keyCode?: number } = {}, target: Element = field()) => {
+    const event = new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...init })
+    await act(async () => { target.dispatchEvent(event as unknown as Event) })
     await pause()
     return event.defaultPrevented
   }
@@ -292,3 +292,43 @@ test('a word that already is what an item inserts is sent, whatever the item is 
     assert.deepEqual(chat.sent, ['@src/auth.rs'])
   } finally { await chat.close() }
 })
+
+// Safari ends the composition before its last key, and marks that key only with 229.
+for (const [name, composing] of [['during a composition', { isComposing: true, keyCode: 229 }], ['that ends a composition', { keyCode: 229 }]] as const) {
+  test(`Enter ${name} does not send, and the next Enter does`, async () => {
+    const chat = await openChat([])
+    try {
+      await chat.openThread()
+      await chat.type('日本語')
+      assert.equal(await chat.press('Enter', composing), false, 'the key stays with the input method')
+      assert.deepEqual(chat.sent, [])
+      assert.equal(chat.field().value, '日本語')
+      await chat.press('Enter')
+      assert.deepEqual(chat.sent, ['日本語'])
+    } finally { await chat.close() }
+  })
+
+  test(`a key ${name} leaves the menu, the panel and the chat name as they are`, async () => {
+    const chat = await openChat(['compact', 'compact-all'])
+    try {
+      await chat.openThread()
+      await chat.type('/com')
+      await pause()
+      for (const key of ['ArrowDown', 'Enter', 'Escape']) {
+        assert.equal(await chat.press(key, composing), false, key)
+        assert.equal(chat.field().value, '/com', key)
+        assert.equal(chat.chosen(), '/compact', key)
+        assert.ok(chat.panel(), key)
+      }
+      await chat.click(document.querySelector('[title="Click to rename"]'))
+      const title = () => document.querySelector('[aria-label="Conversation title"]')
+      for (const key of ['Enter', 'Escape']) {
+        await chat.press(key, composing, title()!)
+        assert.ok(title(), `${key} keeps the name open`)
+      }
+      await chat.press('Escape', {}, title()!)
+      assert.ok(!title())
+      assert.ok(chat.panel())
+    } finally { await chat.close() }
+  })
+}

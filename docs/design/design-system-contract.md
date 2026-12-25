@@ -733,6 +733,7 @@ Minimum rules:
 - destructive actions must stay explicit in both label and style
 - dense views must preserve clear hit targets and readable text sizing
 - icon-only buttons require a tooltip and accessible name
+- a text field that acts on a key ignores it while an input method composes text; use `isComposing` from `lib/composing.ts`
 - closing a dialog, alert dialog, or sheet returns keyboard focus to the control that opened it; a dialog opened from a row menu returns it to the menu's button, and one opened from another dialog that has closed returns it to where that dialog was opened
 
 ### Application command palette

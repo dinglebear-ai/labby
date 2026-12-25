@@ -1,0 +1,121 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import React, { act, useState } from 'react'
+import { installTestDom } from '../lib/testing/dom-install.ts'
+import type { WorkflowPlan } from './snippets/workflow-model.ts'
+
+// Radix looks for a document when its modules are first evaluated.
+const window = installTestDom()
+for (const name of ['self', 'NodeFilter', 'HTMLInputElement', 'HTMLTextAreaElement', 'ResizeObserver'] as const) Object.defineProperty(globalThis, name, { configurable: true, value: name === 'self' ? window : window[name] })
+
+const COMPOSING = [{ isComposing: true, keyCode: 229 }, { keyCode: 229 }]
+
+async function render(element: React.ReactElement) {
+  const { renderClient } = await import('../lib/testing/dom-test-utils.tsx')
+  return renderClient(element)
+}
+
+const labelled = (label: string) => document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+
+async function type(field: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+    field.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: value }) as unknown as Event)
+  })
+}
+
+async function press(field: Element, key: string, init: { isComposing?: boolean; keyCode?: number } = {}) {
+  await act(async () => { field.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...init }) as unknown as Event) })
+}
+
+test('the palette adds a server on Enter, not on a composing Enter', async () => {
+  const { PaletteAddServer } = await import('./palette/palette-add-server.tsx')
+  const added: unknown[] = []
+  const view = await render(<PaletteAddServer isSubmitting={false} onSubmit={(input) => { added.push(input) }}/>)
+  try {
+    const field = labelled('Command or endpoint')
+    await type(field, 'uvx my-mcp-server')
+    for (const init of COMPOSING) await press(field, 'Enter', init)
+    assert.equal(added.length, 0)
+    await press(field, 'Enter')
+    assert.equal(added.length, 1)
+  } finally { await view.unmount() }
+})
+
+test('the connect dialog probes on Enter, not on a composing Enter', async () => {
+  const { upstreamOauthApi } = await import('../lib/api/upstream-oauth-client.ts')
+  const { ConnectUpstreamDialog } = await import('./upstream-oauth/connect-upstream-dialog.tsx')
+  const original = upstreamOauthApi.probe
+  const probed: string[] = []
+  upstreamOauthApi.probe = async (url) => { probed.push(url); throw new Error('no answer') }
+  const view = await render(<ConnectUpstreamDialog open onOpenChange={() => {}} onConnected={() => {}}/>)
+  try {
+    const field = document.querySelector<HTMLInputElement>('#upstream-url')!
+    await type(field, 'https://例え.example/mcp')
+    for (const init of COMPOSING) await press(field, 'Enter', init)
+    assert.deepEqual(probed, [])
+    await press(field, 'Enter')
+    assert.deepEqual(probed, ['https://例え.example/mcp'])
+  } finally { await view.unmount(); upstreamOauthApi.probe = original }
+})
+
+test('a workflow step takes its name and dependencies on Enter, not on a composing Enter', async () => {
+  const { WorkflowStepEditor } = await import('./snippets/workflow-step-editor.tsx')
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async () => Response.json({ input_schema: { type: 'object', properties: {} } })) as typeof fetch
+  let plan: WorkflowPlan = { version: 1, steps: ['first', 'second'].map((id) => ({ id, tool: 'host::status', mapping: {}, dependsOn: [] })) }
+  function Harness() {
+    const [current, setCurrent] = useState(plan)
+    return <WorkflowStepEditor plan={current} onChange={(next) => { plan = next; setCurrent(next) }} inputs={{}} onInputsChange={() => {}} schemas={{}} onSchema={() => {}} onValidationError={() => {}} onInputSchema={() => {}}/>
+  }
+  const view = await render(<Harness/>)
+  try {
+    const dependencies = document.querySelector<HTMLInputElement>('#dependencies-second')!
+    await act(async () => dependencies.focus())
+    await type(dependencies, 'first')
+    for (const init of COMPOSING) await press(dependencies, 'Enter', init)
+    assert.deepEqual(plan.steps[1].dependsOn, [])
+    await press(dependencies, 'Enter')
+    assert.deepEqual(plan.steps[1].dependsOn, ['first'])
+
+    const name = document.querySelector<HTMLInputElement>('#step-name-0')!
+    await type(name, 'renamed')
+    for (const init of COMPOSING) await press(name, 'Enter', init)
+    assert.equal(plan.steps[0].id, 'first')
+    await press(name, 'Enter')
+    assert.equal(plan.steps[0].id, 'renamed')
+  } finally { await view.unmount(); globalThis.fetch = originalFetch }
+})
+
+test('the artifact composer takes a tag and a name on their keys, not while composing', async () => {
+  const { ArtifactComposer } = await import('./library/artifact-composer.tsx')
+  const view = await render(<ArtifactComposer/>)
+  try {
+    await act(async () => labelled('Show artifact metadata').click())
+    const tag = labelled('Add a tag')
+    await type(tag, 'にほん')
+    for (const init of COMPOSING) for (const key of ['Enter', ' ', ',']) await press(tag, key, init)
+    assert.ok(!labelled('Remove tag にほん'))
+    assert.equal(tag.value, 'にほん')
+    await press(tag, 'Enter')
+    assert.ok(labelled('Remove tag にほん'))
+
+    await act(async () => { labelled('Show artifact metadata').dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }) as unknown as Event) })
+    for (const init of COMPOSING) for (const key of ['Enter', 'Escape']) await press(labelled('Artifact name'), key, init)
+    assert.ok(labelled('Artifact name'))
+    await press(labelled('Artifact name'), 'Enter')
+    assert.ok(!labelled('Artifact name'))
+  } finally { await view.unmount() }
+})
+
+test('the command palette demo picks a result on Enter, not on a composing key', async () => {
+  const { CommandPaletteDemo } = await import('./design-system/command-palette-demo.tsx')
+  const view = await render(<CommandPaletteDemo/>)
+  try {
+    const field = () => document.querySelector('input')
+    for (const init of COMPOSING) for (const key of ['Enter', 'Escape']) await press(field()!, key, init)
+    assert.ok(field())
+    await press(field()!, 'Enter')
+    assert.ok(!field())
+  } finally { await view.unmount() }
+})
