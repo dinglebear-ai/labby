@@ -773,7 +773,8 @@ export function GatewayListView({
       toast.warning('Gateway layout changed for this session but could not be saved.')
     }
   }
-  const chipLens: Record<ServerStatusChip, GatewayPrimaryLens> = { all: 'configured', connected: 'healthy', degraded: 'attention', offline: 'disconnected' }
+  // Each chip opens the servers its count names; "Degraded" is apart from "Offline", as in the status column.
+  const chipLens: Record<ServerStatusChip, GatewayPrimaryLens> = { all: 'configured', connected: 'healthy', degraded: 'degraded', offline: 'disconnected' }
   const activeChip = (Object.keys(chipLens) as ServerStatusChip[]).find((chip) => chipLens[chip] === gatewayFilters.primaryLens) ?? 'all'
   const degradedCount = summary.serverStates.filter((state) => state.state === 'needs attention').length
   // "Reload all" acts on the visible servers that run; a disabled one has nothing to reload.

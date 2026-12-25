@@ -256,3 +256,63 @@ test('the server list opens on every server, so a disabled one stays in view und
     await view.wait(() => assert.deepEqual(reloads, ['restricted'], 'a disabled server is not reloaded'))
   } finally { await view.cleanup() }
 })
+
+const chipOf = (container: Element, label: string) => [...container.querySelectorAll<HTMLElement>('.orbit-filter-chip')].find(button => button.textContent?.startsWith(label))!
+const rowNames = (container: Element) => [...container.querySelectorAll('[data-orbit-row]')].map(row => row.getAttribute('data-orbit-row'))
+
+test('a server that is disabled from its row menu stays in the list as Disabled', async () => {
+  let enabled = true
+  const row = () => ({ ...summary, enabled, connected: enabled })
+  const view = await mountList((action) => {
+    if (action === 'gateway.mcp.disable') { enabled = false; return { gateway: detail } }
+    if (action === 'gateway.list') return [row(), { ...summary, id: 'other', name: 'other' }]
+    if (action === 'gateway.server.get') return row()
+    return defaultResponse(action)
+  })
+  try {
+    await view.wait(() => assert.deepEqual(rowNames(view.container), ['restricted', 'other']))
+    await view.click('More actions')
+    await view.click('Disable server')
+    await view.wait(() => assert.match(document.body.textContent ?? '', /Disable server\?/))
+    await view.click('Disable server')
+    await view.wait(() => assert.equal(enabled, false))
+    await view.wait(() => assert.match(view.container.querySelector('[data-orbit-row="restricted"]')?.textContent ?? 'row is gone', /Disabled/))
+    assert.match(chipOf(view.container, 'All').textContent ?? '', /2/)
+    assert.equal(rowNames(view.container).length, 2)
+  } finally { await view.cleanup() }
+})
+
+test('every status chip opens exactly the servers it counts', async () => {
+  const warning = { code: 'tools_unavailable', message: 'Tool discovery failed' }
+  const view = await mountList((action) => action === 'gateway.list'
+    ? [
+        summary,
+        { ...summary, id: 'warned', name: 'warned', warnings: [warning] },
+        { ...summary, id: 'down', name: 'down', connected: false },
+        { ...summary, id: 'gone', name: 'gone', connected: false, warnings: [warning] },
+        { ...summary, id: 'paused', name: 'paused', enabled: false, connected: false },
+      ]
+    : defaultResponse(action))
+  try {
+    await view.wait(() => assert.equal(rowNames(view.container).length, 5))
+    for (const [label, expected] of [
+      ['Connected', ['restricted']],
+      ['Degraded', ['warned']],
+      ['Offline', ['down', 'gone']],
+      ['All', ['restricted', 'warned', 'down', 'gone', 'paused']],
+    ] as const) {
+      await view.click(chipOf(view.container, label).textContent!.trim())
+      await view.wait(() => assert.deepEqual(rowNames(view.container), expected, label))
+      assert.equal(chipOf(view.container, label).textContent, `${label}${expected.length}`)
+      assert.equal(chipOf(view.container, label).getAttribute('aria-pressed'), 'true')
+    }
+  } finally { await view.cleanup() }
+})
+
+test('Reload all is unavailable while only disabled servers are in view', async () => {
+  const view = await mountList((action) => action === 'gateway.list' ? [{ ...summary, enabled: false, connected: false }] : defaultResponse(action))
+  try {
+    await view.wait(() => assert.deepEqual(rowNames(view.container), ['restricted']))
+    assert.equal(view.container.querySelector('[aria-label="Reload visible servers"]')?.hasAttribute('disabled'), true)
+  } finally { await view.cleanup() }
+})

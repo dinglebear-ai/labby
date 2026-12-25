@@ -1,7 +1,7 @@
 import type { Gateway, DiscoveredTool } from '@/lib/types/gateway'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 
-export type GatewayPrimaryLens = 'enabled' | 'configured' | 'healthy' | 'disconnected' | 'attention'
+export type GatewayPrimaryLens = 'enabled' | 'configured' | 'healthy' | 'disconnected' | 'degraded' | 'attention'
 export type GatewayStatusFacet = 'configured' | 'healthy' | 'disconnected' | 'enabled' | 'disabled'
 export type GatewayTransportFacet = 'stdio' | 'http'
 export type ToolsExposureFilter = 'all' | 'exposed' | 'hidden'
@@ -83,21 +83,21 @@ export function filterGateways(gateways: Gateway[], state: GatewayFilterState): 
   const normalizedSearch = state.search.trim().toLowerCase()
   return gateways.filter((gateway) => {
     const enabled = gateway.enabled ?? true
-    // The "Enabled" primary lens hides disabled servers —
-    // but an operator can also check the "Disabled" STATUS facet chip
-    // independently of which lens tab is active. Applying the lens gate
-    // unconditionally made that combination self-contradictory: the lens
-    // excluded every disabled row before the facet check below ever ran, so
-    // the chip always rendered "No matching servers" no matter what
-    // (bead lab-gz4gk). An explicit "Disabled" facet selection means the operator
-    // is deliberately asking to see disabled servers, so it takes priority
-    // over the lens's default exclusion.
+    // The "Enabled" primary lens hides disabled servers, but an operator can
+    // also check the "Disabled" STATUS facet chip, whichever lens is active.
+    // Applying the lens gate unconditionally made that combination
+    // self-contradictory: the lens excluded every disabled row before the facet
+    // check below ever ran, so the chip always rendered "No matching servers"
+    // no matter what (bead lab-gz4gk). An explicit "Disabled" facet selection
+    // means the operator is deliberately asking to see disabled servers, so it
+    // takes priority over the lens's default exclusion.
     if (state.primaryLens === 'enabled' && !enabled && !state.status.includes('disabled')) {
       return false
     }
     const operational = describeGatewayOperationalState(gateway)
     if (state.primaryLens === 'healthy' && operational.kind !== 'healthy') return false
     if (state.primaryLens === 'disconnected' && operational.kind !== 'disconnected') return false
+    if (state.primaryLens === 'degraded' && operational.kind !== 'degraded') return false
     if (state.primaryLens === 'attention' && !operational.needsAttention) return false
     if (state.primaryLens === 'configured' && !(gateway.configured ?? true)) return false
 

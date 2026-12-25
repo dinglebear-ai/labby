@@ -197,3 +197,11 @@ test('attention lens includes enabled unhealthy, warning, and stale-runtime serv
   assert.equal(matchesGatewayStatusFacet(staleRuntime, ['healthy']), false)
   assert.equal(matchesGatewayStatusFacet(warming, ['healthy']), false)
 })
+
+test('degraded lens holds connected servers that need attention, not offline ones', () => {
+  const degraded = buildGateway({ id: 'degraded', status: { ...configuredHealthyGateway.status, healthy: false } })
+  const result = filterGateways([configuredHealthyGateway, degraded, disconnectedGateway, disabledGateway], {
+    primaryLens: 'degraded', search: '', status: [], transport: [],
+  })
+  assert.deepEqual(result.map((gateway) => gateway.id), ['degraded'])
+})
