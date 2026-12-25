@@ -268,3 +268,28 @@ test('a call that came without input says that it cannot be shown', async () => 
   assert.match(card.said(), /no input came with this call/i)
   await card.close()
 })
+
+test('a card without an answer that approves says why there is only a denial', async () => {
+  const deniedOnly = /can only be denied/
+  for (const ready of [{ options: undefined, _meta: { labby: { needsOption: true } } }, { options: [options[1]] }, { options: [{ ...options[0], kind: 'plan' }] }]) {
+    const card = await show(ready)
+    assert.match(card.said(), deniedOnly)
+    assert.equal(card.container.querySelectorAll('button').length, 1)
+    await card.close()
+  }
+  for (const ready of [{}, { options: undefined }, { options: [options[0]] }]) {
+    const card = await show(ready)
+    assert.doesNotMatch(card.said(), deniedOnly)
+    await card.close()
+  }
+})
+
+test('an option whose id reads like a plain answer keeps its own button', async (t) => {
+  const errors = t.mock.method(console, 'error', () => undefined)
+  const card = await show({ options: [{ id: 'plain deny', label: 'Allow', kind: 'approve' }] })
+  assert.deepEqual([...card.container.querySelectorAll('button')].map((button) => button.textContent), ['Allow', 'Deny'])
+  for (const button of card.container.querySelectorAll('button')) await act(async () => button.click())
+  assert.deepEqual(card.picked, ['plain deny', undefined])
+  assert.deepEqual(errors.mock.calls.map((call) => String(call.arguments[0])), [])
+  await card.close()
+})
