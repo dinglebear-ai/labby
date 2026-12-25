@@ -25,7 +25,7 @@ use url::Url;
 /// the first place.
 static SECRET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82}|glpat-[A-Za-z0-9_-]{20}|xox[bp]-[A-Za-z0-9-]+|tskey-[A-Za-z0-9-]+|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?i:bearer)[ \t]+[A-Za-z0-9._~+/-]{8,}=*|(?i:basic)[ \t]+[A-Za-z0-9+/]{8,}={0,2}|-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END[A-Z ]*PRIVATE KEY-----|$)|[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@)",
+        r"(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82}|glpat-[A-Za-z0-9_-]{20}|xox[bp]-[A-Za-z0-9-]+|tskey-[A-Za-z0-9-]+|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?i:bearer)[ \t]+[A-Za-z0-9._~+/-]{8,}=*|(?i:basic)[ \t]+[A-Za-z0-9+/]{8,}={0,2}|-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END[A-Z ]*PRIVATE KEY-----|$)|[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@)",
     )
     .expect("secret regex is valid")
 });
@@ -262,6 +262,99 @@ pub fn redact_stdio_value(value: &str) -> String {
     }
 
     value.to_string()
+}
+
+/// `name=value`, `name: value`, `"name": "value"` and `--name value`, as they
+/// appear inside free-form text. `flag` separators are honored only for a
+/// `--name`; an unquoted value runs to the next whitespace.
+static ASSIGNMENT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?P<key>[A-Za-z0-9_-]+)(?:(?P<sep>\\*["']?\s*(?:=>|[:=])\s*)|(?P<flag>\s+))(?P<value>\\+["'].*?(?:\\+["']|$)|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\S+)"#,
+    )
+    .expect("assignment regex is valid")
+});
+
+/// `clientSecret` and `client-secret` name the same field as `client_secret`.
+fn snake_case_key(key: &str) -> String {
+    let mut output = String::with_capacity(key.len() + 4);
+    let mut previous_lower = false;
+    for ch in key.trim_start_matches('-').chars() {
+        if ch.is_ascii_uppercase() && previous_lower {
+            output.push('_');
+        }
+        previous_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        output.push(if ch == '-' {
+            '_'
+        } else {
+            ch.to_ascii_lowercase()
+        });
+    }
+    output
+}
+
+/// Redact credentials from one free-form line, such as another program's log
+/// output, keeping the rest of the line readable.
+///
+/// Values assigned to a credential-bearing name (see [`is_sensitive_key`]) are
+/// removed wherever they appear, then secret-shaped tokens are. Like every
+/// pattern filter this is best effort; it errs on the side of removing more.
+#[must_use]
+pub fn redact_log_line(line: &str) -> String {
+    let mut output = String::with_capacity(line.len());
+    let mut copied = 0;
+    let mut search = 0;
+    while let Some(found) = ASSIGNMENT_REGEX.captures_at(line, search) {
+        let (Some(key), Some(value)) = (found.name("key"), found.name("value")) else {
+            break;
+        };
+        let name = snake_case_key(key.as_str());
+        let sensitive = is_sensitive_key(&name)
+            || matches!(name.as_str(), "proxy_authorization" | "set_cookie");
+        if !sensitive || (found.name("flag").is_some() && !key.as_str().starts_with("--")) {
+            // The value may itself be an assignment, so resume right after the name.
+            search = key.end();
+            continue;
+        }
+        let mut end = value.end();
+        if value.as_str().eq_ignore_ascii_case("[redacted]") {
+            search = end;
+            continue;
+        }
+        if !value.as_str().starts_with(['"', '\'', '\\']) {
+            // An unquoted header value has several words: `Bearer <token>`,
+            // `Digest a=.., b=..`, `sid=..; theme=..`.
+            if name.ends_with("authorization") {
+                let scheme = value.as_str().to_ascii_lowercase();
+                if matches!(scheme.as_str(), "bearer" | "basic" | "token" | "apikey") {
+                    let rest = &line[end..];
+                    let token = rest.trim_start();
+                    end += rest.len() - token.len();
+                    end += token.find(char::is_whitespace).unwrap_or(token.len());
+                } else if found.name("flag").is_none() {
+                    end = line.len();
+                }
+            } else if name.ends_with("cookie") {
+                end = line.len();
+            }
+        }
+        // Keep the quotes, so structured output stays structured.
+        let raw = value.as_str();
+        let quote = &raw[..raw.len() - raw.trim_start_matches('\\').len()];
+        let quote = match raw[quote.len()..].chars().next() {
+            Some('"' | '\'') => &raw[..=quote.len()],
+            _ => "",
+        };
+        output.push_str(&line[copied..value.start()]);
+        output.push_str(quote);
+        output.push_str("[redacted]");
+        if raw.len() >= quote.len() * 2 && raw.ends_with(quote) {
+            output.push_str(quote);
+        }
+        copied = end;
+        search = end;
+    }
+    output.push_str(&line[copied..]);
+    SECRET_REGEX.replace_all(&output, "[REDACTED]").into_owned()
 }
 
 /// Redact sensitive values from an argv vector while preserving non-secret arguments.
@@ -504,6 +597,9 @@ fn looks_like_jwt(value: &str) -> bool {
 fn is_base64url_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')
 }
+
+#[cfg(test)]
+mod log_line_tests;
 
 #[cfg(test)]
 mod tests {

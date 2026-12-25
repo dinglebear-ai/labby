@@ -208,6 +208,12 @@ pub(super) fn log_fallback(
     attempt: LifecycleAttempt,
     error: &anyhow::Error,
 ) {
+    let reason = error
+        .to_string()
+        .lines()
+        .map(labby_runtime::redact::redact_log_line)
+        .collect::<Vec<_>>()
+        .join("\n");
     tracing::info!(
         surface = "dispatch",
         service = "upstream.pool",
@@ -217,7 +223,7 @@ pub(super) fn log_fallback(
         transport,
         from = LifecycleAttempt::Modern.label(),
         to = attempt.label(),
-        reason = %error,
+        reason = %reason,
         "upstream is incompatible with the modern MCP lifecycle; retrying with compatibility negotiation"
     );
 }

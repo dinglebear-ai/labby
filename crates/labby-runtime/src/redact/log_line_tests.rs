@@ -1,0 +1,78 @@
+use super::redact_log_line;
+
+#[test]
+fn log_line_redaction_removes_assigned_credentials_anywhere() {
+    for line in [
+        "Authorization: Bearer s3cr3t-token-value",
+        "< authorization: Bearer s3cr3t",
+        "Authorization: Digest username=\"u\", response=\"s3cr3t\"",
+        "proxy-authorization: Basic s3cr3t",
+        "INFO connecting password=s3cr3t to db",
+        "INFO msg: token=s3cr3t",
+        "INFO password = s3cr3t",
+        "level=info api_key=s3cr3t,region=us",
+        "PASSWORD=s3c;r3t,s3cr3t",
+        r#"{"url":"https://x.test","clientSecret":"s3cr3t with spaces"}"#,
+        r#"{\"access_token\":\"s3cr3t\"}"#,
+        r#"truncated {"refreshToken": "s3cr3t"#,
+        r#"escaped {\"token\":\"s3cr3t"#,
+        r#"{"password":"quote\"s3cr3t"}"#,
+        "{'Authorization': 'Bearer s3cr3t', 'accept': '*/*'}",
+        "headers: {:x_api_key=>\"s3cr3t\"}",
+        "spawn server --api-key s3cr3t --verbose",
+        "spawn server --token=s3cr3t",
+        "GET /v1?access_token=s3cr3t HTTP/1.1",
+        "Cookie: sid=s3cr3t; theme=s3cr3t",
+        "Set-Cookie: sid=s3cr3t; Path=/",
+        "redis://:s3cr3t@cache:6379/0",
+        "postgres://app:s3cr3t@db/app",
+        "GITHUB_TOKEN=s3cr3t",
+        "é password=s3cr3té",
+    ] {
+        let redacted = redact_log_line(line);
+        assert!(!redacted.contains("s3cr3t"), "{line} -> {redacted}");
+        assert_eq!(
+            redact_log_line(&redacted),
+            redacted,
+            "a second pass changes nothing"
+        );
+    }
+}
+
+#[test]
+fn log_line_redaction_keeps_ordinary_diagnostics() {
+    for line in [
+        "",
+        "   at Object.<anonymous> (/srv/app/index.js:10:15)",
+        "Error: Method not found",
+        "listening on http://127.0.0.1:8080/mcp (pid=42)",
+        "max_tokens=4096 sort_key=name AWS_ACCESS_KEY_ID=visible",
+        "Missing environment variable GITHUB_TOKEN",
+        "the token was rejected; the password is wrong",
+        "ssh -i /home/labby/.ssh/key user@host: exit=255",
+    ] {
+        assert_eq!(redact_log_line(line), line);
+    }
+    assert_eq!(
+        redact_log_line("host=db user=app password=x port=5432"),
+        "host=db user=app password=[redacted] port=5432"
+    );
+    for line in [
+        "Authorization: Bearer abcdefghij status=401",
+        "Authorization: [redacted] status=401",
+    ] {
+        assert_eq!(
+            redact_log_line(line),
+            "Authorization: [redacted] status=401"
+        );
+    }
+}
+
+#[test]
+fn log_line_redaction_is_bounded_on_adversarial_input() {
+    let started = std::time::Instant::now();
+    for unit in ["a:", "a=", "\"a\":\"", "\\\"", "a ", "--a "] {
+        drop(redact_log_line(&unit.repeat(2048)));
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
