@@ -224,7 +224,12 @@ Credentials come from the host's git setup, such as a credential helper or SSH
 agent; never put a token in `url`. Git never prompts, runs no hooks, and may not
 use the `ext::` remote helper. A failed fetch logs a warning and keeps the last
 fetched commit live, and a restart serves the cached commit before the first
-fetch, so a git host outage never removes skills. Saved edits to
+fetch, so a git host outage never removes skills. All first-party skills share the
+limits in [Skills](../services/SKILLS.md#storage-and-recovery). A new commit that
+exceeds them is refused and the previous one stays live. When the cached commits
+do not all fit at a restart or after an edit of the list, Labby serves the
+sources that fit, in the order they are listed, and holds the others back; each
+held source is tried again on every sync. Saved edits to
 `[[skills.sources]]` apply without a restart: added sources start syncing and
 removed ones stop being served and lose their cache.
 

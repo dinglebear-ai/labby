@@ -17,7 +17,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::registry::{LocalRescanOutcome, first_party_generation_manager};
+use super::registry::{
+    FirstPartyGenerationManager, LocalRescanOutcome, first_party_generation_manager,
+};
 
 /// Quiet period that ends a burst of file events.
 const DEBOUNCE: Duration = Duration::from_millis(400);
@@ -36,7 +38,7 @@ pub(crate) fn spawn(on_change: impl Fn() + Send + Sync + 'static) {
         Box::new(move || {
             let on_change = Arc::clone(&on_change);
             Box::pin(async move {
-                let _admitted = rescan(on_change.as_ref()).await;
+                let _admitted = rescan(first_party_generation_manager(), on_change.as_ref()).await;
             })
         }),
     );
@@ -61,10 +63,11 @@ fn event_roots(home: &Path, root: &Path) -> Vec<PathBuf> {
 /// Rescan off the async runtime and report what changed.
 /// Rescan and publish. Returns `false` when the new skill set was refused
 /// and the previous one stays live.
-pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> bool {
-    let outcome =
-        tokio::task::spawn_blocking(|| first_party_generation_manager().rescan_local_skills())
-            .await;
+pub(super) async fn rescan(
+    manager: &'static FirstPartyGenerationManager,
+    on_change: &(dyn Fn() + Send + Sync),
+) -> bool {
+    let outcome = tokio::task::spawn_blocking(|| manager.rescan_local_skills()).await;
     match outcome {
         Ok(LocalRescanOutcome::Published { skills, rejected }) => {
             tracing::info!(

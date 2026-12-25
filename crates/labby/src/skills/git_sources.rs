@@ -22,11 +22,16 @@
 //! good checkout live, and a restart serves the cached checkout before the
 //! first fetch finishes, so a git host outage never removes skills.
 //!
+//! All first-party skills share one set of limits. When a restart or an edited
+//! source list does not fit, the sources that fit are served in configured
+//! order. The others are held back: reported as not served, and tried again on
+//! each of their syncs.
+//!
 //! Credentials come from the host's git configuration (credential helpers, SSH
 //! agent). Git never prompts, never runs hooks, and never uses the `ext`
 //! remote helper. Logged errors have userinfo stripped from URLs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -38,7 +43,9 @@ use serde::Serialize;
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 
 use super::local::SkillRoot;
-use super::registry::first_party_generation_manager;
+use super::registry::{
+    FirstPartyGenerationManager, LocalRescanOutcome, first_party_generation_manager,
+};
 
 /// Directory under `$LABBY_HOME` that holds every source's cache.
 const SOURCES_DIR: &str = "skill-sources";
@@ -581,13 +588,15 @@ fn skill_description(dir: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Skills in one root, marked against names earlier roots already serve and
-/// the current generation's rejections. Adds the served names to `taken`.
+/// Skills in one root, marked against names earlier roots already serve, the
+/// current generation's rejections, and what clients can load now
+/// (`published`, by skill name). Adds the served names to `taken`.
 fn source_skills(
     source: &str,
     root: &Path,
-    taken: &mut std::collections::BTreeSet<String>,
+    taken: &mut BTreeSet<String>,
     rejected: &[super::local::LocalSkillRejection],
+    published: impl Fn(&str) -> bool,
 ) -> Vec<SourceSkill> {
     skill_dirs(root)
         .into_iter()
@@ -614,6 +623,11 @@ fn source_skills(
                 )
             } else if let Some(reason) = invalid {
                 ("invalid", Some(reason))
+            } else if !published(&name) {
+                (
+                    "invalid",
+                    Some("not served: this commit is not in the published skill set; see the source's last error or the server log".into()),
+                )
             } else {
                 taken.insert(name.clone());
                 ("served", None)
@@ -683,9 +697,70 @@ struct Running {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// What the skill registry was last given.
+#[derive(Debug, Default)]
+struct Admission {
+    /// The checkouts it accepted, in precedence order.
+    roots: Vec<SkillRoot>,
+    /// Sources whose fetched checkout it refused, so they are not served.
+    held: BTreeSet<String>,
+}
+
+/// Why a source that fetched successfully is not served.
+const HELD_BACK: &str = "the fetched commit is not served: with the skills served before it, it exceeds a skill limit; it is tried again on every sync";
+
+/// Publish `roots`, or as many of them as `publish` accepts, and return what
+/// was admitted. `served` holds the roots admitted before: those stay together,
+/// and the others are added one at a time, in order.
+fn admit(
+    roots: Vec<SkillRoot>,
+    served: &[SkillRoot],
+    mut publish: impl FnMut(&[SkillRoot]) -> bool,
+) -> Admission {
+    if publish(&roots) {
+        return Admission {
+            roots,
+            held: BTreeSet::new(),
+        };
+    }
+    let mut fits = roots
+        .iter()
+        .map(|root| served.contains(root))
+        .collect::<Vec<_>>();
+    let selected = |fits: &[bool]| {
+        roots
+            .iter()
+            .zip(fits)
+            .filter(|(_, fits)| **fits)
+            .map(|(root, _)| root.clone())
+            .collect::<Vec<_>>()
+    };
+    for index in 0..roots.len() {
+        if !fits[index] {
+            fits[index] = true;
+            fits[index] = publish(&selected(&fits));
+        }
+    }
+    // The last attempt may have been a refused one, and a removed source must
+    // go even if nothing was added.
+    let admitted = selected(&fits);
+    let _accepted = publish(&admitted);
+    Admission {
+        held: roots
+            .iter()
+            .zip(&fits)
+            .filter(|(_, fits)| !**fits)
+            .filter_map(|(root, _)| root.source.clone())
+            .collect(),
+        roots: admitted,
+    }
+}
+
 /// Process-wide sync runtime, set once at startup.
 struct Runtime {
     home: PathBuf,
+    /// Publishes the scanned skills; the process-wide manager outside tests.
+    manager: &'static FirstPartyGenerationManager,
     on_change: Arc<dyn Fn() + Send + Sync>,
     /// Configured sources in precedence order, with their loops.
     sources: Mutex<Vec<Running>>,
@@ -697,6 +772,8 @@ struct Runtime {
     gates: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Serializes collecting and installing source roots across sources.
     publish: tokio::sync::Mutex<()>,
+    /// Changed only while holding `publish`.
+    admission: Mutex<Admission>,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -712,6 +789,55 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Runtime {
+    fn new(
+        home: PathBuf,
+        manager: &'static FirstPartyGenerationManager,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            home,
+            manager,
+            on_change,
+            sources: Mutex::new(Vec::new()),
+            state: Mutex::new(BTreeMap::new()),
+            gates: Mutex::new(BTreeMap::new()),
+            publish: tokio::sync::Mutex::new(()),
+            admission: Mutex::default(),
+        }
+    }
+
+    /// Startup: publish the cached checkouts before any fetch. Blocking.
+    fn serve_cached(&self, prefs: &SkillsPreferences) {
+        let roots = cached_roots(&self.home, prefs);
+        if roots.is_empty() {
+            return;
+        }
+        // Nobody is connected yet, so there is nobody to notify.
+        self.record(admit(roots, &[], |roots| {
+            self.manager.set_source_roots(roots.to_vec());
+            !matches!(
+                self.manager.rescan_local_skills(),
+                LocalRescanOutcome::Rejected(_)
+            )
+        }));
+    }
+
+    fn record(&self, admission: Admission) {
+        for source in &admission.held {
+            tracing::warn!(
+                subsystem = "skills",
+                action = "skills.git_sync",
+                source = %source,
+                "git skill source is held back: {HELD_BACK}"
+            );
+        }
+        *lock(&self.admission) = admission;
+    }
+
+    fn is_held(&self, name: &str) -> bool {
+        lock(&self.admission).held.contains(name)
+    }
+
     fn update(&self, name: &str, apply: impl FnOnce(&mut SyncState)) {
         apply(lock(&self.state).entry(name.to_string()).or_default());
     }
@@ -741,7 +867,9 @@ impl Runtime {
             .get(&source.name)
             .cloned()
             .unwrap_or_default();
+        let held = self.is_held(&source.name);
         let commit = read_current(&Layout::new(&self.home, &source.name))
+            .filter(|_| !held)
             .filter(|current| {
                 current.url == url_key(&source.url) && current.git_ref == ref_key(source)
             })
@@ -757,17 +885,23 @@ impl Runtime {
             syncing: state.syncing,
             last_attempt_at: state.last_attempt_at,
             last_success_at: state.last_success_at,
-            last_error: state.last_error,
+            last_error: state
+                .last_error
+                .or_else(|| held.then(|| HELD_BACK.to_string())),
         }
     }
 
     /// Status of every source, in precedence order, with each skill marked
     /// served, shadowed, or invalid against the live generation.
     fn statuses(&self) -> Vec<SourceStatus> {
-        let rejected = first_party_generation_manager()
-            .generation()
-            .rejected
-            .clone();
+        let generation = self.manager.generation();
+        let rejected = &generation.rejected;
+        let published = generation
+            .providers
+            .discover()
+            .iter()
+            .map(|entry| entry.descriptor().id.source_id())
+            .collect::<BTreeSet<_>>();
         // Operator skills take precedence only when they were admitted: an
         // invalid operator copy leaves the name free for a source.
         let mut taken = skill_dirs(&self.home.join("skills"))
@@ -779,7 +913,7 @@ impl Runtime {
                         && rejection.reason != "active_skill_collision"
                 })
             })
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         // Bundled skills are always served first.
         taken.extend(
             super::EMBEDDED_FILES
@@ -791,21 +925,82 @@ impl Runtime {
             .iter()
             .map(|source| {
                 let skills = cached_root(&self.home, source)
-                    .map(|root| source_skills(&source.name, &root.path, &mut taken, &rejected))
+                    .map(|root| {
+                        // A held source's skill can share its name with a
+                        // later source's served one.
+                        let held = self.is_held(&source.name);
+                        source_skills(&source.name, &root.path, &mut taken, rejected, |name| {
+                            !held
+                                && published
+                                    .contains(first_party_skill_uri(name, SKILL_MD_FILE).as_str())
+                        })
+                    })
                     .unwrap_or_default();
                 self.status(source, skills)
             })
             .collect()
     }
 
-    /// Point the skill registry at the current checkouts and rescan.
-    /// Serialized, so a slower call never installs roots older than a faster one.
-    /// Returns `false` when the registry refused the new skill set.
-    async fn republish(&self) -> bool {
+    /// Publish the current checkout of `name` beside every source that is
+    /// already admitted. Serialized, so a slower call never installs roots
+    /// older than a faster one. Returns `false` when the registry refused the
+    /// new skill set; the admitted roots are then installed again, because the
+    /// skills directory watcher rescans whatever is installed.
+    async fn publish_source(&self, name: &str) -> bool {
+        let _held = self.publish.lock().await;
+        let mut roots = cached_roots(&self.home, &self.prefs());
+        {
+            let admission = lock(&self.admission);
+            roots.retain(|root| {
+                root.source
+                    .as_deref()
+                    .is_some_and(|source| source == name || !admission.held.contains(source))
+            });
+        }
+        self.manager.set_source_roots(roots.clone());
+        let accepted = super::watch::rescan(self.manager, self.on_change.as_ref()).await;
+        let mut admission = lock(&self.admission);
+        if accepted {
+            admission.held.remove(name);
+            admission.roots = roots;
+        } else {
+            self.manager.set_source_roots(admission.roots.clone());
+        }
+        accepted
+    }
+
+    /// Publish the cached checkouts of a changed set of sources, holding back
+    /// the ones that do not fit.
+    async fn republish_configured(&self) {
         let _held = self.publish.lock().await;
         let roots = cached_roots(&self.home, &self.prefs());
-        first_party_generation_manager().set_source_roots(roots);
-        super::watch::rescan(self.on_change.as_ref()).await
+        let served = lock(&self.admission).roots.clone();
+        let manager = self.manager;
+        let admitted = tokio::task::spawn_blocking(move || {
+            let mut changed = false;
+            let admission = admit(roots, &served, |roots| {
+                manager.set_source_roots(roots.to_vec());
+                let outcome = manager.rescan_local_skills();
+                changed |= matches!(outcome, LocalRescanOutcome::Published { .. });
+                !matches!(outcome, LocalRescanOutcome::Rejected(_))
+            });
+            (admission, changed)
+        })
+        .await;
+        match admitted {
+            Ok((admission, changed)) => {
+                self.record(admission);
+                if changed {
+                    (self.on_change)();
+                }
+            }
+            Err(error) => tracing::warn!(
+                subsystem = "skills",
+                action = "skills.git_sync",
+                error = %error,
+                "publishing the configured git skill sources failed"
+            ),
+        }
     }
 
     /// Sync one source now, publish any change, and record the outcome.
@@ -821,33 +1016,36 @@ impl Runtime {
             state.last_attempt_at = Some(now());
         });
         let mut result = sync_source(&self.home, &source).await;
-        if let Ok(SyncOutcome::Updated { commit, previous }) = &result
-            && !self.republish().await
-        {
-            // The registry refused the new skill set (for example, it breaks a
-            // size limit) and kept the previous skills live. Point `current`
-            // back at the checkout that is still served, so a restart serves
-            // it too, and report the refusal.
-            let layout = Layout::new(&self.home, name);
-            let restored = match previous {
-                Some(previous) => write_current(&layout, previous).await,
-                None => tokio::fs::remove_file(layout.current())
-                    .await
-                    .map_err(|error| error.to_string()),
-            };
-            if let Err(error) = restored {
-                tracing::warn!(
-                    subsystem = "skills",
-                    action = "skills.git_sync",
-                    source = %name,
-                    error = %error,
-                    "could not restore the previous skill source checkout"
-                );
+        if let Ok(SyncOutcome::Updated { commit, previous }) = &result {
+            if !self.publish_source(name).await {
+                // The registry refused the new skill set (for example, it
+                // breaks a size limit) and kept the previous skills live. Point
+                // `current` back at the previous checkout, so a restart starts
+                // from it too, and report the refusal.
+                let layout = Layout::new(&self.home, name);
+                let restored = match previous {
+                    Some(previous) => write_current(&layout, previous).await,
+                    None => tokio::fs::remove_file(layout.current())
+                        .await
+                        .map_err(|error| error.to_string()),
+                };
+                if let Err(error) = restored {
+                    tracing::warn!(
+                        subsystem = "skills",
+                        action = "skills.git_sync",
+                        source = %name,
+                        error = %error,
+                        "could not restore the previous skill source checkout"
+                    );
+                }
+                result = Err(format!(
+                    "commit {commit} was fetched but its skills were not published (a skill limit was exceeded); the skills served before stay live"
+                ));
             }
-            let _published = self.republish().await;
-            result = Err(format!(
-                "commit {commit} was fetched but its skills were not published (a skill limit was exceeded); the previous skills stay live"
-            ));
+        } else if self.is_held(name) {
+            // Nothing new was fetched, but room may have been made since the
+            // checkout was refused.
+            let _admitted = self.publish_source(name).await;
         }
         match &result {
             Ok(SyncOutcome::Updated { commit, .. }) => {
@@ -873,7 +1071,7 @@ impl Runtime {
                     action = "skills.git_sync",
                     source = %name,
                     error = %error,
-                    "git skill source sync failed; its last fetched skills stay live"
+                    "git skill source sync failed; the skills served before stay live"
                 );
             }
         }
@@ -1077,7 +1275,7 @@ pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
     );
     tokio::spawn(async move {
         runtime.prune_removed().await;
-        runtime.republish().await;
+        runtime.republish_configured().await;
     });
 }
 
@@ -1088,19 +1286,8 @@ pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
 pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Sync + 'static) {
     let home = labby_runtime::lab_home();
     prune_unconfigured(&home, prefs);
-    let manager = first_party_generation_manager();
-    if manager.set_source_roots(cached_roots(&home, prefs)) {
-        // Startup: nobody is connected yet, so there is nobody to notify.
-        let _outcome = manager.rescan_local_skills();
-    }
-    let runtime = Runtime {
-        home,
-        on_change: Arc::new(on_change),
-        sources: Mutex::new(Vec::new()),
-        state: Mutex::new(BTreeMap::new()),
-        gates: Mutex::new(BTreeMap::new()),
-        publish: tokio::sync::Mutex::new(()),
-    };
+    let runtime = Runtime::new(home, first_party_generation_manager(), Arc::new(on_change));
+    runtime.serve_cached(prefs);
     if RUNTIME.set(runtime).is_err() {
         tracing::warn!(
             subsystem = "skills",
@@ -1416,7 +1603,7 @@ mod tests {
             &skill_md("taken", "dup"),
         );
         write(&root.path().join("broken/SKILL.md"), "no frontmatter");
-        let mut taken = std::collections::BTreeSet::from(["taken".to_string()]);
+        let mut taken = BTreeSet::from(["taken".to_string()]);
         write(
             &root.path().join("gamma/SKILL.md"),
             &skill_md("gamma", "valid here"),
@@ -1426,9 +1613,15 @@ mod tests {
             reason: "frontmatter: missing".into(),
             source: Some(source.into()),
         };
+        write(
+            &root.path().join("unpublished/SKILL.md"),
+            &skill_md("unpublished", "valid but refused"),
+        );
         // `gamma` is invalid only in another source, so this copy is served.
         let rejected = vec![rejection("broken", "team"), rejection("gamma", "other")];
-        let skills = source_skills("team", root.path(), &mut taken, &rejected);
+        let skills = source_skills("team", root.path(), &mut taken, &rejected, |name| {
+            name != "unpublished"
+        });
         let by_name = |name: &str| skills.iter().find(|skill| skill.name == name).unwrap();
         assert_eq!(by_name("alpha").status, "served");
         assert_eq!(by_name("alpha").description.as_deref(), Some("does alpha"));
@@ -1436,11 +1629,265 @@ mod tests {
         assert_eq!(by_name("taken").status, "shadowed");
         assert_eq!(by_name("broken").status, "invalid");
         assert_eq!(by_name("gamma").status, "served");
-        assert!(taken.contains("alpha"));
+        assert_eq!(by_name("unpublished").status, "invalid");
+        assert!(by_name("unpublished").reason.is_some());
+        assert!(taken.contains("alpha") && !taken.contains("unpublished"));
         assert_eq!(
             skill_files(&root.path().join("alpha")),
             ["SKILL.md", "references/notes.md"]
         );
+    }
+
+    const FILLER: usize = 4096;
+
+    /// A `$LABBY_HOME` with fetched sources and room for `fillers` filler
+    /// skills of [`FILLER`] bytes on top of everything small.
+    struct Fixture {
+        home: tempfile::TempDir,
+        remotes: Vec<tempfile::TempDir>,
+        prefs: SkillsPreferences,
+        limits: super::super::registry::GenerationLimits,
+    }
+
+    fn big_skill(root: &Path, name: &str) {
+        write(
+            &root.join(name).join("SKILL.md"),
+            &format!("{}{}", skill_md(name, "big"), "x".repeat(FILLER)),
+        );
+    }
+
+    impl Fixture {
+        fn new(fillers: usize) -> Self {
+            let (_, bundled, _, _) =
+                super::super::providers::FirstPartySkillProviders::from_local_skills([])
+                    .admission_totals();
+            let limits = super::super::registry::GenerationLimits {
+                aggregate_bytes: bundled + fillers * (FILLER + 512) + 1024,
+                ..Default::default()
+            };
+            Self {
+                home: tempfile::tempdir().unwrap(),
+                remotes: Vec::new(),
+                prefs: SkillsPreferences {
+                    sources: Vec::new(),
+                },
+                limits,
+            }
+        }
+
+        /// Add a source whose repository holds `skills`, and fetch it.
+        async fn fetched(mut self, name: &str, skills: &[(&str, bool)]) -> Self {
+            let remote = tempfile::tempdir().unwrap();
+            run(remote.path(), &["init", "--quiet", "--initial-branch=main"]);
+            for (skill, big) in skills {
+                if *big {
+                    big_skill(&remote.path().join("skills"), skill);
+                } else {
+                    write(
+                        &remote.path().join("skills").join(skill).join("SKILL.md"),
+                        &skill_md(skill, "small"),
+                    );
+                }
+            }
+            run(remote.path(), &["add", "-A"]);
+            run(remote.path(), &["commit", "--quiet", "-m", "one"]);
+            let mut source = source(remote.path());
+            source.name = name.into();
+            sync_source(self.home.path(), &source).await.unwrap();
+            self.prefs.sources.push(source);
+            self.remotes.push(remote);
+            self
+        }
+
+        /// What a restart does: a new manager over the operator directory,
+        /// then the cached checkouts. No sync loop runs.
+        fn restart(&self) -> Runtime {
+            let manager = Box::leak(Box::new(FirstPartyGenerationManager::new(
+                self.home.path().join("skills"),
+                self.limits,
+            )));
+            let runtime = Runtime::new(self.home.path().into(), manager, Arc::new(|| {}));
+            runtime.serve_cached(&self.prefs);
+            configure(&runtime, &self.prefs);
+            runtime
+        }
+    }
+
+    /// Install `prefs` without starting real sync loops.
+    fn configure(runtime: &Runtime, prefs: &SkillsPreferences) {
+        *lock(&runtime.sources) = prefs
+            .sources
+            .iter()
+            .map(|config| Running {
+                config: config.clone(),
+                task: tokio::spawn(async {}),
+            })
+            .collect();
+    }
+
+    /// Whether clients can load `skill` right now.
+    fn live(runtime: &Runtime, skill: &str) -> bool {
+        runtime
+            .manager
+            .generation()
+            .providers
+            .find(&first_party_skill_uri(skill, SKILL_MD_FILE))
+            .is_some()
+    }
+
+    fn status_of(runtime: &Runtime, source: &str) -> SourceStatus {
+        runtime
+            .statuses()
+            .into_iter()
+            .find(|status| status.name == source)
+            .unwrap()
+    }
+
+    /// Every reported status must agree with what clients can load.
+    fn assert_truthful(runtime: &Runtime) {
+        for source in runtime.statuses() {
+            for skill in source.skills {
+                assert_eq!(
+                    skill.status == "served",
+                    live(runtime, &skill.name),
+                    "{} from {} is reported {:?}",
+                    skill.name,
+                    source.name,
+                    (skill.status, skill.reason)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restart_serves_the_sources_that_fit_and_reports_the_others() {
+        // The oversized source is listed first, so it must not take the
+        // smaller one down with it.
+        let fixture = Fixture::new(2)
+            .fetched("hog", &[("hog0", true), ("hog1", true)])
+            .await
+            .fetched("good", &[("alpha", false)])
+            .await;
+        let operator = fixture.home.path().join("skills");
+        big_skill(&operator, "mine");
+
+        let runtime = fixture.restart();
+        assert!(live(&runtime, "mine"));
+        assert!(live(&runtime, "alpha"), "a source that fits is served");
+        assert!(!live(&runtime, "hog0"));
+        assert_truthful(&runtime);
+        let hog = status_of(&runtime, "hog");
+        assert!(hog.last_error.is_some(), "the refusal is reported");
+        assert_eq!(hog.commit, None, "no commit is being served");
+        assert!(hog.skills.iter().all(|skill| skill.reason.is_some()));
+        let good = status_of(&runtime, "good");
+        assert_eq!((good.last_error, good.commit.is_some()), (None, true));
+
+        // Nothing new upstream and still no room: still reported.
+        assert_eq!(
+            runtime.sync("hog").await.unwrap(),
+            Ok(SyncOutcome::Unchanged)
+        );
+        assert!(status_of(&runtime, "hog").last_error.is_some());
+        assert_truthful(&runtime);
+
+        // Another source keeps updating while one is held back.
+        let remote = fixture.remotes[1].path();
+        write(
+            &remote.join("skills/beta/SKILL.md"),
+            &skill_md("beta", "new"),
+        );
+        run(remote, &["add", "-A"]);
+        run(remote, &["commit", "--quiet", "-m", "two"]);
+        assert!(runtime.sync("good").await.unwrap().is_ok());
+        assert!(live(&runtime, "alpha") && live(&runtime, "beta"));
+        assert_truthful(&runtime);
+
+        // Room again: the next sync serves it although upstream is unchanged.
+        std::fs::remove_dir_all(operator.join("mine")).unwrap();
+        assert_eq!(
+            runtime.sync("hog").await.unwrap(),
+            Ok(SyncOutcome::Unchanged)
+        );
+        assert!(live(&runtime, "hog0") && live(&runtime, "hog1"));
+        assert!(live(&runtime, "alpha") && !live(&runtime, "mine"));
+        assert_eq!(status_of(&runtime, "hog").last_error, None);
+        assert!(status_of(&runtime, "hog").commit.is_some());
+        assert_truthful(&runtime);
+    }
+
+    #[tokio::test]
+    async fn a_held_back_source_is_retried_while_its_git_host_is_down() {
+        let fixture = Fixture::new(1).fetched("team", &[("big", true)]).await;
+        let operator = fixture.home.path().join("skills");
+        big_skill(&operator, "mine");
+        let runtime = fixture.restart();
+        assert!(!live(&runtime, "big"));
+
+        let Fixture { home, remotes, .. } = fixture;
+        drop(remotes);
+        std::fs::remove_dir_all(operator.join("mine")).unwrap();
+        assert!(runtime.sync("team").await.unwrap().is_err());
+        assert!(live(&runtime, "big"), "the cached commit fits now");
+        assert_truthful(&runtime);
+        assert!(
+            status_of(&runtime, "team").last_error.is_some(),
+            "the failed fetch is still reported"
+        );
+        drop(home);
+    }
+
+    #[tokio::test]
+    async fn a_restart_with_no_room_for_any_source_reports_every_one() {
+        let fixture = Fixture::new(1)
+            .fetched("one", &[("a", true)])
+            .await
+            .fetched("two", &[("b", true)])
+            .await;
+        big_skill(&fixture.home.path().join("skills"), "mine");
+        let runtime = fixture.restart();
+        assert!(live(&runtime, "mine"));
+        for source in ["one", "two"] {
+            assert!(status_of(&runtime, source).last_error.is_some());
+        }
+        assert_truthful(&runtime);
+    }
+
+    #[tokio::test]
+    async fn a_reconfigured_source_that_does_not_fit_leaves_the_others_served() {
+        let fixture = Fixture::new(1)
+            .fetched("good", &[("alpha", false)])
+            .await
+            .fetched("gone", &[("old", false)])
+            .await
+            .fetched("hog", &[("hog0", true), ("hog1", true)])
+            .await;
+        let mut before = fixture.prefs.clone();
+        before.sources.truncate(2);
+        let after = SkillsPreferences {
+            sources: vec![
+                fixture.prefs.sources[0].clone(),
+                fixture.prefs.sources[2].clone(),
+            ],
+        };
+        let fixture = Fixture {
+            prefs: before,
+            ..fixture
+        };
+        let runtime = fixture.restart();
+        assert!(live(&runtime, "alpha") && live(&runtime, "old"));
+
+        // `gone` is removed and `hog`, already cached, is added in one edit.
+        configure(&runtime, &after);
+        runtime.republish_configured().await;
+        assert!(live(&runtime, "alpha"));
+        assert!(
+            !live(&runtime, "old"),
+            "a removed source stops being served"
+        );
+        assert!(!live(&runtime, "hog0"));
+        assert!(status_of(&runtime, "hog").last_error.is_some());
+        assert_truthful(&runtime);
     }
 
     #[test]
