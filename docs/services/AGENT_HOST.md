@@ -1094,9 +1094,11 @@ The host still asks clients:
 Codex uses a server of its own configuration before one of the same name that a
 host gives it. So that another `labby`, in the person's or a project's
 `config.toml`, is never taken for Labby's own, Codex gets Labby's server in such
-a session under a name that only that session has, `labby_` and 16 hex digits.
+a session under a name of its own, `labby_` and 16 hex digits, and another one
+each time the agent starts. So an agent that writes a server of that name into a
+project's configuration gains nothing by it.
 Clients see `labby` all the same, and instructions that name its tools as
-`mcp__labby__…` reach Codex with the right name. A `labby` of the configuration
+`mcp__labby__…` reach Codex as `mcp__labby_*__…`. A `labby` of the configuration
 is there beside it, and clients are asked about its calls. A server behind Labby
 can't send a question marked as Codex's own whether a tool may run: Labby takes
 the mark off.

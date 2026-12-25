@@ -178,8 +178,9 @@ pub(super) struct SessionEntry {
     pub(super) extras_unsaved: bool,
     /// A [`Job::PersistExtras`] waits that will keep what they are by then.
     extras_queued: bool,
-    /// Labby's own MCP server under the name only it has, once this run of the
-    /// agent was given it. See [`SessionExtras::own_server`].
+    /// What this run of the agent knows Labby's own MCP server as while the
+    /// host approves its calls. Every run has another name: the agent sees it,
+    /// and could give it to a server of its own that its next run would use.
     pub(super) own_server: Option<String>,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,

@@ -194,6 +194,12 @@ impl ProviderRuntime for Provider {
                 request.extras.system_prompt.is_some()
             ));
         }
+        if let Some(prompt) = &request.extras.system_prompt
+            && prompt.to_string().contains("mcp__")
+        {
+            let told = format!("told {} {prompt}", request.session_id);
+            self.0.lock().unwrap().push(told);
+        }
         if !request.extras.agent_options.is_empty() {
             let options = Value::Object(request.extras.agent_options.clone());
             self.0

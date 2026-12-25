@@ -264,6 +264,7 @@ require_present "^- \*\*The host never auto-approves\*\*, with one exception: ca
   'Agent host contract must forbid auto-approving permission requests, with the one exception for Labby'"'"'s own tools'
 for limit in \
   crates/labby-agent-host/src/host/tests.rs:only_labbys_own_server_can_be_approved \
+  crates/labby-agent-host/src/host/tests/reopen.rs:a_name_that_was_approved_is_not_after_the_agent_starts_again \
   crates/labby-agent-host/src/host/tests.rs:only_a_codex_session_can_have_calls_approved \
   crates/labby-agent-host/src/map/tests/approvals.rs:a_client_that_did_not_ask_is_still_asked \
   crates/labby-agent-host/src/map/tests/approvals.rs:only_tool_calls_of_labbys_own_server_are_approved \
