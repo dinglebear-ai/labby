@@ -7,9 +7,7 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::time::Duration;
 
-#[cfg(unix)]
-use serde_json::Value;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -127,6 +125,96 @@ fn a_clients_mcp_servers_follow_the_agents_capabilities() {
         ..Default::default()
     });
     assert!(session_params(&nameless, &BTreeMap::new(), |_| true).is_err());
+}
+
+fn options(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+#[test]
+fn a_clients_options_reach_claude_beside_its_login() {
+    let login = BTreeMap::from([("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "tok-a".to_owned())]);
+    let mut request = start_request("h", ProviderKind::Claude, launch("c1", &[]));
+    request.extras.agent_options = options(json!({"allowedTools": ["mcp__gateway"],
+        "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1"}}));
+    let (params, _) = session_params(&request, &login, |_| true).unwrap();
+    assert_eq!(
+        params["_meta"]["claudeCode"]["options"],
+        json!({"allowedTools": ["mcp__gateway"],
+            "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1", "CLAUDE_CODE_OAUTH_TOKEN": "tok-a"}})
+    );
+}
+
+/// The host picks the session, the login, the config folder and the program.
+#[test]
+fn only_listed_options_are_taken() {
+    let (claude, codex) = (ProviderKind::Claude, ProviderKind::Codex);
+    let custom = ProviderKind::from_name("happier").unwrap();
+    for (provider, good) in [
+        (
+            claude,
+            json!({"settings": {"fastMode": true}, "env": {}, "settingSources": ["user"]}),
+        ),
+        (
+            codex,
+            json!({"features.apps": false, "sandbox_workspace_write": {"writable_roots": []}}),
+        ),
+        (custom, json!({})),
+    ] {
+        assert!(
+            check_agent_options(provider, &options(good.clone())).is_ok(),
+            "{good}"
+        );
+    }
+    for (provider, bad) in [
+        (claude, json!({"resume": "other"})),
+        (claude, json!({"extraArgs": {"resume": "other"}})),
+        (claude, json!({"persistSession": false})),
+        (claude, json!({"env": {"HOME": "/elsewhere"}})),
+        (claude, json!({"env": "A=1"})),
+        (claude, json!({"env": null})),
+        (claude, json!({"settings": {"apiKeyHelper": "x"}})),
+        (claude, json!({"settings": "/a/file.json"})),
+        (codex, json!({"model_provider": "other"})),
+        (codex, json!({"hooks": {}})),
+        (custom, json!({"a": 1})),
+    ] {
+        assert!(
+            check_agent_options(provider, &options(bad.clone())).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn codex_options_select_the_process_and_keep_the_operators_config() {
+    let mut spec = LaunchSpec::new("codex-acp");
+    let own = json!({"model": "own", "features": {"apps": true}});
+    spec.env.insert("CODEX_CONFIG".to_owned(), own.to_string());
+    let config = ProviderConfig {
+        codex: spec,
+        ..ProviderConfig::default()
+    };
+    let (events, _) = mpsc::channel(1);
+    let runtime = AcpProviderRuntime::new(config, events);
+    let account = launch("x1", &[]);
+    let key = |given: Value| {
+        let picked = runtime.session_process(ProviderKind::Codex, &account, &options(given));
+        picked.unwrap().0
+    };
+    assert_eq!(key(json!({})).env, []);
+    let picked = key(json!({"features": {"apps": false}}));
+    let (name, value) = &picked.env[0];
+    assert_eq!(name, "CODEX_CONFIG");
+    assert_eq!(
+        serde_json::from_str::<Value>(value).unwrap(),
+        json!({"model": "own", "features": {"apps": false}})
+    );
+    // They go to the process only.
+    let mut request = with_extras(crate::SessionExtras::default());
+    request.extras.agent_options = options(json!({"features": {"apps": false}}));
+    let (params, _) = session_params(&request, &BTreeMap::new(), |_| true).unwrap();
+    assert!(params.get("_meta").is_none());
 }
 
 #[test]
@@ -254,7 +342,7 @@ while IFS= read -r line; do
   id=$(id_of "$line"); method=$(method_of "$line")
   case "$method" in
     initialize)
-      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}$archive}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"cwd\":\"$PWD\"}}" ;;
+      ok "$id" "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true},\"sessionCapabilities\":{\"close\":{},\"list\":{}$archive}},\"_meta\":{\"pid\":$$,\"codexHome\":\"${CODEX_HOME:-}\",\"codexConfig\":${CODEX_CONFIG:-null},\"cwd\":\"$PWD\"}}" ;;
     session/new)
       n=$((n+1))
       ok "$id" "{\"sessionId\":\"s-$n\"}"
@@ -285,6 +373,7 @@ while IFS= read -r line; do
     session/archive|session/unarchive)
       if [ -z "${LABBY_FAKE_ARCHIVE:-}" ]; then echo "unasked $method" >&2; exit 4; fi
       sid=$(sid_of "$line"); echo "$method $sid" >> "$LABBY_FAKE_ARCHIVE"
+      if [ "$sid" = "s-where" ]; then echo "archived in $$" >> "$LABBY_FAKE_ARCHIVE"; fi
       if [ "$sid" = "s-refuse" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"no such session"}}\n' "$id"; else ok "$id" '{}'; fi ;;
     session/status)
       sid=$(sid_of "$line"); echo "$method $sid" >> "$LABBY_FAKE_ARCHIVE"
@@ -337,6 +426,18 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+/// A Codex session with no options of its own.
+#[cfg(unix)]
+fn stored<'a>(account: &'a AccountLaunch, id: &'a str) -> StoredSession<'a> {
+    static NONE: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
+    StoredSession {
+        provider: ProviderKind::Codex,
+        account,
+        options: &NONE,
+        id,
+    }
+}
 
 #[cfg(unix)]
 struct Harness {
@@ -783,6 +884,44 @@ async fn codex_gets_a_process_per_account_and_claude_shares_one() {
         .start(start_request("c1", ProviderKind::Claude, token("tok-1")))
         .await;
     assert!(matches!(duplicate, Err(AgentHostError::Conflict(_))));
+    rt.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_codex_session_is_archived_in_the_process_its_options_select() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("archive.log");
+    let h = harness_with_env(BTreeMap::from([(
+        "LABBY_FAKE_ARCHIVE".to_owned(),
+        log.to_string_lossy().into_owned(),
+    )]));
+    let rt = &h.runtime;
+    let account = launch("x1", &[]);
+    let (none, own) = (json!({}), json!({"features": {"apps": false}}));
+    for (session, given) in [("plain", &none), ("own", &own), ("same", &own)] {
+        let mut request = start_request(session, ProviderKind::Codex, account.clone());
+        request.extras.agent_options = options(given.clone());
+        rt.start(request).await.unwrap();
+    }
+    assert_ne!(pid_of(rt, "plain"), pid_of(rt, "own"));
+    assert_eq!(pid_of(rt, "own"), pid_of(rt, "same"));
+    let info = rt.agent_info(&SessionId::new("own")).unwrap();
+    assert_eq!(info["_meta"]["codexConfig"], own);
+
+    // Stopped, while its process goes on with the other session: Codex may
+    // still hold it there.
+    let pid = pid_of(rt, "own");
+    rt.close(&SessionId::new("own")).await.unwrap();
+    let session = StoredSession {
+        provider: ProviderKind::Codex,
+        account: &account,
+        options: &options(own),
+        id: "s-where",
+    };
+    assert!(rt.set_archived(session, true).await.unwrap());
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(asked.contains(&format!("archived in {pid}\n")), "{asked}");
     rt.shutdown().await;
 }
 
@@ -1261,8 +1400,7 @@ async fn a_closed_session_is_archived_and_a_resume_takes_it_out_again() {
     let h = harness_with_env(env);
     let rt = &h.runtime;
     let account = launch("x", &[]);
-    let set =
-        |id: &'static str, archived| rt.set_archived(ProviderKind::Codex, &account, id, archived);
+    let set = |id: &'static str, archived| rt.set_archived(stored(&account, id), archived);
     assert!(set("s-7", true).await.unwrap());
     assert!(
         lock(&rt.processes).is_empty(),
@@ -1369,15 +1507,11 @@ async fn an_agent_with_no_archive_is_asked_only_once() {
     let h = harness();
     let rt = &h.runtime;
     let account = launch("x", &[]);
-    let archived = rt
-        .set_archived(ProviderKind::Codex, &account, "s-7", true)
-        .await;
+    let archived = rt.set_archived(stored(&account, "s-7"), true).await;
     assert!(!archived.unwrap());
     // Known now: a stopped runtime can still answer, since nothing starts.
     rt.shutdown().await;
-    let archived = rt
-        .set_archived(ProviderKind::Codex, &account, "s-7", true)
-        .await;
+    let archived = rt.set_archived(stored(&account, "s-7"), true).await;
     assert!(!archived.unwrap());
 }
 

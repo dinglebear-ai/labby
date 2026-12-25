@@ -774,3 +774,91 @@ async fn a_subscription_that_ended_starts_from_nothing() {
     assert_eq!(answer["result"]["missing"], json!([long]), "{answer}");
     assert_eq!(answer["result"]["windows"]["items"], json!([]));
 }
+
+/// The messages on `window` until `done`.
+#[cfg(unix)]
+async fn on_window(
+    client: &mut Client,
+    window: &mut Window,
+    done: impl Fn(&Value) -> bool,
+) -> Vec<Value> {
+    let mut got = Vec::new();
+    loop {
+        let message = window.next(client).await;
+        let last = done(&message);
+        got.push(message);
+        if last {
+            return got;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_terminal_waits_for_the_credit_of_its_window() {
+    const T1: &str = "ahp-terminal:/t1";
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let mut root = Window::open(&mut alice, "ahp-root://", (8192, 4096)).await;
+    root.next(&mut alice).await;
+    let claim = json!({"kind": "client", "clientId": "c1"});
+    let params = json!({"channel": T1, "claim": claim, "cwd": "file:///tmp"});
+    alice
+        .send(json!({"jsonrpc": "2.0", "id": 900, "method": "createTerminal", "params": params}))
+        .await;
+    // The owner's list of terminals comes through the root channel's window.
+    let listed = root.next(&mut alice).await;
+    assert_eq!(listed["params"]["action"]["type"], "root/terminalsChanged");
+    let list = &listed["params"]["action"]["terminals"];
+    assert_eq!(list[0]["resource"], T1);
+
+    let mut window = Window::open(&mut alice, T1, (4096, 1024)).await;
+    let input = |keys: &str| json!({"type": "terminal/input", "data": keys});
+    let data = |m: &Value| {
+        m["params"]["action"]["data"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned()
+    };
+    alice
+        .dispatch(T1, 1, input("seq 200000; echo do''ne\r"))
+        .await;
+    on_window(&mut alice, &mut window, |m| data(m).contains("\n9")).await;
+    // Without credit the program stops, and little waits for the client.
+    while let Some(text) = raw(&mut alice).await {
+        window.take(&text);
+    }
+    let waiting = |host: &TestHost| host.dispatcher().lock().waiting_on_windows();
+    let before = waiting(&host);
+    assert!(before < 512 * 1024, "{before} bytes wait");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(waiting(&host), before);
+    // With credit all of it comes.
+    window.release(&alice).await;
+    on_window(&mut alice, &mut window, |m| data(m).contains("done\r\n")).await;
+
+    // What a reconnect missed comes as a snapshot, for it and for the list.
+    let other = json!({"type": "terminal/titleChanged", "title": "renamed"});
+    let seq = host.dispatcher().lock().seq_for_test();
+    drop(alice);
+    let mut bob = Client::new(&host, "alice");
+    bob.initialize("c2").await;
+    bob.call("subscribe", json!({"channel": T1})).await;
+    bob.dispatch(T1, 1, other).await;
+    bob.wait(|m| action_of(m, "terminal/titleChanged")).await;
+    let items = json!([
+        {"channel": T1, "flowControl": offer((65536, 65536)), "lastAppliedServerSeq": seq},
+        {"channel": "ahp-root://", "flowControl": offer((65536, 65536)),
+            "lastAppliedServerSeq": seq},
+    ]);
+    let subs = json!(["ahp-root://", T1]);
+    let (mut alice, answer) = reconnect(&host, "alice", "c1", subs, items).await;
+    for item in answer["result"]["windows"]["items"].as_array().unwrap() {
+        assert_eq!(item["recovery"], "snapshot", "{answer}");
+    }
+    // Once it is closed, what waited on its window is gone with it.
+    while raw(&mut alice).await.is_some() {}
+    bob.call("disposeTerminal", json!({"channel": T1})).await;
+    assert_eq!(after_credit(&mut alice, T1).await, [""; 0]);
+}

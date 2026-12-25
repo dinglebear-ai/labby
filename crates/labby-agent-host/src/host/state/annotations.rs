@@ -2,9 +2,11 @@
 //!
 //! They are kept with the session's extras, so they outlive a restart.
 
+use std::collections::HashSet;
+
 use ahp::reducers::{ReduceOutcome, apply_action_to_annotations};
 use ahp_types::actions::StateAction;
-use ahp_types::state::{Annotation, AnnotationsState};
+use ahp_types::state::{Annotation, AnnotationsState, TextPosition};
 use serde_json::{Value, json};
 
 use super::{Core, SessionEntry, to_value};
@@ -17,25 +19,38 @@ fn encoded(value: &impl serde::Serialize) -> usize {
     serde_json::to_string(value).map_or(0, |text| text.len())
 }
 
-/// Why the host does not take a client's action, if it does not.
-pub(super) fn refusal(uri: &str, entry: &SessionEntry, action: &StateAction) -> Option<String> {
+/// Why the host does not take a client's action, if it does not. `chat_of`
+/// tells which session a chat belongs to.
+pub(super) fn refusal<'a>(
+    uri: &str,
+    entry: &SessionEntry,
+    action: &StateAction,
+    chat_of: impl Fn(&str) -> Option<&'a str>,
+) -> Option<String> {
     let kept = &entry.extras.annotations;
     if entry.extras_unread {
         return Some("this session's saved annotations could not be read".to_owned());
     }
-    let origin = match action {
+    // First, so that nothing below looks at more than this.
+    if encoded(action) > MOST_BYTES || grows_too_large(kept, action) {
+        return Some("this session's annotations take no more than 1 MiB together".to_owned());
+    }
+    let (origin, range) = match action {
         StateAction::AnnotationsSet(set) => {
             let entries = &set.annotation.entries;
             if entries.is_empty() {
                 return Some("an annotation needs at least one entry".to_owned());
             }
-            let twice = |at: usize| entries[..at].iter().any(|e| e.id == entries[at].id);
-            if (0..entries.len()).any(twice) {
+            let mut ids = HashSet::new();
+            if !entries.iter().all(|entry| ids.insert(&entry.id)) {
                 return Some("two entries of the annotation have the same id".to_owned());
             }
-            Some(&set.annotation.origin)
+            if set.annotation.resolved && !kept.iter().any(|a| a.id == set.annotation.id) {
+                return Some("a new annotation is not resolved yet".to_owned());
+            }
+            (Some(&set.annotation.origin), set.annotation.range.as_ref())
         }
-        StateAction::AnnotationsUpdated(update) => update.origin.as_ref(),
+        StateAction::AnnotationsUpdated(update) => (update.origin.as_ref(), update.range.as_ref()),
         StateAction::AnnotationsEntryRemoved(removed) => {
             let last = kept
                 .iter()
@@ -47,19 +62,40 @@ pub(super) fn refusal(uri: &str, entry: &SessionEntry, action: &StateAction) -> 
                 let why = "an annotation keeps at least one entry; remove the annotation instead";
                 return Some(why.to_owned());
             }
-            None
+            (None, None)
         }
-        _ => None,
+        _ => (None, None),
     };
-    if origin.is_some_and(|origin| origin.session != uri) {
-        return Some("the annotation's origin is another session".to_owned());
+    if let Some(origin) = origin {
+        if origin.session != uri {
+            return Some("the annotation's origin is another session".to_owned());
+        }
+        let chat = origin.chat.as_deref();
+        if chat.is_some_and(|chat| chat_of(chat) != Some(uri)) {
+            return Some("the annotation's origin is a chat this session does not have".to_owned());
+        }
     }
-    let adds = !matches!(
-        action,
-        StateAction::AnnotationsRemoved(_) | StateAction::AnnotationsEntryRemoved(_)
-    );
-    (adds && encoded(kept) + encoded(action) > MOST_BYTES)
-        .then(|| "this session's annotations take no more than 1 MiB together".to_owned())
+    range
+        .filter(|range| {
+            let place = |at: &TextPosition| (at.line, at.character);
+            let (start, end) = (place(&range.start), place(&range.end));
+            start.0 < 0 || start.1 < 0 || end.1 < 0 || end < start
+        })
+        .map(|_| "the annotation's range is negative or ends before it starts".to_owned())
+}
+
+/// Whether an action adds to what is kept and takes it over the limit.
+fn grows_too_large(kept: &[Annotation], action: &StateAction) -> bool {
+    let before = encoded(&kept);
+    if before + encoded(action) <= MOST_BYTES {
+        return false;
+    }
+    let mut state = AnnotationsState {
+        annotations: kept.to_vec(),
+    };
+    apply_action_to_annotations(&mut state, action);
+    let after = encoded(&state.annotations);
+    after > MOST_BYTES && after > before
 }
 
 pub(super) fn apply(entry: &mut SessionEntry, action: &StateAction) -> ReduceOutcome {

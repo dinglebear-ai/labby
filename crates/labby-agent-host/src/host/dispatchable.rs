@@ -21,6 +21,8 @@ use crate::map::CURSORS_KEY;
 const SESSION_PREFIX: &str = "ahp-session:/";
 const CHAT_PREFIX: &str = "ahp-chat:/";
 const ANNOTATIONS_PREFIX: &str = "ahp-annotations:/";
+const WATCH_PREFIX: &str = "ahp-resource-watch:/";
+const TERMINAL_PREFIX: &str = "ahp-terminal:/";
 
 /// Client-dispatchable action types on the channels this host serves.
 const CLIENT_DISPATCHABLE: &[&str] = &[
@@ -62,6 +64,11 @@ const CLIENT_DISPATCHABLE: &[&str] = &[
     "annotations/removed",
     "annotations/entrySet",
     "annotations/entryRemoved",
+    "terminal/input",
+    "terminal/resized",
+    "terminal/claimed",
+    "terminal/titleChanged",
+    "terminal/cleared",
 ];
 
 /// The kind of channel a URI names.
@@ -74,6 +81,9 @@ pub(super) enum Kind {
     Annotations,
     /// OpenTelemetry data about the owner's sessions.
     Telemetry,
+    /// A file watch, which only the host sends actions on.
+    Watch,
+    Terminal,
 }
 
 impl Kind {
@@ -84,6 +94,8 @@ impl Kind {
             Self::Chat => "chat",
             Self::Annotations => "annotations",
             Self::Telemetry => "telemetry",
+            Self::Watch => "resource watch",
+            Self::Terminal => "terminal",
         }
     }
 }
@@ -100,6 +112,10 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Annotations)
     } else if super::state::is_telemetry(uri) {
         Some(Kind::Telemetry)
+    } else if uri.strip_prefix(WATCH_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Watch)
+    } else if uri.strip_prefix(TERMINAL_PREFIX).is_some_and(valid_id) {
+        Some(Kind::Terminal)
     } else {
         None
     }
@@ -134,6 +150,12 @@ pub(super) fn session_uri(id: &str) -> String {
 /// A fresh chat URI.
 pub(crate) fn new_chat_uri() -> String {
     format!("{CHAT_PREFIX}{}", uuid::Uuid::new_v4())
+}
+
+/// A fresh file watch URI.
+#[cfg(unix)]
+pub(super) fn new_watch_uri() -> String {
+    format!("{WATCH_PREFIX}{}", uuid::Uuid::new_v4())
 }
 
 /// A local path as a `file://` URI, percent-encoding what a URI path cannot
@@ -206,6 +228,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Chat)
     } else if action_type.starts_with("annotations/") {
         Some(Kind::Annotations)
+    } else if action_type.starts_with("terminal/") {
+        Some(Kind::Terminal)
     } else {
         None
     }
@@ -266,6 +290,10 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
         Kind::Annotations => None,
         // No action applies to it.
         Kind::Telemetry => None,
+        // No client action has this scope.
+        Kind::Watch => None,
+        // The host checks the rest against its clients and the shell.
+        Kind::Terminal => None,
     }
 }
 
@@ -591,7 +619,8 @@ mod tests {
         assert_eq!(kind_of("ahp-chat:/abc"), Some(Kind::Chat));
         assert_eq!(kind_of("ahp-session:/"), None);
         assert_eq!(kind_of("ahp-session:/a b"), None);
-        assert_eq!(kind_of("ahp-terminal:/x"), None);
+        assert_eq!(kind_of("ahp-terminal:/x"), Some(Kind::Terminal));
+        assert_eq!(kind_of("ahp-canvas:/x"), None);
         assert_eq!(session_id_of("ahp-session:/abc"), Some("abc"));
     }
 

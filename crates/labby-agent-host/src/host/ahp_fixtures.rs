@@ -115,6 +115,7 @@ fn run(fixture: &Value) -> Result<(), String> {
         "session" => "ahp-session:/fixture",
         "chat" => "ahp-chat:/fixture",
         "annotations" => "ahp-annotations:/fixture",
+        "terminal" => "ahp-terminal:/fixture",
         other => return Err(format!("{other} channels are not served")),
     };
     let mut core = Core::new(Limits::default(), Vec::new());
@@ -150,6 +151,7 @@ fn run(fixture: &Value) -> Result<(), String> {
         "annotations" => {
             Ok(serde_json::json!({"annotations": core.annotations("ahp-session:/fixture")}))
         }
+        "terminal" => Ok(core.terminal_state(channel).unwrap_or_default()),
         _ => serde_json::to_value(core.chat_state(channel)),
     }
     .map_err(|e| e.to_string())?;
@@ -181,7 +183,7 @@ fn shared_reducer_fixtures_hold_on_the_host() {
         .filter(|(_, fixture)| {
             matches!(
                 fixture["reducer"].as_str(),
-                Some("root" | "session" | "chat" | "annotations")
+                Some("root" | "session" | "chat" | "annotations" | "terminal")
             )
         })
         .collect();

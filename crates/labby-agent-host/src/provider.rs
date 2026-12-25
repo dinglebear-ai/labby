@@ -16,6 +16,10 @@
 //!   Code process it starts for that session. Any other account variable,
 //!   such as `CLAUDE_CONFIG_DIR`, selects the process.
 //!
+//! Options a client gave the session go the same two ways: to Claude in
+//! `_meta.claudeCode.options`, and to Codex as its process's `CODEX_CONFIG`,
+//! so Codex sessions with different options run in different processes.
+//!
 //! A process stops when its last session closes.
 //!
 //! # Messages
@@ -164,11 +168,46 @@ impl Drop for RouteGuard<'_> {
 use crate::{
     AccountId, AccountLaunch, AgentHostError, ForkPoint, McpEndpoint, ProviderEvent,
     ProviderEventSink, ProviderKind, ProviderRuntime, Result, SessionId, StartSession,
-    StartedSession, Turnstile,
+    StartedSession, StoredSession, Turnstile,
 };
 
 /// Claude account variables that select a login per session, not a process.
 const CLAUDE_SESSION_ENV: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
+
+/// The Claude Agent SDK options a client may set, those inside `env` and
+/// `settings` with their parent. Others can pick another session, login,
+/// config folder or program than the host's.
+const CLAUDE_OPTIONS: &[&str] = &[
+    "additionalDirectories",
+    "allowedTools",
+    "disallowedTools",
+    "env.CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "env.CLAUDE_CODE_PROMPT_CACHE_TTL",
+    "plugins",
+    "settingSources",
+    "settings.enabledPlugins",
+    "settings.fastMode",
+    "strictMcpConfig",
+];
+
+/// The tables and keys of Codex's `config.toml` a client may set, for the same
+/// reason.
+const CODEX_OPTIONS: &[&str] = &[
+    "compact_prompt",
+    "features",
+    "mcp_servers",
+    "memories",
+    "model_auto_compact_token_limit",
+    "model_post_turn_compact_threshold_percent",
+    "plugins",
+    "projects",
+    "sandbox_workspace_write",
+    "skills",
+    "tool_output_token_limit",
+];
+
+/// What codex-acp reads its Codex configuration from, once per process.
+const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 
 /// Where an agent says that it archives, deletes and renames sessions.
 const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
@@ -957,7 +996,11 @@ impl ProviderRuntime for AcpProviderRuntime {
             starting: &self.starting,
             session_id: &request.session_id,
         };
-        let (key, session_env) = split_account(request.provider, &request.account);
+        let (key, session_env) = self.session_process(
+            request.provider,
+            &request.account,
+            &request.extras.agent_options,
+        )?;
         let lease = self.process(key).await?;
         let process = Arc::clone(lease.process());
         // Until the session is published, any route opened for this host id
@@ -1097,35 +1140,17 @@ impl ProviderRuntime for AcpProviderRuntime {
         self.close_with(session_id, true).await
     }
 
-    async fn set_archived(
-        &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
-        provider_session_id: &str,
-        archived: bool,
-    ) -> Result<bool> {
-        let (method, params) = archive_request(provider_session_id, archived);
-        self.manage(provider, account, ARCHIVE_CAPABILITY, method, params)
+    async fn set_archived(&self, session: StoredSession<'_>, archived: bool) -> Result<bool> {
+        let (method, params) = archive_request(session.id, archived);
+        self.manage(session, ARCHIVE_CAPABILITY, method, params)
             .await
             .map(|answer| answer.is_some())
     }
 
-    async fn set_title(
-        &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
-        provider_session_id: &str,
-        title: &str,
-    ) -> Result<Option<String>> {
-        let params = json!({ "sessionId": provider_session_id, "title": title });
+    async fn set_title(&self, session: StoredSession<'_>, title: &str) -> Result<Option<String>> {
+        let params = json!({ "sessionId": session.id, "title": title });
         let answer = self
-            .manage(
-                provider,
-                account,
-                TITLE_CAPABILITY,
-                "session/set_title",
-                params,
-            )
+            .manage(session, TITLE_CAPABILITY, "session/set_title", params)
             .await?;
         Ok(answer.map(|answer| {
             let stored = answer.get("title").and_then(Value::as_str);
@@ -1133,21 +1158,10 @@ impl ProviderRuntime for AcpProviderRuntime {
         }))
     }
 
-    async fn delete_session(
-        &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
-        provider_session_id: &str,
-    ) -> Result<bool> {
-        let params = json!({ "sessionId": provider_session_id });
+    async fn delete_session(&self, session: StoredSession<'_>) -> Result<bool> {
+        let params = json!({ "sessionId": session.id });
         let answer = self
-            .manage(
-                provider,
-                account,
-                DELETE_CAPABILITY,
-                "session/delete",
-                params,
-            )
+            .manage(session, DELETE_CAPABILITY, "session/delete", params)
             .await;
         match answer {
             Ok(answer) => Ok(answer.is_some()),
@@ -1202,21 +1216,46 @@ impl ProviderRuntime for AcpProviderRuntime {
 }
 
 impl AcpProviderRuntime {
+    /// The process an account's session with these options runs in, and the
+    /// environment that goes to the session itself. Codex reads its options,
+    /// over those in the operator's own `CODEX_CONFIG`, once per process.
+    fn session_process(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        options: &Map<String, Value>,
+    ) -> Result<(ProcessKey, BTreeMap<String, String>)> {
+        let (mut key, session_env) = split_account(provider, account);
+        if provider == ProviderKind::Codex && !options.is_empty() {
+            let mut config: Map<String, Value> = self
+                .config
+                .launch(provider)
+                .and_then(|spec| spec.env.get(CODEX_CONFIG_ENV))
+                .map(|own| serde_json::from_str(own))
+                .transpose()?
+                .unwrap_or_default();
+            config.extend(options.clone());
+            let config = Value::Object(config).to_string();
+            key.env.push((CODEX_CONFIG_ENV.to_owned(), config));
+        }
+        Ok((key, session_env))
+    }
+
     /// Send a request about one of an agent's sessions, open or not, starting
     /// the agent for it if need be. `None` when it lacks `capability`.
     async fn manage(
         &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
+        session: StoredSession<'_>,
         capability: &'static str,
         method: &str,
         params: Value,
     ) -> Result<Option<Value>> {
+        let provider = session.provider;
         let known = lock(&self.offers).get(&provider).cloned();
         if known.is_some_and(|offered| !offered.contains(&capability)) {
             return Ok(None);
         }
-        let (key, _) = split_account(provider, account);
+        let (key, _) = self.session_process(provider, session.account, session.options)?;
         let lease = self.process(key).await?;
         let process = Arc::clone(lease.process());
         let result = if process.advertises(capability) {
@@ -1537,8 +1576,19 @@ fn session_params(
         }
     }
     params.insert("mcpServers".to_owned(), servers);
+    // Codex got its options with its process.
+    let mut options = match request.provider {
+        ProviderKind::Claude => request.extras.agent_options.clone(),
+        _ => Map::new(),
+    };
     if !session_env.is_empty() {
-        let meta = json!({ "claudeCode": { "options": { "env": session_env } } });
+        let env = options.entry("env").or_insert_with(|| json!({}));
+        for (name, value) in session_env {
+            env[name] = json!(value);
+        }
+    }
+    if !options.is_empty() {
+        let meta = json!({ "claudeCode": { "options": options } });
         params.insert("_meta".to_owned(), meta);
     }
     let mut instructions = None;
@@ -1562,6 +1612,38 @@ fn session_params(
         }
     }
     Ok((params, instructions))
+}
+
+/// Refuse options a client may not set, or any at all for an agent with no
+/// agreed place for them.
+pub(crate) fn check_agent_options(
+    provider: ProviderKind,
+    options: &Map<String, Value>,
+) -> Result<()> {
+    let allowed = match provider {
+        ProviderKind::Claude => CLAUDE_OPTIONS,
+        ProviderKind::Codex => CODEX_OPTIONS,
+        ProviderKind::Custom(_) => &[],
+    };
+    for (name, value) in options {
+        let names = match (provider, name.as_str(), value) {
+            (ProviderKind::Claude, "env" | "settings", Value::Object(inner)) => {
+                inner.keys().map(|key| format!("{name}.{key}")).collect()
+            }
+            // Codex takes `features.apps` for the key of a table too.
+            (ProviderKind::Codex, _, _) => {
+                vec![name.split('.').next().unwrap_or_default().to_owned()]
+            }
+            _ => vec![name.clone()],
+        };
+        if let Some(refused) = names.iter().find(|name| !allowed.contains(&name.as_str())) {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "a client cannot set {refused} for the {} agent in agentOptions",
+                provider.as_str()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// ACP: stdio servers are always allowed; HTTP and SSE only when the agent

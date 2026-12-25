@@ -25,7 +25,7 @@ use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
-    SessionExtras, SessionId, SessionRecord, SessionStore, StartSession,
+    SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
 };
 
 /// One client's socket, as the host sees it: send each text frame the client
@@ -216,6 +216,11 @@ struct Inner<S, P, A, M> {
     starting: AtomicUsize,
     mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
     workspaces: std::sync::OnceLock<PathBuf>,
+    private: std::sync::OnceLock<PathBuf>,
+    /// For each owner, held by a file request that looks at a file and then
+    /// changes it. One owner's slow disk does not hold up the others.
+    #[cfg(unix)]
+    file_writes: Mutex<std::collections::HashMap<OwnerId, Arc<Mutex<()>>>>,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {
@@ -309,6 +314,9 @@ where
                 starting: AtomicUsize::new(0),
                 mcp_tokens: std::sync::OnceLock::new(),
                 workspaces: std::sync::OnceLock::new(),
+                private: std::sync::OnceLock::new(),
+                #[cfg(unix)]
+                file_writes: Mutex::default(),
             }),
         }
     }
@@ -324,6 +332,13 @@ where
     /// such a session is refused. Set once; a later call is ignored.
     pub fn set_session_workspaces(&self, root: PathBuf) {
         drop(self.inner.workspaces.set(root));
+    }
+
+    /// Keep file requests out of `folder`, which holds Labby's own state,
+    /// except for a session's own folder in it. Set once; a later call is
+    /// ignored.
+    pub fn set_private_folder(&self, folder: PathBuf) {
+        drop(self.inner.private.set(folder));
     }
 
     /// Dispatches server actions on this host.
@@ -381,7 +396,7 @@ where
                 if matches!(&event, ProviderEvent::Notification { method, .. }
                     if method == crate::provider::INSTRUCTIONS_IN_PROMPT_METHOD)
                 {
-                    instructions_delivered(&inner, &uri, &session).await;
+                    inner.dispatcher.lock().instructions_delivered(&uri);
                 }
                 let context = MapContext {
                     provider: &inner.provider,
@@ -406,7 +421,11 @@ where
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let idle = inner.dispatcher.lock().take_idle();
+                let idle = {
+                    let mut core = inner.dispatcher.lock();
+                    core.close_unwatched_terminals();
+                    core.take_idle()
+                };
                 for uri in idle {
                     tracing::info!(
                         surface = "agent_host",
@@ -420,6 +439,14 @@ where
     }
 }
 
+/// One connection, as its messages are handled.
+struct Client {
+    conn: ConnId,
+    /// Its file requests, which run in order beside its other messages.
+    #[cfg(unix)]
+    files: mpsc::Sender<super::resources::Call>,
+}
+
 async fn run_connection<S, P, A, M>(
     inner: Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -430,8 +457,34 @@ async fn run_connection<S, P, A, M>(
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    #[cfg(unix)]
+    let writes = inner
+        .dispatcher
+        .lock()
+        .owner_of(conn)
+        .map(|owner| {
+            let mut writes = inner
+                .file_writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(writes.entry(owner).or_default())
+        })
+        .unwrap_or_default();
+    let client = Client {
+        conn,
+        #[cfg(unix)]
+        files: super::resources::serve(
+            super::resources::Files {
+                dispatcher: inner.dispatcher.clone(),
+                workspaces: inner.workspaces.get().cloned(),
+                private: inner.private.get().cloned(),
+                writes,
+            },
+            conn,
+        ),
+    };
     while let Some(text) = inbound.recv().await {
-        handle_message(&inner, conn, &text).await;
+        handle_message(&inner, &client, &text).await;
         if !inner.dispatcher.lock().is_open(conn) {
             break;
         }
@@ -470,13 +523,14 @@ pub(super) fn params<T: serde::de::DeserializeOwned>(raw: &Value) -> Result<T, R
     })
 }
 
-async fn handle_message<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId, text: &str)
+async fn handle_message<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, client: &Client, text: &str)
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
+    let conn = client.conn;
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         let error = rpc_error(rpc_codes::PARSE_ERROR, "invalid JSON");
         inner
@@ -496,6 +550,17 @@ where
     if method == "createTcpConnection" {
         let dispatcher = &inner.dispatcher;
         dispatcher.lock().create_tcp(dispatcher, conn, &id, &raw);
+        return;
+    }
+    #[cfg(unix)]
+    if super::resources::serves(&method) && inner.dispatcher.lock().is_ready(conn) {
+        // Only fails once the connection's file task is gone, at its end.
+        drop(
+            client
+                .files
+                .send(super::resources::Call { id, method, raw })
+                .await,
+        );
         return;
     }
     if method == "disposeSession" && (wants(&raw, "delete") || wants(&raw, "wait")) {
@@ -584,6 +649,13 @@ where
                     .await
                     .map(|()| Value::Null);
             }
+            if method == "createTerminal" {
+                let workspace =
+                    |id: &str| workspace_of(inner.workspaces.get()?, &SessionId::new(id));
+                return super::terminal::create(&inner.dispatcher, conn, raw, workspace)
+                    .await
+                    .map(|()| Value::Null);
+            }
             if method == "createSession" {
                 id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
@@ -646,6 +718,11 @@ where
             .dispatcher
             .lock()
             .dispose_chat(conn, channel)
+            .map(|()| Value::Null),
+        "disposeTerminal" => inner
+            .dispatcher
+            .lock()
+            .dispose_terminal(conn, channel)
             .map(|()| Value::Null),
         "listSessions" => inner.dispatcher.lock().list_sessions(
             conn,
@@ -753,6 +830,8 @@ where
         .as_deref()
         .or_else(|| source.as_ref().map(|source| source.provider.as_str()));
     let (agent, provider) = pick_agent(&agents, named)?;
+    crate::provider::check_agent_options(provider, &extras.agent_options)
+        .map_err(|error| rpc_error(rpc_codes::INVALID_PARAMS, error.to_string()))?;
     let mut directories = p.working_directories.unwrap_or_default();
     let multiple = agent
         .capabilities
@@ -805,6 +884,9 @@ where
         if extras.system_prompt.is_none() {
             extras.system_prompt = source.extras.system_prompt;
             extras.instructions_delivered = source.extras.instructions_delivered;
+        }
+        if extras.agent_options.is_empty() {
+            extras.agent_options = source.extras.agent_options;
         }
         for (key, value) in source.extras.settings {
             config.entry(key).or_insert(value);
@@ -920,7 +1002,8 @@ struct ClientAcp {
 
 /// What a client asks of the agent's ACP session under `createSession`'s
 /// `_meta.acp`: `sessionId` resumes that session instead of starting one, and
-/// `mcpServers` and `systemPrompt` go to the agent as ACP defines them.
+/// `mcpServers` and `systemPrompt` go to the agent as ACP defines them, and
+/// `agentOptions` as its adapter does.
 fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp, RpcError> {
     let invalid = |message: &str| rpc_error(rpc_codes::INVALID_PARAMS, message);
     let Some(acp) = meta.and_then(|meta| meta.get("acp")) else {
@@ -974,12 +1057,18 @@ fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp
             ));
         }
     };
+    let agent_options = match acp.get("agentOptions") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(options)) => options.clone(),
+        Some(_) => return Err(invalid("_meta.acp.agentOptions must be an object")),
+    };
     Ok(ClientAcp {
         resume,
         fork,
         extras: SessionExtras {
             mcp_servers,
             system_prompt,
+            agent_options,
             ..SessionExtras::default()
         },
     })
@@ -1131,32 +1220,6 @@ where
     }
 }
 
-/// A prompt carried a session's instructions: keep that, so a restarted host
-/// does not send them again.
-async fn instructions_delivered<S, P, A, M>(
-    inner: &Arc<Inner<S, P, A, M>>,
-    uri: &str,
-    session: &SessionId,
-) where
-    S: SessionStore + 'static,
-    P: ProviderRuntime + 'static,
-    A: AccountResolver + 'static,
-    M: Mapper<P>,
-{
-    let extras = {
-        let mut core = inner.dispatcher.lock();
-        let Some(entry) = core.sessions.get_mut(uri) else {
-            return;
-        };
-        if entry.extras.instructions_delivered {
-            return;
-        }
-        entry.extras.instructions_delivered = true;
-        entry.extras.clone()
-    };
-    keep_extras(inner, session, &extras).await;
-}
-
 /// Write a session's extras beside the index. A failure costs only a
 /// restart's copy, so it is logged and reaches clients, never fatal. A stored
 /// copy that could not be read back is left as it is.
@@ -1250,7 +1313,7 @@ where
                             surface = "agent_host",
                             action = "restore",
                             kind = error.kind(),
-                            "could not read a session's MCP servers, instructions and settings"
+                            "could not read a session's MCP servers, instructions, settings and annotations"
                         );
                         unreadable.push(record.id.clone());
                         SessionExtras::default()
@@ -1279,7 +1342,7 @@ where
             crate::map::pass_through(
                 &inner.dispatcher,
                 session,
-                json!({"method": "restore", "error": "this session's MCP servers, instructions and settings, such as its mode, could not be read back, so it starts without them and with the agent's own settings. The saved copy is kept: restart Labby to read it again. Until then, settings changed here are not saved. If this comes back after a restart, start a new session"}),
+                json!({"method": "restore", "error": "this session's MCP servers, instructions, comments on files and settings, such as its mode, could not be read back, so it starts without them and with the agent's own settings. The saved copy is kept: restart Labby to read it again. Until then, settings changed here are not saved and comments are refused. If this comes back after a restart, start a new session"}),
             );
         }
     }
@@ -1388,10 +1451,7 @@ async fn run_session<S, P, A, M>(
                 }
             }
             Job::PersistExtras => {
-                let extras = {
-                    let core = inner.dispatcher.lock();
-                    core.sessions.get(&uri).map(|entry| entry.extras.clone())
-                };
+                let extras = inner.dispatcher.lock().extras_to_keep(&uri);
                 if let Some(extras) = extras {
                     keep_extras(&inner, &session, &extras).await;
                 }
@@ -1480,6 +1540,16 @@ async fn run_session<S, P, A, M>(
     }
 }
 
+/// The options a client gave a session's agent.
+fn agent_options<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    uri: &str,
+) -> serde_json::Map<String, Value> {
+    let core = inner.dispatcher.lock();
+    let entry = core.sessions.get(uri);
+    entry.map_or_else(Default::default, |entry| entry.extras.agent_options.clone())
+}
+
 /// Tell a session's agent the title a client gave it, one title at a time, so
 /// that the last one stays.
 async fn rename<S, P, A, M>(
@@ -1495,6 +1565,7 @@ async fn rename<S, P, A, M>(
     let mut due = Some(due);
     while let Some((inc, record, title)) = due {
         if let Some(agent_session) = &record.provider_session_id {
+            let options = agent_options(&inner, &uri);
             let result = async {
                 let account = inner
                     .accounts
@@ -1502,7 +1573,15 @@ async fn rename<S, P, A, M>(
                     .await?;
                 inner
                     .provider
-                    .set_title(record.provider, &account, agent_session, &title)
+                    .set_title(
+                        StoredSession {
+                            provider: record.provider,
+                            account: &account,
+                            options: &options,
+                            id: agent_session,
+                        },
+                        &title,
+                    )
                     .await
             }
             .await;
@@ -1604,7 +1683,12 @@ where
         // ACP: the agent ends the session's work itself.
         let deleted = inner
             .provider
-            .delete_session(record.provider, &account, &agent_session)
+            .delete_session(StoredSession {
+                provider: record.provider,
+                account: &account,
+                options: &agent_options(inner, uri),
+                id: &agent_session,
+            })
             .await
             .map_err(failed)?;
         if !deleted {
@@ -1653,7 +1737,15 @@ where
             .await?;
         inner
             .provider
-            .set_archived(record.provider, &account, &agent_session, archived)
+            .set_archived(
+                StoredSession {
+                    provider: record.provider,
+                    account: &account,
+                    options: &agent_options(inner, uri),
+                    id: &agent_session,
+                },
+                archived,
+            )
             .await
     }
     .await;
@@ -2058,7 +2150,9 @@ where
         inner.dispatcher.lock().agent_archived(uri, false);
         keep_extras(inner, &id, &extras).await;
     }
-    let kept = (!extras.is_empty()).then(|| extras.clone());
+    // Also none for a new session: an earlier one with its id may have left
+    // some.
+    let kept = (!extras.is_empty() || created_at.is_none()).then(|| extras.clone());
     // The folder this start makes. Without an index row nothing else would
     // remove it after a restart, so a failed start does.
     let new_folder = (created_at.is_none() && directories.is_empty())
@@ -2268,7 +2362,7 @@ where
 /// id's bytes in lowercase hex, so ids that differ only in case stay apart on
 /// a case-insensitive filesystem and no id can reach outside `root`. `None`
 /// for an id too long to name a folder.
-fn workspace_of(root: &Path, id: &SessionId) -> Option<PathBuf> {
+pub(super) fn workspace_of(root: &Path, id: &SessionId) -> Option<PathBuf> {
     use std::fmt::Write as _;
     let bytes = id.as_str().as_bytes();
     if bytes.is_empty() || bytes.len() > 120 {

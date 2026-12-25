@@ -530,6 +530,12 @@ impl Outbound {
         Self { queue, windows }
     }
 
+    /// The messages in the ordinary queue.
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.queue.len()
+    }
+
     /// The next message for the client; `None` when the connection is over.
     /// Loses nothing when dropped before it is done.
     ///

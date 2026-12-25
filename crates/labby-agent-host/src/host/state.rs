@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use ahp::reducers::{
     ReduceOutcome, apply_action_to_chat, apply_action_to_root, apply_action_to_session,
+    apply_action_to_terminal,
 };
 use ahp_types::actions::StateAction;
 use ahp_types::commands::ChannelDeliveryResumeOptions;
@@ -25,6 +26,11 @@ use ahp_types::state::{
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
+
+#[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
+mod terminals;
+
+use terminals::TerminalEntry;
 
 use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
@@ -44,6 +50,10 @@ pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
 pub(super) use telemetry::is_telemetry;
 use windows::resume_offers;
+
+mod watches;
+#[cfg(unix)]
+pub(super) use watches::Grant;
 
 /// Bits of `status` that carry activity rather than flags.
 const ACTIVITY_MASK: u32 = (1 << 5) - 1;
@@ -110,7 +120,7 @@ pub(super) struct SessionEntry {
     subs: HashSet<ConnId>,
     annotation_subs: HashSet<ConnId>,
     /// Who asked to hear how the start goes, and their token for it.
-    progress: Option<(ConnId, String)>,
+    progress: Option<(ClientKey, String)>,
     published: Value,
     /// Whether an adapter currently runs this session.
     pub(super) attached: bool,
@@ -131,6 +141,8 @@ pub(super) struct SessionEntry {
     /// The stored extras could not be read back. `extras` is then only what
     /// this run added, so it is never written over the stored copy.
     pub(super) extras_unread: bool,
+    /// A [`Job::PersistExtras`] waits that will keep what they are by then.
+    extras_queued: bool,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,
     /// The agent is being told one.
@@ -237,6 +249,13 @@ pub(super) struct Core {
     telemetry_subs: HashMap<String, HashSet<ConnId>>,
     pub(super) sessions: HashMap<String, SessionEntry>,
     chats: HashMap<String, ChatEntry>,
+    watches: HashMap<String, watches::Watch>,
+    terminals: HashMap<String, TerminalEntry>,
+    /// The serverSeq of the last change to each owner's list of terminals.
+    terminals_changed: HashMap<OwnerId, u64>,
+    /// Every shell's follower holds a clone of the sender until its shell has
+    /// stopped. `None` once the host opens no more terminals.
+    shells: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     ring: ReplayRing,
     clients: HashMap<ClientKey, ClientRecord>,
     conns: HashMap<ConnId, ConnEntry>,
@@ -295,6 +314,10 @@ impl Core {
             telemetry_subs: HashMap::new(),
             sessions: HashMap::new(),
             chats: HashMap::new(),
+            watches: HashMap::new(),
+            terminals: HashMap::new(),
+            terminals_changed: HashMap::new(),
+            shells: Some(mpsc::channel(1)),
             ring,
             clients: HashMap::new(),
             conns: HashMap::new(),
@@ -419,6 +442,7 @@ impl Core {
                 set.remove(&conn);
             }
         }
+        self.release_watches(Some(conn));
     }
 
     fn subscribers_mut(&mut self, uri: &str) -> Option<&mut HashSet<ConnId>> {
@@ -428,6 +452,8 @@ impl Core {
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
             Kind::Annotations => self.annotated_mut(uri).map(|s| &mut s.annotation_subs),
             Kind::Telemetry => Some(self.telemetry_subs_mut(uri)),
+            Kind::Watch => self.watches.get_mut(uri).map(|w| &mut w.subs),
+            Kind::Terminal => self.terminals.get_mut(uri).map(TerminalEntry::subs_mut),
         }
     }
 
@@ -448,6 +474,16 @@ impl Core {
                 .annotated(uri)
                 .map(|s| s.annotation_subs.iter().copied().collect())
                 .unwrap_or_default(),
+            Some(Kind::Watch) => self
+                .watches
+                .get(uri)
+                .map(|w| w.subs.iter().copied().collect())
+                .unwrap_or_default(),
+            Some(Kind::Terminal) => self
+                .terminals
+                .get(uri)
+                .map(|t| t.subs.iter().copied().collect())
+                .unwrap_or_default(),
             Some(Kind::Telemetry) | None => Vec::new(),
         }
     }
@@ -462,6 +498,8 @@ impl Core {
                 self.sessions.get(&chat.session).map(|s| &s.owner)
             }
             Kind::Annotations => self.annotated(uri).map(|s| &s.owner),
+            Kind::Watch => self.watches.get(uri).map(|w| &w.owner),
+            Kind::Terminal => self.terminals.get(uri).map(|t| &t.owner),
         }
     }
 
@@ -484,6 +522,13 @@ impl Core {
                 .annotated(uri)
                 .filter(|s| &s.owner == owner)
                 .map(|s| s.inc),
+            // Each watch has a URI of its own, so there is only one.
+            Kind::Watch => (self.channel_owner(uri) == Some(owner)).then_some(1),
+            Kind::Terminal => self
+                .terminals
+                .get(uri)
+                .filter(|t| &t.owner == owner)
+                .map(|t| t.inc),
         }
     }
 
@@ -643,7 +688,9 @@ impl Core {
             match old.get(uri) {
                 Some(info) if info.inc == inc => {
                     let floor = last.max(info.floor);
-                    replay &= !info.windowed && self.ring.covers(floor);
+                    replay &= !info.windowed
+                        && self.ring.covers(floor)
+                        && !self.missed_terminals(&key.0, uri, floor);
                     floors.insert(uri.clone(), floor);
                 }
                 _ => replay = false,
@@ -726,11 +773,21 @@ impl Core {
         let inc = self.visible_inc(conn, uri)?;
         self.add_subscriber(conn, uri);
         let state = match kind_of(uri)? {
-            Kind::Root => to_value(&self.root),
+            Kind::Root => to_value(&self.root_for(&self.owner_of(conn)?)),
             Kind::Telemetry => json!({}),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
             Kind::Chat => to_value(&self.chats.get(uri)?.state),
             Kind::Annotations => annotations::snapshot(self.annotated(uri)?),
+            Kind::Watch => {
+                // Its actions are not kept for replay, so the client's record
+                // leaves it out and a reconnect takes a snapshot.
+                let watch = self.watches.get_mut(uri)?;
+                watch.subscribed = true;
+                return Some(json!({
+                    "resource": uri, "state": watch.state, "fromSeq": self.seq,
+                }));
+            }
+            Kind::Terminal => to_value(&self.terminals.get(uri)?.state),
         };
         let floor = self.seq;
         if let Some(key) = self.client_key(conn)
@@ -773,6 +830,7 @@ impl Core {
         {
             record.subs.remove(uri);
         }
+        self.release_watches(None);
         if let Some(client_id) = client_id
             && self.sessions.contains_key(uri)
         {
@@ -817,6 +875,7 @@ impl Core {
         created_at: String,
         modified_at: String,
         record: Option<SessionRecord>,
+        extras: SessionExtras,
     ) -> mpsc::UnboundedReceiver<Job> {
         let (jobs, receiver) = mpsc::unbounded_channel();
         let id = SessionId::new(session_id_of(uri).unwrap_or(uri));
@@ -878,7 +937,8 @@ impl Core {
                 detaching: false,
                 last_activity: Instant::now(),
                 record,
-                extras: SessionExtras::default(),
+                extras,
+                extras_queued: false,
                 extras_unread: false,
                 renamed: None,
                 renaming: false,
@@ -957,11 +1017,16 @@ impl Core {
         if let Some(key) = resuming {
             self.resumed.insert(key, (uri.to_owned(), owner.clone()));
         }
-        let receiver =
-            self.insert_session(uri, owner, provider, state, created_at, modified_at, None);
-        if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.extras = extras;
-        }
+        let receiver = self.insert_session(
+            uri,
+            owner,
+            provider,
+            state,
+            created_at,
+            modified_at,
+            None,
+            extras,
+        );
         self.enqueue(uri, job);
         Ok(receiver)
     }
@@ -1011,10 +1076,12 @@ impl Core {
                 created_at,
                 modified_at,
                 Some(record),
+                extras,
             );
             if let Some(entry) = self.sessions.get_mut(&uri) {
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
+                let extras = &entry.extras;
                 entry.state.config = extras.config.clone().map(|mut config| {
                     for (key, value) in &extras.settings {
                         if config.schema.properties.contains_key(key) {
@@ -1029,7 +1096,6 @@ impl Core {
                     .is_none()
                     .then(|| entry.state.title.clone())
                     .filter(|title| !title.is_empty());
-                entry.extras = extras;
             }
             // Its agent stopped with an earlier Labby, before it was told.
             self.settle_archive(&uri);
@@ -1083,8 +1149,16 @@ impl Core {
     pub(super) fn start_progress(&mut self, conn: ConnId, uri: &str, token: String) {
         let params =
             json!({"progressToken": token, "progress": 0, "message": "Starting the agent"});
+        let Some(asked) = self.client_key(conn).map(|key| (key, token)) else {
+            return;
+        };
+        // A token stands for one start at a time, and ends once.
+        let taken = |entry: &SessionEntry| entry.progress.as_ref() == Some(&asked);
+        if self.sessions.values().any(taken) {
+            return;
+        }
         if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.progress = Some((conn, token));
+            entry.progress = Some(asked);
             self.progress(conn, params);
         }
     }
@@ -1092,7 +1166,10 @@ impl Core {
     /// The start is over, whether or not it worked.
     fn end_progress(&mut self, uri: &str) {
         let entry = self.sessions.get_mut(uri);
-        if let Some((conn, token)) = entry.and_then(|entry| entry.progress.take()) {
+        if let Some((client, token)) = entry.and_then(|entry| entry.progress.take())
+            // The one it has now: it may have reconnected.
+            && let Some(conn) = self.clients.get(&client).and_then(|client| client.conn)
+        {
             let params = json!({"progressToken": token, "progress": 1, "total": 1});
             self.progress(conn, params);
         }
@@ -1349,10 +1426,12 @@ impl Core {
                 }
             }
         }
+        self.release_watches(None);
     }
 
     fn drop_chat(&mut self, uri: &str) {
         self.observe_end(uri);
+        self.close_terminals_of(uri);
         if let Some(chat) = self.chats.remove(uri) {
             for conn in chat.subs {
                 if let Some(c) = self.conns.get_mut(&conn) {
@@ -1580,7 +1659,9 @@ impl Core {
         }
         let reason = {
             let (session, chat) = match kind {
-                Kind::Root | Kind::Annotations | Kind::Telemetry => (None, None),
+                Kind::Root | Kind::Annotations | Kind::Telemetry | Kind::Watch | Kind::Terminal => {
+                    (None, None)
+                }
                 Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1601,13 +1682,18 @@ impl Core {
                     .and_then(|uri| self.sessions.get(&uri))
                     .is_some_and(|entry| entry.rewinding),
             };
-            dispatchable::validate(kind, &env, &parsed).or_else(|| {
-                let uri = self.session_of(channel)?;
-                let entry = self.sessions.get(&uri)?;
-                (kind == Kind::Annotations)
-                    .then(|| annotations::refusal(&uri, entry, &parsed))
-                    .flatten()
-            })
+            dispatchable::validate(kind, &env, &parsed)
+                .or_else(|| {
+                    let uri = self.session_of(channel)?;
+                    let entry = self.sessions.get(&uri)?;
+                    (kind == Kind::Annotations)
+                        .then(|| {
+                            let chat_of = |chat: &str| Some(self.chats.get(chat)?.session.as_str());
+                            annotations::refusal(&uri, entry, &parsed, chat_of)
+                        })
+                        .flatten()
+                })
+                .or_else(|| self.terminal_refusal(&client_id, channel, &parsed))
         };
         if let Some(reason) = reason {
             self.reject(conn, channel, canon, &origin, &reason);
@@ -1631,7 +1717,7 @@ impl Core {
                 if let Some(key) = self.client_key(conn)
                     && let Some(record) = self.clients.get_mut(&key)
                 {
-                    record.dedupe.add(client_seq, dedupe_key, seq);
+                    record.dedupe.add(client_seq, &dedupe_key, seq);
                 }
                 if let Some(rewind) = rewind
                     && let Some(uri) = self.session_of(channel)
@@ -1667,6 +1753,25 @@ impl Core {
             kept,
             removed: turns[after..].to_vec(),
         })
+    }
+
+    /// What to keep of a session's extras now. `None` for one that never
+    /// started: without it in the index, they would wait for the next session
+    /// with its id.
+    pub(super) fn extras_to_keep(&mut self, uri: &str) -> Option<SessionExtras> {
+        let entry = self.sessions.get_mut(uri)?;
+        entry.extras_queued = false;
+        entry.record.is_some().then(|| entry.extras.clone())
+    }
+
+    /// A prompt carried the session's instructions: a restarted host does not
+    /// send them again.
+    pub(super) fn instructions_delivered(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && !std::mem::replace(&mut entry.extras.instructions_delivered, true)
+        {
+            self.enqueue(uri, Job::PersistExtras);
+        }
     }
 
     /// The session's instructions go out again with its next prompt, also after
@@ -1771,6 +1876,16 @@ impl Core {
                 self.annotated_mut(channel).ok_or("unknown channel")?,
                 &action,
             ),
+            // `watch_changed` sends these.
+            Kind::Watch => ReduceOutcome::OutOfScope,
+            Kind::Terminal => apply_action_to_terminal(
+                &mut self
+                    .terminals
+                    .get_mut(channel)
+                    .ok_or("unknown channel")?
+                    .state,
+                &action,
+            ),
         };
         match outcome {
             ReduceOutcome::Applied => {}
@@ -1787,15 +1902,25 @@ impl Core {
             envelope["origin"] = origin;
         }
         let message = notification("action", envelope.clone());
-        self.ring.push(seq, channel, envelope.to_string());
-        let subscribers = self.subscribers(channel);
+        if kind != Kind::Terminal {
+            self.ring.push(seq, channel, envelope.to_string());
+        }
+        // What is typed can be a password, so only its sender hears of it.
+        let subscribers = match &action {
+            StateAction::TerminalInput(_) => Vec::new(),
+            _ => self.subscribers(channel),
+        };
         for conn in &subscribers {
             self.send_on(*conn, channel, message.clone(), Some(&envelope));
         }
         if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
             self.send(from, message);
         }
-        self.after_commit(channel, kind, &action, source);
+        if kind == Kind::Terminal {
+            self.terminal_committed(channel, seq, &action);
+        } else {
+            self.after_commit(channel, kind, &action, source);
+        }
         Ok(seq)
     }
 
@@ -1822,7 +1947,7 @@ impl Core {
         }
         self.observe(channel, kind, action);
         match kind {
-            Kind::Root | Kind::Telemetry => {}
+            Kind::Root | Kind::Watch | Kind::Terminal | Kind::Telemetry => {}
             Kind::Annotations => {
                 if let Some(session) = self.session_of(channel) {
                     self.enqueue(&session, Job::PersistExtras);
@@ -1917,7 +2042,7 @@ impl Core {
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
         match kind_of(channel)? {
-            Kind::Root | Kind::Telemetry => None,
+            Kind::Root | Kind::Telemetry | Kind::Watch | Kind::Terminal => None,
             Kind::Session => self
                 .sessions
                 .contains_key(channel)
@@ -1935,8 +2060,13 @@ impl Core {
         session_id_of(&uri).map(SessionId::new)
     }
 
-    pub(super) fn enqueue(&self, session: &str, job: Job) {
-        if let Some(entry) = self.sessions.get(session) {
+    pub(super) fn enqueue(&mut self, session: &str, job: Job) {
+        if let Some(entry) = self.sessions.get_mut(session) {
+            if matches!(job, Job::PersistExtras)
+                && std::mem::replace(&mut entry.extras_queued, true)
+            {
+                return;
+            }
             drop(entry.jobs.send(job));
         }
     }
@@ -2822,6 +2952,7 @@ impl Core {
                 at.clone(),
                 at,
                 None,
+                SessionExtras::default(),
             )),
             Kind::Chat => {
                 let parent = session_state(
@@ -2840,6 +2971,7 @@ impl Core {
                     at.clone(),
                     at,
                     None,
+                    SessionExtras::default(),
                 ));
                 self.chats.get_mut(channel).ok_or("no default chat")?.state = from_fixture(state)?;
             }
@@ -2851,6 +2983,8 @@ impl Core {
                 let entry = self.annotated_mut(channel).ok_or("no session")?;
                 entry.extras.annotations = from_fixture(state["annotations"].clone())?;
             }
+            Kind::Watch => return Err("watches have no fixtures".to_owned()),
+            Kind::Terminal => self.seed_terminal_for_test(channel, from_fixture(state)?),
         }
         Ok(())
     }
@@ -2893,6 +3027,9 @@ fn not_found(uri: &str) -> RpcError {
             format!("session not found: {uri}"),
         ),
         Some(Kind::Chat) => rpc_error(ahp_codes::NOT_FOUND, format!("chat not found: {uri}")),
+        Some(Kind::Terminal) => {
+            rpc_error(ahp_codes::NOT_FOUND, format!("terminal not found: {uri}"))
+        }
         _ => rpc_error(ahp_codes::NOT_FOUND, format!("channel not found: {uri}")),
     }
 }

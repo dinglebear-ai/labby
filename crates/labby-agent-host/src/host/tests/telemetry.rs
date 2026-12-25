@@ -198,10 +198,16 @@ async fn telemetry_channels_are_the_ones_the_host_names() {
     // would look like one without a snapshot.
     let asks = json!(["ahp-root://", "ahp-otlp://logs?level=loud"]);
     for (method, params) in [
-        ("initialize", json!({"channel": "ahp-root://", "clientId": "c2",
-            "protocolVersions": ["1.1.0"], "initialSubscriptions": asks})),
-        ("reconnect", json!({"channel": "ahp-root://", "clientId": "c2",
-            "lastSeenServerSeq": 0, "subscriptions": asks})),
+        (
+            "initialize",
+            json!({"channel": "ahp-root://", "clientId": "c2",
+            "protocolVersions": ["1.1.0"], "initialSubscriptions": asks}),
+        ),
+        (
+            "reconnect",
+            json!({"channel": "ahp-root://", "clientId": "c2",
+            "lastSeenServerSeq": 0, "subscriptions": asks}),
+        ),
     ] {
         let answer = Client::new(&host, "alice").call(method, params).await;
         assert_eq!(answer["error"]["code"], -32602, "{answer}");
@@ -315,7 +321,12 @@ async fn a_resumed_turn_adds_only_what_is_new() {
         ],
     );
     alice.call("ping", json!({"channel": "ahp-root://"})).await;
-    let said = ["turn started", "turn failed", "turn resumed", "turn completed"];
+    let said = [
+        "turn started",
+        "turn failed",
+        "turn resumed",
+        "turn completed",
+    ];
     assert_eq!(bodies(&alice, SIGNALS[0])[1..], said);
     assert_eq!(tokens(&alice), ["1000", "100", "5", "1"]);
     let spans = spans(&alice);
@@ -334,7 +345,10 @@ async fn a_turn_is_told_once_and_always_ends() {
     apply(&host, &chat, &[turn("t1"), cut, loaded, turn("t1")]);
     // Times OTLP has no number for give no span, and a notice is no turn.
     apply(&host, &chat, &[completed("t1")]);
-    for (id, at) in [("t2", "1960-01-01T00:00:00Z"), ("t3", "2600-01-01T00:00:00Z")] {
+    for (id, at) in [
+        ("t2", "1960-01-01T00:00:00Z"),
+        ("t3", "2600-01-01T00:00:00Z"),
+    ] {
         let mut start = turn(id);
         start["startedAt"] = json!(at);
         apply(&host, &chat, &[start, completed(id)]);
@@ -386,6 +400,9 @@ async fn telemetry_nobody_takes_is_dropped_and_forces_no_snapshot() {
     assert_eq!(answer["result"]["type"], "replay", "{answer}");
     apply(&host, &chat, &[turn("last"), completed("last")]);
     again.call("ping", json!({"channel": "ahp-root://"})).await;
-    assert_eq!(bodies(&again, SIGNALS[0]), ["turn started", "turn completed"]);
+    assert_eq!(
+        bodies(&again, SIGNALS[0]),
+        ["turn started", "turn completed"]
+    );
     assert_eq!(spans(&again).len(), 1);
 }

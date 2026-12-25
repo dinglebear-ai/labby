@@ -157,7 +157,7 @@ fn event(action: &StateAction) -> Option<Event<'_>> {
             // Then its name is its title, which can hold a command or a file.
             let labby = call.meta.as_ref().and_then(|meta| meta.get("labby"));
             let unnamed = labby.is_some_and(|labby| labby["unnamed"] == true);
-            let name = Some(call.tool_name.as_str()).filter(|_| !unnamed);
+            let name = (!unnamed).then_some(call.tool_name.as_str());
             let more = vec![
                 ("ahp.tool_call.id", Some(call.tool_call_id.as_str())),
                 ("tool.name", name),
@@ -255,8 +255,16 @@ fn metrics(
     let usage = turn.usage.as_ref();
     let before = resumed.map_or((0, 0), |resumed| (resumed.input, resumed.output));
     let tokens: Vec<_> = [
-        (usage.and_then(|usage| usage.input_tokens), before.0, "input"),
-        (usage.and_then(|usage| usage.output_tokens), before.1, "output"),
+        (
+            usage.and_then(|usage| usage.input_tokens),
+            before.0,
+            "input",
+        ),
+        (
+            usage.and_then(|usage| usage.output_tokens),
+            before.1,
+            "output",
+        ),
     ]
     .into_iter()
     .filter_map(|(count, before, kind)| {
