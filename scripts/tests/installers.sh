@@ -1488,6 +1488,50 @@ EOF
     cmp "$case_root/receipt.before" "$metadata/receipt" || fail "later recovery did not restore the receipt"
 }
 
+test_temporary_directory_path_may_contain_spaces() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home temp-spaces
+    mkdir -p "$case_root/My" "$case_root/My Files/tmp"
+    printf keep >"$case_root/My/document"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 \
+        TMPDIR="$case_root/My Files/tmp" >"$case_root/out" 2>&1
+    [ -f "$case_root/My/document" ] || fail "cleanup removed a directory the installer does not own"
+    [ -z "$(ls -A "$case_root/My Files/tmp")" ] || fail "cleanup left temporary files behind"
+}
+
+test_interrupted_download_leaves_no_files() {
+    local case_root fixtures fake_bin home metadata signal
+    prepare_upgraded_home interrupted
+    mv "$fake_bin/curl" "$fake_bin/curl-fixture"
+    cat >"$fake_bin/curl" <<'EOF'
+#!/bin/sh
+"${0%/*}/curl-fixture" "$@" || exit
+case "$*" in *.tar.gz) : >"$LABBY_TEST_HOLD"; sleep 1 ;; esac
+EOF
+    chmod 755 "$fake_bin/curl"
+    mkdir "$case_root/tmp"
+    for signal in INT TERM HUP; do
+        rm -f "$case_root/hold"
+        python3 - "$signal" "$case_root/hold" "${fixture_installer:-$repo_root/scripts/install.sh}" "$case_root" "$fake_bin" "$home" "$fixtures" <<'PYTHON'
+import os, pathlib, signal, subprocess, sys, time
+name, hold, installer, root, tools, home, fixtures = sys.argv[1:]
+number = getattr(signal, "SIG" + name)
+env = {"HOME": home, "PATH": f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": root + "/tmp",
+       "LABBY_TEST_FIXTURES": fixtures, "LABBY_INSTALL_DIR": home + "/bin", "LABBY_INSTALL_REPO": "example/labby",
+       "LABBY_INSTALL_NO_SETUP": "1", "LABBY_INSTALL_VERSION": "v1.0.0", "LABBY_TEST_HOLD": hold}
+process = subprocess.Popen(["/bin/sh", installer], env=env, start_new_session=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, preexec_fn=lambda: signal.signal(number, signal.SIG_DFL))
+deadline = time.monotonic() + 20
+while not pathlib.Path(hold).exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+os.killpg(process.pid, number)
+assert process.wait(timeout=20) == -number, f"{name}: installer ended with {process.returncode}"
+PYTHON
+        [ -z "$(ls -A "$case_root/tmp")" ] || fail "$signal left downloaded files behind"
+        assert_upgraded_home_unchanged "$signal"
+    done
+}
+
 # Run one test by name while working on it.
 if [ -n "${LABBY_TEST_FUNCTION:-}" ]; then
     case "$LABBY_TEST_FUNCTION" in test_*) "$LABBY_TEST_FUNCTION" ;; *) fail "unknown test: $LABBY_TEST_FUNCTION" ;; esac
@@ -1498,6 +1542,8 @@ test_first_run_setup_forwards_options_and_propagates_failure
 test_failed_journal_retirement_preserves_backups
 test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
+test_temporary_directory_path_may_contain_spaces
+test_interrupted_download_leaves_no_files
 
 test_installers_share_a_process_level_transaction_lock
 test_artifact_retention_keeps_only_current_and_rollback
