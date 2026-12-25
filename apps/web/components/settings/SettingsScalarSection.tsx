@@ -7,7 +7,9 @@ import type { SettingsFieldSpec, SettingsState } from '@/lib/api/setup-client'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setupApi, SetupApiError } from '@/lib/api/setup-client'
+import { readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { buildDirtyEntriesByBackend, collectFieldInputErrors } from '@/lib/settings/schema'
+import { collectUnsavedEdits, restoreUnsavedEdits, type UnsavedEdits } from '@/lib/settings/unsaved-edits'
 import { SettingsCard, SettingsRowStrip } from './SettingsChrome'
 import { SettingsScalarField } from './SettingsScalarField'
 
@@ -31,14 +33,24 @@ export function SettingsScalarSection({
     () => Object.fromEntries((fieldKeys ? fieldKeys.split('\u0000') : []).map((key) => [key, state.values[key] ?? null])),
     [fieldKeys, state.values],
   )
-  const [values, setValues] = useState<Record<string, unknown>>(initialValues)
-  const [changedKeys, setChangedKeys] = useState<Set<string>>(new Set())
+  const draftKey = `settings:${section}`
+  const [restored] = useState(() => restoreUnsavedEdits(readKeptDraft<UnsavedEdits>(draftKey), fields, state))
+  const [values, setValues] = useState<Record<string, unknown>>({ ...initialValues, ...restored.values })
+  const [changedKeys, setChangedKeys] = useState<Set<string>>(new Set(Object.keys(restored.values)))
   const [confirmed, setConfirmed] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [errors, setErrors] = useState<Record<string, string>>(restored.warnings)
   const savingRef = useRef(false)
+  const loadedValues = useRef(initialValues)
+  const unsavedEdits = useMemo(
+    () => collectUnsavedEdits(fields, changedKeys, values, initialValues),
+    [fields, changedKeys, values, initialValues],
+  )
+  useKeptDraft(draftKey, unsavedEdits)
 
   useEffect(() => {
+    if (loadedValues.current === initialValues) return
+    loadedValues.current = initialValues
     setValues(initialValues)
     setChangedKeys(new Set())
     setConfirmed(false)
@@ -84,7 +96,11 @@ export function SettingsScalarSection({
   }
 
   return (
-    <SettingsCard title={title} description={description}>
+    <SettingsCard
+      title={title}
+      description={description}
+      action={<span aria-live="polite" className="text-[11px] text-aurora-text-muted">{changedKeys.size > 0 ? 'Unsaved changes' : null}</span>}
+    >
       {fields.map((field) => (
         <SettingsScalarField
           key={field.key}
@@ -128,7 +144,7 @@ export function SettingsScalarSection({
             Confirm settings write
           </label>
         ) : null}
-        <Button type="button" size="sm" variant="outline" disabled={saving || changedKeys.size === 0} onClick={() => { setValues(initialValues); setChangedKeys(new Set()); setConfirmed(false) }}>
+        <Button type="button" size="sm" variant="outline" disabled={saving || changedKeys.size === 0} onClick={() => { setValues(initialValues); setChangedKeys(new Set()); setConfirmed(false); setErrors({}) }}>
           Reset
         </Button>
         <Button data-visible-label type="button" size="sm" disabled={saving || changedKeys.size === 0 || !confirmed} onClick={() => void save()}>

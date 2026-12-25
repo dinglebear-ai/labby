@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { SettingsCard, SettingsRow, SettingsToggle } from '@/components/settings/SettingsChrome'
 import { useGatewayCodeModeConfig, useGatewayMutations } from '@/lib/hooks/use-gateways'
+import { readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import type {
   CodeModeSearchConfig,
   CodeModeSearchKind,
@@ -35,6 +36,9 @@ const KIND_OPTIONS: ReadonlyArray<{ value: CodeModeSearchKind; label: string }> 
   { value: 'snippet', label: 'Snippets' },
 ]
 
+type SearchDraft = { baseline: CodeModeSearchConfig; draft: CodeModeSearchConfig }
+const DRAFT_KEY = 'code-mode-search'
+
 /** Keeps the options this page offers; an older gateway config may still name retired sources. */
 function normalizeSearch(search: CodeModeSearchConfig): CodeModeSearchConfig {
   return {
@@ -56,31 +60,27 @@ function toggleValue<T extends string>(values: T[], value: T, enabled: boolean):
 export function CodeModeSearchSettings(): React.ReactElement {
   const { data: config, isLoading, error, mutate } = useGatewayCodeModeConfig()
   const { setCodeModeConfig } = useGatewayMutations()
-  const [baseline, setBaseline] = useState<CodeModeSearchConfig | null>(null)
-  const [draft, setDraft] = useState<CodeModeSearchConfig | null>(null)
+  const [kept] = useState(() => readKeptDraft<SearchDraft>(DRAFT_KEY))
+  const [baseline, setBaseline] = useState<CodeModeSearchConfig | null>(kept?.baseline ?? null)
+  const [draft, setDraft] = useState<CodeModeSearchConfig | null>(kept?.draft ?? null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [serverChanged, setServerChanged] = useState(false)
   const dirty = Boolean(baseline && draft && !sameSearch(baseline, draft))
+  useKeptDraft(DRAFT_KEY, useMemo(() => dirty && baseline && draft ? { baseline, draft } : null, [baseline, dirty, draft]))
 
   useEffect(() => {
     if (!config) return
     const next = normalizeSearch(config.search)
-    if (!baseline || (!dirty && !sameSearch(baseline, next))) {
+    const alreadySaved = draft !== null && sameSearch(draft, next)
+    if (!baseline || ((!dirty || alreadySaved) && !sameSearch(baseline, next))) {
       setBaseline(next)
       setDraft(next)
       setServerChanged(false)
     } else if (baseline && !sameSearch(baseline, next)) {
       setServerChanged(true)
     }
-  }, [baseline, config, dirty])
-
-  useEffect(() => {
-    if (!dirty) return
-    const warnBeforeUnload = (event: BeforeUnloadEvent) => event.preventDefault()
-    window.addEventListener('beforeunload', warnBeforeUnload)
-    return () => window.removeEventListener('beforeunload', warnBeforeUnload)
-  }, [dirty])
+  }, [baseline, config, dirty, draft])
 
   const selectedKindCount = draft?.kinds.length ?? 0
   const status = useMemo(() => {

@@ -1,7 +1,7 @@
 ---
 title: "Setup Service"
 created: "2026-08-18"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Setup Service
@@ -317,6 +317,14 @@ The legacy `labby setup wizard` command, `--mode` and `--smoke` flags, and
 `labby setup state --json` for its read-only snapshot, and the operator UI's
 Settings pages for ongoing configuration. `--no-setup` and `LABBY_SKIP_SETUP=1`
 still skip onboarding; `--no-browser` remains supported for bearer clients.
+
+Edits on the Core, Surfaces, Features, Authentication and Advanced Settings
+pages that are not saved yet stay in the browser tab when you open another page,
+and are marked **Unsaved changes** when you come back. A setting that changed on
+the server meanwhile names its new value beside your edit. Unsaved edits are
+kept only in the tab's memory, for the signed-in person, and never in browser
+storage, so closing or reloading the tab loses them; the browser asks first. A
+typed secret is not kept when you leave the page.
 
 The desktop app has been removed, along with `--desktop` and the
 `/auth/desktop/*` sign-in routes that only it used. Setup still accepts

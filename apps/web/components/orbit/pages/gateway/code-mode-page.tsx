@@ -12,9 +12,14 @@ import { CodeModeSearchSettings } from '@/components/gateway/code-mode-search-se
 import { OrbitBadge, OrbitBanner, OrbitButton, OrbitPageHead } from '@/components/orbit/orbit-page'
 import { snippetsApi } from '@/lib/api/snippets-client'
 import { useGatewayCodeModeConfig } from '@/lib/hooks/use-gateways'
+import { dropKeptDraft, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
 
-const STARTER = 'async () => {\n  return { ok: true }\n}'
+type Script = { name: string; body: string }
+
+const STARTER: Script = { name: 'scratch', body: 'async () => {\n  return { ok: true }\n}' }
+const DRAFT_KEY = 'code-mode-script'
+const sameScript = (left: Script, right: Script) => left.name === right.name && left.body === right.body
 
 type Outcome = { tone: 'success' | 'error' | 'accent'; status: string; meta: string; output: string }
 
@@ -32,12 +37,14 @@ const IDLE: Outcome = {
  */
 export function CodeModePage() {
   const { data: config } = useGatewayCodeModeConfig()
-  const [name, setName] = React.useState('scratch')
-  const [body, setBody] = React.useState(STARTER)
+  const [script, setScript] = React.useState<Script>(() => readKeptDraft<Script>(DRAFT_KEY) ?? STARTER)
+  const [saved, setSaved] = React.useState(STARTER)
+  const { name, body } = script
   const [busy, setBusy] = React.useState<'check' | 'save' | null>(null)
   const shell = useOptionalConsoleShell()
   const [outcome, setOutcome] = React.useState<Outcome>(IDLE)
   const trimmed = name.trim()
+  useKeptDraft(DRAFT_KEY, sameScript(script, saved) ? null : script)
 
   const check = async () => {
     setBusy('check')
@@ -57,6 +64,10 @@ export function CodeModePage() {
     try {
       await snippetsApi.validate(trimmed, body)
       const created = await snippetsApi.create({ name: trimmed, body })
+      setSaved(script)
+      // The page may have been left meanwhile, with this script kept for the next visit.
+      const kept = readKeptDraft<Script>(DRAFT_KEY)
+      if (kept && sameScript(kept, script)) dropKeptDraft(DRAFT_KEY)
       toast.success(`Saved as snippet ${created.name}`)
       setOutcome({ tone: 'success', status: 'Saved', meta: 'snippets.create', output: JSON.stringify(created, null, 2) })
     } catch (cause) {
@@ -90,10 +101,10 @@ export function CodeModePage() {
             <div className="gw-code-head">
               <span className="gw-eyebrow">Script</span>
               <OrbitBadge tone="protocol">JavaScript</OrbitBadge>
-              <label className="gw-code-name"><span className="sr-only">Snippet name</span><input aria-label="Snippet name" value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} /></label>
+              <label className="gw-code-name"><span className="sr-only">Snippet name</span><input aria-label="Snippet name" value={name} onChange={(event) => setScript({ ...script, name: event.target.value })} spellCheck={false} /></label>
               <OrbitButton tone="primary" icon={busy === 'check' ? <Loader2 className="animate-spin" /> : <CheckCircle2 />} disabled={busy !== null || !trimmed || !body.trim()} onClick={() => void check()}>Check</OrbitButton>
             </div>
-            <textarea className="gw-editor" aria-label="Code Mode script" spellCheck={false} value={body} onChange={(event) => setBody(event.target.value)} />
+            <textarea className="gw-editor" aria-label="Code Mode script" spellCheck={false} value={body} onChange={(event) => setScript({ ...script, body: event.target.value })} />
           </section>
           <section className="orbit-card gw-code-card" aria-label="Result">
             <div className="gw-code-head">
