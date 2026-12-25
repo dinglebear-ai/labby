@@ -1527,6 +1527,29 @@ test_temporary_directory_path_may_contain_spaces() {
     [ -z "$(ls -A "$case_root/My Files/tmp")" ] || fail "cleanup left temporary files behind"
 }
 
+test_reinstalling_the_active_version_keeps_the_rollback_version() {
+    local case_root fixtures fake_bin home metadata digest
+    prepare_upgraded_home reinstall
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1
+    # The same bytes from another source are the same version as well.
+    digest=$(shasum -a 256 "$home/bin/labby" | awk '{print $1}')
+    cp "$home/bin/labby" "$case_root/local"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 \
+        LABBY_INSTALL_LOCAL_BINARY="$case_root/local" LABBY_INSTALL_LOCAL_SHA256="$digest" >"$case_root/out" 2>&1
+    cmp "$case_root/previous.before" "$metadata/previous-receipt" || fail "reinstall replaced the rollback receipt"
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 2 ] || fail "reinstall removed the rollback artifact"
+    cp "$metadata/receipt" "$case_root/receipt.before"
+    # Older installers could retain the active version as its own rollback.
+    cp "$metadata/receipt" "$metadata/previous-receipt"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "rollback to the active version was reported as a restore"
+    fi
+    assert_contains "$case_root/err" "is already installed"
+    cp "$case_root/previous.before" "$metadata/previous-receipt"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "rollback after a reinstall did not restore the prior version"
+}
+
 test_interrupted_download_leaves_no_files() {
     local case_root fixtures fake_bin home metadata signal
     prepare_upgraded_home interrupted
@@ -1572,6 +1595,7 @@ test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
 test_binary_that_cannot_run_is_never_activated
 test_temporary_directory_path_may_contain_spaces
+test_reinstalling_the_active_version_keeps_the_rollback_version
 test_interrupted_download_leaves_no_files
 
 test_installers_share_a_process_level_transaction_lock

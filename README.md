@@ -204,7 +204,7 @@ installer stops and retains the journal for diagnosis.
 All Unix installer entry points share a process-level transaction lock and
 flush journal boundaries before advancing them. Successful activation retains
 only the current artifact and the immediately previous artifact required for
-offline rollback.
+offline rollback. Reinstalling the active version keeps that previous artifact.
 
 ### Automatic updates on macOS
 
