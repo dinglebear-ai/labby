@@ -1493,6 +1493,8 @@ mod tests {
             owner: OwnerId::new("user-test"),
             accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
             links: peers::Links::new(None, "user-test", None),
+            caller: usage::UsageCaller::default(),
+            devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
         };
         let params = json!({ "provider": "claude", "label": "here", "machine_login": true });
         let added = dispatch(&context, "agent_host.accounts.add", params).await;
