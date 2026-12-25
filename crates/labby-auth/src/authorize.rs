@@ -430,8 +430,8 @@ fn has_admin_scope(scope: &str) -> bool {
 }
 
 /// Whether today's policy lets an admitted person hold `scope`. An `:admin`
-/// scope is for the configured administrators and for people the product made
-/// administrators itself, whichever login vouches for them.
+/// scope is for the configured administrators and, where the login allows it,
+/// for people the product made administrators itself.
 async fn may_hold_scope(
     state: &AuthState,
     subject: &str,
@@ -440,6 +440,13 @@ async fn may_hold_scope(
 ) -> Result<bool, AuthError> {
     if !has_admin_scope(scope) || email.is_some_and(|email| state.config.is_admin_email(email)) {
         return Ok(true);
+    }
+    if !state
+        .inbound_provider
+        .kind()
+        .admits_durable_administrators()
+    {
+        return Ok(false);
     }
     let identity = crate::verified_identity::verified_browser_session_identity(
         state.inbound_provider.issuer(),

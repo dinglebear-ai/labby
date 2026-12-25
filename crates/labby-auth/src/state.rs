@@ -296,9 +296,10 @@ pub trait SignInGate: Send + Sync {
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>>;
 
     /// Whether the product made this person an administrator itself, on top of
-    /// the configured administrator addresses. Asked when somebody else wants
-    /// to be given, or to renew, an `:admin` scope. An error means "cannot tell
-    /// now": nothing is issued and nothing they have ends.
+    /// the configured administrator addresses. Asked at Google and Authelia
+    /// logins when somebody else wants to be given, or to renew, an `:admin`
+    /// scope. An error means "cannot tell now": nothing is issued and nothing
+    /// they have ends.
     fn is_administrator<'a>(
         &'a self,
         _identity: &'a crate::VerifiedIdentity,
