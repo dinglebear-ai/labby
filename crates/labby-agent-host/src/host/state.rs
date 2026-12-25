@@ -1413,7 +1413,7 @@ impl Core {
         if entries.iter().any(|uri| self.sessions[uri].reopening > 0) {
             return Err(rpc_error(
                 ahp_codes::CONFLICT,
-                "the agent still restarts for a change of the session to delete",
+                "the agent still restarts for a change of the session to delete; try again once it runs",
             ));
         }
         self.set_deleting(uri, true);

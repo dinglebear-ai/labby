@@ -372,7 +372,8 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
 const PRIMARY_STAYS: &str =
     "the agent keeps the folder its session started in; start or fork a session to work in another";
 
-const NO_SUCH_FOLDER: &str = "the session lists no such working directory";
+const NO_SUCH_FOLDER: &str =
+    "the session lists no such working directory; name one from its workingDirectories";
 
 fn folder_index(session: &SessionState, directory: &str) -> Option<usize> {
     let mut folders = session.working_directories.iter().flatten();
@@ -395,7 +396,7 @@ fn folder_refusal(env: &Env<'_>, session: &SessionState, directory: &str) -> Opt
         .filter_map(|agent| agent.capabilities.as_ref())
         .any(|can| can.multiple_working_directories.is_some());
     if !takes_more {
-        return Some("the agent works in one folder only, as far as this host knows".to_owned());
+        return Some("the agent works in one folder only, as far as this host knows; start a session in the other folder instead".to_owned());
     }
     if session
         .working_directories

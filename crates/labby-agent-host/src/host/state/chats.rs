@@ -725,7 +725,7 @@ impl Core {
                         .then(|| provider.clone())
                 });
                 return one_only.map(|agent| {
-                    format!("the {agent} agent of another chat works in one folder only, as far as this host knows")
+                    format!("the {agent} agent of another chat works in one folder only, as far as this host knows; close or move that chat first")
                 });
             }
             StateAction::SessionWorkingDirectoryRemoved(gone) => &gone.directory,
@@ -774,7 +774,12 @@ impl Core {
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(surface = "agent_host", error, "a folder not passed on");
+                    tracing::warn!(
+                        surface = "agent_host",
+                        session = child,
+                        error,
+                        "a chat's agent did not get its session's folder change"
+                    );
                 }
             }
         }

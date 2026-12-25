@@ -2409,6 +2409,7 @@ where
     if let Err(error) = &closed {
         tracing::warn!(
             surface = "agent_host",
+            session = %session,
             kind = error.kind(),
             "could not close an agent's session"
         );
