@@ -8,6 +8,7 @@ const http = require("node:http");
 const https = require("node:https");
 const net = require("node:net");
 const path = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
 const { spawn, spawnSync } = require("node:child_process");
 const { download, extract, redirectTarget } = require("../scripts/install");
 const { targetFor } = require("../lib/platform");
@@ -86,6 +87,53 @@ test("an interrupted download fails the installation", async (t) => {
   assert.match(result.stderr, /download interrupted/);
   assert.equal(fs.existsSync(path.join(directory, "package", "vendor")), false);
 });
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  test(`installer removes its partial archive on ${signal}`, { timeout: 5000 }, async (t) => {
+    const directory = temporaryDirectory(t);
+    const scratch = path.join(directory, "scratch");
+    fs.mkdirSync(scratch);
+    const copy = packageCopy(directory);
+    const target = targetFor();
+    const vendor = path.join(copy, "vendor");
+    fs.mkdirSync(vendor);
+    fs.writeFileSync(path.join(vendor, target.binary), "previous binary");
+    fs.writeFileSync(path.join(vendor, ".labby-release-version"), "v1.0.0\n");
+
+    const port = await listen(t, http.createServer((_request, response) => {
+      response.writeHead(200, { "content-length": "1000" });
+      response.write("partial archive");
+    }));
+    const child = spawn(process.execPath, [path.join(copy, "scripts", "install.js")], {
+      cwd: copy,
+      env: {
+        HOME: directory, LABBY_HOME: directory, TMPDIR: scratch, PATH: scratch,
+        LABBY_VERSION: "v2.0.0", LABBY_RELEASE_BASE_URL: `http://127.0.0.1:${port}`,
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const exited = finished(child);
+    try {
+      // Wait for bytes on disk so this exercises an interrupted archive write.
+      while (true) {
+        const [temp] = fs.readdirSync(scratch);
+        const archive = temp && path.join(scratch, temp, target.asset);
+        if (archive && fs.statSync(archive, { throwIfNoEntry: false })?.size > 0) break;
+        assert.equal(child.exitCode, null, "installer exited before writing the archive");
+        await delay(10, undefined, { signal: t.signal });
+      }
+      assert.equal(child.kill(signal), true);
+      const result = await exited;
+      assert.equal(result.signal, signal, result.stderr);
+      assert.deepEqual(fs.readdirSync(scratch), [], "installer left a temporary download directory");
+      assert.equal(fs.readFileSync(path.join(vendor, target.binary), "utf8"), "previous binary");
+      assert.equal(fs.readFileSync(path.join(vendor, ".labby-release-version"), "utf8"), "v1.0.0\n");
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await exited;
+    }
+  });
+}
 
 test("a stalled download ends with a message", async (t) => {
   const port = await listen(t, http.createServer((request, response) => {

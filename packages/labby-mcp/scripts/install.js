@@ -215,6 +215,19 @@ async function main() {
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "labby-mcp-install-"));
   const archive = path.join(tempDir, target.asset);
+  const cleanup = () => fs.rmSync(tempDir, { recursive: true, force: true });
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+  // Signal listeners run between event-loop turns. Synchronous staging has
+  // its own finally; a pending download needs cleanup before signal exit.
+  function interrupt(signal) {
+    try {
+      cleanup();
+    } finally {
+      process.kill(process.pid, signal);
+    }
+  }
+  for (const signal of signals) process.once(signal, interrupt);
 
   try {
     const url = downloadUrl(target);
@@ -224,7 +237,8 @@ async function main() {
     installArchive(archive, installRoot(), target, version);
     log(`installed ${destination}`);
   } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    for (const signal of signals) process.removeListener(signal, interrupt);
+    cleanup();
   }
 }
 
