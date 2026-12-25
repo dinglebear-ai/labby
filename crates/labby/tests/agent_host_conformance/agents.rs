@@ -39,6 +39,11 @@ pub(crate) fn config(scripts: &Path, transcripts: &Path) -> Result<String, Strin
             },
         });
     }
+    host["locked"]["sign_in"] = json!({
+        "resource": "https://agent.example",
+        "env": "LOCKED_AGENT_TOKEN",
+        "authorization_servers": ["https://login.example"],
+    });
     toml::to_string(&json!({"agent_host": host})).map_err(super::peer::text)
 }
 
@@ -53,9 +58,11 @@ fn talker() -> Value {
     });
     json!({
         "initialize": {"protocolVersion": 1, "agentCapabilities": {
-            "loadSession": true, "mcpCapabilities": {"http": true},
+            "loadSession": true, "mcpCapabilities": {"http": true, "acp": true},
             "sessionCapabilities": {"additionalDirectories": {}}}},
         "session": settings,
+        "client_tools": true,
+        "tool_arguments": {"show_artifact": {"path": "changed.txt", "title": "The change"}},
         // It lists them again when it opens the session again, as real agents do.
         "on": {"session/load": {"result": settings}},
         "prompt_notifications": [
