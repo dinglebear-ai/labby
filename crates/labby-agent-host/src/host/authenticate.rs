@@ -17,7 +17,9 @@ use super::state::{RpcError, rpc_error};
 pub(super) fn refusal(raw: &Value) -> RpcError {
     let why = match serde_json::from_value::<AuthenticateParams>(raw.clone()) {
         // Not serde's own words, which can quote the token.
-        Err(_) => "invalid params: authenticate takes {channel, resource, token} as strings, with optional expiresIn, scopes, target and accountId",
+        Err(_) => {
+            "invalid params: authenticate takes {channel, resource, token} as strings, with optional expiresIn, scopes, target and accountId"
+        }
         Ok(p) if p.channel != ahp_types::common::ROOT_RESOURCE_URI => {
             "authenticate goes to the ahp-root:// channel"
         }

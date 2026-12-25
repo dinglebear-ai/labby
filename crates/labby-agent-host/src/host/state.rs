@@ -1601,8 +1601,7 @@ impl Core {
             if source == Source::Client {
                 self.chat_config_changed(channel, &change.config);
             }
-        } else if notify_mapper
-            && let Some(session) = self.session_of(channel) {
+        } else if notify_mapper && let Some(session) = self.session_of(channel) {
             self.enqueue(
                 &session,
                 Job::Action {

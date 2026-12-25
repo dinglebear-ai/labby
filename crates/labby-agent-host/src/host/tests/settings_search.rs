@@ -95,7 +95,11 @@ async fn a_list_too_long_for_the_schema_is_searched_whole() {
             meta.insert("acpSession".to_owned(), result);
         })
         .unwrap();
-    let found = search(&mut alice, json!({"property": "model", "query": "model 599"})).await;
+    let found = search(
+        &mut alice,
+        json!({"property": "model", "query": "model 599"}),
+    )
+    .await;
     assert_eq!(
         found["result"]["items"],
         json!([{"value": "m599", "label": "Model 599"}]),

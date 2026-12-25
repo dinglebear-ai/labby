@@ -1,7 +1,7 @@
 ---
 title: "Agent Host"
 created: "2026-12-19"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Agent host
@@ -309,8 +309,45 @@ undo it, where the agent offers that. Only [ACP v2](#acp-v2) agents can.
   rename or delete a session with its agent. It shows what another client did.
 - **Steering an ACP v2 agent**, unless it offers `_session/steering`: v2 has no
   method for it. The message stays pending.
-- **AHP's own chat fork** (`createChat` with a source): ACP copies whole sessions,
-  so a fork is a session of its own.
+
+## Several chats in a session
+
+An ACP session is one conversation, so the host starts an agent of its own for
+each chat a client adds. It has its own turns, queue, settings and place among
+the running agents and new sessions that [the limits](#files-and-limits) count.
+Clients see one session with several chats, never the agents behind them.
+
+`createChat` answers once that agent runs. When it does not start, the answer
+says why and nothing was added. The chat takes the session's provider unless it
+names another, and the session's working directories unless it names some of
+them. In a session with none it works in the session's private folder. It also
+takes over the session's MCP servers and system prompt, and the account when the
+provider is the same.
+
+| `source` | The new chat |
+| --- | --- |
+| none | empty, with the agent's default settings |
+| `fork` | the agent's copy (`session/fork`) of the source chat up to and with `turnId`, with its settings. All agents that fork can do so at the last turn of a chat where nothing runs. At an earlier turn there must be an `acpCursors` entry whose `fork.turnId` is that turn; without one it is refused. The copy names its turns anew |
+| `sideChat` | empty for clients, with the source's settings. No ACP method starts a session that knows another one, so the host writes down what was said up to `turnId`, and the `selection`, and sends that ahead of the chat's first message. It is text only: of an attachment or a tool call, just the name. Of a long chat it keeps the newest 100,000 characters and says that more was left out |
+
+A subagent's chat can be the source of a side chat but not of a fork.
+
+- **Settings.** All settings of a chat's agent are `chatMutable`, so each chat's
+  `config.values` has its own, and `chat/configChanged` sets them.
+  `session/configChanged` sets those of the session's first chat only.
+- **`_meta`.** What the agents of the other chats report, such as `acpCursors` and
+  `acpOffers`, is in the session's `_meta.chats`, by chat URI.
+- **`moveChat`** puts a chat elsewhere in its session, in another session or in
+  a new one, which it becomes the first chat of. Its agent goes on
+  undisturbed, also in the middle of a turn. A session's first chat and a
+  subagent's cannot be moved. A chat can go only to a session that has all of
+  its working directories, and one that works in its session's private folder
+  cannot leave that session.
+- **Removal.** `disposeChat` closes that chat's agent. Disposing, deleting or
+  archiving a session does the same for all its chats.
+- **After a Labby restart** the chats come back in their session and in their
+  order. This is kept in the sealed `agent_session_extras`; where those cannot be
+  read, each chat comes back as a session of its own.
 
 ## ACP v2
 
@@ -368,6 +405,10 @@ agent's own settings, its mode included. The saved copy is left as it is, so a
 Labby restart can read it again; until then, settings changed in that session
 apply but are not saved. A copy that no restart can read, for example because its
 key is gone, needs a new session.
+
+`sessionConfigCompletions` searches the choices of one setting, those that
+`resolveSessionConfig` shows and, where it lists only the first of very many
+(`enumDynamic`), the others too.
 
 `resolveSessionConfig` answers before a session starts.
 `schema.properties.account` lists the owner's accounts for the provider, and
@@ -520,6 +561,9 @@ agents' own history.
   `CODEX_HOME`, so Labby holds no Codex token. Tokens never appear in configuration, the action log or errors, and
   Labby redacts known secret shapes in adapter output before forwarding or
   logging it.
+- **No sign-in over AHP.** Agents use the accounts described above, and the host
+  names no protected resource, so `authenticate` is refused with that reason. The
+  token in it is not used, kept, logged or repeated.
 - **Protocol pins.** AHP is pinned to 1.1.0 and serves only its stable root,
   session and chat channels; terminal, changeset, canvas, annotation and
   automation channels are not served. ACP is on protocol v1, and on the v2

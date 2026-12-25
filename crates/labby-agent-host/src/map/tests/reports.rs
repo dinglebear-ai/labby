@@ -170,6 +170,65 @@ async fn a_replay_names_the_cursors_anew_and_a_failed_one_keeps_them() {
     assert_eq!(session_meta(&f, "acpCursors")[0]["turnId"], json!(turn));
 }
 
+/// `createChat` forks at a turn, so a cursor says which one a copy ends at,
+/// also from an agent that cannot go back.
+#[tokio::test]
+async fn a_cursor_names_the_last_turn_of_a_copy_made_there() {
+    let f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    for (asked, answered) in [("u1", "m1"), ("u2", "m2")] {
+        let mut user = message(asked, "hello");
+        user["sessionUpdate"] = json!("user_message_chunk");
+        f.update(user).await;
+        f.update(message(answered, "hi")).await;
+    }
+    let mut before = cursor("before", "u2");
+    before["anchor"] = json!({"type": "user_message", "messageId": "u2", "position": "before"});
+    f.update(before).await;
+    f.update(cursor("after", "m2")).await;
+    let mut other = cursor("other", "m2");
+    other["capabilities"] = json!({"later": {}});
+    f.update(other).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let turns = f.chat_state().turns;
+    let listed = session_meta(&f, "acpCursors");
+    assert_eq!(
+        listed[0]["fork"],
+        json!({"turnId": turns[0].id}),
+        "{listed}"
+    );
+    assert_eq!(
+        listed[1]["fork"],
+        json!({"turnId": turns[1].id}),
+        "{listed}"
+    );
+    assert!(listed[2].get("fork").is_none(), "{listed}");
+    assert!(listed[0].get("truncate").is_none(), "{listed}");
+}
+
+/// The agent's own record has what the host put ahead of a side chat's first
+/// message; the person did not write that.
+#[tokio::test]
+async fn a_replayed_side_chat_shows_what_the_person_wrote() {
+    let f = Fixture::restored().await;
+    let source = f.chat_state();
+    let mut source = serde_json::to_value(source).unwrap();
+    source["turns"] = json!([{"id": "t1", "state": "complete",
+        "message": {"text": "secret plan", "origin": {"kind": "user"}},
+        "responseParts": []}]);
+    let source = serde_json::from_value(source).unwrap();
+    let context = crate::side_chat::context(&source, "t1", None).unwrap();
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    for text in [context.as_str(), "what is it?"] {
+        let mut chunk = message("u1", text);
+        chunk["sessionUpdate"] = json!("user_message_chunk");
+        f.update(chunk).await;
+    }
+    f.update(message("m1", "A plan.")).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns[0].message.text, "what is it?");
+}
+
 #[tokio::test]
 async fn a_blank_suggestion_is_left_out_and_metadata_on_the_list_is_kept() {
     let f = Fixture::new().await;

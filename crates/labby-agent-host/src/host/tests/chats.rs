@@ -134,11 +134,7 @@ async fn a_second_chat_runs_beside_the_first() {
     assert_eq!(state(alice, S1).await["defaultChat"], rig.first);
     // The agent is told the title.
     let agent = last_agent(&rig.provider);
-    provider_saw(
-        &rig.provider,
-        &format!("title acp-{agent} Second default"),
-    )
-    .await;
+    provider_saw(&rig.provider, &format!("title acp-{agent} Second default")).await;
 
     // Its messages go to its own agent, and both chats can work at once.
     alice.call("subscribe", json!({"channel": rig.first})).await;
@@ -435,7 +431,7 @@ async fn a_session_takes_its_chats_along_when_it_goes() {
         provider_saw(&rig.provider, "close s1").await;
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(rig.store.0.lock().unwrap().is_empty());
-        assert!(listed(alice).await.is_empty());
+        assert_eq!(listed(alice).await.len(), 0);
     }
 }
 
@@ -456,11 +452,7 @@ async fn an_archived_session_archives_its_chats() {
     assert_eq!(count(&rig.provider, "close s1"), 0);
     let archive = json!({"type": "session/isArchivedChanged", "isArchived": true});
     alice.dispatch(S1, 1, archive).await;
-    provider_saw(
-        &rig.provider,
-        &format!("archive acp-{agent} true default"),
-    )
-    .await;
+    provider_saw(&rig.provider, &format!("archive acp-{agent} true default")).await;
 }
 
 #[tokio::test]

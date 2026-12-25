@@ -170,7 +170,11 @@ impl Core {
                     "provider {name:?} is unknown or cannot run several chats"
                 ))
             })?;
-        let session_dirs = session.state.working_directories.clone().unwrap_or_default();
+        let session_dirs = session
+            .state
+            .working_directories
+            .clone()
+            .unwrap_or_default();
         let mut own_directories = p
             .working_directories
             .clone()
@@ -489,11 +493,9 @@ impl Core {
             .iter()
             .map(|chat| json!({"type": "session/chatAdded", "summary": to_value(chat)}))
             .collect();
-        news.extend(
-            state.input_needed.iter().flatten().map(
-                |request| json!({"type": "session/inputNeededSet", "request": to_value(request)}),
-            ),
-        );
+        news.extend(state.input_needed.iter().flatten().map(
+            |request| json!({"type": "session/inputNeededSet", "request": to_value(request)}),
+        ));
         for news in news {
             self.commit_internal(&parent, action(news));
         }
@@ -609,8 +611,7 @@ impl Core {
             // AHP has an action for a schema only when a chat moves.
             have.schema.clone_from(&schema);
             if have.values != values {
-                let news =
-                    json!({"type": "chat/configChanged", "config": values, "replace": true});
+                let news = json!({"type": "chat/configChanged", "config": values, "replace": true});
                 self.commit_internal(&chat, action(news));
             }
         }

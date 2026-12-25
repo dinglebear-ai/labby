@@ -171,6 +171,9 @@ mod tests {
         assert_eq!(without_context(&format!("{text}\n\nhello")), "hello");
         assert_eq!(without_context(&format!("{text}hello")), "hello");
         assert_eq!(without_context("hello"), "hello");
-        assert_eq!(without_context("<labby-source-chat> x"), "<labby-source-chat> x");
+        assert_eq!(
+            without_context("<labby-source-chat> x"),
+            "<labby-source-chat> x"
+        );
     }
 }

@@ -82,7 +82,7 @@ async fn a_chat_changes_its_place() {
     let at = alice.seen.len();
     let same = go(&mut alice, TWO, behind(S1, "ahp-chat:/three")).await;
     assert_eq!(same["result"]["session"], S1);
-    assert!(actions(&alice, at, S1).is_empty());
+    assert_eq!(actions(&alice, at, S1).len(), 0);
 }
 
 #[tokio::test]
@@ -227,6 +227,6 @@ async fn a_refused_move_changes_nothing() {
     }
     let stolen = go(&mut bob, TWO, into("ahp-session:/bobs")).await;
     assert!(stolen.get("error").is_some(), "{stolen}");
-    assert!(actions(&alice, at, S1).is_empty());
+    assert_eq!(actions(&alice, at, S1).len(), 0);
     assert_eq!(catalog(&mut alice, S1).await, before);
 }
