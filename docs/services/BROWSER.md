@@ -1,7 +1,7 @@
 ---
 title: "Browser Bridge"
 created: "2026-08-29"
-updated: "2026-09-10"
+updated: "2026-12-25"
 ---
 
 # Browser Bridge
@@ -20,9 +20,9 @@ The extension intentionally fails closed when identity state is missing, corrupt
 
 The validated extension socket initializes the local daemon's browser runtime. Until that happens, runtime actions report `browser_unavailable`; `help` and `schema` remain available without opening browser state. CLI or stdio processes must target the owning daemon rather than creating a disconnected second browser runtime.
 
-Browser storage admits one process owner through a persistent lock and requires an owned private directory with unaliased SQLite files and sidecars. Offline backup and restore share that ownership lock. Existing shared directories are refused without silently changing their permissions; repair the directory explicitly before restarting. The socket adapter admits at most 64 connections overall, at most 8 simultaneous unauthenticated handshakes per client address, and at most 8 successful pairing requests per client address in a five-minute admission window; every unauthenticated handshake is bounded to two minutes and writes are bounded to five seconds. The per-client permit is released immediately after Ed25519 authentication, so established sockets do not consume pre-authentication allowance. Direct socket peers define the client address by default; when `api.trust_forwarded_headers` is enabled behind a sanitizing reverse proxy, the first `X-Forwarded-For` address defines that admission bucket.
+Browser storage admits one process owner through a persistent lock and requires an owned private directory with unaliased SQLite files and sidecars. Offline backup and restore share that ownership lock. Existing shared directories are refused without silently changing their permissions; repair the directory explicitly, then reconnect the extension. The socket adapter admits at most 64 connections overall, at most 8 simultaneous unauthenticated handshakes per client address, and at most 8 successful pairing requests per client address in a five-minute admission window; every unauthenticated handshake is bounded to two minutes and writes are bounded to five seconds. The per-client permit is released immediately after Ed25519 authentication, so established sockets do not consume pre-authentication allowance. Direct socket peers define the client address by default; when `api.trust_forwarded_headers` is enabled behind a sanitizing reverse proxy, the first `X-Forwarded-For` address defines that admission bucket.
 
-Once initialized, the runtime remains available after the extension socket disconnects. Initialization failures are cached for the lifetime of the daemon; correct the underlying problem and restart the daemon before retrying.
+Once initialized, the runtime remains available after the extension socket disconnects. A failed initialization is not cached: the socket request that triggered it returns HTTP 503 `browser_unavailable` with the cause, and the next extension connection tries again. Correct the underlying problem and let the extension reconnect; no daemon restart is needed.
 
 Extension authentication and page-call replies are bound to the socket generation that started them. Disconnects cancel that generation's pending page calls; late results cannot be sent through a replacement connection. Each page retains at most 1,024 cancellation/call records. If cancellation evidence exceeds this bound, new invocations fail closed until the page is reloaded, rather than evicting evidence that could allow a delayed invocation to run.
 
