@@ -191,7 +191,13 @@ export function PhoenixAvailability() {
   ]
   const missed = asked ? cards.findIndex((card) => card.id !== asked && !visited.includes(card.id)) : -1
   const showMissed = () => {
-    scrollRef.current?.querySelectorAll('[data-phoenix-approval]')[missed]?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    const card = scrollRef.current?.querySelectorAll<HTMLElement>('[data-phoenix-approval]')[missed]
+    if (card) {
+      card.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      // The button goes away, and the keyboard goes on from the card.
+      card.tabIndex = -1
+      card.focus({ preventScroll: true })
+    }
     setVisited((current) => [...current, cards[missed].id])
   }
 

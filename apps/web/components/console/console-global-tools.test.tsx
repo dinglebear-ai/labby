@@ -315,6 +315,7 @@ test('a question keeps what was typed until its answer is sent, in its own chat,
     assert.equal(scrolled.length, still + 1)
     assert.match((scrolled.at(-1) as Element).textContent ?? '', /And the second/)
     assert.equal(jump(), undefined, 'it was seen')
+    assert.match(document.activeElement?.textContent ?? '', /And the second/)
     approvals = [{ turnId: 't', toolCallId: 'c1', title: 'Run a command', options: [] }]
     await settle(500)
     assert.equal(jump()?.textContent, 'New approval request')
