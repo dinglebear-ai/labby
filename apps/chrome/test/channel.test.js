@@ -93,13 +93,86 @@ test("disconnect cancellation is once-only and bound to the closing socket", () 
   assert.equal(disconnected.length, 2);
 });
 
+/** The next frame sent after `index`; hashing a catalog makes sending asynchronous. */
+async function frame(frames, index) {
+  for (let attempt = 0; attempt < 200 && frames.length <= index; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.ok(frames[index], `frame ${index} was sent`);
+  return frames[index];
+}
+
+const acknowledge = (instance, {request_id}) => instance.receive({version: 1, request_id, type: "acknowledged", received: "observe"});
+const page = (overrides = {}) => ({url: "https://example.com/path?secret=yes", title: "Example", tab_id: 7, document_id: "doc", tools: [{name: "search"}], ...overrides});
+
 test("publishes sanitized observations with a stable positive catalog revision", async () => {
   const {instance, frames} = channel();
-  const pending = instance.messageNow("discovery.observed", {observations: [{url: "https://example.com/path?secret=yes", title: "Example", tab_id: 7, document_id: "doc", tools: [{name: "search"}]}]});
-  assert.equal(frames[0].origin, "https://example.com");
-  assert.equal(frames[0].sanitized_path, "/path");
-  assert.ok(frames[0].catalog_revision > 0);
-  instance.receive({version: 1, request_id: frames[0].request_id, type: "acknowledged", received: "observe"});
+  const pending = instance.messageNow("discovery.observed", {observations: [page()]});
+  const sent = await frame(frames, 0);
+  assert.equal(sent.origin, "https://example.com");
+  assert.equal(sent.sanitized_path, "/path");
+  assert.ok(sent.catalog_revision > 0);
+  acknowledge(instance, sent);
+  assert.deepEqual((await pending).payload.rejected, []);
+});
+
+test("the catalog fingerprint is a fixed-size digest, not the catalog", async () => {
+  const {instance, frames} = channel();
+  const tools = [{name: "search", description: "page-authored text ".repeat(2_000), input_schema: {b: 1, a: 2}}];
+  const pending = instance.messageNow("discovery.observed", {observations: [page({tools}), page({tools: [{input_schema: {a: 2, b: 1}, description: tools[0].description, name: "search"}]}), page({tools: [{name: "other"}]})]});
+  const fingerprints = [];
+  for (const index of [0, 1, 2]) {
+    const sent = await frame(frames, index);
+    fingerprints.push(sent.catalog_fingerprint);
+    acknowledge(instance, sent);
+  }
+  await pending;
+  assert.match(fingerprints[0], /^[0-9a-f]{64}$/);
+  assert.equal(fingerprints[1], fingerprints[0], "key order does not matter");
+  assert.notEqual(fingerprints[2], fingerprints[0]);
+});
+
+test("a refused observation is reported and the rest are still published", async () => {
+  const {instance, frames} = channel();
+  const pending = instance.messageNow("browser.resync", {observations: [page({tab_id: 1, document_id: "refused"}), page({tab_id: 2})]});
+  const refused = await frame(frames, 0);
+  instance.receive({version: 1, request_id: refused.request_id, type: "error", kind: "invalid_request", message: "catalog metadata exceeds protocol bounds"});
+  const next = await frame(frames, 1);
+  assert.equal(next.tab_id, 2);
+  acknowledge(instance, next);
+  assert.deepEqual((await pending).payload.rejected, [{tab_id: 1, document_id: "refused"}]);
+});
+
+test("a connection failure while publishing is not treated as a refused page", async () => {
+  const {instance, frames} = channel();
+  const pending = instance.messageNow("browser.resync", {observations: [page(), page({tab_id: 2})]});
+  const sent = await frame(frames, 0);
+  instance.receive({version: 1, request_id: sent.request_id, type: "error", kind: "not_authenticated", message: "authenticate first"});
+  await assert.rejects(pending, /not_authenticated/);
+  assert.equal(frames.length, 1);
+});
+
+test("every frame is valid Unicode, whatever the page put in it", async () => {
+  const sentText = [];
+  const {instance, frames} = channel();
+  instance.socket.send = (value) => { sentText.push(value); frames.push(JSON.parse(value)); };
+  const lone = "\ud83d";
+  const observed = instance.messageNow("discovery.observed", {observations: [page({title: `cut ${lone}`, tools: [{name: "search", description: `cut ${lone}`, input_schema: {[`key${lone}`]: [lone]}}]})]});
+  acknowledge(instance, await frame(frames, 0));
+  await observed;
+  const result = instance.messageNow("tool.result", {call_id: "call", result: {text: `ok ${lone}`, whole: "\ud83d\ude00"}});
+  const sent = await frame(frames, 1);
+  instance.receive({version: 1, request_id: sent.request_id, type: "acknowledged", received: "tool_completion"});
+  await result;
+  for (const text of sentText) assert.doesNotMatch(text, /\\ud[89a-f]/i);
+  assert.equal(frames[0].page_title, "cut \ufffd");
+  assert.equal(frames[1].result.whole, "\ud83d\ude00");
+});
+
+test("long page paths stay within the protocol bound", async () => {
+  const {instance, frames} = channel();
+  const pending = instance.messageNow("discovery.observed", {observations: [page({url: `https://example.com/${"\u4f60".repeat(400)}`})]});
+  const sent = await frame(frames, 0);
+  assert.equal(sent.sanitized_path.length, 2_048);
+  acknowledge(instance, sent);
   await pending;
 });
 

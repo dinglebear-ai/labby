@@ -349,6 +349,10 @@ impl BrowserBridge {
     }
 
     /// Persist an authenticated catalog observation.
+    ///
+    /// An observation outside the protocol bounds returns `InvalidRequest` and
+    /// closes that document's session, because the catalog an operator reviewed
+    /// is no longer the one on the page. Other documents are not affected.
     pub async fn observe(
         &self,
         browser_id: &str,
@@ -367,7 +371,15 @@ impl BrowserBridge {
         self.cancel_document_calls(browser_id, observation.tab_id, |call| {
             call.document_id != observation.document_id || call.catalog_digest != digest
         })?;
-        self.store.observe(browser_id, observation).await
+        match self.store.observe(browser_id, observation).await {
+            Err(refused @ BrowserError::InvalidRequest(_)) => {
+                self.store
+                    .close_document(browser_id, observation.tab_id, &observation.document_id)
+                    .await?;
+                Err(refused)
+            }
+            result => result,
+        }
     }
 
     /// Close one exact document owned by an authenticated browser.
@@ -2079,6 +2091,103 @@ mod tests {
                 .unwrap()
                 .contains(&current.browser_id)
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_observation_closes_that_document_and_leaves_the_rest() {
+        let bridge = BrowserBridge::memory().await.unwrap();
+        let mut connection = pair_and_authenticate(&bridge).await;
+        let observation = |tab_id| CatalogObservation {
+            tab_id,
+            document_id: "doc".into(),
+            origin: "https://example.com".into(),
+            sanitized_path: "/".into(),
+            page_title: "Example".into(),
+            catalog_revision: 1,
+            catalog_fingerprint: "fingerprint".into(),
+            tools: vec![crate::protocol::ToolDescriptor {
+                name: "search".into(),
+                description: String::new(),
+                input_schema: serde_json::json!({"type":"object"}),
+                annotations: Value::Null,
+            }],
+        };
+        for tab_id in [1, 2] {
+            bridge
+                .observe(
+                    &connection.browser_id,
+                    &connection.connection_id,
+                    &observation(tab_id),
+                )
+                .await
+                .unwrap();
+        }
+        let sessions = bridge.store().sessions(None, None).await.unwrap().sessions;
+        for session in &sessions {
+            let digest = bridge.store().session(&session.id).await.unwrap();
+            bridge
+                .store()
+                .set_session_enabled(&session.id, true, &digest.catalog_digest)
+                .await
+                .unwrap();
+        }
+        let on_tab = |tab_id| {
+            let session = sessions.iter().find(|session| session.tab_id == tab_id);
+            session.unwrap().id.clone()
+        };
+        let kept = bridge.store().session(&on_tab(2)).await.unwrap();
+        let task_bridge = bridge.clone();
+        let (browser_id, digest) = (connection.browser_id.clone(), kept.catalog_digest.clone());
+        let call = tokio::spawn(async move {
+            task_bridge
+                .call(
+                    &browser_id,
+                    2,
+                    "doc".into(),
+                    1,
+                    digest,
+                    "search".into(),
+                    Value::Null,
+                    None,
+                )
+                .await
+        });
+        let BrowserMessage::ToolCall { call_id, .. } =
+            connection.receiver.recv().await.unwrap().0.message
+        else {
+            unreachable!("the call is dispatched first");
+        };
+
+        let refused = CatalogObservation {
+            page_title: "x".repeat(10_000),
+            ..observation(1)
+        };
+        let error = bridge
+            .observe(&connection.browser_id, &connection.connection_id, &refused)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), "invalid_request");
+
+        // The catalog the operator reviewed is gone from that page.
+        let closed = bridge.store().session(&on_tab(1)).await.unwrap();
+        assert_eq!(closed.status, "closed");
+        assert!(!closed.enabled);
+        let kept = bridge.store().session(&kept.id).await.unwrap();
+        assert_eq!(kept.status, "active");
+        assert!(kept.enabled);
+        assert!(
+            bridge
+                .complete(
+                    &connection.browser_id,
+                    &connection.connection_id,
+                    BrowserMessage::ToolResult {
+                        call_id,
+                        result: Value::Bool(true),
+                    },
+                )
+                .unwrap()
+        );
+        assert_eq!(call.await.unwrap().unwrap(), Value::Bool(true));
     }
 
     #[tokio::test]

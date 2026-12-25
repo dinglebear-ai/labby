@@ -14,6 +14,7 @@ function worker({
   removeSettings = async () => {},
   execute = async () => [],
   discover = discoverCurrentDocument,
+  fingerprint = async (tools) => JSON.stringify(tools),
   identityManager = {ensure: async () => ({publicKey: "fixture-key"}), revoke: async () => {}}
 } = {}) {
   const listener = {addListener() {}};
@@ -23,7 +24,7 @@ function worker({
     verifiedPairingFingerprint: async (payload) => payload?.pairing_fingerprint,
     createIdentityManager: () => identityManager, IndexedDbIdentityStore: class {},
     indexedDB: {}, crypto: {subtle: {}}, bridgeFailureKind: (error) => error instanceof Error ? error.message : String(error),
-    stableStringify: JSON.stringify, canScanTab: async () => true,
+    stableStringify: JSON.stringify, catalogFingerprint: fingerprint, canScanTab: async () => true,
     executionAllowed: () => true,
     chrome: {
       runtime: {onInstalled: listener, onStartup: listener, onMessage: listener},
@@ -249,4 +250,43 @@ test("an inconclusive discovery keeps the current observation open", async () =>
 
   assert.deepEqual(messages, []);
   assert.equal(handlers.observations.get(7).document_id, "doc");
+});
+
+test("a refused page is forgotten locally and leaves the bridge connected", async () => {
+  const handlers = worker({
+    getSettings: async () => ({}),
+    discover: async (tab) => ({url: tab.url, title: "", tools: [{name: "search"}], tab_id: tab.id, document_id: "refused-doc"})
+  });
+  handlers.setChannel({browserId: "browser", message: async (type, payload) => ({payload: {rejected: (payload.observations ?? []).map(({tab_id, document_id}) => ({tab_id, document_id}))}})});
+  await handlers.scanTab({id: 9, url: "https://page.example/"});
+  assert.equal(handlers.observations.has(9), false);
+
+  assert.equal(handlers.observations.has(7), true);
+  await handlers.resumeAndScan();
+  assert.equal(handlers.observations.has(7), false);
+  const statuses = handlers.storageWrites.flatMap(({value}) => value?.bridgeStatus?.state ?? []);
+  assert.deepEqual(statuses, ["connected"]);
+});
+
+test("a cancel that arrives while the catalog is hashed stops the call", async () => {
+  const hashing = deferred();
+  let executed = 0;
+  const handlers = worker({fingerprint: () => hashing.promise, execute: async () => { executed += 1; return []; }});
+  const connection = {isCurrent: () => true, messageNow: async () => {}};
+  const running = handlers.executeToolCall(payload, connection);
+  assert.equal(handlers.pendingCalls.size, 1);
+  handlers.pendingCalls.get("call").cancelled = true;
+  hashing.resolve("[]");
+  await running;
+  assert.equal(executed, 0);
+  assert.equal(handlers.pendingCalls.size, 0);
+});
+
+test("a call for a different catalog is refused as stale", async () => {
+  const sent = [];
+  const handlers = worker();
+  await handlers.executeToolCall({...payload, catalog_fingerprint: "other"}, {isCurrent: () => true, messageNow: async (...args) => { sent.push(args); }});
+  assert.equal(sent[0][0], "tool.error");
+  assert.equal(sent[0][1].error.kind, "stale_document");
+  assert.equal(handlers.pendingCalls.size, 0);
 });

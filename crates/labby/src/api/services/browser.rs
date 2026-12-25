@@ -502,7 +502,16 @@ async fn run_socket(
                 let Some(inbound) = inbound else { break; };
                 let message = inbound.map_err(|_| labby_browser::BrowserError::ConnectionClosed)?;
                 let Message::Text(text) = message else { continue; };
-                let envelope: BrowserEnvelope = serde_json::from_str(text.as_str())?;
+                let envelope: BrowserEnvelope = match serde_json::from_str(text.as_str()) {
+                    Ok(envelope) => envelope,
+                    // Every page shares this socket, so a message that page content
+                    // made undecodable is answered on its own.
+                    Err(error) => {
+                        let Some(reply) = refuse_undecodable(text.as_str(), protocol_version) else { return Err(error.into()); };
+                        send_envelope(&mut sink, &reply).await?;
+                        continue;
+                    }
+                };
                 envelope.validate_server_version()?;
                 if envelope.version != protocol_version {
                     return Err(labby_browser::BrowserError::InvalidRequest(
@@ -512,7 +521,14 @@ async fn run_socket(
                 let request_id = envelope.request_id.clone();
                 let received = match envelope.message {
                     BrowserMessage::Heartbeat => "heartbeat",
-                    BrowserMessage::Observe(observation) => { bridge.observe(&browser_id, &connection_id, &observation).await?; "observe" }
+                    BrowserMessage::Observe(observation) => match bridge.observe(&browser_id, &connection_id, &observation).await {
+                        Ok(()) => "observe",
+                        Err(error @ labby_browser::BrowserError::InvalidRequest(_)) => {
+                            send_envelope(&mut sink, &refused(protocol_version, request_id, &error.to_string())).await?;
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    },
                     BrowserMessage::DocumentClosed { tab_id, document_id } => { bridge.close_document(&browser_id, &connection_id, tab_id, &document_id).await?; "document_closed" }
                     completion @ (BrowserMessage::ToolResult { .. } | BrowserMessage::ToolError { .. }) => {
                         let _matched = bridge.complete(&browser_id, &connection_id, completion)?;
@@ -556,6 +572,35 @@ fn authentication_failed(protocol_version: u32, request_id: Option<String>) -> B
             message: "browser authentication failed".to_string(),
         },
     )
+}
+
+fn refused(protocol_version: u32, request_id: Option<String>, message: &str) -> BrowserEnvelope {
+    BrowserEnvelope::for_version(
+        protocol_version,
+        request_id,
+        BrowserMessage::Error {
+            kind: "invalid_request".to_string(),
+            message: message.to_string(),
+        },
+    )
+}
+
+/// The reply to a message whose payload cannot be decoded, or `None` when it is
+/// not an envelope of the negotiated protocol version at all.
+fn refuse_undecodable(text: &str, protocol_version: u32) -> Option<BrowserEnvelope> {
+    #[derive(serde::Deserialize)]
+    struct Identity {
+        version: u32,
+        request_id: Option<String>,
+    }
+    let identity: Identity = serde_json::from_str(text).ok()?;
+    (identity.version == protocol_version).then(|| {
+        refused(
+            protocol_version,
+            identity.request_id,
+            "browser message could not be decoded",
+        )
+    })
 }
 
 async fn send_envelope(
@@ -621,6 +666,25 @@ mod tests {
         permit.reserve_pairing_request().unwrap().commit().unwrap();
         drop(permit);
         PREAUTH_CLIENTS.lock().unwrap().remove(&ip);
+    }
+
+    #[test]
+    fn only_an_envelope_of_the_negotiated_version_is_answered_when_undecodable() {
+        let reply = refuse_undecodable(
+            r#"{"version":1,"request_id":"cut","type":"observe","page_title":"\ud83d"}"#,
+            1,
+        )
+        .unwrap();
+        assert_eq!(reply.version, 1);
+        assert_eq!(reply.request_id.as_deref(), Some("cut"));
+        for text in [
+            "not json",
+            "[]",
+            r#"{"type":"observe"}"#,
+            r#"{"version":2,"request_id":"other","type":"observe"}"#,
+        ] {
+            assert!(refuse_undecodable(text, 1).is_none(), "{text}");
+        }
     }
 
     #[test]
