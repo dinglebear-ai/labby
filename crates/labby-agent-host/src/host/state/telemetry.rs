@@ -353,6 +353,11 @@ impl Core {
         };
         let to = self.telemetry_clients(channel);
         let session = self.session_of(channel).unwrap_or_default();
+        let session = self.shown_in(&session);
+        // What runs a further chat of a session is no session to a client.
+        if kind == Kind::Session && session != channel {
+            return;
+        }
         if to.is_empty() {
             return;
         }

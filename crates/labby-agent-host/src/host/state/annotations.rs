@@ -21,11 +21,11 @@ fn encoded(value: &impl serde::Serialize) -> usize {
 
 /// Why the host does not take a client's action, if it does not. `chat_of`
 /// tells which session a chat belongs to.
-pub(super) fn refusal<'a>(
+pub(super) fn refusal(
     uri: &str,
     entry: &SessionEntry,
     action: &StateAction,
-    chat_of: impl Fn(&str) -> Option<&'a str>,
+    chat_of: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let kept = &entry.extras.annotations;
     if entry.extras_unread {
@@ -66,12 +66,13 @@ pub(super) fn refusal<'a>(
         }
         _ => (None, None),
     };
-    if let Some(origin) = origin {
+    // One that is kept stays right when its chat goes or moves.
+    if let Some(origin) = origin.filter(|origin| !kept.iter().any(|a| a.origin == **origin)) {
         if origin.session != uri {
             return Some("the annotation's origin is another session".to_owned());
         }
         let chat = origin.chat.as_deref();
-        if chat.is_some_and(|chat| chat_of(chat) != Some(uri)) {
+        if chat.is_some_and(|chat| chat_of(chat).as_deref() != Some(uri)) {
             return Some("the annotation's origin is a chat this session does not have".to_owned());
         }
     }
@@ -125,14 +126,16 @@ pub(super) fn summary(uri: &str, entry: &SessionEntry) -> Value {
 impl Core {
     /// The session whose annotations channel `uri` is.
     pub(super) fn annotated(&self, uri: &str) -> Option<&SessionEntry> {
-        self.sessions.get(&session_of_annotations(uri)?)
+        self.sessions
+            .get(&session_of_annotations(uri)?)
+            .filter(|entry| entry.parent.is_none())
     }
 
     pub(super) fn annotated_mut(&mut self, uri: &str) -> Option<&mut SessionEntry> {
         self.sessions.get_mut(&session_of_annotations(uri)?)
     }
 
-    /// A session's annotations, for its agent.
+    /// A session's annotations, for its agents.
     pub(in crate::host) fn annotations(&self, session: &str) -> Vec<Annotation> {
         self.sessions
             .get(session)

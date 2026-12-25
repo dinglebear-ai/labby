@@ -65,7 +65,9 @@ impl Core {
             return Vec::new();
         };
         let mut grants = Vec::new();
-        for (uri, entry) in self.sessions.iter().filter(|(_, s)| s.owner == owner) {
+        // What a session's other chats use is the session's.
+        let shown = |entry: &&super::SessionEntry| entry.owner == owner && entry.parent.is_none();
+        for (uri, entry) in self.sessions.iter().filter(|(_, s)| shown(s)) {
             let listed = entry.state.working_directories.as_deref();
             let listed = listed.unwrap_or_default();
             for directory in listed {

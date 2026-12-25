@@ -86,6 +86,10 @@ impl Core {
         let Some(entry) = self.sessions.get(session) else {
             return;
         };
+        // The folders are those of the session that shows this one's chats.
+        if entry.parent.is_some() {
+            return;
+        }
         let owner = entry.owner.clone();
         let mut directories = entry.state.working_directories.clone().unwrap_or_default();
         directories.retain(|directory| uri_path(directory).is_some());
@@ -460,6 +464,11 @@ impl Core {
             turn: Arc::default(),
         };
         self.changesets.insert(uri.to_owned(), entry);
+    }
+
+    #[cfg(test)]
+    pub(in crate::host) fn changesets_open(&self) -> usize {
+        self.changesets.len()
     }
 
     #[cfg(test)]

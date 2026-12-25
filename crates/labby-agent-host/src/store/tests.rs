@@ -230,6 +230,13 @@ fn extras() -> SessionExtras {
             }))
             .unwrap(),
         ],
+        parent: Some("ahp-session:/s0".into()),
+        chat: Some("ahp-chat:/side".into()),
+        chats: vec!["ahp-chat:/side".into()],
+        origin: Some(serde_json::json!({"kind": "user"})),
+        own_directories: true,
+        first_closed: true,
+        context: Some("What was said.".into()),
     }
 }
 

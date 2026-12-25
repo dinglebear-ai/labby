@@ -20,7 +20,7 @@ struct Desk {
     alice: Client,
     top: PathBuf,
     changeset: String,
-    _keep: tempfile::TempDir,
+    _keep: [tempfile::TempDir; 2],
 }
 
 /// The session's changesets, from a new look at the session.
@@ -58,6 +58,8 @@ impl Desk {
     async fn new() -> Self {
         let (keep, top) = repository();
         let (host, _, _, _) = host(Limits::default());
+        let labby = tempfile::tempdir().unwrap();
+        host.set_private_folder(labby.path().to_owned());
         let mut alice = Client::new(&host, "alice");
         alice.initialize("c1").await;
         create(&mut alice, SESSION, &[file_uri(&top)]).await;
@@ -69,7 +71,7 @@ impl Desk {
             alice,
             top,
             changeset,
-            _keep: keep,
+            _keep: [keep, labby],
         }
     }
 
@@ -125,6 +127,28 @@ impl Desk {
         assert!(answer.get("error").is_none(), "{path}: {answer}");
         self.drops(path).await;
     }
+}
+
+/// The folder is the session's, however many chats work in it, and a chat that
+/// becomes a session of its own gets its own changeset.
+#[tokio::test]
+async fn a_second_chat_has_no_changeset_until_it_is_a_session() {
+    let mut desk = Desk::new().await;
+    let new = json!({"channel": SESSION, "chat": "ahp-chat:/two"});
+    let made = desk.alice.call("createChat", new).await;
+    assert!(made.get("error").is_none(), "{made}");
+    assert_eq!(desk.host.dispatcher().lock().changesets_open(), 1);
+    assert_eq!(catalogue(&mut desk.alice, SESSION).await.len(), 1);
+
+    let out = json!({"channel": "ahp-chat:/two", "destination": {"kind": "newSession"}});
+    let moved = desk.alice.call("moveChat", out).await;
+    let session = moved["result"]["session"].as_str().unwrap().to_owned();
+    let listed = catalogue(&mut desk.alice, &session).await;
+    assert_eq!(listed.len(), 1, "{moved}");
+    assert_eq!(desk.host.dispatcher().lock().changesets_open(), 2);
+    desk.write("a.txt", "changed\n");
+    desk.changeset = listed[0]["uriTemplate"].as_str().unwrap().to_owned();
+    desk.reverted("a.txt").await;
 }
 
 #[tokio::test]

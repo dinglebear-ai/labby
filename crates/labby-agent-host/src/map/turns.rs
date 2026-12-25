@@ -1108,7 +1108,7 @@ impl ChatMapper {
         self.orphans += 1;
         let id = format!("user-{at}-{}", self.orphans);
         let noted = self.pending_id.take();
-        let message = message_of(&body, self.pending_from);
+        let message = message_of(crate::side_chat::without_context(&body), self.pending_from);
         if self.live_child && (self.split_waits() || !self.deferred_steer.is_empty()) {
             // Ending the turn now would strand its question or its tool.
             self.deferred_steer.push(DeferredSteer {
