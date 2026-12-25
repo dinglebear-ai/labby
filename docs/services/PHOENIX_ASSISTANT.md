@@ -52,6 +52,10 @@ down the panel shows what it last had. A running turn opens the connection again
 idle chat catches up at the next thing Phoenix asks of the host.
 A closed panel watches the chat only while a turn it sent itself runs.
 
+The thread menu says that there are no threads only once the
+host has listed them. Until then it says that they are loading, or why they could not be
+read, next to the ones listed before.
+
 The operator answers an agent's question there: picks from its choices, or types an
 answer where the agent allows one, or declines. When an answer misses something the
 agent requires, the host asks again and says what, with the answers kept. When the host

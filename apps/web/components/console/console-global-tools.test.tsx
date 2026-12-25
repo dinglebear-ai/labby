@@ -242,6 +242,44 @@ test('a reopened panel gives no old reason while Phoenix asks again', async (t) 
   assert.ok(panel()?.querySelector('textarea'))
 })
 
+test('the thread list is called empty only once the host has listed the threads', async (t) => {
+  let answer!: (list: { sessions: [] }) => void
+  const threads = () => document.querySelector('[aria-label="Phoenix threads"]')?.textContent ?? ''
+  const { finish, toggle, press } = await openedPhoenix(t, { list: () => new Promise((resolve) => { answer = resolve }) })
+  await toggle()
+  await press('Switch Phoenix thread')
+  assert.match(threads(), /Loading threads/)
+  assert.doesNotMatch(threads(), /No previous Phoenix threads/)
+  await act(async () => answer({ sessions: [] })); await finish()
+  assert.match(threads(), /No previous Phoenix threads/)
+  assert.doesNotMatch(threads(), /Loading/)
+
+  // What was listed before stays, next to the reason that it can be old.
+  phoenixTestHost.list = async () => ({ sessions: [{ session_id: 's1', title: 'Deploy notes', preview: '', message_count: 0, turn_status: 'ready' }] })
+  await toggle(); await toggle()
+  assert.match(threads(), /Deploy notes/)
+  phoenixTestHost.list = async () => { throw new Error('store is locked') }
+  await toggle(); await toggle()
+  assert.match(threads(), /could not read your threads: store is locked/)
+  assert.match(threads(), /Deploy notes/)
+  assert.doesNotMatch(threads(), /No previous Phoenix threads/)
+  phoenixTestHost.list = () => new Promise((resolve) => { answer = resolve })
+  await toggle(); await toggle()
+  assert.doesNotMatch(threads(), /could not read/)
+  await act(async () => answer({ sessions: [] })); await finish()
+  assert.match(threads(), /No previous Phoenix threads/)
+  assert.doesNotMatch(threads(), /could not read|Deploy notes/)
+
+  phoenixTestHost.list = async () => { throw new Error('store is locked') }
+  await toggle(); await toggle()
+  assert.match(threads(), /could not read/)
+  phoenixTestHost.status = async () => ({ available: false, reason: 'No account.' })
+  await toggle(); await toggle()
+  assert.doesNotMatch(threads(), /could not read/)
+  assert.match(threads(), /Threads show once Phoenix is available/)
+  assert.doesNotMatch(threads(), /No previous Phoenix threads/)
+})
+
 test('Phoenix docks as the left column and tells the shell while it is open', async () => {
   __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   const [{ PhoenixAvailability }, { ConsoleShellProvider, useConsoleShell }, { renderClient }] = await Promise.all([
@@ -855,7 +893,9 @@ for (const transition of ['logout', 'account status failure', 'workspace list fa
       assert.equal(document.querySelector('[title="Click to rename"]')?.textContent, 'Phoenix')
       if (document.querySelector('[aria-label="Phoenix threads"]') === null) await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Switch Phoenix thread"]')!.click())
       assert.doesNotMatch(document.body.textContent ?? '', /Private conversation A/)
-      assert.match(document.querySelector('[aria-label="Phoenix threads"]')?.textContent ?? '', /No previous Phoenix threads/)
+      // Neither the old threads nor a claim that there are none, since no list was read.
+      const says = transition === 'workspace list failure' ? 'Phoenix could not read your threads: History unavailable for B' : 'Threads show once Phoenix is available'
+      assert.equal(document.querySelector('[aria-label="Phoenix threads"]')?.textContent, `Threads+New${says}`)
     } finally {
       await view.unmount()
       globalThis.fetch = originalFetch
