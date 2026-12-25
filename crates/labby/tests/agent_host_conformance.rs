@@ -306,7 +306,8 @@ async fn labby_is_a_conforming_agent_host() {
 }
 
 /// Signing out in the browser also ends the connections it has open: to this
-/// Labby's agent host, to a linked Labby's and to a device's.
+/// Labby's agent host, to a linked Labby's, to a device's and to that of the
+/// Labby this one joined.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_that_signs_out_loses_its_connections() {
     use futures::{SinkExt as _, StreamExt as _, future::join_all};
@@ -315,6 +316,7 @@ async fn a_browser_that_signs_out_loses_its_connections() {
     let files = tempfile::tempdir().expect("a folder for the test");
     let other_token = format!("other-{}", uuid::Uuid::new_v4());
     let other = LiveLabbyBuilder::new()
+        .config(relays::MAIN)
         .env("LABBY_MCP_HTTP_TOKEN", &other_token)
         .start()
         .await
@@ -332,9 +334,12 @@ async fn a_browser_that_signs_out_loses_its_connections() {
         .expect("start Labby");
     let base = labby.connection().base_url.clone();
     let http = reqwest::Client::new();
-    relays::add_device(&http, &base, &token)
+    relays::add_device(&base, &token)
         .await
         .expect("add the device");
+    relays::join(&base, &token, &other.connection().base_url, &other_token)
+        .await
+        .expect("join the other Labby");
     let signed_in = http
         .post(format!("{base}/auth/bearer-session"))
         .bearer_auth(&token)
@@ -356,7 +361,13 @@ async fn a_browser_that_signs_out_loses_its_connections() {
         .expect("a session");
 
     let mut sockets = Vec::new();
-    for path in ["", relays::LINK_PATH, relays::DEVICE_PATH] {
+    let paths = [
+        "",
+        relays::LINK_PATH,
+        relays::DEVICE_PATH,
+        relays::JOINED_PATH,
+    ];
+    for path in paths {
         let address = format!("{}/v1/agent-host{path}", base.replacen("http", "ws", 1));
         let mut request = address.into_client_request().expect("an address");
         let headers = request.headers_mut();

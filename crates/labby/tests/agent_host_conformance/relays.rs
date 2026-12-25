@@ -1,4 +1,5 @@
-//! Another Labby, reached as a link and as a device over a stand-in for `ssh`.
+//! Another Labby, reached as a link, as a device over a stand-in for `ssh` and
+//! as the one this Labby joined.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -12,6 +13,10 @@ use super::peer::{Check, text};
 pub(crate) const LINK_TOKEN: &str = "OTHER_LABBY_TOKEN";
 pub(crate) const LINK_PATH: &str = "/peers/other";
 pub(crate) const DEVICE_PATH: &str = "/peers/dev";
+pub(crate) const JOINED_PATH: &str = "/peers/main";
+
+/// The config of the Labby that is joined, which gives it its name.
+pub(crate) const MAIN: &str = "[agent_host]\nname = \"main\"\n";
 
 /// Runs here what Labby asks of a device: `install` and `token` of its setup
 /// script, and a connection to one port.
@@ -53,33 +58,63 @@ pub(crate) fn ssh_to(directory: &Path, base: &str, token: &str) -> Check<OsStrin
     std::env::join_paths(all).map_err(text)
 }
 
-/// Add the device and wait until it is set up.
-pub(crate) async fn add_device(http: &reqwest::Client, base: &str, token: &str) -> Check {
-    let act = async |action: &str, params: Value| -> Check<Value> {
-        let action = format!("agent_host.devices.{action}");
-        let answer = http
-            .post(format!("{base}/v1/agent-host"))
-            .bearer_auth(token)
-            .json(&json!({ "action": action, "params": params }))
-            .send()
-            .await
-            .map_err(text)?;
-        let status = answer.status();
-        let body: Value = answer.json().await.map_err(text)?;
-        if status.is_success() {
-            Ok(body)
-        } else {
-            Err(format!("{action}: {status} {body}"))
-        }
-    };
-    act("add", json!({ "name": "dev", "ssh": "dev" })).await?;
-    let mut listed = Value::Null;
+/// Do an agent host action of the Labby at BASE.
+async fn act(base: &str, token: &str, action: &str, params: Value) -> Check<Value> {
+    let answer = reqwest::Client::new()
+        .post(format!("{base}/v1/agent-host"))
+        .bearer_auth(token)
+        .json(&json!({ "action": action, "params": params }))
+        .send()
+        .await
+        .map_err(text)?;
+    let status = answer.status();
+    let body: Value = answer.json().await.map_err(text)?;
+    if status.is_success() {
+        Ok(body)
+    } else {
+        Err(format!("{action}: {status} {body}"))
+    }
+}
+
+/// Ask for ACTION until READY says it is as it has to be.
+async fn until(
+    base: &str,
+    token: &str,
+    action: &str,
+    ready: impl Fn(&Value) -> bool,
+) -> Check<Value> {
+    let mut last = Ok(Value::Null);
     for _ in 0..100 {
-        listed = act("list", json!({})).await?;
-        if listed["devices"][0]["state"] == "ready" {
-            return Ok(());
+        last = act(base, token, action, json!({})).await;
+        if last.as_ref().is_ok_and(&ready) {
+            return last;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err(format!("the device was not set up: {listed}"))
+    Err(format!("{action} never got there: {last:?}"))
+}
+
+/// Add the device and wait until it is set up.
+pub(crate) async fn add_device(base: &str, token: &str) -> Check {
+    let device = json!({ "name": "dev", "ssh": "dev" });
+    act(base, token, "agent_host.devices.add", device).await?;
+    let ready = |listed: &Value| listed["devices"][0]["state"] == "ready";
+    until(base, token, "agent_host.devices.list", ready).await?;
+    Ok(())
+}
+
+/// Join the Labby at BASE to the one at MAIN, so that each opens the other's
+/// agent host, and wait until they are connected.
+pub(crate) async fn join(base: &str, token: &str, main: &str, main_token: &str) -> Check {
+    const STATUS: &str = "agent_host.relay.status";
+    // The relay of each starts in the background.
+    until(main, main_token, STATUS, |_| true).await?;
+    until(base, token, STATUS, |_| true).await?;
+    let invite = json!({ "machine": "laptop", "accounts_only": false });
+    let invite = act(main, main_token, "agent_host.relay.invite", invite).await?;
+    let code = json!({ "code": invite["code"], "url": main, "accounts_only": false });
+    act(base, token, "agent_host.relay.join", code).await?;
+    let connected = |status: &Value| status["joined"]["state"] == "connected";
+    until(base, token, STATUS, connected).await?;
+    Ok(())
 }
