@@ -1,7 +1,7 @@
 ---
 title: Skills extension contract
 created: 2026-08-12
-updated: 2026-10-24
+updated: 2026-12-25
 ---
 
 # Skills Extension Contract (SEP-2640)
@@ -346,7 +346,9 @@ Native directory pages come from the caller-visible captured manifest, not a
 filesystem scan. They contain direct children, use `inode/directory` for child
 directories, and return at most 128 children per page. Cursors bind the directory,
 current authorized visibility, and manifest contents. Unknown directories, file
-URIs, traversal, stale manifests, and stale authorization fail closed. Manifest
+URIs, traversal, stale manifests, and stale authorization fail closed. A cursor that
+is malformed or no longer matches fails with JSON-RPC `-32602` and
+`data.kind = "invalid_cursor"`, like `skills/list`. Manifest
 children use the same descriptor as `resources/list`, including the authored
 name, description, and metadata.
 
@@ -377,8 +379,9 @@ under its configured gateway origin as described in [URI grammar](#uri-grammar).
 
 `skills/list` returns `skills[]` plus `nextCursor`, `ttlMs`, and `cacheScope`. Labby
 returns at most 128 entries per downstream page. Its cursor is opaque and bound to the
-captured first-party generation; a cursor from a replaced generation is rejected as an
-invalid parameter (JSON-RPC `-32602`). First-party-only
+captured first-party generation and the complete visible catalog. A malformed cursor, or
+one from a replaced generation or catalog, is rejected with JSON-RPC `-32602` and
+`data.kind = "invalid_cursor"`; restart the listing without a cursor. First-party-only
 results advertise a 30-second TTL. Aggregated results clamp that TTL to the shortest
 remaining upstream TTL, and caller-dependent listings use private cache scope.
 Digests are `sha256:{hex}` with exactly 64 lowercase hex characters.
