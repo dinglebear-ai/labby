@@ -77,8 +77,8 @@ export function CodeModeSearchSettings(): React.ReactElement {
       setBaseline(next)
       setDraft(next)
       setServerChanged(false)
-    } else if (baseline && !sameSearch(baseline, next)) {
-      setServerChanged(true)
+    } else {
+      setServerChanged(!sameSearch(baseline, next))
     }
   }, [baseline, config, dirty, draft])
 
@@ -90,8 +90,8 @@ export function CodeModeSearchSettings(): React.ReactElement {
   }, [dirty, saving])
 
   function resetToServer() {
-    if (!config) return
-    const next = normalizeSearch(config.search)
+    // Kept choices can be on screen while the server's cannot be loaded.
+    const next = config ? normalizeSearch(config.search) : baseline
     setBaseline(next)
     setDraft(next)
     setSaveError(null)

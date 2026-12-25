@@ -391,3 +391,32 @@ test('after a script was saved, going back to the starter script leaves nothing 
   await page.type(SCRIPT, 'async () => 1')
   assert.equal(closingAsks(), false, 'nor does the saved one')
 })
+
+test('kept search choices can be reset when the settings cannot be loaded', async (t) => {
+  signIn()
+  const page = await open(t, <CodeModeSearchSettings />)
+  await page.press('Search Skills')
+  await page.leave()
+  t.after(() => { unavailable = false })
+  unavailable = true
+  const back = await open(t, <CodeModeSearchSettings />)
+  assert.match(back.text(), /unavailable/)
+  assert.equal(back.button('Search Skills').getAttribute('aria-checked'), 'false')
+  await back.press('Reset')
+  assert.equal(back.button('Search Skills').getAttribute('aria-checked'), 'true')
+  assert.equal(closingAsks(), false)
+})
+
+test('the notice that search settings changed goes when the server holds the edited-over choice again', async (t) => {
+  signIn()
+  t.after(() => { served = config })
+  const page = await open(t, <CodeModeSearchSettings />)
+  await page.press('Search Skills')
+  served = { ...config, search: { ...config.search, kinds: ['tool'] } }
+  await page.reload()
+  assert.match(page.text(), /changed while you were editing/)
+  served = config
+  await page.reload()
+  assert.doesNotMatch(page.text(), /changed while you were editing/)
+  assert.match(page.text(), /Unsaved changes/)
+})
