@@ -86,11 +86,10 @@ class CiPlatformPolicyTests(unittest.TestCase):
             self.assertNotIn("Pester", step.get("run", ""))
             self.assertNotIn("PSScriptAnalyzer", step.get("run", ""))
 
-    def test_self_hosted_jobs_require_legacy_guard_or_exact_manual_acceptance(self) -> None:
-        # Hosted runners stay the default. The self-hosted fleet is privileged
-        # (DinD on an Unraid host), so a job may only target it when it cannot
-        # gate a merge and cannot execute fork-PR code.
-        allowed = {("ci.yml", "test")}
+    def test_self_hosted_runner_is_only_used_by_the_exact_manual_acceptance(self) -> None:
+        # Every product, release, and gate job is GitHub-hosted. The self-hosted
+        # fleet is privileged (DinD on an Unraid host), so only the reviewed
+        # fixed probe may target it.
         for path in WORKFLOW_DIR.glob("*.y*ml"):
             text = path.read_text(encoding="utf-8")
             if path.name == policy.FARM_ACCEPTANCE_FILE:
@@ -100,14 +99,9 @@ class CiPlatformPolicyTests(unittest.TestCase):
             for name, job in (workflow.get("jobs") or {}).items():
                 runner = job.get("runs-on")
                 labels = runner if isinstance(runner, list) else [runner]
-                if not any(str(label).startswith("ci-pool-") or label == "self-hosted" for label in labels):
-                    continue
-                self.assertIn((path.name, name), allowed, f"{path.name}:{name} may not use the self-hosted fleet")
-                self.assertIs(True, job.get("continue-on-error"), f"{path.name}:{name} must be non-blocking")
-                self.assertIn(
-                    "github.event.pull_request.head.repo.full_name == github.repository",
-                    str(job.get("if", "")),
-                    f"{path.name}:{name} must refuse fork pull requests",
+                self.assertFalse(
+                    any(str(label).startswith("ci-pool-") or label == "self-hosted" for label in labels),
+                    f"{path.name}:{name} may not use the self-hosted fleet",
                 )
 
     def test_ci_gate_waits_for_required_suites_but_not_advisory_jobs(self) -> None:

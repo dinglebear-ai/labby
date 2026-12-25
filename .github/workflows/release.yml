@@ -489,7 +489,6 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
-      packages: write
       id-token: write
       attestations: write
     steps:

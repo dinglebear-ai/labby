@@ -3,6 +3,7 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from copy import deepcopy
 import unittest
 
@@ -10,6 +11,8 @@ import yaml
 from pathlib import Path
 
 from scripts.ci import check_workflow_policy as policy
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class WorkflowPolicyTests(unittest.TestCase):
@@ -87,6 +90,93 @@ class WorkflowPolicyTests(unittest.TestCase):
         )
         self.assertEqual(len(errors), 1)
         self.assertIn("must use reviewed revision", errors[0])
+
+    def run_policy(self, workflows):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / ".github/workflows"
+            root.mkdir(parents=True)
+            for name, text in workflows.items():
+                (root / name).write_text(text)
+            return subprocess.run(
+                [sys.executable, str(Path(policy.__file__).resolve()),
+                 "--release-file-regex", r"(^|/)(release|dev-release)\.ya?ml$", "--allow-arm64"],
+                cwd=directory, text=True, capture_output=True, timeout=30,
+            )
+
+    def test_product_jobs_have_no_self_hosted_exemption(self):
+        workflow = """on: push
+permissions: {}
+jobs:
+  test:
+    runs-on: %s
+    timeout-minutes: 5
+    continue-on-error: true
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    steps: [{run: 'true'}]
+"""
+        farm = (ROOT / ".github/workflows/farm-runner-smoke.yml").read_text()
+        for runner in ("ci-pool-rust", "[self-hosted, Linux]"):
+            with self.subTest(runner=runner):
+                result = self.run_policy({"ci.yml": workflow % runner})
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("ci.yml:test: self-hosted runner selector", result.stdout)
+        result = self.run_policy({"ci.yml": workflow % "ubuntu-24.04", "farm-runner-smoke.yml": farm})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("every job is GitHub-hosted except the manual Farm acceptance", result.stdout)
+
+
+class WorkflowDocumentationTests(unittest.TestCase):
+    """What the CI documents say about the workflows must match the workflows."""
+
+    def setUp(self):
+        self.workflows = {
+            path.name: yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+            for path in (ROOT / ".github/workflows").glob("*.yml")
+        }
+        self.contract = " ".join((ROOT / "docs/runtime/CICD.md").read_text().split())
+
+    def test_documented_time_limits_match_the_workflows(self):
+        live = self.workflows["live-e2e.yml"]["jobs"]["live-e2e-core"]
+        build = next(s for s in live["steps"] if s.get("name") == "Precompile product and live E2E test targets")
+        run = next(s for s in live["steps"] if s.get("name") == "Run bounded hermetic product E2E shards")
+        limits = {
+            "live E2E job": f"the {live['timeout-minutes']}-minute job cap leaves setup",
+            "live E2E build": f"under a separate {build['timeout-minutes']}-minute build cap. Local",
+            "live E2E qualification": f"The qualification step allows {run['timeout-minutes']} minutes",
+        }
+        for workflow, job, phrase in (
+            ("verification.yml", "core", "`ubuntu-24.04` within {} minutes"),
+            ("verification-t0.yml", "replay", "{}-minute job cap including setup/upload margin"),
+            ("verification-t1.yml", "check", "inside a {}-minute job"),
+            ("verification-conformance.yml", "conformance", "({}-minute total job cap"),
+        ):
+            limits[workflow] = phrase.format(self.workflows[workflow]["jobs"][job]["timeout-minutes"])
+        for name, phrase in limits.items():
+            with self.subTest(name=name):
+                self.assertIn(phrase, self.contract)
+
+    def test_runner_guides_name_every_self_hosted_workflow(self):
+        self_hosted = [
+            name for name, workflow in self.workflows.items()
+            if any("self-hosted" in str(job.get("runs-on", "")) for job in workflow["jobs"].values())
+        ]
+        self.assertEqual(self_hosted, ["farm-runner-smoke.yml"])
+        for document in ("docs/runtime/CICD.md", "docs/runtime/ACTIONS_RUNNER.md", ".github/AGENTS.md"):
+            with self.subTest(document=document):
+                self.assertIn("farm-runner-smoke.yml", (ROOT / document).read_text())
+
+    def test_no_workflow_token_can_write_packages(self):
+        # Releases publish to npm, the MCP Registry, and GitHub Releases. None
+        # of them uses the GitHub Packages scope.
+        for name, workflow in self.workflows.items():
+            for scope, permissions in [("workflow", workflow.get("permissions"))] + [
+                (job_name, job.get("permissions")) for job_name, job in workflow["jobs"].items()
+            ]:
+                with self.subTest(workflow=name, scope=scope):
+                    self.assertNotEqual(permissions, "write-all")
+                    if isinstance(permissions, dict):
+                        self.assertNotIn("packages", permissions)
+        self.assertNotIn("GHCR", (ROOT / ".github/AGENTS.md").read_text())
 
 
 class FarmAcceptancePolicyTests(unittest.TestCase):

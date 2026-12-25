@@ -6,9 +6,12 @@ details there and keep this file focused on rules for editing `.github/`.
 
 ## Fleet invariants
 
-- All repository-defined CI jobs run on GitHub-hosted runners. Linux jobs use
+- Product CI, release, and gate jobs run on GitHub-hosted runners. Linux jobs use
   the pinned `ubuntu-24.04` image, or `ubuntu-24.04-arm` for native ARM64
   release builds. macOS jobs use native GitHub-hosted runners.
+  `farm-runner-smoke.yml` is the only exception: a manual, credentialless probe
+  of one self-hosted runner. `scripts/ci/check_workflow_policy.py` pins its
+  exact shape and rejects a self-hosted runner in every other workflow.
 - Rust compilation uses `.github/actions/setup-rust-kache` in credentialless
   GitHub-cache mode. Repository-level shared MinIO credentials are forbidden:
   same-repository pull requests can edit workflow content and must never be
@@ -21,11 +24,14 @@ details there and keep this file focused on rules for editing `.github/`.
 - CI runs on Linux and macOS only; do not add Windows runner lanes or manual
   Windows CI inputs.
 - External actions and reusable workflows are pinned to full commit SHAs.
-- Fleet contract callers must pass the same exact workflows commit as
-  `implementation-ref`.
+- `repository-contract.yml` and `mcp-registry.yml` pin the same exact commit of
+  the organization's `workflows` repository.
 - Preserve product-specific checks: all-feature Rust tests, feature and
   extracted-crate slices, coverage floors, MCP regressions and conformance,
-  Gateway Admin browser tests, npm launcher tests, security audits, and Unraid plugin validation.
+  Gateway Admin browser tests, npm launcher tests, and security audits.
+- `unraid-plugin-check` validates checksums only when `unraid/labby.plg` is in
+  the checkout. The plugin sources left this repository, so today the job
+  reports that they are absent and passes.
 - `ci-gate` is the stable required aggregate. It accepts required jobs that
   conclude `success` or are intentionally `skipped`. `changes` and
   `fleet-policy` are the exceptions: neither has an `if:`, so both must
@@ -61,6 +67,8 @@ details there and keep this file focused on rules for editing `.github/`.
 | Linux x86_64 release and publication jobs | pinned GitHub-hosted `ubuntu-24.04` image |
 | Linux arm64 release and qualification jobs | native GitHub-hosted `ubuntu-24.04-arm` runner |
 | macOS arm64 release and qualification jobs | native GitHub-hosted `macos-15` runner |
+| macOS installer and updater contracts | native GitHub-hosted `macos-15` runner |
+| manual Farm runner acceptance (`farm-runner-smoke.yml`) | one self-hosted runner named at dispatch |
 
 `ci.yml` uses `scripts/ci/changed_paths.py` to route work. Scheduled and manual
 runs enable all categories. Required CI validates container and release source
@@ -80,8 +88,11 @@ heavy candidate workflow:
 
 - `release.yml` builds and smokes Linux and macOS archives, runs N-1 stateful
   upgrade/rollback adapters, emits an
-  SBOM per subject and a digest manifest, verifies provenance as a consumer,
-  publishes npm/GHCR, and only then promotes the draft GitHub release.
+  SBOM per subject and a digest manifest, and verifies provenance as a consumer.
+  It publishes the npm version under a candidate tag and, for stable releases,
+  the MCP Registry entry before it promotes the draft GitHub release. The npm
+  channel tag moves last. No container image or GitHub Packages upload is part
+  of a release, so no job requests the `packages` token scope.
 
 Releases are created as drafts (`"draft": true` in `release-please-config.json`).
 Do not publish one manually: `release.yml` is the sole promotion owner and may

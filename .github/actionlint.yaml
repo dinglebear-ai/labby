@@ -1,11 +1,8 @@
-# Self-hosted runner labels used by this repository.
+# Self-hosted runner labels a workflow may name.
 #
-# These name pools on the organization's CI Runner Farm (runner group
-# "CI Runner Farm Trusted"). actionlint rejects unknown runner labels, so every
-# pool a workflow may target has to be declared here.
-#
-# Only non-blocking, same-repository jobs may target these pools; see
-# scripts/ci/test_ci_platform_policy.py for the enforced policy.
+# actionlint reports runner labels it does not know. No product, release, or
+# gate job uses a self-hosted runner, so no label is declared. The manual Farm
+# acceptance takes its unique label from a dispatch input and needs no entry
+# here; scripts/ci/check_workflow_policy.py enforces its exact shape.
 self-hosted-runner:
-  labels:
-    - ci-pool-rust
+  labels: []

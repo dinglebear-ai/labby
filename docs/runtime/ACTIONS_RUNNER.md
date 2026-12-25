@@ -1,23 +1,29 @@
 ---
 title: "GitHub Actions Hosted Runner Guide"
 created: "2026-07-30"
-updated: "2026-09-29"
+updated: "2026-12-25"
 ---
 
 # GitHub Actions Hosted Runner Guide
 
-Last updated: 2026-09-29
+Last updated: 2026-12-25
 
 ## Runner selection
 
-Repository-defined Linux jobs use GitHub-hosted `ubuntu-24.04` runners, with
+Product Linux jobs use GitHub-hosted `ubuntu-24.04` runners, with
 `ubuntu-24.04-arm` for native Linux ARM64 release builds, Unix N-1
 qualification, and the separate pull-request package smoke.
 CI uses Linux and macOS runners only. Release jobs use the native hosted
 runner for each supported target.
 
-No repository-defined workflow uses a self-hosted runner or a custom runner
-label. Fleet policy and the repository contract execute in local hosted jobs;
+No product CI, release, or gate job uses a self-hosted runner or a custom runner
+label. The one exception is `farm-runner-smoke.yml`, a manual infrastructure
+probe that runs on a single self-hosted Linux X64 runner named at dispatch. See
+[Manual Farm acceptance exception](CICD.md#manual-farm-acceptance-exception).
+`scripts/ci/check_workflow_policy.py` rejects a self-hosted runner in any other
+workflow.
+
+Fleet policy and the repository contract execute in local hosted jobs;
 the latter checks out an immutable organization-owned checker implementation.
 
 ## Rust cache behavior
@@ -50,10 +56,10 @@ Run the same checks that CI runs before changing runner configuration:
 
 ```bash
 go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
-python3 -m unittest scripts/ci/test_ci_platform_policy.py
+python3 -m unittest scripts/ci/test_ci_platform_policy.py scripts/ci/test_workflow_policy.py
 cargo test -p labby --test ci_changed_paths --locked
 git diff --check
 ```
 
-Do not add a custom runner label. Use a GitHub-hosted runner label that matches
-the target operating system and architecture.
+Do not add a custom runner label to a product workflow. Use a GitHub-hosted
+runner label that matches the target operating system and architecture.

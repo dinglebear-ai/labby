@@ -1,7 +1,7 @@
 ---
 title: "Unraid Plugin"
 created: "2026-07-30"
-updated: "2026-07-30"
+updated: "2026-12-25"
 ---
 
 # Unraid Plugin
@@ -207,6 +207,9 @@ scripts/ci/unraid-plugin-checksums.sh --tag vX.Y.Z --tarball PATH       # also c
   afterward fails CI immediately (this is exactly the failure mode that
   motivated the script — see git history for the `Labby.page` checksum
   drift caught and fixed during initial scaffolding).
+  It checks files only when `unraid/labby.plg` is in the checkout. The plugin
+  sources left this repository, so here the job reports that they are absent
+  and passes.
 - The `--tag`/`--tarball` form is a **manual tool, not wired into any CI
   job**. An earlier version of this PR ran it automatically from
   `release.yml` against `${{ github.ref_name }}` (the tag currently being
