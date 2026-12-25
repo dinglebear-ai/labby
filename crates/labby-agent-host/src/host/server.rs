@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
-    CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, InitializeParams,
-    ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
+    CompletionItemKind, CompletionsParams, CreateChatParams, CreateSessionParams, FetchTurnsParams,
+    InitializeParams, ReconnectParams, ResolveSessionConfigParams, ResolveSessionConfigResult,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{AgentInfo, ChatState, SessionState};
@@ -18,10 +18,10 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use super::dispatchable::{self, session_id_of};
+use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
-use super::{HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted};
+use super::{GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, Rewind};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -101,6 +101,11 @@ impl Dispatcher {
         self.lock().edit_chat(chat, edit);
     }
 
+    /// Where a session's agent can go back to now.
+    pub(crate) fn set_cuts(&self, uri: &str, cuts: Cuts) {
+        self.lock().set_cuts(uri, cuts);
+    }
+
     /// The agent answered a [`Rewind`](super::Rewind), so another may follow.
     pub fn rewind_over(&self, uri: &str) {
         self.lock().rewind_over(uri);
@@ -114,6 +119,16 @@ impl Dispatcher {
     /// The agent says the session's title.
     pub(crate) fn agent_titled(&self, uri: &str, title: &str, replayed: bool) {
         self.lock().agent_titled(uri, title, replayed);
+    }
+
+    /// The chat shows all that its agent has.
+    pub(crate) fn shows_all(&self, uri: &str) {
+        self.lock().set_partial(uri, false);
+    }
+
+    /// Whether the session's agent is going back to where a client cut it.
+    pub(crate) fn is_rewinding(&self, uri: &str) -> bool {
+        self.lock().is_rewinding(uri)
     }
 
     /// Whether a client's title for the session has yet to reach its agent.
@@ -698,6 +713,12 @@ fn wants(raw: &Value, what: &str) -> bool {
     raw["_meta"]["acp"][what] == true
 }
 
+/// How many of a chat's newest turns a `subscribe` asks for, if not for all.
+fn view_turns(raw: &Value) -> Option<usize> {
+    let turns = raw["view"]["turns"].as_i64()?;
+    Some(usize::try_from(turns).unwrap_or(0))
+}
+
 fn ready_command<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -715,7 +736,7 @@ where
         "subscribe" => inner
             .dispatcher
             .lock()
-            .subscribe(conn, channel)
+            .subscribe(conn, channel, view_turns(raw))
             .map(|snapshot| json!({"snapshot": snapshot}))
             .ok_or_else(|| {
                 rpc_error(
@@ -764,12 +785,14 @@ where
             raw["cursor"].as_str(),
         ),
         "completions" => completions(inner, conn, raw),
-        // This host sends whole chats, so there is never an earlier page.
-        "fetchTurns" if raw.get("cursor").is_none_or(Value::is_null) => Ok(json!({})),
-        "fetchTurns" => Err(rpc_error(
-            rpc_codes::INVALID_PARAMS,
-            "this host sends every turn",
-        )),
+        "fetchTurns" => {
+            let p: FetchTurnsParams = params(raw)?;
+            inner
+                .dispatcher
+                .lock()
+                .fetch_turns(conn, &p.channel, p.cursor.as_deref())
+                .map(|()| json!({}))
+        }
         _ => Err(rpc_error(
             rpc_codes::METHOD_NOT_FOUND,
             format!("method not supported: {method}"),
@@ -1432,6 +1455,9 @@ async fn run_session<S, P, A, M>(
                 fork,
                 config,
             } => {
+                if resume.is_some() || fork.is_some() {
+                    inner.dispatcher.lock().set_partial(&uri, true);
+                }
                 let outcome = attach(&inner, &uri, account, resume, fork, false).await;
                 let outcome = outcome.map(|(record, _)| record);
                 if outcome.is_ok() {
@@ -1547,10 +1573,14 @@ async fn run_session<S, P, A, M>(
                 }
             }
             Job::Rewind(rewind) => {
-                let cut = StateAction::ChatTruncated(ChatTruncatedAction {
-                    turn_id: rewind.kept.clone(),
-                });
-                let attached = ensure_attached(&inner, &uri, &rewind.chat, &cut).await;
+                let attached = if rewind.how == GoBack::Rewind {
+                    let cut = StateAction::ChatTruncated(ChatTruncatedAction {
+                        turn_id: rewind.kept.clone(),
+                    });
+                    ensure_attached(&inner, &uri, &rewind.chat, &cut).await
+                } else {
+                    go_on_before(&inner, &uri, &rewind).await
+                };
                 let context = MapContext {
                     provider: &inner.provider,
                     dispatcher: &inner.dispatcher,
@@ -1560,6 +1590,15 @@ async fn run_session<S, P, A, M>(
             }
             // The agent hears of it through its own job.
             Job::Action { action, .. } if matches!(*action, StateAction::ChatTruncated(_)) => {}
+            // Without an agent session yet, the next message starts one, with
+            // these. A session started for them alone may not be there again.
+            Job::Action { ref action, .. }
+                if let StateAction::SessionConfigChanged(change) = &**action
+                    && inner.dispatcher.lock().starts_anew(&uri) =>
+            {
+                inner.mapper.settings_kept(&session, &change.config);
+                inner.dispatcher.lock().keep_settings(&uri, &change.config);
+            }
             Job::Action { channel, action } => {
                 if ensure_attached(&inner, &uri, &channel, &action)
                     .await
@@ -1833,7 +1872,33 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (inc, record) = inner.dispatcher.lock().deletable(conn, uri)?;
+    let (inc, record) = {
+        let mut core = inner.dispatcher.lock();
+        let found = core.deletable(conn, uri)?;
+        core.set_deleting(uri, found.0, true);
+        found
+    };
+    let deleted = delete_with_agent(inner, uri, record).await;
+    let mut core = inner.dispatcher.lock();
+    match deleted {
+        Ok(()) => core.dispose_deleted(uri, inc),
+        Err(_) => core.set_deleting(uri, inc, false),
+    }
+    deleted
+}
+
+/// Delete the agent's session of an index row, if it has one.
+async fn delete_with_agent<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    record: Option<SessionRecord>,
+) -> Result<(), RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
     if let Some((record, agent_session)) =
         record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
     {
@@ -1869,7 +1934,6 @@ where
             ));
         }
     }
-    inner.dispatcher.lock().dispose_deleted(uri, inc);
     Ok(())
 }
 
@@ -2113,7 +2177,7 @@ where
     if inner.provider.is_held_elsewhere(&session).await {
         let reason = crate::AgentHostError::HeldElsewhere.to_string();
         // The start that follows says what is wrong, if anything still is.
-        drop(stop_agent(inner, uri, Some(channel), HELD_ELSEWHERE, &reason).await);
+        drop(let_go(inner, uri, channel, HELD_ELSEWHERE, &reason).await);
     }
 }
 
@@ -2244,7 +2308,8 @@ where
     let chat = {
         let core = inner.dispatcher.lock();
         let entry = core.sessions.get(uri);
-        entry.and_then(|entry| entry.state.default_chat.clone())
+        let chat = entry.and_then(|entry| entry.state.default_chat.clone());
+        chat.unwrap_or_default()
     };
     let agent_session = record
         .provider_session_id
@@ -2256,7 +2321,7 @@ where
     }
     // Its own chat can have a message that waits for this.
     let why = "the chat moved to another account";
-    let stopped = stop_agent(inner, uri, chat.as_deref(), PROVIDER_UNAVAILABLE, why).await;
+    let stopped = let_go(inner, uri, &chat, PROVIDER_UNAVAILABLE, why).await;
     inner.dispatcher.lock().settle_archive(uri);
     stopped?;
     if let Some(id) = agent_session {
@@ -2270,21 +2335,20 @@ where
     let mut core = inner.dispatcher.lock();
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
-        let titled = !entry.state.title.is_empty() && entry.renamed.is_none();
-        if titled && record.provider == ProviderKind::Codex {
-            // Codex keeps it apart from the session's file.
-            entry.renamed = Some(entry.state.title.clone());
-        }
+    }
+    if record.provider == ProviderKind::Codex {
+        // Codex keeps it apart from the session's file.
+        core.title_again(uri);
     }
     Ok(())
 }
 
-/// Stop a session's agent, if it runs, and end what it was still on, except the
-/// turn of the chat `except`. The next message starts it again.
-async fn stop_agent<S, P, A, M>(
+/// Close the session of an agent that runs, but not the turn of `channel`,
+/// which waits for the next start.
+async fn let_go<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
-    except: Option<&str>,
+    channel: &str,
     kind: &str,
     reason: &str,
 ) -> crate::Result<()>
@@ -2303,15 +2367,100 @@ where
         tracing::warn!(
             surface = "agent_host",
             kind = error.kind(),
-            "a session's agent did not confirm that it closed"
+            "could not let go of an agent's session"
         );
     }
     inner.revoke_mcp(&session);
     let mut core = inner.dispatcher.lock();
     // Such as a subagent still at work, which nothing reports on any more.
-    core.end_work(uri, except, kind, reason);
+    core.end_work(uri, Some(channel), kind, reason);
     core.stopped();
     closed
+}
+
+/// Go back with an agent that cannot cut its own session: go on in a copy of it
+/// that ends at the cut, or in a new one when nothing stays, which starts with
+/// the next message. The agent keeps the session as it was. The index names it
+/// until the copy runs, so whatever stops this halfway leaves the whole history.
+async fn go_on_before<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    rewind: &Rewind,
+) -> Result<(), String>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let record = {
+        let core = inner.dispatcher.lock();
+        let entry = core.sessions.get(uri);
+        entry.and_then(|entry| entry.record.clone())
+    };
+    let Some(mut record) = record else {
+        return Err("the session has not started yet".to_owned());
+    };
+    let Some(provider_session_id) = record.provider_session_id.take() else {
+        // Cut as a whole before, and nothing has started since.
+        return Ok(());
+    };
+    let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
+    let reason = "the session went back to an earlier point";
+    drop(let_go(inner, uri, &rewind.chat, "wentBack", reason).await);
+    // What it said until then goes with it, and must not end up in the copy.
+    inner.mapper.caught_up(&session).await;
+    inner.mapper.session_detached(&inner.dispatcher, &session);
+    // Kept before the index names another session, so that a Labby that stops
+    // in between does not leave that one without its instructions.
+    let removed = rewind.removed_ids();
+    let instructed = inner.provider.instructed_in(&session);
+    let stay =
+        rewind.how == GoBack::Fork && instructed.is_some_and(|turn| !removed.contains(&turn));
+    let due = {
+        let mut core = inner.dispatcher.lock();
+        core.end_own_work(uri);
+        let entry = core.sessions.get_mut(uri).filter(|_| !stay);
+        entry.and_then(|entry| {
+            let told = std::mem::take(&mut entry.extras.instructions_delivered);
+            told.then(|| entry.extras.clone())
+        })
+    };
+    if let Some(extras) = &due {
+        keep_extras(inner, &session, extras).await;
+    }
+    let started = if rewind.how == GoBack::New {
+        let stored = inner.store.put_session(&record).await;
+        stored.map_err(|error| error.to_string())
+    } else {
+        let fork = ForkPoint {
+            provider_session_id,
+            cursor_id: Some(rewind.cursor_id.clone()),
+        };
+        match attach(inner, uri, record.account, None, Some(fork), false).await {
+            Ok((_, asked)) => {
+                restore_settings(inner, uri, asked).await;
+                Ok(())
+            }
+            Err(NotStarted { message, .. }) => Err(message),
+        }
+    };
+    if started.is_err() {
+        // What a copy that did not last told goes before its cursors do.
+        inner.mapper.caught_up(&session).await;
+        if due.is_some() {
+            instructions_delivered(inner, uri, &session).await;
+        }
+        inner.dispatcher.lock().settle_archive(uri);
+        return started;
+    }
+    let mut core = inner.dispatcher.lock();
+    if rewind.how == GoBack::New {
+        core.start_anew(uri);
+    }
+    // The agent session it was resumed from is free again.
+    core.resumed.retain(|_, (held, _)| held != uri);
+    Ok(())
 }
 
 /// A message ended before it got to its agent.
@@ -2507,9 +2656,9 @@ where
         )
     };
     let mut extras = extras;
-    if resume.is_some() && std::mem::take(&mut extras.agent_archived) {
-        // Starting a session takes it out of the agent's archive. Kept now,
-        // so a Labby that stops halfway archives it again.
+    if std::mem::take(&mut extras.agent_archived) {
+        // Starting a session takes it out of the agent's archive, and a copy is
+        // not in it. Kept now, so a Labby that stops halfway archives it again.
         inner.dispatcher.lock().agent_archived(uri, false);
         keep_extras(inner, &id, &extras).await;
     }
@@ -2520,6 +2669,9 @@ where
         .then(|| inner.workspaces.get())
         .flatten()
         .and_then(|root| workspace_of(root, &id));
+    if created_at.is_some() && resume.is_none() {
+        inner.dispatcher.lock().title_again(uri);
+    }
     let began = Instant::now();
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
@@ -2591,6 +2743,9 @@ where
                     "could not remove a session that did not start from the index"
                 ),
             }
+        } else {
+            // The row can name a copy that the session did not go on in.
+            inner.dispatcher.lock().enqueue(uri, Job::Persist);
         }
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err("the agent exited while starting".into());
