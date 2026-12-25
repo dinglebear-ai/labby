@@ -236,6 +236,9 @@ struct Live {
     cursors: Cursors,
     /// Those from before a replay that announces them again.
     replaced_cursors: Cursors,
+    /// Those from before the agent stopped to go back, for a copy that does not
+    /// last.
+    cursors_before: Option<Cursors>,
     /// The chat the session's turns run in.
     chat: Option<String>,
     /// A turn a client cancelled, until the agent answers its prompt.
@@ -422,6 +425,7 @@ impl Live {
             // The replay that was to name them again was cut off.
             self.cursors = std::mem::take(&mut self.replaced_cursors);
         }
+        self.cursors.age();
         *self = Self {
             chat: self.chat.take(),
             config: std::mem::take(&mut self.config),
@@ -430,6 +434,7 @@ impl Live {
             shown_before: self.shown_before || self.shown,
             children: self.children.stopped(),
             cursors: std::mem::take(&mut self.cursors),
+            cursors_before: self.cursors_before.take(),
             // Its request is answered with the exit, which puts the turns back.
             rewinding: self.rewinding.take(),
             refused_turn: self.refused_turn.take(),
@@ -1823,7 +1828,11 @@ impl AcpMapper {
         self.finish_children(dispatcher, session, failed);
         if !failed {
             // A load that failed partway shows no half-replayed history.
+            let first = self.with(session, |live| !live.shown_before);
             self.load_turns(dispatcher, session, None, chat.turns);
+            if first {
+                dispatcher.shows_all(&dispatcher.session_uri(session));
+            }
             if let Some(title) = title {
                 dispatcher.agent_titled(&dispatcher.session_uri(session), &title, true);
             }
@@ -2895,10 +2904,22 @@ where
         // The closed adapter answers nothing it was asked, so no cancel,
         // deferred turn or question waits on it.
         self.stop(dispatcher, session);
+        let goes_back = dispatcher.is_rewinding(&dispatcher.session_uri(session));
         self.lock()
-            .get(session)
-            .map(|live| live.lost.clone())
+            .get_mut(session)
+            .map(|live| {
+                if goes_back && live.cursors_before.is_none() {
+                    live.cursors_before = Some(live.cursors.clone());
+                }
+                live.lost.clone()
+            })
             .unwrap_or_default()
+    }
+
+    fn settings_kept(&self, session: &SessionId, settings: &Map<String, Value>) {
+        self.with(session, |live| {
+            live.lost.retain(|key, _| !settings.contains_key(key));
+        });
     }
 
     fn turn_failed(&self, session: &SessionId, turn_id: &str) {
@@ -3078,11 +3099,15 @@ impl AcpMapper {
                                 .await;
                         }
                     }
-                    self.send_rewind(context.provider, session).await;
+                    self.send_rewind(context.provider, dispatcher, session)
+                        .await;
                 }
                 // Answered already, whether or not the session is still there.
                 CAUGHT_UP_METHOD => {}
-                REWIND_DUE_METHOD => self.send_rewind(context.provider, session).await,
+                REWIND_DUE_METHOD => {
+                    self.send_rewind(context.provider, dispatcher, session)
+                        .await
+                }
                 PROMPT_TAKEN_METHOD => {
                     if let (Some(message), Some(turn)) =
                         (text(&params, "messageId"), text(&params, "turnId"))
