@@ -8,7 +8,7 @@ export interface InvalidFieldInput {
   readonly message: string
 }
 
-function invalidFieldInput(raw: string, message: string): InvalidFieldInput {
+export function invalidFieldInput(raw: string, message: string): InvalidFieldInput {
   return { kind: INVALID_FIELD_INPUT, raw, message }
 }
 

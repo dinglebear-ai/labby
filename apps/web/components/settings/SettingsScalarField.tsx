@@ -1,12 +1,12 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { SettingsFieldSpec, SettingsState } from '@/lib/api/setup-client'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { hasEnvOverrideWarning, parseFieldInput, valueAsInputString } from '@/lib/settings/schema'
+import { hasEnvOverrideWarning, invalidFieldInput, isInvalidFieldInput, parseFieldInput, valueAsInputString } from '@/lib/settings/schema'
 import {
   SettingsMetaPill,
   SettingsRow,
@@ -38,6 +38,13 @@ export function SettingsScalarField({
   // A parsed list has no place for a line just started, so the typed text is
   // kept beside the value it parsed to. Any other value (Reset, a reload) wins.
   const [typedList, setTypedList] = useState<{ text: string; value: unknown } | null>(null)
+  // A number box keeps text it cannot read ("7e") on screen while reporting an
+  // empty value, so an empty value given back later has to be written out.
+  const numberRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const input = numberRef.current
+    if (input?.validity.badInput && !isInvalidFieldInput(value)) input.value = ''
+  }, [value])
   const id = `settings-${field.key.replaceAll('.', '-')}`
   const errorId = `${id}-error`
   const descriptionId = `${id}-description`
@@ -142,6 +149,7 @@ export function SettingsScalarField({
           <>
           <Input
             {...controlProps}
+            ref={field.control === 'number' ? numberRef : undefined}
             type={field.secret ? 'password' : field.control === 'number' ? 'number' : field.control === 'url' ? 'url' : 'text'}
             min={field.control === 'number' ? field.min ?? undefined : undefined}
             max={field.control === 'number' ? field.max ?? undefined : undefined}
@@ -156,7 +164,9 @@ export function SettingsScalarField({
                 ? { ...SETTINGS_CONTROL_STYLE, width: '100%' }
                 : { ...SETTINGS_CONTROL_STYLE, width: 150 }
             }
-            onChange={(event) => onChange(field.key, parseFieldInput(field, event.target.value))}
+            onChange={(event) => onChange(field.key, field.control === 'number' && event.target.validity.badInput
+              ? invalidFieldInput('', 'Must be an integer.')
+              : parseFieldInput(field, event.target.value))}
           />
           {logFilter ? <datalist id={`${id}-levels`}>{logLevels.map((level) => <option key={level} value={level} />)}</datalist> : null}
           </>
@@ -204,6 +214,7 @@ export function SettingsScalarField({
       {error ? (
         <span
           id={errorId}
+          role="alert"
           style={{ display: 'block', marginTop: 4, color: 'var(--aurora-error)' }}
         >
           {error}
@@ -215,7 +226,7 @@ export function SettingsScalarField({
   return (
     <SettingsRow
       layout={stacked ? 'stacked' : 'inline'}
-      htmlFor={field.control === 'bool' ? undefined : id}
+      htmlFor={field.control === 'bool' || field.control === 'read_only' ? undefined : id}
       label={field.label}
       description={description}
       meta={meta}

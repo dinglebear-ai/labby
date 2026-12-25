@@ -77,3 +77,16 @@ test('SettingsScalarField disables config values shadowed by env overrides', () 
   assert.match(html, /disabled/)
   assert.match(html, /Edit the env var or remove the override first/)
 })
+
+test('SettingsScalarField labels a control only where there is one', () => {
+  const render = (control: SettingsFieldSpec['control'], value: unknown) => renderToStaticMarkup(
+    <SettingsScalarField field={{ ...field, control }} value={value} state={state} onChange={() => undefined} />,
+  )
+  assert.match(render('text', 'info'), /<label for="settings-LABBY_LOG"/)
+  assert.match(render('string_list', ['a', 'b']), /<label for="settings-LABBY_LOG"/)
+  for (const value of ['info', null, { nested: true }]) {
+    const html = render('read_only', value)
+    assert.match(html, /Log filter/)
+    assert.doesNotMatch(html, /<label/)
+  }
+})

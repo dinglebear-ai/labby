@@ -317,3 +317,83 @@ test('SettingsScalarSection blocks invalid numeric input before save', async () 
     setupApi.settingsConfigUpdate = originalConfigUpdate
   }
 })
+
+test('SettingsScalarSection refuses a number the browser cannot read and Reset clears it', async () => {
+  installDom()
+  const numberField: SettingsFieldSpec = {
+    ...fields[0], key: 'local_logs.retention_days', label: 'Log retention', backend: 'config_toml', control: 'number', min: 1, max: 3650,
+  }
+  for (const stored of [30, null]) {
+    const numberState: SettingsState = {
+      ...state,
+      values: { 'local_logs.retention_days': stored },
+      sources: { 'local_logs.retention_days': { source: 'config_toml', overridden_by_env: null } },
+    }
+    const originalConfigUpdate = setupApi.settingsConfigUpdate
+    let calls = 0
+    setupApi.settingsConfigUpdate = async () => {
+      calls += 1
+      return { state: numberState, backup_path: null }
+    }
+    const view = await renderClient(
+      <SettingsScalarSection title="Logs" description="" section="logs" state={numberState} fields={[numberField]} onSaved={() => undefined} />,
+    )
+    try {
+      const input = view.container.querySelector('input')
+      assert.ok(input)
+      // "7e" on screen: the browser reports an empty value and bad input, and
+      // drops the text only when the value is set again.
+      let shown = '7e'
+      const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+      assert.ok(native?.get && native.set)
+      await setInputValue(input, '7')
+      const tracked = Object.getOwnPropertyDescriptor(input, 'value')
+      assert.ok(tracked)
+      Object.defineProperty(input, 'validity', { configurable: true, get: () => ({ badInput: shown !== '' }) })
+      native.set.call(input, '')
+      Object.defineProperty(input, 'value', { ...tracked, set(next: string) { shown = ''; tracked.set?.call(this, next) } })
+      await act(async () => { input.dispatchEvent(new Event('input', { bubbles: true })) })
+      assert.equal(shown, '7e', 'the typed text stays')
+
+      await click(view.container.querySelector('[data-slot="checkbox"]'))
+      await click([...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Save changes')) ?? null)
+      await waitFor(() => assert.match(view.container.textContent ?? '', /Must be an integer\./))
+      assert.equal(calls, 0, 'the stored setting is not removed')
+      assert.equal(shown, '7e')
+
+      await click([...view.container.querySelectorAll('button')].find((button) => button.textContent === 'Reset') ?? null)
+      assert.equal(shown, '')
+      assert.equal(input.value, stored === null ? '' : '30')
+    } finally {
+      await view.unmount()
+      setupApi.settingsConfigUpdate = originalConfigUpdate
+    }
+  }
+})
+
+test('SettingsScalarSection announces the reason a field was refused', async () => {
+  installDom()
+  const hostField: SettingsFieldSpec = { ...fields[0], key: 'mcp.host', label: 'Host', backend: 'config_toml' }
+  const hostState: SettingsState = {
+    ...state,
+    values: { 'mcp.host': '127.0.0.1' },
+    sources: { 'mcp.host': { source: 'config_toml', overridden_by_env: null } },
+  }
+  const view = await renderClient(
+    <SettingsScalarSection title="Surfaces" description="" section="surfaces" state={hostState} fields={[hostField]} onSaved={() => undefined} />,
+  )
+  try {
+    const input = view.container.querySelector('input')
+    assert.ok(input)
+    await setInputValue(input, 'localhost:80')
+    assert.equal(view.container.querySelector('[role="alert"]'), null)
+    await click(view.container.querySelector('[data-slot="checkbox"]'))
+    await click([...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Save changes')) ?? null)
+    const alert = view.container.querySelector('[role="alert"]')
+    assert.match(alert?.textContent ?? '', /Enter an IP address or DNS host name/)
+    assert.equal(input.getAttribute('aria-invalid'), 'true')
+    assert.ok(alert && input.getAttribute('aria-describedby')?.split(' ').includes(alert.id))
+  } finally {
+    await view.unmount()
+  }
+})
