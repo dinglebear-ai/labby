@@ -241,6 +241,9 @@ pub struct ProviderConfig {
     pub initialize_timeout: Duration,
     /// How long an adapter may take to open a session, with its history.
     pub open_timeout: Duration,
+    /// How long an adapter may take to close a session, whose agent it may have
+    /// to stop first.
+    pub close_timeout: Duration,
     /// How long a stopping adapter gets before its process group is killed.
     pub shutdown_grace: Duration,
     /// Offer the draft ACP v2 to agents that speak it. The others are
@@ -256,6 +259,7 @@ impl Default for ProviderConfig {
             custom: BTreeMap::new(),
             initialize_timeout: Duration::from_secs(60),
             open_timeout: Duration::from_mins(5),
+            close_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(3),
             acp_v2: false,
         }
@@ -1516,6 +1520,20 @@ impl AcpProviderRuntime {
     /// Close a session, and archive it with its agent first if asked to.
     /// Returns whether the agent archived it.
     async fn close_with(&self, session_id: &SessionId, archived: bool) -> Result<bool> {
+        let is_closing = || {
+            let sessions = lock(&self.sessions);
+            sessions.get(session_id).is_some_and(|entry| entry.closing)
+        };
+        if is_closing() {
+            // Gone only once that close ends. A session started under this id
+            // since then is not the one to close.
+            while is_closing() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            return Err(AgentHostError::NotFound(format!(
+                "agent session {session_id}"
+            )));
+        }
         let (process, provider_session_id) = {
             let mut sessions = lock(&self.sessions);
             let entry = sessions
@@ -1562,7 +1580,7 @@ impl AcpProviderRuntime {
             } else if process.advertises("/sessionCapabilities/close") {
                 let params = json!({ "sessionId": provider_session_id });
                 let closing = process.request("session/close", params, Follow::Nothing);
-                match tokio::time::timeout(grace, closing).await {
+                match tokio::time::timeout(self.config.close_timeout, closing).await {
                     Ok(Ok(_)) => {}
                     // One it no longer has is closed.
                     Ok(Err(AgentHostError::Provider(error))) if is_unknown_session(&error) => {}
