@@ -394,6 +394,9 @@ never connects an upstream.
 A bare tool name is matched against known tools; use `<server>::<tool>` to call
 a tool of a server that no request has contacted yet. A name nobody offers
 returns `unknown_tool`.
+`skills/list` and `resources/directory/read` cursors are bound to the caller's
+visible Skill catalog and directory manifest. A malformed or stale cursor there
+fails the same way: JSON-RPC `-32602` with `invalid_cursor`.
 
 ## Prompt discovery and required arguments
 

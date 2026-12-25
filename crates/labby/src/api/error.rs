@@ -94,8 +94,10 @@ impl IntoResponse for ApiError {
             | "browser_offline"
             | "browser_unavailable"
             | "webmcp_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-            "missing_param" | "invalid_param" | "validation_failed" | "invalid_hint"
-            | "tool_error" | "tool_failed" | "invalid_request" => StatusCode::UNPROCESSABLE_ENTITY,
+            "missing_param" | "invalid_param" | "invalid_cursor" | "validation_failed"
+            | "invalid_hint" | "tool_error" | "tool_failed" | "invalid_request" => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             "relay_invalid_target" => StatusCode::UNPROCESSABLE_ENTITY,
             "relay_registry_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
             "relay_forwarder_init_failed" => StatusCode::BAD_GATEWAY,
@@ -203,6 +205,15 @@ mod tests {
         assert_eq!(
             status_for("upstream_credential_missing"),
             StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn invalid_cursor_is_an_input_error_like_other_rejected_parameters() {
+        assert_eq!(status_for("invalid_cursor"), status_for("invalid_param"));
+        assert_eq!(
+            status_for("invalid_cursor"),
+            StatusCode::UNPROCESSABLE_ENTITY
         );
     }
 

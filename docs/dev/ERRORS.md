@@ -329,8 +329,8 @@ so the `oauth_needs_reauth` refinement below is preserved.
   `oauth_client_mismatch`, `oauth_shared_credential_protected`,
   `access_setup_required`, `stale_document`, `stale_catalog`,
   `browser_call_capacity_exhausted`, and `authority_changed`: 409;
-- invalid input, confirmation, SSRF, path validation, or a completed tool
-  failure (`tool_error`, `tool_failed`): 422;
+- invalid input (including `invalid_cursor`), confirmation, SSRF, path
+  validation, or a completed tool failure (`tool_error`, `tool_failed`): 422;
 - payload limits, including `result_too_large`: 413;
 - rate/queue limits: 429;
 - upstream gateway failure, including `protocol_error`, `renderer_crashed`, and
