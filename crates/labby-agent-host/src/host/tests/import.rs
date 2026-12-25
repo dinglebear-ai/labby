@@ -401,8 +401,14 @@ async fn a_chat_open_elsewhere_is_read_once_it_is_free() {
         .await;
     assert_eq!(provider.calls(), ["list claude machine-1"]);
     provider.1.held.lock().unwrap().clear();
+    let gate = provider.hold_starts();
     open(&mut alice, &added[0]).await;
     provider_saw(&provider, "read a").await;
+    // While it is read again, why it failed before no longer holds.
+    let uri = added[0].session.as_deref().unwrap();
+    let meta = host.dispatcher().session_state(uri).unwrap().meta.unwrap();
+    assert_eq!(meta.get("acp"), None);
+    gate.add_permits(1);
 }
 
 /// What Bob had in Labby stays his after it left Labby, and he can have it back.

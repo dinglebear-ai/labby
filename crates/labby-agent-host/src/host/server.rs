@@ -2266,7 +2266,15 @@ async fn read_history<S, P, A, M>(
         }
         let config = entry.state.config.clone();
         entry.kept_settings = Some(config.map(|config| config.values).unwrap_or_default());
-        (entry.record.clone(), entry.extras.unopened)
+        let read = (entry.record.clone(), entry.extras.unopened);
+        // Why the last read failed says nothing of this one.
+        let acp = entry.state.meta.as_ref().and_then(|meta| meta.get("acp"));
+        if acp.is_some_and(|acp| acp["method"] == "session/load") {
+            drop(core.update_meta(uri, |meta| {
+                meta.remove("acp");
+            }));
+        }
+        read
     };
     // An agent that opens a chat writes to it. One from outside Labby stays as
     // it is until it has a message here, unless its adapter cannot read it so.

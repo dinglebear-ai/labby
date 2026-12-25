@@ -189,7 +189,7 @@ impl Provider {
 struct StartControl {
     /// Agent sessions in the agent's archive, which it does not open.
     archived: Mutex<std::collections::HashSet<String>>,
-    /// While set, each start and delete waits for a permit.
+    /// While set, each start, read and delete waits for a permit.
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// While set, each close waits for a permit.
     close_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -370,15 +370,13 @@ impl ProviderRuntime for Provider {
         if self.1.held.lock().unwrap().contains(session.id) {
             return Err(crate::AgentHostError::HeldElsewhere);
         }
-        let archived = self.1.archived.lock().unwrap().contains(session.id);
-        let stored = self.1.stored.lock().unwrap();
+        let id = session.id;
         // An older adapter cannot do it.
-        let reads = archived
-            || stored
-                .iter()
-                .any(|chat| chat.id == session.id && !chat.id.starts_with("old"));
+        let reads = self.1.archived.lock().unwrap().contains(id)
+            || (!id.starts_with("old") && self.1.stored.lock().unwrap().iter().any(|c| c.id == id));
         if reads {
-            self.0.lock().unwrap().push(format!("read {}", session.id));
+            self.0.lock().unwrap().push(format!("read {id}"));
+            self.pass_gate().await;
         }
         Ok(reads)
     }
