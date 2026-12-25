@@ -455,10 +455,10 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     let b = "ahp-automation:/b";
     let refused = json!({"type": "automation/createRequested",
         "resource": b, "definition": codex(true)});
-    alice.dispatch(CATALOGUE, 3, refused).await;
-    let why = refusal(&mut alice, 3).await;
+    alice.dispatch(CATALOGUE, 4, refused).await;
+    let why = refusal(&mut alice, 4).await;
     assert!(why.contains("cannot be kept to reading"), "{why}");
-    create(&mut alice, 4, b, codex(false)).await;
+    create(&mut alice, 5, b, codex(false)).await;
     assert_eq!(rig.entries("alice").await.len(), 2);
 }
 
