@@ -56,6 +56,8 @@ impl RunnerPool {
 pub(crate) struct RunnerLease {
     kind: LeaseKind,
     pub(super) runner: Option<PooledRunner>,
+    /// The execution's turn, held until the runner is available again.
+    pub(super) admission: Option<super::admission::Admission>,
 }
 
 enum LeaseKind {
@@ -99,6 +101,7 @@ impl RunnerLease {
                 returned: false,
             },
             runner,
+            admission: None,
         }
     }
 
@@ -116,6 +119,7 @@ impl RunnerLease {
                 returned: false,
             },
             runner,
+            admission: None,
         }
     }
 

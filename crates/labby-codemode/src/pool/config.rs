@@ -65,6 +65,11 @@ impl PoolConfig {
         }
     }
 
+    /// Executions that can run at the same time.
+    pub(crate) fn capacity(&self) -> usize {
+        self.size + self.max_overflow.max(1)
+    }
+
     /// True when pooling is disabled (kill switch): every execution spawns a
     /// fresh one-shot runner exactly as before this feature landed.
     pub(crate) fn is_disabled(&self) -> bool {
