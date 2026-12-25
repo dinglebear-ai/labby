@@ -359,9 +359,10 @@ the host 64, and each watched folder takes one of the inotify watches the
 system gives Labby's OS user, so watch a project, not a disk. One client's file
 requests run one after another, beside its other messages.
 
-On a [linked Labby](#linked-labbys), the peer applies these rules to the link
-token's one identity: everyone who comes through one link reaches the files of
-all sessions started through it.
+Through a [linked Labby](#linked-labbys) you are the same owner as when you connect
+directly, so these rules hold there too: two people on one link do not reach each
+other's files, watches or terminals. Callers with this Labby's static token share the
+link token's one identity, and the files of all sessions started with it.
 
 ## Mapping
 
