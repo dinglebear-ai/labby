@@ -1445,9 +1445,11 @@ test('code typed into a draft is replaced by a new build only after the author a
     assert.match(shownDraft() ?? '', /description: Changed/)
 
     await typeSource('async () => 7')
+    await press('Guided view')
     await press('Back')
     await press('Build draft')
     await press('Keep my code')
+    assert.equal(source()?.value, 'async () => 7', 'kept code opens in the editor')
   })
   assert.equal(saved, 'async () => 7')
 })
@@ -1469,6 +1471,56 @@ test('code written from scratch is kept when the author switches to a guided pat
     await press('Keep my code')
   })
   assert.equal(saved, 'async () => "mine"')
+})
+
+test('source typed and saved earlier is not taken for unsaved typing when the workflow is opened again', async () => {
+  let snippet: Awaited<ReturnType<typeof draftSnippet>> = await draftSnippet()
+  const view = await remediationPage((async (_url, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse(snippet)
+    if (action === 'snippets.create') { snippet = { ...snippet, body: params.body }; return jsonResponse(snippet) }
+    return jsonResponse({ valid: true, receipts: [] })
+  }) as typeof fetch)
+  const openWorkflow = async () => {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+  }
+  try {
+    await openWorkflow()
+    await press('Build draft')
+    await press('Edit code')
+    await typeSource(`${source()!.value}\n\nMy note.`)
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    await openWorkflow()
+    await setField('snippet-description', 'Changed')
+    await press('Build draft')
+    assert.equal(discardQuestion() === null, true, 'nothing was typed since the workflow was opened')
+    assert.match(shownDraft() ?? '', /description: Changed[^]*My note\./)
+  } finally { await view.unmount() }
+})
+
+test('the question about typed code closes with the draft when another user signs in', async () => {
+  const { loadBrowserSession } = await import('@/lib/auth/session-store')
+  const view = await remediationPage((async (url, init) => {
+    if (String(url).includes('/auth/session')) return jsonResponse({ authenticated: true, user: { sub: 'second' }, expires_at: 9999999999, csrf_token: 'csrf' })
+    const { action } = JSON.parse(String(init?.body))
+    return jsonResponse(action === 'snippets.list' ? { snippets: [await draftSnippet()] } : action === 'snippets.get' ? await draftSnippet() : { receipts: [] })
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+    await press('Build draft')
+    await press('Edit code')
+    await typeSource('async () => "first"')
+    await press('Back')
+    await press('Build draft')
+    assert.ok(discardQuestion())
+    await act(async () => { await loadBrowserSession() })
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.equal(discardQuestion() === null, true)
+  } finally { await view.unmount() }
 })
 
 test('a builder draft does not carry over to another signed-in user', async () => {

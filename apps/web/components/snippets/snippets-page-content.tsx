@@ -440,6 +440,7 @@ export function SnippetsPageContent() {
   const running = actionState.kind === 'loading' ? actionState.label : null
 
   const resetCreate = () => {
+    setTypedCode(undefined)
     setBuilderInputSpecsState({})
     setBuilderEdit(undefined)
     setBuilderMappingError('')
