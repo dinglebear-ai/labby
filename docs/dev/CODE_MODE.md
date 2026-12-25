@@ -664,6 +664,11 @@ When search results do not match live execution, check the layers in order:
    intentional policy result. Refresh client discovery when its descriptors are
    stale; a reload or reconnect is not a substitute for correcting scope.
 
+`codemode`, `codemode_read` and `codemode_ui` require `code`, a non-empty JSON
+string. An absent or blank value returns `invalid_param` with
+`code must not be empty`; `null` or any other JSON type returns `invalid_param`
+with `code must be a string`. The envelope names `param` (`code`).
+
 `codemode` accepts optional `upstreams` and `tools` arrays to narrow the per-run
 capability set. When present, each filter must be a JSON array of strings; other
 shapes reject with `invalid_param`, and so does an empty or whitespace-only
