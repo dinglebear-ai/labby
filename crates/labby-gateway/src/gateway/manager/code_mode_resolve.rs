@@ -176,6 +176,59 @@ impl GatewayManager {
         Ok(matches)
     }
 
+    /// Every upstream tool named `tool` (bare or `<upstream>::<tool>`) that this
+    /// caller's route and OAuth subject can reach, read from the published
+    /// catalogs only.
+    ///
+    /// This explains a refused call; it never selects an upstream to run one.
+    /// It does not connect to an upstream, and it treats a tool on a disabled,
+    /// suppressed, or out-of-scope upstream exactly like a name that does not
+    /// exist, so the answer cannot name anything the caller may not see.
+    pub async fn published_upstream_tool_candidates_scoped(
+        &self,
+        tool: &str,
+        allowed_upstreams: Option<&BTreeSet<String>>,
+        oauth_subject: Option<&str>,
+    ) -> Vec<(String, UpstreamTool)> {
+        let Ok(selector) = ToolExecuteSelector::parse(tool, None) else {
+            return Vec::new();
+        };
+        let (cfg, pool) = self.published_config_and_pool().await;
+        let Some(pool) = pool else {
+            return Vec::new();
+        };
+
+        let mut matches = Vec::new();
+        for upstream in cfg.upstream.iter().filter(|upstream| {
+            upstream.enabled
+                && is_routable(upstream.priority)
+                && allowed_upstreams.is_none_or(|allowed| allowed.contains(&upstream.name))
+                && selector
+                    .upstream
+                    .as_ref()
+                    .is_none_or(|name| *name == upstream.name)
+        }) {
+            if upstream.oauth.is_some() {
+                if let Some(subject) = oauth_subject {
+                    matches.extend(
+                        pool.cached_subject_tool_candidates(
+                            std::iter::once(upstream),
+                            subject,
+                            &selector.tool_name,
+                        )
+                        .await,
+                    );
+                }
+            } else if let Some(candidate) = pool
+                .healthy_tool_for_upstream(&upstream.name, &selector.tool_name)
+                .await
+            {
+                matches.push((upstream.name.clone(), candidate));
+            }
+        }
+        matches
+    }
+
     /// The single upstream whose MCP Apps are trusted on this route, if there
     /// is exactly one.
     ///

@@ -165,7 +165,9 @@ identifiers were removed. Commit links remain the authoritative historical recor
   promptly after every upstream call has completed.
 - **stdio:** log child PID, connection generation, exit code or signal, redacted
   stderr tail, and the exact in-flight requests invalidated by child termination.
-
+- **mcp:** under Code Mode, a direct `tools/call` for a name that does not exist
+  now says the tool was not found, instead of saying it is hidden. A tool that
+  exists for the caller but is folded into Code Mode keeps the "hidden" message.
 
 ### Licensing
 

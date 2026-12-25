@@ -181,6 +181,14 @@ determinants change, but remain stable across runtime health and discovered-tool
 churn. Call `codemode.search(...)` and `codemode.describe(...)` inside a run to
 inspect the current route-scoped tool catalog.
 
+A direct `tools/call` to a tool that Code Mode folds away fails with `not_found`
+and says the tool is hidden while Code Mode is enabled. Labby says so only for a
+built-in service, or for a published upstream tool that the caller's route, OAuth
+subject, and read/execute scope can reach. Any other name gets a `not_found` that
+says the tool was not found among the tools available to this caller. That one
+answer covers names that do not exist and tools outside the caller's reach, and
+does not tell them apart.
+
 ### Labby MCP App manager
 
 The root gateway always advertises the `mcp_app` control tool, but its own MCP
