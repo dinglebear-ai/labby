@@ -486,6 +486,16 @@ async fn codex_is_asked_in_the_accounts_home_and_stops_afterwards() {
     assert!(dir.path().join("home/stopped").is_file());
 }
 
+/// Codex can print what its files hold, in whatever encoding that is.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_counts_after_a_line_that_is_not_utf8() {
+    let name = r#"printf '{"method":"account/updated","params":{"name":"caf\351"}}\n'"#;
+    let (_dir, usage) = ask(&format!("printf 'caf\\351\\n'\n{name}\n{TWELVE}")).await;
+    assert_eq!(usage.message, None);
+    assert_eq!(usage.windows[0].used_percent, Some(12.0));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_codex_failure_is_told_without_its_text() {
