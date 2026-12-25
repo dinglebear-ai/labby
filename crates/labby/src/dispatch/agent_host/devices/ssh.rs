@@ -317,12 +317,17 @@ fn refusal(host: &str, errors: &str) -> ToolError {
     } else if errors.contains("Permission denied") || errors.contains("Too many authentication") {
         failed(
             SIGN_IN_REFUSED,
-            format!("`{host}` does not accept this Labby's SSH key"),
+            format!(
+                "`{host}` does not accept this Labby's SSH key: add the key to `~/.ssh/authorized_keys` there"
+            ),
         )
     } else {
         failed(
             UNREACHABLE,
-            format!("`{host}` cannot be reached over SSH: {}", last_line(errors)),
+            format!(
+                "`{host}` cannot be reached over SSH. Check that it is on, and that `ssh {host}` works where this Labby runs: {}",
+                last_line(errors)
+            ),
         )
     }
 }

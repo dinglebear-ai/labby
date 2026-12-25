@@ -274,7 +274,16 @@ async fn peer_upgrade(
             .await
             .map_err(ApiError::new)?;
         return Ok(upgrade.on_upgrade(move |socket| async move {
-            peers::relay(socket, device.socket, device.gone.cancelled()).await;
+            let opened = std::time::Instant::now();
+            let ended_by = peers::relay(socket, device.socket, device.gone.cancelled()).await;
+            tracing::info!(
+                surface = "api",
+                service = accounts::SERVICE,
+                device = upstream,
+                ended_by,
+                seconds = opened.elapsed().as_secs(),
+                "a device's agent host closed"
+            );
             // Closes the connection to the device.
             drop(device.ssh);
         }));
@@ -291,7 +300,16 @@ async fn peer_upgrade(
                 None => std::future::pending().await,
             }
         };
-        peers::relay(socket, peer, signed_out).await;
+        let opened = std::time::Instant::now();
+        let ended_by = peers::relay(socket, peer, signed_out).await;
+        tracing::info!(
+            surface = "api",
+            service = accounts::SERVICE,
+            upstream,
+            ended_by,
+            seconds = opened.elapsed().as_secs(),
+            "a linked Labby's agent host closed"
+        );
     }))
 }
 

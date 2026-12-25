@@ -2,7 +2,7 @@
 //! knows the host key, `refuses` that the device takes no key, and `setup`
 //! holds what the setup script prints there.
 
-use std::os::unix::fs::PermissionsExt as _;
+use std::io::Write as _;
 
 use futures::{SinkExt as _, StreamExt as _};
 use tokio_tungstenite::tungstenite::Message;
@@ -51,8 +51,21 @@ impl Fixture {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let program = directory.path().join("ssh");
-        std::fs::write(&program, SSH).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Written by another process: while this one has it open for writing, a
+        // test beside it can start a program that holds it open too.
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat >\"$0\" && chmod 700 \"$0\""])
+            .arg(&program)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(SSH.as_bytes())
+            .unwrap();
+        assert!(writer.wait().unwrap().success());
         let devices = Devices::open(&directory.path().join("agent-host"), program).unwrap();
         Self { directory, devices }
     }
@@ -148,7 +161,7 @@ async fn an_unknown_host_key_is_shown_and_kept_only_once_confirmed() {
         .unwrap_err();
     assert_eq!(error.kind(), "invalid_param");
     assert!(!fixture.devices.ssh.known_hosts.exists());
-    assert!(fixture.listed("ana").await.is_empty());
+    assert_eq!(fixture.listed("ana").await, Vec::<Value>::new());
 
     fixture.put("setup", "exit 1");
     fixture
@@ -177,7 +190,7 @@ async fn a_machine_that_takes_no_key_is_not_added() {
     );
     let error = fixture.add("ana").await.unwrap_err();
     assert_eq!(error.kind(), "device_sign_in_refused");
-    assert!(fixture.listed("ana").await.is_empty());
+    assert_eq!(fixture.listed("ana").await, Vec::<Value>::new());
 }
 
 #[tokio::test]
@@ -219,7 +232,7 @@ async fn a_setup_that_fails_says_why_and_can_be_tried_again() {
 async fn a_device_is_its_owners_alone_and_no_secret_is_kept() {
     let server = MockServer::start().await;
     let fixture = Fixture::added("ana", &server).await;
-    assert!(fixture.listed("ben").await.is_empty());
+    assert_eq!(fixture.listed("ben").await, Vec::<Value>::new());
     let ben = OwnerId::new("ben");
     let error = fixture
         .devices
@@ -335,7 +348,7 @@ async fn a_machine_that_is_gone_can_be_forgotten() {
         .act("ana", "remove", json!({"name": "dev", "forget": true}))
         .await
         .unwrap();
-    assert!(fixture.listed("ana").await.is_empty());
+    assert_eq!(fixture.listed("ana").await, Vec::<Value>::new());
 }
 
 #[tokio::test]
@@ -355,7 +368,7 @@ async fn a_labby_two_people_share_stays_until_the_last_one_removes_it() {
         .act("ana", "remove", json!({"name": "dev"}))
         .await
         .unwrap();
-    assert!(fixture.listed("ana").await.is_empty());
+    assert_eq!(fixture.listed("ana").await, Vec::<Value>::new());
     assert_eq!(removals(), 0);
     fixture
         .act("ben", "remove", json!({"name": "dev"}))
@@ -406,6 +419,55 @@ async fn no_token_is_read_for_a_port_labby_does_not_have() {
         .unwrap();
     assert_eq!(error.kind(), "device_not_ready");
     assert!(!fixture.calls().contains("-W 127.0.0.1:1 "));
+}
+
+#[tokio::test]
+async fn a_device_that_is_away_says_why_and_is_left_alone_for_longer() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    fixture.until("ana", |list| list[0]["online"] == true).await;
+    let ana = OwnerId::new("ana");
+    let seen = || {
+        let device = fixture.devices.find(&ana, "dev").unwrap();
+        device.live.seen.unwrap()
+    };
+    fixture.put("down", "");
+    let mut waits = Vec::new();
+    for _ in 0..AWAY_AFTER {
+        let error = fixture
+            .devices
+            .open_socket(&ana, "dev")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), "device_unreachable");
+        waits.push(seen().again - seen().at);
+    }
+    assert!(waits.is_sorted() && waits[2] >= ONLINE_FOR, "{waits:?}");
+    let list = fixture.listed("ana").await;
+    assert_eq!(
+        (&list[0]["state"], &list[0]["online"]),
+        (&json!("ready"), &json!(false))
+    );
+    let why = list[0]["error"]["message"].as_str().unwrap();
+    assert!(why.contains("No route to host"), "{why}");
+
+    // Now it is not even tried, until the wait is over.
+    let calls = fixture.calls();
+    let error = fixture
+        .devices
+        .open_socket(&ana, "dev")
+        .await
+        .err()
+        .unwrap();
+    assert!(error.user_message().contains("tried again in"), "{error}");
+    assert_eq!(fixture.calls(), calls);
+    std::fs::remove_file(fixture.directory.path().join("down")).unwrap();
+    fixture.devices.change(&ana, "dev", |device| {
+        device.live.seen.as_mut().unwrap().again = Instant::now();
+    });
+    let list = fixture.until("ana", |list| list[0]["online"] == true).await;
+    assert_eq!(list[0].get("error"), None);
 }
 
 #[tokio::test]

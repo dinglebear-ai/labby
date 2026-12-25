@@ -52,15 +52,19 @@ const SETUP_ERRORS: [&str; 5] = [
 ];
 
 /// Downloads Labby, Node and the adapters over the device's own connection.
-const INSTALL_LIMIT: Duration = Duration::from_secs(20 * 60);
-const REMOVE_LIMIT: Duration = Duration::from_secs(3 * 60);
+const INSTALL_LIMIT: Duration = Duration::from_mins(20);
+const REMOVE_LIMIT: Duration = Duration::from_mins(3);
 const QUESTION_LIMIT: Duration = Duration::from_secs(30);
 /// Longer than a device waits for Claude to take a sign-in code.
 const CALL_LIMIT: Duration = Duration::from_secs(90);
 /// How old an answer gets before `list` asks the device again, and before it
-/// says nothing any more.
+/// says nothing any more. A device that is away is asked after twice as long
+/// each time, up to the second.
 const ASK_AGAIN: Duration = Duration::from_secs(15);
 const ONLINE_FOR: Duration = Duration::from_secs(60);
+/// After this many failures in a row, chats are refused at once until the next
+/// try is due.
+const AWAY_AFTER: u32 = 3;
 const MAX_ANSWER: usize = 4 << 20;
 /// The most characters kept of what a device says went wrong.
 const MAX_MESSAGE: usize = 500;
@@ -111,10 +115,45 @@ struct Device {
 #[derive(Clone, Debug, Default)]
 struct Live {
     step: Option<String>,
-    online: Option<(Instant, bool)>,
+    seen: Option<Seen>,
     checking: bool,
     /// Ends the open connections when the device is removed.
     gone: CancellationToken,
+}
+
+/// How the device last answered.
+#[derive(Clone, Debug)]
+struct Seen {
+    at: Instant,
+    /// When it is worth asking again.
+    again: Instant,
+    /// Why it did not answer, and how often in a row.
+    away: Option<(Failure, u32)>,
+}
+
+impl Seen {
+    fn new(before: Option<&Self>, answer: Result<(), &ToolError>) -> Self {
+        let at = Instant::now();
+        let failures = before
+            .and_then(|seen| seen.away.as_ref())
+            .map_or(0, |(_, n)| *n);
+        let Err(error) = answer else {
+            return Self {
+                at,
+                again: at + ASK_AGAIN,
+                away: None,
+            };
+        };
+        let wait = ASK_AGAIN
+            .saturating_mul(1 << failures.min(8))
+            .min(ONLINE_FOR);
+        Self {
+            at,
+            // Not all of them at once when the network is back.
+            again: at + wait + crate::proxy::oauth::bounded_jitter(wait / 4),
+            away: Some((Failure::new(error), failures.saturating_add(1))),
+        }
+    }
 }
 
 impl Device {
@@ -130,10 +169,13 @@ impl Device {
             view["version"] = json!(place.version);
         }
         if self.state == State::Ready
-            && let Some((at, online)) = self.live.online
-            && at.elapsed() <= ONLINE_FOR
+            && let Some(seen) = &self.live.seen
+            && seen.again.max(seen.at + ONLINE_FOR) >= Instant::now()
         {
-            view["online"] = json!(online);
+            view["online"] = json!(seen.away.is_none());
+            if let Some((why, _)) = &seen.away {
+                view["error"] = json!(why);
+            }
         }
         view
     }
@@ -494,7 +536,15 @@ impl Devices {
                 if let Some(step) = line.strip_prefix("step ") {
                     let mut devices = self.lock();
                     if let Some(device) = devices.iter_mut().find(|device| device.is(owner, name)) {
-                        device.live.step = Some(step.chars().take(32).collect());
+                        let step: String = step.chars().take(32).collect();
+                        tracing::info!(
+                            service = SERVICE,
+                            device = name,
+                            host,
+                            step,
+                            "setting up a device"
+                        );
+                        device.live.step = Some(step);
                     }
                 } else if let Some(ready) = line.strip_prefix("ready ") {
                     place = Place::parse(ready);
@@ -544,11 +594,12 @@ impl Devices {
         let mut devices = self.lock();
         let mut views = Vec::new();
         for device in devices.iter_mut().filter(|d| d.owner == owner.as_str()) {
-            let stale = device
+            let due = device
                 .live
-                .online
-                .is_none_or(|(at, _)| at.elapsed() > ASK_AGAIN);
-            if device.state == State::Ready && stale && !device.live.checking {
+                .seen
+                .as_ref()
+                .is_none_or(|seen| seen.again <= Instant::now());
+            if device.state == State::Ready && due && !device.live.checking {
                 device.live.checking = true;
                 let (this, device) = (self.clone(), device.clone());
                 drop(tokio::spawn(async move { this.look(&device).await }));
@@ -560,15 +611,34 @@ impl Devices {
 
     /// See whether DEVICE answers, for the next `list`.
     async fn look(&self, device: &Device) {
-        let online = match &device.place {
-            Some(place) => self.answers(&device.ssh, place).await.is_ok(),
-            None => false,
-        };
         let owner = OwnerId::new(&device.owner);
+        if let Some(place) = &device.place {
+            let answer = self.answers(&device.ssh, place).await;
+            self.saw(&owner, &device.name, answer.as_ref().copied());
+        }
         let mut devices = self.lock();
         if let Some(device) = devices.iter_mut().find(|d| d.is(&owner, &device.name)) {
-            device.live.online = Some((Instant::now(), online));
             device.live.checking = false;
+        }
+    }
+
+    /// Keep how OWNER's device NAME answered, and log when that changed.
+    fn saw(&self, owner: &OwnerId, name: &str, answer: Result<(), &ToolError>) {
+        let mut devices = self.lock();
+        let Some(device) = devices.iter_mut().find(|device| device.is(owner, name)) else {
+            return;
+        };
+        let was_away = device.live.seen.as_ref().map(|seen| seen.away.is_some());
+        device.live.seen = Some(Seen::new(device.live.seen.as_ref(), answer));
+        let host = &device.ssh;
+        match answer {
+            Ok(()) if was_away != Some(false) => {
+                tracing::info!(service = SERVICE, device = name, host, "a device is online");
+            }
+            Err(error) if was_away != Some(true) => {
+                tracing::warn!(service = SERVICE, device = name, host, kind = error.kind(), %error, "a device is away");
+            }
+            _ => {}
         }
     }
 
@@ -653,6 +723,20 @@ impl Devices {
         let device = self.find(owner, name).ok_or_else(|| unknown(name))?;
         match (&device.state, &device.place) {
             (State::Ready, Some(place)) => {
+                if let Some(seen) = &device.live.seen
+                    && let Some((why, failures)) = &seen.away
+                    && *failures >= AWAY_AFTER
+                    && let Some(wait) = seen.again.checked_duration_since(Instant::now())
+                {
+                    return Err(failed(
+                        &why.kind,
+                        format!(
+                            "{} (failed {failures} times in a row; it is tried again in {} seconds)",
+                            why.message,
+                            wait.as_secs() + 1
+                        ),
+                    ));
+                }
                 let place = place.clone();
                 Ok((device, place))
             }
@@ -690,8 +774,21 @@ impl Devices {
     /// Open the agent host of OWNER's device NAME.
     pub async fn open_socket(&self, owner: &OwnerId, name: &str) -> Result<OpenDevice, ToolError> {
         let (device, place) = self.ready(owner, name)?;
+        let opened = self.open_ready(name, device, &place).await;
+        self.saw(owner, name, opened.as_ref().map(|_| ()));
+        opened.inspect_err(|error| {
+            tracing::warn!(service = SERVICE, device = name, kind = error.kind(), %error, "a device's agent host did not open");
+        })
+    }
+
+    async fn open_ready(
+        &self,
+        name: &str,
+        device: Device,
+        place: &Place,
+    ) -> Result<OpenDevice, ToolError> {
         let host = &device.ssh;
-        let token = self.token(host, &place).await?;
+        let token = self.token(host, place).await?;
         let mut request = format!("ws://127.0.0.1:{}/v1/agent-host", place.port)
             .into_client_request()
             .map_err(|error| ToolError::internal_message(error.to_string()))?;
@@ -735,7 +832,20 @@ impl Devices {
             });
         }
         let (device, place) = self.ready(owner, name)?;
-        let token = self.token(&device.ssh, &place).await?;
+        let answer = self.call_ready(name, &device, &place, action, params).await;
+        self.saw(owner, name, answer.as_ref().map(|_| ()));
+        answer
+    }
+
+    async fn call_ready(
+        &self,
+        name: &str,
+        device: &Device,
+        place: &Place,
+        action: &str,
+        params: &Value,
+    ) -> Result<(axum::http::StatusCode, Value), ToolError> {
+        let token = self.token(&device.ssh, place).await?;
         let body = json!({ "action": action, "params": params }).to_string();
         let request = axum::http::Request::post("/v1/agent-host")
             .header(
@@ -744,7 +854,7 @@ impl Devices {
             )
             .header(axum::http::header::CONTENT_TYPE, "application/json")
             .body(Full::new(Bytes::from(body)));
-        let (status, body) = self.http(&device.ssh, &place, request).await?;
+        let (status, body) = self.http(&device.ssh, place, request).await?;
         // Said of this Labby's sign-in there, not of the caller's here.
         if matches!(status.as_u16(), 401 | 403) {
             return Err(refused(name, status));
@@ -805,10 +915,16 @@ impl Devices {
 impl Device {
     fn fail(&mut self, error: &ToolError) {
         self.state = State::Failed;
-        self.error = Some(Failure {
+        self.error = Some(Failure::new(error));
+    }
+}
+
+impl Failure {
+    fn new(error: &ToolError) -> Self {
+        Self {
             kind: error.kind().to_string(),
             message: error.user_message().chars().take(MAX_MESSAGE).collect(),
-        });
+        }
     }
 }
 

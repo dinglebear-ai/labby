@@ -49,7 +49,8 @@ A device is `{"name","ssh","state","step"?,"error"?:{"kind","message"},"online"?
 `version` was installed, so its removal failed: remove it again. One without can
 be added again under the same name and host. Clients poll `list`
 while a device is installing or removing; a removed one leaves the list. `online`
-is there only when `ready`, once the device was tried in the last minute.
+is there only when `ready`, once the device was tried lately. While it is false,
+`error` says why.
 
 `GET /v1/agent-host/peers/{name}` opens the device's agent host, as it does for
 a linked Labby. `POST /v1/agent-host/peers/{name}` forwards an account action
