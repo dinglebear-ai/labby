@@ -2390,6 +2390,12 @@ html:not(.light) .orbit-sheet {
 .orbit-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .orbit-toolbar-extra { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
+/* Phones: controls wider than the page wrap, because the sheet clips sideways. They end at the
+   right edge, where a menu opening leftwards has room. */
+@media (max-width: 700px) {
+  .orbit-toolbar-extra { min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+}
+
 .orbit-search {
   position: relative;
   flex: 1 1 260px;

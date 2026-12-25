@@ -160,6 +160,39 @@ test('page actions keep one line, at their own width, where they fit', async () 
   assert.deepEqual(placeRow(row, widths.map((width) => ({ width })), 386).map((box) => box.line), [0, 0, 0])
 })
 
+// Rounded widths, as above: a filter named after a long server beside its More filters button,
+// and Capabilities' refresh, Browse all and three 44px view buttons.
+const TOOLBARS = [
+  { name: 'Activity', widths: [211, 124] },
+  { name: 'Capabilities', widths: [41, 115, 138] },
+]
+
+for (const { name, widths } of TOOLBARS) {
+  test(`${name}: controls beside the search field stay inside a narrow screen`, async () => {
+    const [{ OrbitToolbar }, { renderClient }] = await Promise.all([
+      import('@/components/orbit/orbit-page.tsx'),
+      import('@/lib/testing/dom-test-utils.tsx'),
+    ])
+    document.body.replaceChildren()
+    view = await renderClient(
+      <div className="console-root orbit-root">
+        <main data-main-scroll="1" className="orbit-sheet-body">
+          <OrbitToolbar search="" onSearch={() => {}} placeholder="Filter">{widths.map((width) => <button key={width} type="button" />)}</OrbitToolbar>
+        </main>
+      </div>,
+    )
+    for (const width of WIDTHS) {
+      setWidth(width)
+      const row = style('.orbit-toolbar-extra')
+      const room = pageRoom(width)
+      const boxes = placeRow(row, widths.map((value) => ({ width: value })), room)
+      assertInside(boxes, room, `${width}px`)
+    }
+    setWidth(1280)
+    assert.notEqual(style('.orbit-toolbar-extra').flexWrap, 'wrap', 'a desktop toolbar keeps its controls together')
+  })
+}
+
 test('page actions inside a card head drop below its title instead of leaving the card', async () => {
   await mountPage(['New', 'Save'], 'More artifact actions')
   setWidth(320)
