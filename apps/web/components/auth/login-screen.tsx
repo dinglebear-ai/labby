@@ -42,6 +42,8 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
       setTokenRefused(false)
       setSubmitting(true)
       void redeemSetupBrowserHandoff(handoff).then(next => {
+        // The screen already shows a failed session check through `errorMessage`.
+        if (next.status === 'auth_error') return
         if (next.status !== 'authenticated') throw new Error('Labby could not establish the setup browser session. Run setup again.')
       }).catch(error => {
         if (attempt === latestAttempt.current) setBearerError(error instanceof Error ? error.message : 'Local setup handoff could not be verified.')
@@ -82,6 +84,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
     setSubmitting(true)
     try {
       const next = await exchangeBearerBrowserSession(token)
+      if (next.status === 'auth_error') return
       if (next.status !== 'authenticated') {
         throw new Error('Labby accepted the exchange but did not create a browser session.')
       }
@@ -140,7 +143,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
               {submitting ? 'Signing in…' : 'Continue'}
             </Button>
           </form>
-        ) : errorMessage ? null : bearerMessage}
+        ) : bearerMessage}
 
         {bearerAvailable && loginAvailable ? (
           <div className="my-4 flex items-center gap-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-aurora-text-muted">

@@ -407,3 +407,51 @@ test('shows the outcome of the setup link, not of the token sign-in it overtook'
     await view.unmount()
   }
 })
+
+for (const [name, redeemStatus, alerts] of [
+  ['a refused setup link next to a failed session check', 403, ['Session store is unavailable.', linkRefused]],
+  ['only the failed session check after an accepted setup link', 200, ['Session store is unavailable.']],
+] as Array<[string, number, string[]]>) {
+  test(`shows ${name}`, async () => {
+    const requests: string[] = []
+    const view = await renderSignIn({
+      fetch: async (url) => {
+        requests.push(url)
+        if (url === '/auth/session') return Response.json({ message: 'Session store is unavailable.' }, { status: 503 })
+        return Response.json({}, { status: url === '/auth/bearer-session' ? 200 : redeemStatus })
+      },
+    })
+    try {
+      // The accepted token leads to a session check that fails.
+      await submitToken('operator-token')
+      await waitFor(() => assert.deepEqual(alertTexts(), ['Session store is unavailable.']))
+      requests.length = 0
+      await openInThisTab(handoff('a'))
+      await waitFor(() => assert.equal(requests.length, redeemStatus === 200 ? 2 : 1))
+      await waitFor(() => assert.deepEqual(alertTexts(), alerts))
+      assert.equal(window.location.hash, '')
+    } finally {
+      await view.unmount()
+    }
+  })
+}
+
+test('shows the outcome of the newest of two setup links that are checked at once', async () => {
+  const answers: Array<(response: Response) => void> = []
+  const view = await renderSignIn({ fetch: () => new Promise((resolve) => answers.push(resolve)) })
+  const submitLabel = () => document.querySelector('button[type="submit"]')?.textContent
+  try {
+    await openInThisTab(handoff('a'))
+    await openInThisTab(handoff('b'))
+    assert.equal(answers.length, 2)
+    await act(async () => { answers[0](new Response('', { status: 403 })) })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    assert.deepEqual(alertTexts(), [])
+    assert.equal(submitLabel(), 'Signing in…')
+    await act(async () => { answers[1](new Response('', { status: 403 })) })
+    await waitFor(() => assert.deepEqual(alertTexts(), [linkRefused]))
+    assert.equal(submitLabel(), 'Continue')
+  } finally {
+    await view.unmount()
+  }
+})
