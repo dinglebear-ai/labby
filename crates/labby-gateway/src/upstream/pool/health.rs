@@ -59,6 +59,22 @@ pub(super) fn record_failure_on_entry(
     }
 }
 
+/// Whether ENTRY's tool circuit is open and not yet due for its next probe.
+pub(super) fn tool_circuit_is_cooling_down(entry: &UpstreamEntry) -> bool {
+    let UpstreamHealth::Unhealthy {
+        consecutive_failures,
+    } = entry.health_for(UpstreamCapability::Tools)
+    else {
+        return false;
+    };
+    consecutive_failures >= types::CIRCUIT_BREAKER_THRESHOLD
+        && entry
+            .unhealthy_since_for(UpstreamCapability::Tools)
+            .is_some_and(|since| {
+                since.elapsed() < types::reprobe_interval_for_failures(consecutive_failures)
+            })
+}
+
 pub(super) fn record_success_on_entry(
     upstream_name: &str,
     entry: &mut UpstreamEntry,
