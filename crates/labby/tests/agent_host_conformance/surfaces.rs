@@ -515,7 +515,7 @@ pub(crate) async fn optional(host: &Host, report: &Report) -> Check {
         .map_err(text)?;
     automations(host, report, peer, &hello).await;
     forwarding(report, peer, &hello).await;
-    telemetry(report, peer, &hello).await;
+    telemetry(host, report, peer, &hello).await?;
     windows(report, peer).await;
     peer.conforms().await
 }
@@ -561,15 +561,22 @@ async fn automations(host: &Host, report: &Report, peer: &Peer, hello: &Initiali
         Ok(run.resource)
     };
     let reaches = async |run: &str, status: &str| -> Check {
-        let state = peer.state(run).await?;
-        if state["lifecycle"]["status"] == status {
-            return Ok(());
+        // One that ended goes nowhere else.
+        let last = [status, "completed", "failed", "cancelled"];
+        let done = |state: &Value| {
+            last.iter()
+                .any(|last| state["lifecycle"]["status"] == *last)
+        };
+        let mut state = peer.state(run).await?;
+        if !done(&state) {
+            state = peer
+                .action(run, "automationRun/lifecycleChanged", done)
+                .await?;
         }
-        peer.action(run, "automationRun/lifecycleChanged", |action| {
-            action["lifecycle"]["status"] == status
-        })
-        .await
-        .map(drop)
+        ensure(
+            state["lifecycle"]["status"] == status,
+            format!("not {status}: {state}"),
+        )
     };
     report
         .check("request/listAutomationTriggerDefinitions/ok", async {
@@ -684,11 +691,14 @@ async fn automations(host: &Host, report: &Report, peer: &Peer, hello: &Initiali
     report
         .check("action/automationRun/cancelRequested/ok", async {
             let long = "ahp-automation:/long";
-            create(long, "Never ends", "holder").await?;
+            create(long, "Never ends", "runner").await?;
             let run = run(long, "long").await?;
             reaches(&run, "running").await?;
-            peer.act(&run, json!({"type": "automationRun/cancelRequested"}))
-                .await?;
+            let cancel = json!({"type": "automationRun/cancelRequested"});
+            if let Err(why) = peer.act(&run, cancel).await {
+                let state = peer.state(&run).await?;
+                return Err(format!("{why}: {state}"));
+            }
             reaches(&run, "cancelled").await
         })
         .await;
@@ -885,8 +895,10 @@ async fn forwarding(report: &Report, peer: &Peer, hello: &InitializeResult) {
         .await;
 }
 
-async fn telemetry(report: &Report, peer: &Peer, hello: &InitializeResult) {
+async fn telemetry(host: &Host, report: &Report, peer: &Peer, hello: &InitializeResult) -> Check {
     let offered = serde_json::to_value(&hello.telemetry).unwrap_or_default();
+    let more = json!({"workingDirectories": [host.uri("own")]});
+    let session = peer.session(host, "talker", more).await?;
     for (signal, method) in [
         ("logs", "otlp/exportLogs"),
         ("traces", "otlp/exportTraces"),
@@ -900,10 +912,15 @@ async fn telemetry(report: &Report, peer: &Peer, hello: &InitializeResult) {
                 let uri = uri.split('{').next().unwrap_or(uri);
                 peer.call::<Value>("subscribe", json!({"channel": uri}))
                     .await?;
-                let sent = peer
-                    .notified(method, |params| params["channel"] == uri)
-                    .await?;
-                ensure(sent["payload"].is_object(), format!("{sent}"))
+                // The host tells of what sessions do, so one has to do something.
+                let turn = format!("telemetry-{signal}");
+                peer.say(&session.chat, &turn).await?;
+                peer.ended(&session.chat, &turn).await?;
+                peer.notified(method, |params| {
+                    params["channel"] == uri && params["payload"].to_string().contains(&turn)
+                })
+                .await
+                .map(drop)
             })
             .await;
     }
@@ -916,6 +933,7 @@ async fn telemetry(report: &Report, peer: &Peer, hello: &InitializeResult) {
                 .map(drop)
         })
         .await;
+    session.watcher.conforms().await
 }
 
 async fn windows(report: &Report, peer: &Peer) {

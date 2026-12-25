@@ -2418,8 +2418,9 @@ impl AcpMapper {
     }
 
     /// The answer to Codex's question whether a tool of an MCP server may run,
-    /// when a client asked at the session's start that the host approves that
-    /// server's calls, and that server. Only in a mode known to write.
+    /// when a client asked at the session's start that the host approves the
+    /// calls to Labby's own server, and that server. Only in a mode known to
+    /// write.
     fn approve(
         &self,
         dispatcher: &Dispatcher,

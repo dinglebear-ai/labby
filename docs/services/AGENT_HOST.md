@@ -492,7 +492,7 @@ somebody's access here (`auth.allowed_user.remove`) also forgets their sign-ins.
 
 Turning a link off (`enabled = false`) refuses new connections and sign-ins to it. Within a
 few seconds of a link being turned off, removed, or given another address or credential,
-its open connections close with the reason, terminals included.
+its open connections close with the reason, those to its terminals included. A shell there keeps running until its owner comes back or nobody has watched it for 30 minutes.
 
 A link with one credential for everybody (`bearer_token_env`, a machine grant or the
 central Google login) opens no person's sessions. Only a caller that uses this Labby's
@@ -969,7 +969,7 @@ A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
 | `_meta.acp.agentOptions` | the agent's own options, under its adapter's names. Claude: the Claude Agent SDK's `additionalDirectories`, `allowedTools`, `disallowedTools`, `plugins`, `settingSources` and `strictMcpConfig`, `enabledPlugins` and `fastMode` in `settings`, and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and `CLAUDE_CODE_PROMPT_CACHE_TTL` in `env`. Codex: the `config.toml` tables `features`, `mcp_servers`, `memories`, `plugins`, `projects`, `sandbox_workspace_write` and `skills`, and `compact_prompt`, `model_auto_compact_token_limit`, `model_post_turn_compact_threshold_percent` and `tool_output_token_limit`. Any other option, and any at all for another agent, is refused with invalid params, since it could pick another session, login or program than the host's. Codex's replace the same top-level keys of a `CODEX_CONFIG` in the provider's `env`. codex-acp reads them once, so sessions with different options run in processes of their own. They are in that process's environment, where the agent and other programs of the same user can read them, so put no secret there. A fork that gives none, or an empty object, takes over the original's |
-| `_meta.acp.approveMcpServers` | names of MCP servers whose tool calls the host approves itself, Codex only; see [Tool calls without a client](#tool-calls-without-a-client). Each must be `labby`, which has no effect while Labby gives the session no such server, or one of the session's `mcpServers`; any other name, and any at all for another agent, is refused with invalid params. A fork that does not give the field takes over the original's, but not for a server it replaces with its own `mcpServers`; an empty list takes over none |
+| `_meta.acp.approveMcpServers` | `["labby"]` has the host approve the tool calls to Labby's own MCP server itself, Codex only; see [Tool calls without a client](#tool-calls-without-a-client). It has no effect while Labby gives the session no such server. Any other name, and any at all for another agent, is refused with invalid params. A fork that does not give the field takes over the original's; an empty list approves nothing |
 
 The servers, the system prompt and the options are sent on every reattach. A server's
 headers or environment, or an option, can hold secrets, so they are never in the session
@@ -1135,8 +1135,12 @@ The host still asks clients:
 - in every mode but `workspace-write` and `agent`, from the moment a client
   picks it, and in Codex's plan mode. A permission profile of the person's Codex
   configuration is a mode too, and the host can't tell whether it may write;
-- about anything else: commands, file changes, other servers' tools, and what a
-  server itself asks during a call.
+- about anything else: commands, file changes, the tools of every other server,
+  those that the client itself brought included, and what a server asks during
+  a call.
+
+Each call approved this way is in Labby's log with the session and the tool's
+name, never with what the call contained.
 
 Claude has `allowedTools` in `_meta.acp.agentOptions` for the same purpose.
 Codex's own `default_tools_approval_mode` for a server also stops the questions,
@@ -1472,10 +1476,11 @@ with `flowControl`.
   The `reasonMessage` of a denied tool call is shown to people, but ACP has no
   place for it: the agent only learns that the call was denied. The host takes
   it all the same, since nothing should keep a person from saying no.
-- **The host approves nothing by its own choice.** Permission requests and
-  elicitations go to clients and wait for an answer. Full-access modes, and
-  [tool calls approved without a client](#tool-calls-without-a-client), are
-  something a client asks for.
+- **The host never auto-approves**, with one exception: calls to Labby's own tools, in a Codex session whose client asked for it when the session started, and never in read-only or plan mode.
+  See [Tool calls without a client](#tool-calls-without-a-client). All other
+  permission requests, and elicitations, go to clients and wait for an answer.
+  A full-access mode, in which an agent does not ask, is something a client
+  picks.
 - **Admin only.** An agent session is a shell on a real machine, and so is a
   [terminal](#terminals). The route
   requires Labby authentication with `lab:admin`, and it is never

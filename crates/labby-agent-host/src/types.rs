@@ -341,8 +341,8 @@ pub struct SessionExtras {
     /// SDK's for Claude, `config.toml` keys for Codex. Only those that
     /// `check_agent_options` lets through.
     pub agent_options: serde_json::Map<String, Value>,
-    /// The MCP servers whose tool calls the host approves for a client that
-    /// asked for it, so that the agent goes on while no client is connected.
+    /// Labby's own MCP server, when a client asked that the host approves its
+    /// tool calls, so that the agent goes on while no client is connected.
     /// `None` when the client did not say.
     pub approve_mcp_servers: Option<Vec<String>>,
     /// A prompt has carried the `systemPrompt`'s text to an agent that takes

@@ -642,11 +642,11 @@ async fn the_agents_options_hold_for_all_chats_of_that_agent() {
 #[tokio::test]
 async fn what_the_host_approves_holds_for_all_chats_of_that_agent() {
     let mut rig = rig(Limits::default()).await;
+    rig.host.set_mcp_tokens(Arc::new(Tokens::default()));
     let alice = &mut rig.alice;
     let params = json!({"channel": "ahp-session:/s2", "provider": "codex",
         "workingDirectories": ["file:///tmp/work"],
-        "_meta": {"acp": {"approveMcpServers": ["browser"],
-            "mcpServers": [{"name": "browser", "command": "x", "args": [], "env": []}]}}});
+        "_meta": {"acp": {"approveMcpServers": ["labby"]}}});
     alice.call("createSession", params).await;
     assert!(wait_ready(alice, "ahp-session:/s2").await);
     for (chat, provider, approved) in [("two", "codex", true), ("three", "claude", false)] {
@@ -655,7 +655,7 @@ async fn what_the_host_approves_holds_for_all_chats_of_that_agent() {
         let agent = format!("ahp-session:/{}", last_agent(&rig.provider));
         let dispatcher = rig.host.dispatcher();
         assert_eq!(
-            dispatcher.approves_mcp_server(&agent, "browser"),
+            dispatcher.approves_mcp_server(&agent, "labby"),
             approved,
             "{chat}"
         );
@@ -1336,20 +1336,17 @@ async fn comments_and_telemetry_are_of_the_session_that_lists_the_chat() {
 }
 
 /// A chat moved in from another session brings what that one approved,
-/// but a chat made from it gets this session's servers.
+/// but a chat made from it goes by this session, which approved nothing.
 #[tokio::test]
-async fn a_chat_made_from_a_moved_one_approves_no_other_server() {
+async fn a_chat_made_from_a_moved_one_goes_by_its_new_session() {
     let mut rig = rig(Limits::default()).await;
+    rig.host.set_mcp_tokens(Arc::new(Tokens::default()));
     let alice = &mut rig.alice;
-    for (id, command, approve) in [
-        ("a", "trusted", json!(["browser"])),
-        ("b", "other", json!([])),
-    ] {
+    for (id, approve) in [("a", json!(["labby"])), ("b", json!([]))] {
         let session = format!("ahp-session:/{id}");
         let params = json!({"channel": session, "provider": "codex",
             "workingDirectories": ["file:///tmp/work"],
-            "_meta": {"acp": {"approveMcpServers": approve,
-                "mcpServers": [{"name": "browser", "command": command, "args": [], "env": []}]}}});
+            "_meta": {"acp": {"approveMcpServers": approve}}});
         alice.call("createSession", params).await;
         assert!(wait_ready(alice, &session).await);
     }
@@ -1373,7 +1370,7 @@ async fn a_chat_made_from_a_moved_one_approves_no_other_server() {
     .await;
     let agent = format!("ahp-session:/{}", last_agent(&rig.provider));
     let dispatcher = rig.host.dispatcher();
-    assert!(!dispatcher.approves_mcp_server(&agent, "browser"));
+    assert!(!dispatcher.approves_mcp_server(&agent, "labby"));
 }
 
 #[tokio::test]
