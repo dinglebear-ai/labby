@@ -515,7 +515,7 @@ code:
 | `listSessions` page | 100 sessions | the default and largest page |
 | Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
-| Messages waiting in a chat | 8 MiB of queued and steering messages together | the next one is rejected with the reason; one alone always fits |
+| Messages waiting in a chat | 1,000 queued and steering messages, and 8 MiB of them together | the next one is rejected with the reason; one alone always fits. One that waits already can still be changed, but not made longer past the 8 MiB. Those a restart brings back all stay. The chat has one draft besides |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
 | Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
 | Forwarded connections | 64 for an owner, over all their clients | a further `createTcpConnection` fails until one is closed |
