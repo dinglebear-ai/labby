@@ -4,6 +4,8 @@
 use super::*;
 
 const S1: &str = "ahp-session:/s1";
+/// The mock agent offers a mode in this one.
+const MODES: &str = "ahp-session:/modes";
 
 fn folder(folder: &str) -> Value {
     json!({"type": "session/workingDirectorySet", "directory": folder})
@@ -331,25 +333,30 @@ async fn a_chat_being_read_is_not_restarted_for_a_change() {
     let mut alice = Client::new(&first, "alice");
     alice.initialize("c1").await;
     let acp = json!({"mcpServers": given(&["browser", "notes"])});
-    create(&mut alice, S1, acp).await;
-    is_ready(&first, S1).await;
-    store.had_a_message("s1");
+    create(&mut alice, MODES, acp).await;
+    is_ready(&first, MODES).await;
+    first.dispatcher().prompted(MODES);
+    keeps_extras(&store, "modes", |extras| {
+        extras.config.is_some() && !extras.unprompted
+    })
+    .await;
+    let mapper = Recorder::default();
     let second = Host::new(
         Limits::default(),
         store,
         provider.clone(),
         Accounts,
-        Recorder::default(),
+        mapper.clone(),
     );
     let mut alice = Client::new(&second, "alice");
     alice.initialize("c2").await;
-    let snapshot = alice.call("subscribe", json!({"channel": S1})).await;
+    let snapshot = alice.call("subscribe", json!({"channel": MODES})).await;
     let chat = &snapshot["result"]["snapshot"]["state"]["defaultChat"];
 
     let gate = provider.hold_starts();
     alice.call("subscribe", json!({"channel": chat})).await;
-    started_times(&provider, "s1", 2).await;
-    let mode = json!({"type": "session/configChanged", "config": {"mode": "plan"}});
+    started_times(&provider, "modes", 2).await;
+    let mode = json!({"type": "session/configChanged", "config": {"mode": "code"}});
     for (seq, change) in [
         folder("file:///var"),
         server("Stop", "browser"),
@@ -361,25 +368,35 @@ async fn a_chat_being_read_is_not_restarted_for_a_change() {
     .enumerate()
     {
         let seq = i64::try_from(seq).unwrap() + 1;
-        assert_eq!(act(&mut alice, S1, seq, change).await, None);
+        assert_eq!(act(&mut alice, MODES, seq, change).await, None);
     }
     let closes = || {
         let calls = provider.calls();
-        calls.iter().filter(|call| *call == "close s1").count()
+        calls.iter().filter(|call| *call == "close modes").count()
     };
-    assert_eq!((starts(&provider, "s1"), closes()), (2, 0));
+    assert_eq!((starts(&provider, "modes"), closes()), (2, 0));
 
     // The start that was asked for goes with every change, after the reading.
     gate.add_permits(20);
-    started_times(&provider, "s1", 3).await;
-    lists(&second, S1, &[("browser", "stopped"), ("notes", "ready")]).await;
+    started_times(&provider, "modes", 3).await;
+    lists(
+        &second,
+        MODES,
+        &[("browser", "stopped"), ("notes", "ready")],
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!((starts(&provider, "s1"), closes()), (3, 1));
+    assert_eq!((starts(&provider, "modes"), closes()), (3, 1));
     let calls = provider.calls();
     let last = calls.iter().rfind(|call| call.starts_with("start "));
-    assert!(last.unwrap().contains("s1 /tmp/work"), "{calls:?}");
-    let state = second.dispatcher().session_state(S1).unwrap();
-    assert_eq!(state.config.unwrap().values["mode"], "plan");
+    assert!(last.unwrap().contains("modes /tmp/work"), "{calls:?}");
+    let state = second.dispatcher().session_state(MODES).unwrap();
+    // The new agent is asked for the setting too, which was changed last.
+    let sent = mapper.0.lock().unwrap().clone();
+    assert!(
+        sent.contains(&"session/configChanged".to_owned()),
+        "{sent:?}"
+    );
     let folders = state.working_directories.unwrap();
     assert!(folders.contains(&"file:///var".to_owned()), "{folders:?}");
 }
@@ -406,4 +423,61 @@ async fn a_chat_with_no_message_yet_is_not_read() {
     alice.call("subscribe", json!({"channel": chat})).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(starts(&provider, "s1"), 1);
+}
+
+/// Deleting would run beside the restart, which could bring the session back.
+#[tokio::test]
+async fn a_session_whose_agent_restarts_is_deleted_only_after_that() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    create(&mut alice, S1, json!({})).await;
+    is_ready(&host, S1).await;
+    let gate = provider.hold_starts();
+    assert_eq!(act(&mut alice, S1, 1, folder("file:///var")).await, None);
+    started_times(&provider, "s1", 2).await;
+    let delete = json!({"channel": S1, "_meta": {"acp": {"delete": true}}});
+    let refused = alice.call("disposeSession", delete.clone()).await;
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("still restarts"), "{why}");
+    gate.add_permits(10);
+    let mut answer = refused;
+    for _ in 0..200 {
+        if answer.get("error").is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        answer = alice.call("disposeSession", delete.clone()).await;
+    }
+    assert!(answer.get("error").is_none(), "{answer}");
+}
+
+/// The agent can begin a turn by itself while the restart waits in line.
+#[tokio::test]
+async fn a_restart_waits_for_what_the_agent_began_by_itself() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    create(&mut alice, S1, json!({})).await;
+    is_ready(&host, S1).await;
+    let gate = provider.hold_starts();
+    assert_eq!(act(&mut alice, S1, 1, folder("file:///var")).await, None);
+    started_times(&provider, "s1", 2).await;
+    assert_eq!(act(&mut alice, S1, 2, folder("file:///usr")).await, None);
+    let dispatcher = host.dispatcher();
+    let chat = dispatcher.session_state(S1).unwrap().default_chat.unwrap();
+    let own = |action: Value| {
+        let action = serde_json::from_value(action).unwrap();
+        dispatcher.dispatch(&chat, action).unwrap();
+    };
+    own(
+        json!({"type": "chat/turnStarted", "turnId": "a1", "startedAt": "2026-12-22T00:00:00Z",
+        "message": {"text": "Look", "origin": {"kind": "agent"}}}),
+    );
+    gate.add_permits(10);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(starts(&provider, "s1"), 2);
+    assert!(dispatcher.chat_state(&chat).unwrap().active_turn.is_some());
+    own(json!({"type": "chat/turnComplete", "turnId": "a1", "duration": 1}));
+    started_times(&provider, "s1", 3).await;
 }

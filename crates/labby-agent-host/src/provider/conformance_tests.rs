@@ -1527,8 +1527,11 @@ async fn extras_that_could_not_be_read_are_not_written_over() {
 }
 
 /// An agent whose model setting is `llm`, in a session with no message yet,
-/// after a restart of the host. With `forgets` it kept nothing of the session.
-async fn restarted_before_the_first_message(forgets: bool) -> (tempfile::TempDir, CustomAgent) {
+/// after a restart of the host, and what the host stored. It answers
+/// `session/load` as `load` says, and with an error also `session/status`.
+async fn restarted_before_the_first_message(
+    load: Value,
+) -> (tempfile::TempDir, CustomAgent, SqliteSessionStore) {
     let dir = tempfile::tempdir().unwrap();
     let mut profile = json!({
         "initialize": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}},
@@ -1538,14 +1541,20 @@ async fn restarted_before_the_first_message(forgets: bool) -> (tempfile::TempDir
         "prompt_notifications": [{"method": "session/update", "params": {"update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "All done."}}}}],
     });
-    if forgets {
-        let unknown = json!({"code": -32002, "message": "Resource not found"});
-        profile["on"] = json!({"session/load": {"error": unknown}});
+    if load.get("error").is_some() {
+        let status = json!({"status": {}});
+        profile["initialize"]["agentCapabilities"]["sessionCapabilities"] = status;
+        profile["on"]["session/status"] = load.clone();
+    }
+    if !load.is_null() {
+        profile["on"]["session/load"] = load;
     }
     // It lists its settings again when it opens the session.
     let script = MOCK_AGENT.replace(
         "elif method in (\"session/load\", ",
-        "elif method == \"session/load\":\n        ok(request_id, session)\n    elif method in (",
+        "elif method == \"session/load\" and os.path.exists(os.environ[\"MOCK_ACP_TRANSCRIPT\"] + \".busy\"):
+        send({\"jsonrpc\": \"2.0\", \"id\": request_id, \"error\": {\"code\": -32000, \"message\": \"not now\"}})
+    elif method == \"session/load\":\n        ok(request_id, session)\n    elif method in (",
     );
     let (spec, _) = scripted_agent(dir.path(), &script, &profile);
     let custom = BTreeMap::from([("helper".to_owned(), spec)]);
@@ -1562,9 +1571,21 @@ async fn restarted_before_the_first_message(forgets: bool) -> (tempfile::TempDir
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     first.runtime.shutdown().await;
-    let mut again = connect_over(dir.path(), store, custom, "helper").await;
+    let mut again = connect_over(dir.path(), store.clone(), custom, "helper").await;
     open_chat(&mut again).await;
-    (dir, again)
+    (dir, again, store)
+}
+
+/// Wait until the host stored whether the session had no message yet.
+async fn stored_unprompted(store: &SqliteSessionStore, unprompted: bool) {
+    let id = SessionId::new("e2e");
+    for _ in 0..200 {
+        if store.get_extras(&id).await.unwrap().unprompted == unprompted {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(store.get_extras(&id).await.unwrap().unprompted, unprompted);
 }
 
 /// Send a message, and give the turn it ended as.
@@ -1588,17 +1609,46 @@ async fn said_to(agent: &mut CustomAgent, id: &str, model: Option<&str>) -> Stri
 
 #[tokio::test]
 async fn a_session_without_a_message_starts_over_after_a_host_restart() {
-    let (_dir, mut agent) = restarted_before_the_first_message(true).await;
+    let unknown = json!({"error": {"code": -32002, "message": "Resource not found"}});
+    let (_dir, mut agent, store) = restarted_before_the_first_message(unknown.clone()).await;
     for id in ["t1", "t2"] {
         let turn = said_to(&mut agent, id, None).await;
         assert!(turn.contains("All done."), "{turn}");
     }
+    stored_unprompted(&store, false).await;
+
+    let (_dir, mut agent, _) = restarted_before_the_first_message(unknown).await;
+    let chat = agent.chat.clone();
+    let queued = json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": "q1",
+        "message": {"text": "hi", "origin": {"kind": "user"}}});
+    assert_eq!(agent.dispatch(&chat, queued).await, None);
+    let turns = || agent.dispatcher.chat_state(&chat).unwrap().turns;
+    eventually(|| turns().len() == 1).await;
+    let turn = serde_json::to_string(&turns()).unwrap();
+    assert!(turn.contains("All done."), "{turn}");
+}
+
+/// Only a message that the agent was sent makes it keep the session.
+#[tokio::test]
+async fn a_message_that_was_not_sent_is_not_the_first() {
+    let (dir, mut agent, store) = restarted_before_the_first_message(Value::Null).await;
+    let busy = dir.path().join("transcript.jsonl.busy");
+    std::fs::write(&busy, "").unwrap();
+    let turn = said_to(&mut agent, "t1", None).await;
+    assert!(turn.contains("not now"), "{turn}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stored_unprompted(&store, true).await;
+    std::fs::remove_file(&busy).unwrap();
+    let chat = agent.chat.clone();
+    let again = json!({"type": "chat/turnResume", "turnId": "t1"});
+    assert_eq!(agent.dispatch(&chat, again).await, None);
+    stored_unprompted(&store, false).await;
 }
 
 #[tokio::test]
 async fn a_message_s_model_is_checked_once_the_agent_runs_after_a_host_restart() {
     for (model, says) in [("small", "All done."), ("large", "modelChanged")] {
-        let (_dir, mut agent) = restarted_before_the_first_message(false).await;
+        let (_dir, mut agent, _) = restarted_before_the_first_message(Value::Null).await;
         let turn = said_to(&mut agent, "t1", Some(model)).await;
         assert!(turn.contains(says), "{model}: {turn}");
     }

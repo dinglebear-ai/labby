@@ -97,6 +97,8 @@ struct Reopen {
     method: String,
     /// The id of the MCP server it starts, or stops when `false`.
     server: Option<(String, bool)>,
+    /// It has waited for work that the agent began by itself.
+    waited: bool,
 }
 
 /// How a session's agent goes back to an earlier point.

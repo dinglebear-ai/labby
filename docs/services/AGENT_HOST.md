@@ -579,7 +579,9 @@ these actions stop a running agent and open its session again with
 
 - **When it is refused.** While the agent works, also in the background, or a
   steering message still waits for it, since a restart would cut that off, and
-  when the agent cannot open a session again.
+  when the agent cannot open a session again. The restart waits for work that
+  the agent begins by itself just after the change, and until the restart is
+  over the session cannot be deleted.
 - **Folders.** The first one is the agent's working folder, which ACP keeps for
   the life of a session, so it is never replaced or removed. More folders need
   an agent that advertises `sessionCapabilities.additionalDirectories`. Clients

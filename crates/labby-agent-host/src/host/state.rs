@@ -132,6 +132,9 @@ pub(super) struct SessionEntry {
     partial: bool,
     /// Its agent is deleting it for a client.
     deleting: bool,
+    /// How many times its agent is still to open it again, for a change of its
+    /// folders or MCP servers.
+    reopening: usize,
     /// Where its agent can go back to.
     cuts: Cuts,
     /// Settings a restarted agent could not go back to. The next message is
@@ -1014,6 +1017,7 @@ impl Core {
                 rewinding: false,
                 partial: false,
                 deleting: false,
+                reopening: 0,
                 cuts: Cuts::default(),
                 lost: BTreeMap::new(),
                 held: None,
@@ -1313,6 +1317,12 @@ impl Core {
             return Err(rpc_error(
                 ahp_codes::CONFLICT,
                 "the agent is still going back in the session to delete",
+            ));
+        }
+        if entry.reopening > 0 {
+            return Err(rpc_error(
+                ahp_codes::CONFLICT,
+                "the agent still restarts for a change of the session to delete",
             ));
         }
         Ok((inc, entry.record.clone()))
@@ -1841,6 +1851,24 @@ impl Core {
         })
     }
 
+    /// Whether a restart now would cut off the session's agent. A client's
+    /// message is not with the agent yet, unless the restart has `waited`.
+    pub(super) fn cuts_off(&self, uri: &str, waited: bool) -> bool {
+        let Some(entry) = self.sessions.get(uri).filter(|entry| entry.attached) else {
+            return false;
+        };
+        if waited {
+            return !self.is_quiet(entry) || self.has_steering(entry);
+        }
+        entry.state.chats.iter().any(|c| {
+            self.chats.get(&c.resource).is_some_and(|chat| {
+                let turn = chat.state.active_turn.as_ref();
+                turn.is_some_and(|turn| turn.message.origin.kind == MessageKind::Agent)
+                    || chat.state.background_work.iter().flatten().next().is_some()
+            })
+        })
+    }
+
     /// Why the session's agent cannot be stopped and started again now.
     fn reopen_refusal(&self, uri: &str) -> Option<&'static str> {
         let entry = self.sessions.get(uri)?;
@@ -1885,6 +1913,7 @@ impl Core {
         Some(Reopen {
             method: type_of(action),
             server,
+            waited: false,
         })
     }
 
@@ -1900,7 +1929,17 @@ impl Core {
             }
             self.enqueue(uri, Job::PersistExtras);
         }
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.reopening += 1;
+        }
         self.enqueue(uri, Job::Reopen(reopen));
+    }
+
+    /// One of the session's restarts is over.
+    pub(super) fn reopened(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.reopening = entry.reopening.saturating_sub(1);
+        }
     }
 
     /// The session's MCP servers as a client sees them: those a client stopped,
@@ -2026,6 +2065,15 @@ impl Core {
             kept,
             removed: turns[after..].to_vec(),
         })
+    }
+
+    /// The agent keeps the session from its first message on.
+    pub(super) fn prompted(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && std::mem::take(&mut entry.extras.unprompted)
+        {
+            self.enqueue(uri, Job::PersistExtras);
+        }
     }
 
     /// The session's instructions go out again with its next prompt, also after
@@ -3108,9 +3156,10 @@ impl Core {
                 continue;
             };
             let worker = chat.interactivity == Some(ChatInteractivity::ReadOnly);
-            let own = chat.active_turn.as_ref().filter(|turn| {
-                worker || turn.message.origin.kind == ahp_types::state::MessageKind::Agent
-            });
+            let own = chat
+                .active_turn
+                .as_ref()
+                .filter(|turn| worker || turn.message.origin.kind == MessageKind::Agent);
             let ended = own.map(|turn| {
                 json!({
                     "type": "chat/turnComplete",

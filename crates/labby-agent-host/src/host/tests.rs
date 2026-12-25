@@ -75,6 +75,18 @@ impl SessionStore for Store {
     }
 }
 
+/// Wait until the stored extras are as `wanted` says.
+async fn keeps_extras(store: &Store, id: &str, wanted: impl Fn(&SessionExtras) -> bool) {
+    let id = SessionId::new(id);
+    for _ in 0..200 {
+        if store.1.lock().unwrap().get(&id).is_some_and(&wanted) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(store.1.lock().unwrap().get(&id).is_some_and(&wanted));
+}
+
 impl Store {
     /// As if the session had a message, and so a history.
     fn had_a_message(&self, id: &str) {
@@ -340,6 +352,8 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
         let kind = super::dispatchable::type_of(action);
         self.0.lock().unwrap().push(kind);
         if let StateAction::ChatTurnStarted(start) = action {
+            let uri = context.dispatcher.session_uri(context.session);
+            context.dispatcher.prompted(&uri);
             let done = serde_json::from_value(json!({
                 "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,
             }))
@@ -1619,6 +1633,8 @@ async fn a_session_keeps_its_own_folder_across_a_restart() {
     assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
     let notes = root.path().join("7331").join("notes.txt");
     std::fs::write(&notes, "work").unwrap();
+    first.dispatcher().prompted("ahp-session:/s1");
+    keeps_extras(&store, "s1", |extras| !extras.unprompted).await;
 
     let restarted = Host::new(
         Limits::default(),
@@ -2590,6 +2606,8 @@ async fn session_extras_survive_a_restart_and_instructions_are_not_resent() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(kept(&store).unwrap().instructions_delivered);
+    host.dispatcher().prompted("ahp-session:/s1");
+    keeps_extras(&store, "s1", |extras| !extras.unprompted).await;
 
     // A new host over the same store starts the agent with them again, to
     // read the history and for the message.

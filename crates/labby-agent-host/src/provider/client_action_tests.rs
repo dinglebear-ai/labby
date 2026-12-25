@@ -151,12 +151,25 @@ async fn a_change_before_the_first_message_starts_the_session_over() {
     elif method in (\"session/load\", ",
     );
     assert_ne!(script, MOCK_AGENT);
-    let mut agent = CustomAgent::start_v1(&script, reopens(), with_servers()).await;
+    // As with a real agent, no two sessions have the same id.
+    let script = script.replace("f\"s-{sessions}\"", "f\"s-{os.getpid()}-{sessions}\"");
+    let mut profile = reopens();
+    profile["initialize"]["agentCapabilities"]["sessionCapabilities"]["title"] = json!({});
+    profile["on"] = json!({"session/set_title": {"result": {"title": "Mine"}}});
+    let mut agent = CustomAgent::start_v1(&script, profile, with_servers()).await;
+    let rename = json!({"type": "session/titleChanged", "title": "Mine"});
+    assert_eq!(agent.dispatch(SESSION, rename).await, None);
+    eventually(|| agent.sent("session/set_title").len() == 1).await;
     assert_eq!(
         agent.dispatch(SESSION, server("Stop", "mcp:browser")).await,
         None
     );
     eventually(|| agent.sent("session/new").len() == 2).await;
+    // The new one hears the title too, or its own would take that one's place.
+    eventually(|| agent.sent("session/set_title").len() == 2).await;
+    let titled = agent.sent("session/set_title");
+    assert_eq!(titled[1]["title"], "Mine");
+    assert_ne!(titled[1]["sessionId"], titled[0]["sessionId"]);
     let change = folder("Set", "file:///var");
     assert_eq!(agent.dispatch(SESSION, change).await, None);
     eventually(|| agent.sent("session/new").len() == 3).await;

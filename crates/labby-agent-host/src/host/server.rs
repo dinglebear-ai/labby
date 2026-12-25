@@ -20,9 +20,7 @@ use tokio::task::JoinHandle;
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, rpc_error};
-use super::{
-    GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, Reopen, Rewind,
-};
+use super::{GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, Reopen, Rewind};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -136,6 +134,11 @@ impl Dispatcher {
     #[cfg(test)]
     pub(crate) fn is_renaming(&self, uri: &str) -> bool {
         self.lock().is_renaming(uri)
+    }
+
+    /// The session's agent is sent a message.
+    pub(crate) fn prompted(&self, uri: &str) {
+        self.lock().prompted(uri);
     }
 
     /// The agent no longer has the prompt with the session's instructions.
@@ -1310,27 +1313,6 @@ async fn instructions_delivered<S, P, A, M>(
     keep_extras(inner, session, &extras).await;
 }
 
-/// The agent is about to have a message in this session, so it keeps it from
-/// now on.
-async fn prompted<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
-where
-    S: SessionStore + 'static,
-    P: ProviderRuntime + 'static,
-    A: AccountResolver + 'static,
-    M: Mapper<P>,
-{
-    let extras = {
-        let mut core = inner.dispatcher.lock();
-        let entry = core.sessions.get_mut(uri);
-        let Some(entry) = entry.filter(|entry| entry.extras.unprompted) else {
-            return;
-        };
-        entry.extras.unprompted = false;
-        entry.extras.clone()
-    };
-    keep_extras(inner, session, &extras).await;
-}
-
 /// Write a session's extras beside the index. A failure costs only a
 /// restart's copy, so it is logged and reaches clients, never fatal. A stored
 /// copy that could not be read back is left as it is.
@@ -1490,8 +1472,7 @@ async fn run_session<S, P, A, M>(
                 if resume.is_some() || fork.is_some() {
                     inner.dispatcher.lock().set_partial(&uri, true);
                 }
-                let outcome =
-                    attach(&inner, &uri, account, resume, fork, false, false).await;
+                let outcome = attach(&inner, &uri, account, resume, fork, false, false).await;
                 let outcome = outcome.map(|(record, _)| record);
                 if outcome.is_ok() {
                     apply_start_config(&inner, &uri, &session, &config).await;
@@ -1636,12 +1617,6 @@ async fn run_session<S, P, A, M>(
                     .is_err()
                 {
                     continue;
-                }
-                if matches!(
-                    *action,
-                    StateAction::ChatTurnStarted(_) | StateAction::ChatPendingMessageSet(_)
-                ) {
-                    prompted(&inner, &uri, &session).await;
                 }
                 let context = MapContext {
                     provider: &inner.provider,
@@ -2283,7 +2258,7 @@ async fn reopen_agent<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
     session: &SessionId,
-    Reopen { method, server }: Reopen,
+    mut reopen: Reopen,
 ) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -2292,9 +2267,20 @@ async fn reopen_agent<S, P, A, M>(
 {
     let (ran, record) = {
         let mut core = inner.dispatcher.lock();
+        if core.cuts_off(uri, reopen.waited) {
+            // The agent began something by itself since the client asked.
+            reopen.waited = true;
+            let (dispatcher, uri) = (inner.dispatcher.clone(), uri.to_owned());
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                dispatcher.lock().enqueue(&uri, Job::Reopen(reopen));
+            });
+            return;
+        }
         let record = core.sessions.get(uri).and_then(|one| one.record.clone());
         (core.let_go(uri), record)
     };
+    let Reopen { method, server, .. } = reopen;
     let mut failed = None;
     if ran {
         // An agent that still has the session open can go on as before.
@@ -2337,6 +2323,7 @@ async fn reopen_agent<S, P, A, M>(
         let mut core = inner.dispatcher.lock();
         core.show_server(uri, &id, failed.as_deref());
     }
+    inner.dispatcher.lock().reopened(uri);
 }
 
 /// Go back with an agent that cannot cut its own session: go on in a copy of it
@@ -2646,6 +2633,7 @@ where
     }
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
+    let asked_for = resume.clone();
     let outcome = launch(
         inner,
         &id,
@@ -2669,6 +2657,10 @@ where
             return Err(message);
         }
     };
+    if asked_for.is_some_and(|asked| asked != started.provider_session_id) {
+        // It started over.
+        inner.dispatcher.lock().title_again(uri);
+    }
     let now = jiff::Timestamp::now();
     let record = SessionRecord {
         id: id.clone(),
@@ -2860,11 +2852,13 @@ where
         extras,
     };
     let mut started = inner.provider.start(request.clone()).await;
-    if let Err(crate::AgentHostError::Provider(error)) = &started
-        && unprompted
-        && request.resume.is_some()
-        && crate::provider::is_unknown_session(error)
-    {
+    let unknown = match &started {
+        Err(crate::AgentHostError::Provider(error)) => crate::provider::is_unknown_session(error),
+        // It said so when it was asked for the session's status.
+        Err(crate::AgentHostError::NotFound(_)) => true,
+        _ => false,
+    };
+    if unknown && unprompted && request.resume.is_some() {
         // Claude Code and Codex keep a session from its first message on.
         request.resume = None;
         started = inner.provider.start(request).await;
