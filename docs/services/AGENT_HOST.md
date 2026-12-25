@@ -281,6 +281,13 @@ accept an SSH key of the OS user this Labby runs as. The
 
 - **What it does there.** Labby runs as a service of the SSH user and listens
   on loopback only. Agents and terminals see that user's files.
+- **What it needs.** Linux with systemd (x86_64 or arm64) or macOS on Apple
+  silicon, `curl`, about 1.3 GB, and access to github.com, nodejs.org and npm.
+  It never uses `sudo`. Signing in as `root` is refused. On Linux without
+  polkit, an administrator first runs `sudo loginctl enable-linger USER`; on
+  macOS that user must be logged in at the Mac.
+- **A Labby already there.** If the SSH user already runs a Labby with an agent
+  host, that one is used. It is not changed, and removing the device leaves it.
 - **Opening it.** `GET /v1/agent-host/peers/{name}` relays its agent host, as
   for a linked Labby, and `POST` on that path takes the
   `agent_host.accounts.*` actions for the accounts there. Every connection is
