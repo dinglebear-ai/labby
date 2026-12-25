@@ -248,5 +248,10 @@ test('recovery summary skips ports, credential names and package versions, and k
   }
   assert.match(summary("'timeout' is not recognized as a command", timeout), attention)
   assert.match(summary('sandboxed stdio executable timeout was not found on PATH', timeout), attention)
+  for (const name of ['401', 'forbidden', 'timeout', 'srv-403']) {
+    assert.match(summary(`The stdio command for ${name} could not start because a referenced file or path does not exist.`, { name }), attention, name)
+    assert.match(summary(`Prompts discovery is unavailable for ${name}: request failed. Other discovered capabilities remain usable.`, { name }), attention, name)
+    assert.match(summary(`Prompts discovery is unavailable for ${name}: request timed out.`, { name }), /did not respond in time/, name)
+  }
   assert.match(summary('[::'.repeat(50_000) + 'a@'.repeat(50_000)), attention)
 })

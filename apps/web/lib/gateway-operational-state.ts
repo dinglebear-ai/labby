@@ -193,7 +193,7 @@ function causeOf(reason: string, server: GatewayLabels): string {
     // A server may be named exactly `timeout`: that word is its name only where the message names the server, not
     // in "upstream timeout" or in a quoted value such as {"error":"timeout"}.
     const named = CAUSE_WORD.test(label)
-      ? `(?<=\\bexecutable\\s)${literal}(?![\\w-])|(?<=\\bupstream\\s)${literal}(?=\\s\\w)|(?<!":\\s?)([\`'"])${literal}\\1`
+      ? `(?<=\\b(?:executable|command for|unavailable for)\\s)${literal}(?![\\w-])|(?<=\\bupstream\\s)${literal}(?=\\s\\w)|(?<!":\\s?)([\`'"])${literal}\\1`
       : `(?<![\\w-])${literal}(?![\\w-])`
     cause = cause.replace(new RegExp(named, 'g'), '')
   }
