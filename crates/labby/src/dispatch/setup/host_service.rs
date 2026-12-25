@@ -1950,6 +1950,7 @@ CapabilityBoundingSet=
 SystemCallFilter=@system-service
 TasksMax=1000
 MemoryMax=4G
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=3
 KillSignal=SIGINT
@@ -4075,6 +4076,8 @@ mod tests {
             "SystemCallFilter=@system-service",
             "TasksMax=1000",
             "MemoryMax=4G",
+            // One greedy agent ends alone, not with Labby and all sessions.
+            "OOMPolicy=continue",
         ] {
             assert!(unit.contains(directive), "missing {directive}");
         }

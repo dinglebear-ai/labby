@@ -11,8 +11,8 @@
 mod chats;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use ahp::reducers::{
     ReduceOutcome, apply_action_to_automation_run, apply_action_to_changeset, apply_action_to_chat,
@@ -106,6 +106,8 @@ struct ConnEntry {
     /// `None` once the host stopped sending to it; the connection's task
     /// then ends it with the usual cleanup.
     tx: Option<mpsc::Sender<Out>>,
+    /// Why the host ended it, for its transport to say.
+    dropped: Arc<OnceLock<String>>,
     /// What waits to go out on its windowed subscriptions.
     windows: Arc<Windows>,
     /// What came in on each windowed subscription.
@@ -198,7 +200,17 @@ pub(super) struct SessionEntry {
     held: Option<String>,
     /// The setting the last start got no answer for, until the agent gives one.
     unanswered: Option<String>,
+    pub(super) unsaved: Unsaved,
     jobs: mpsc::UnboundedSender<Job>,
+}
+
+/// What the store did not take, to be tried again.
+#[derive(Default)]
+pub(super) struct Unsaved {
+    record: bool,
+    extras: bool,
+    /// How many tries in a row left something out.
+    failures: u32,
 }
 
 /// A setting a restarted agent could not go back to.
@@ -318,6 +330,8 @@ pub(super) struct Core {
     root_subs: HashSet<ConnId>,
     telemetry_subs: HashMap<String, HashSet<ConnId>>,
     pub(super) sessions: HashMap<String, SessionEntry>,
+    /// Whose stored sessions could not be read, so some may be missing here.
+    pub(super) index_unread: HashSet<OwnerId>,
     chats: HashMap<String, ChatEntry>,
     automations: automations::Automations,
     watches: HashMap<String, watches::Watch>,
@@ -400,6 +414,7 @@ impl Core {
             root_subs: HashSet::new(),
             telemetry_subs: HashMap::new(),
             sessions: HashMap::new(),
+            index_unread: HashSet::new(),
             chats: HashMap::new(),
             automations: automations::Automations::default(),
             watches: HashMap::new(),
@@ -430,6 +445,7 @@ impl Core {
         owner: OwnerId,
         tx: mpsc::Sender<Out>,
         windows: Arc<Windows>,
+        dropped: Arc<OnceLock<String>>,
     ) -> ConnId {
         let id = self.next_conn;
         self.next_conn += 1;
@@ -440,6 +456,7 @@ impl Core {
                 client_id: None,
                 subs: HashSet::new(),
                 tx: Some(tx),
+                dropped,
                 windows,
                 incoming: HashMap::new(),
                 tunnels: HashMap::new(),
@@ -480,8 +497,61 @@ impl Core {
         self.root.agents.clone()
     }
 
+    /// Whether the host holds this, if it is a session or a chat.
+    pub(super) fn knows(&self, uri: &str) -> bool {
+        match kind_of(uri) {
+            Some(Kind::Session) => self.sessions.contains_key(uri),
+            Some(Kind::Chat) => self.chats.contains_key(uri),
+            _ => true,
+        }
+    }
+
+    /// Whether a request's params name a session or chat that the host does not
+    /// hold.
+    pub(super) fn names_unknown(&self, params: &Value) -> bool {
+        match params {
+            Value::String(uri) => !self.knows(uri),
+            Value::Array(items) => items.iter().any(|item| self.names_unknown(item)),
+            Value::Object(fields) => fields.values().any(|field| self.names_unknown(field)),
+            _ => false,
+        }
+    }
+
+    pub(super) fn index_is_unread(&self, conn: ConnId) -> bool {
+        self.conns
+            .get(&conn)
+            .is_some_and(|c| self.index_unread.contains(&c.owner))
+    }
+
+    pub(super) fn provider_of(&self, uri: &str) -> Option<ProviderKind> {
+        self.sessions.get(uri).map(|entry| entry.provider)
+    }
+
     pub(super) fn owner_of(&self, conn: ConnId) -> Option<OwnerId> {
         self.conns.get(&conn).map(|c| c.owner.clone())
+    }
+
+    /// End the connection of a client that breaks a limit, telling it why.
+    pub(super) fn drop_client(&mut self, conn: ConnId, why: &str) {
+        tracing::warn!(
+            surface = "agent_host",
+            action = "connection.overflow",
+            client = self
+                .conns
+                .get(&conn)
+                .and_then(|entry| entry.client_id.as_deref()),
+            why,
+            "dropping an AHP client; it can connect again"
+        );
+        if let Some(entry) = self.conns.get(&conn) {
+            // The first reason stays.
+            drop(
+                entry
+                    .dropped
+                    .set(format!("this client {why}; connect again")),
+            );
+        }
+        self.close(conn);
     }
 
     /// Send a message to a connection. A connection whose queue is full has
@@ -504,12 +574,7 @@ impl Core {
     }
 
     fn fell_behind(&mut self, conn: ConnId) {
-        tracing::warn!(
-            surface = "agent_host",
-            action = "connection.overflow",
-            "dropping an AHP client that fell too far behind"
-        );
-        self.close(conn);
+        self.drop_client(conn, "fell too far behind");
     }
 
     /// Forget a connection. Returns the client record key and generation for
@@ -1237,6 +1302,7 @@ impl Core {
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
+                unsaved: Unsaved::default(),
                 jobs,
             },
         );
@@ -2611,6 +2677,17 @@ impl Core {
             ReduceOutcome::OutOfScope => return Err(format!("{action_type} is out of scope")),
             ReduceOutcome::Invalid(error) => return Err(error.to_string()),
         }
+        if action_type == "chat/error" {
+            let error = &raw["part"]["error"];
+            tracing::warn!(
+                surface = "agent_host",
+                action = "turn",
+                session = self.chats.get(channel).map(|chat| chat.session.as_str()),
+                turn = raw["turnId"].as_str(),
+                kind = error["errorType"].as_str(),
+                "a turn failed"
+            );
+        }
         let envelope = self.stamp(channel, channel, raw, origin);
         let seq = self.seq;
         let message = notification("action", envelope.clone());
@@ -2887,6 +2964,45 @@ impl Core {
         self.visible_inc(conn, channel)?;
         let uri = self.session_of(channel)?;
         session_id_of(&uri).map(SessionId::new)
+    }
+
+    /// Note whether the store took a session's record, or its extras. Returns
+    /// how long to wait until [`Self::save_again`], for the first of a try's
+    /// failures.
+    pub(super) fn saved(&mut self, uri: &str, extras: bool, taken: bool) -> Option<Duration> {
+        let unsaved = &mut self.sessions.get_mut(uri)?.unsaved;
+        let waiting = unsaved.record || unsaved.extras;
+        if taken {
+            if !waiting {
+                unsaved.failures = 0;
+            }
+            return None;
+        }
+        if extras {
+            unsaved.extras = true;
+        } else {
+            unsaved.record = true;
+        }
+        if waiting {
+            return None;
+        }
+        unsaved.failures += 1;
+        Some(crate::retry_delay(unsaved.failures))
+    }
+
+    /// Save what [`Self::saved`] noted as refused, as it is now.
+    pub(super) fn save_again(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        let record = std::mem::take(&mut entry.unsaved.record);
+        let extras = std::mem::take(&mut entry.unsaved.extras);
+        if record {
+            self.enqueue(uri, Job::Persist);
+        }
+        if extras {
+            self.enqueue(uri, Job::PersistExtras(None));
+        }
     }
 
     pub(super) fn enqueue(&mut self, session: &str, job: Job) {
@@ -3295,6 +3411,8 @@ impl Core {
     /// The disposed session's index row is gone; restore may see the id again.
     pub(super) fn finish_dispose(&mut self, uri: &str) {
         self.disposing.remove(uri);
+        // Who read the index before this can still have its row.
+        self.disposals += 1;
         self.resumed.retain(|_, (held, _)| held != uri);
     }
 
@@ -3478,7 +3596,7 @@ impl Core {
         };
         for action in edit(&entry.state) {
             if let Err(error) = self.dispatch_server(chat, action) {
-                tracing::warn!(surface = "agent_host", error, "chat edit skipped");
+                tracing::warn!(surface = "agent_host", chat, error, "chat edit skipped");
             }
         }
     }
@@ -3856,7 +3974,7 @@ impl Core {
     /// caller closes their adapters.
     /// Attached, unwatched, with no active turn, quiet past `timeout`, and
     /// run by an agent that can open the session again.
-    fn is_idle(&self, uri: &str, timeout: std::time::Duration) -> bool {
+    fn is_idle(&self, uri: &str, timeout: Duration) -> bool {
         let Some(s) = self.sessions.get(uri) else {
             return false;
         };

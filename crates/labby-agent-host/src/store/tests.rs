@@ -432,6 +432,52 @@ async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
     }
 }
 
+/// The others are there, and an operator can find out which one is not.
+#[tokio::test]
+async fn one_damaged_row_does_not_hide_the_other_sessions() {
+    let log = crate::test_log::TestLog::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let store = SqliteSessionStore::open_at(&path).unwrap();
+    for id in ["good", "bad"] {
+        store.put_session(&record(id, "jake", 0)).await.unwrap();
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE agent_sessions SET working_directories = '[' WHERE id = 'bad'",
+            [],
+        )
+        .unwrap();
+    let owner = OwnerId::new("jake");
+    let listed = store.list_sessions(&owner).await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|record| record.id.as_str()).collect();
+    assert_eq!(ids, ["good"]);
+    log.line(&["WARN", "session=bad", "damaged"]);
+}
+
+/// serde_json's own text quotes the value, and these are secrets.
+#[tokio::test]
+async fn extras_of_another_shape_are_not_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let store = SqliteSessionStore::open_at(&path)
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let id = SessionId::new("s1");
+    store.put_extras(&id, &extras()).await.unwrap();
+    let odd = br#"{"archived":"made-up-secret"}"#;
+    let aad = format!("{EXTRAS_AAD}s1");
+    let sealed = TagSealer.seal(aad.as_bytes(), odd).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE agent_session_extras SET sealed = ?1", [sealed])
+        .unwrap();
+    let error = store.get_extras(&id).await.unwrap_err().to_string();
+    assert!(error.contains("cannot be read"), "{error}");
+    assert!(!error.contains("made-up-secret"), "{error}");
+}
+
 #[tokio::test]
 async fn a_damaged_automation_does_not_take_the_others_with_it() {
     let store = SqliteSessionStore::memory().unwrap();

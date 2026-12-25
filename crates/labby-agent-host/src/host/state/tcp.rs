@@ -705,7 +705,7 @@ mod tests {
     /// A channel whose task takes nothing, and what has to live as long.
     fn stuck(core: &mut Core) -> (ConnId, impl Sized + use<>) {
         let (tx, sent) = mpsc::channel(64);
-        let conn = core.add_conn(OwnerId::new("alice"), tx, Arc::default());
+        let conn = core.add_conn(OwnerId::new("alice"), tx, Arc::default(), Arc::default());
         let (uploads, waiting) = mpsc::unbounded_channel();
         let phase = Phase::Running(Running {
             uploads,

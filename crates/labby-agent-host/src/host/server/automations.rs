@@ -475,7 +475,7 @@ async fn start<S, P, A, M>(
                 no_room();
                 return;
             }
-            if !restore(inner, Some(run.owner.clone())).await {
+            if restore(inner, Some(run.owner.clone())).await.is_err() {
                 automations.waits(
                     &run,
                     "its conversation's session could not be looked up",

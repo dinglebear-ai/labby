@@ -93,7 +93,64 @@ An account belongs to the sign-in that added it. A command that uses the
 server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
 a person who signs in does not see it, and says so.
 
-Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
+### This machine's own login
+
+A machine that already has `claude` or `codex` signed in, for the user Labby
+runs as, can lend that login to agent sessions. They then run in the same
+`~/.claude` or `~/.codex` as the programs somebody starts there by hand, with
+its settings and chats.
+
+The login belongs to whoever owns the machine, not to everyone with
+`lab:admin`, so it is closed until the machine's `config.toml` names who may
+use it, by the owner id their accounts are filed under:
+
+```toml
+[agent_host]
+machine_login_owners = ["OWNER_ID"]
+```
+
+Restart Labby, then add it by name:
+
+```sh
+labby auth account add codex this-machine --machine-login --server https://labby.example
+```
+
+Someone who is not named is refused, and the refusal shows their owner id.
+Everyone who reaches this Labby through a [linked Labby](#linked-labbys) acts as
+the owner of the token that link uses. So leave an owner off the list when a
+link uses their token, unless everyone on the other Labby may use the login. The
+static token's owner, `static-bearer`, is also everyone who holds that token.
+
+The list decides who can pick the login in Labby. It is not a wall against
+people with `lab:admin`: their agents run as the same user on the same machine,
+so a command they run there can still reach `~/.claude` and `~/.codex`. Give
+`lab:admin` only to people you trust with that.
+
+- It is an account to pick by name. It becomes the default only with
+  `labby auth account default`, and no session falls back to it.
+- Labby never reads, copies, replaces or removes the login. Of the folder it
+  reads only Claude Code's list of open chats, so that no chat is opened twice.
+  Removing the account leaves the machine signed in, and signing in again is
+  done on the machine, with `claude auth login` or `codex login`.
+- The agent program refreshes the login in place, as it does for two terminals
+  open at once.
+- `usage` does not ask Codex on this login, because that starts one more Codex
+  which could be stopped while it refreshes. Claude's limits show as usual.
+- Labby follows `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when its own environment
+  sets them. Another login, home or folder in `[agent_host.claude]` or
+  `[agent_host.codex]` `env` does not apply to agents on this login.
+- On macOS, Claude Code keeps its login in the Keychain. A Labby that runs
+  outside your login session can find it locked; `check` then says that it is not
+  signed in.
+- Taking a name off the list, with a restart, stops new sessions and stored
+  ones from starting on the login. They are refused, not moved to another
+  account.
+- Remove such an account before you go back to a Labby without this feature. The
+  older one never runs it, but cannot remove a Codex one.
+
+### Account actions
+
+The page and the commands use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` body, needs
 `lab:admin`, and acts only on the caller's own accounts:
 
 | Action | Params | Does |
@@ -102,8 +159,8 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | `agent_host.accounts.sign_in` | `provider` and `label`, or `account_id` | starts a sign-in for a new account, or again for one that exists; returns `sign_in_id`, `url`, `user_code` (Codex), `needs_code` (Claude) and `expires_at` |
 | `agent_host.accounts.sign_in_finish` | `sign_in_id`, `code` (Claude only) | hands over the code, or waits up to 20 seconds for approval; answers `{"status": "waiting"}` or `{"status": "done", "account": ...}` |
 | `agent_host.accounts.sign_in_cancel` | `sign_in_id` | stops a sign-in that is still waiting |
-| `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only) | adds an account; a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
-| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive) |
+| `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only), `machine_login` | adds an account, or with `machine_login` `true` [this machine's own login](#this-machines-own-login); a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
+| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive); this machine's own login stays |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
 | `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
@@ -160,7 +217,9 @@ A session keeps the account it started under, so picking another one, or
 removing the pool, changes new sessions only. A fork names no account: it keeps
 the one of its session. An account is in one pool at most.
 When the active account is removed, the pool's first remaining account takes its
-place; a pool with none left starts no session.
+place; a pool with none left starts no session. [This machine's own
+login](#this-machines-own-login) can be in a pool too, but it never takes over by
+itself, neither then nor at a limit: it runs only when its owner makes it active.
 
 A pool can move a chat to another of its accounts when one reaches its limit.
 That is off until its owner turns it on for the pool, in Settings or with
@@ -239,6 +298,9 @@ code:
 | Slow changeset client | 8 messages, then 30 seconds | the changeset waits for the client; one still behind after that is disconnected |
 | Index of a repository | 128 MiB | the changeset shows an error |
 | File that a changeset puts back or shows as it was | 64 MiB | the operation or read is refused |
+| Opening a session | 5 minutes in all, with its history | the start fails and says so; an agent that nothing else uses is stopped |
+| Ending a stopped turn | 30 seconds | an agent that has not ended it hangs: its session is closed as if the agent had exited, and the next message starts it again |
+| Agent that does not start | 3 tries in a row for one agent and account | it is left alone for about 1 second, then longer after each failed try, up to about a minute; until then a message fails at once, with the last reason |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
@@ -261,6 +323,26 @@ code:
   OAuth sign-in, as shown there.
 - **`the path ... does not say where the linked Labby's agent host is`**: set
   `agent_host_url` on that upstream; see [Linked Labbys](#linked-labbys).
+
+### Failures and the log
+
+One failing part does not take the other sessions with it, and Labby never sends
+a message again by itself, because the agent may already have acted on it.
+
+| What fails | What happens |
+| --- | --- |
+| An agent exits or hangs | the reply ends with the reason; the next message starts the agent again |
+| The disk is full, or the session database refuses a change | running sessions go on, but no agent starts or starts again; Labby saves again after about 1 second, then waits longer each time, up to about a minute. A restart before that loses the change |
+| The session index cannot be read | listing fails with the reason instead of showing no sessions, and so does `reconnect` for a session Labby does not hold (use `initialize`); running sessions go on, and the next listing reads it again |
+| A client does not keep up | its connection closes with WebSocket code 1013 and the reason; it can connect again |
+| One session's row is damaged | that session is left out, and the log names it |
+| The machine runs out of memory | Linux stops an agent before Labby, and Labby's service goes on |
+
+Each of these is a line in Labby's log, as are an agent's start, exit and failed
+turns. The lines have `surface="agent_host"` and most have the session's id, so
+`journalctl -u labby | grep 'session=<id>'` shows what happened to one session.
+Tokens, messages and replies are not logged. An agent's own error message is, cut
+to 300 characters, but not the details it adds: only clients see those.
 
 ## Terminals
 
@@ -1203,7 +1285,9 @@ with `flowControl`.
   other non-protocol lines are redacted and cut to 2,048 characters. Lines no
   single owner's session may see (written before a session exists, or by a
   Claude or custom adapter that several owners share, or that is opening
-  another owner's session) are logged, not forwarded. An agent that gives a new
+  another owner's session) are logged, not forwarded: with their text until the
+  agent is first asked for a session, then only with their size, because they can
+  hold parts of a chat. An agent that gives a new
   session an id one of its open sessions has is refused that session. A
   stdout frame over 16 MiB stops the adapter (see
   [Files and limits](#files-and-limits)).

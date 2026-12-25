@@ -442,6 +442,7 @@ fn cli_error_value(command: &str, error: &anyhow::Error, fallback_kind: &str) ->
     let agent_error = if let Some(tool_error) =
         error.downcast_ref::<crate::dispatch::error::ToolError>()
     {
+        tool_error.merge_contract_context(&mut context);
         let message = contextual_tool_error_message(error, tool_error);
         if message != tool_error.user_message() {
             context.cause = Some(labby_runtime::agent_error::sanitize_error_text(
@@ -849,6 +850,18 @@ mod tests {
             value["error"]["cause"],
             "live gateway daemon returned HTTP 500 Internal Server Error"
         );
+    }
+
+    #[test]
+    fn a_failure_keeps_its_own_next_step() {
+        let server = url::Url::parse("https://labby.example").unwrap();
+        let error = crate::oauth::cli_session::failure::not_signed_in(&server).into();
+        let value = cli_error_value("server list", &error, "internal_error");
+        assert_eq!(
+            value["error"]["recovery"]["guidance"],
+            "Run `labby auth login --server https://labby.example`, then run this again."
+        );
+        assert_eq!(value["error"]["side_effects"], "none_expected");
     }
 
     #[test]

@@ -319,7 +319,7 @@ impl Core {
                     reason,
                     "dropping an AHP client that broke the rules of windowed delivery"
                 );
-                self.close(conn);
+                self.drop_client(conn, "broke the rules of windowed delivery");
                 return None;
             }
         };

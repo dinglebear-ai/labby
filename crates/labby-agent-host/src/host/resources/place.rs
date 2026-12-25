@@ -214,8 +214,8 @@ pub(super) fn failed(error: &io::Error, uri: &str) -> RpcError {
             "on another disk; copy it and delete the original",
         ),
         Kind::StorageFull | Kind::QuotaExceeded => (rpc_codes::INTERNAL_ERROR, "the disk is full"),
-        kind => {
-            return rpc_error(rpc_codes::INTERNAL_ERROR, format!("{kind}: {uri}"));
+        _ => {
+            return rpc_error(rpc_codes::INTERNAL_ERROR, format!("{error}: {uri}"));
         }
     };
     rpc_error(code, format!("{what}: {uri}"))
@@ -236,7 +236,7 @@ impl Fence {
             .map_err(|error| {
                 rpc_error(
                     rpc_codes::INTERNAL_ERROR,
-                    format!("could not look at Labby's own folder: {}", error.kind()),
+                    format!("could not look at Labby's own folder: {error}"),
                 )
             })?
             .flatten();

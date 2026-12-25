@@ -3273,6 +3273,7 @@ dependencies = [
  "globset",
  "hmac",
  "jiff 0.2.24",
+ "labby-runtime",
  "notify 9.0.1",
  "pty-process",
  "rand 0.10.2",
