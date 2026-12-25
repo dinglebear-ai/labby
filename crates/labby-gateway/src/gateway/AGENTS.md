@@ -4,7 +4,7 @@ This directory is the gateway orchestration layer inside `labby-gateway`. It own
 
 ## Current Layout
 
-- `config.rs`, `config_store.rs`, `config_mutation.rs`: persisted gateway configuration and mutation safety.
+- `config.rs`, `config_store.rs`, `config_mutation.rs`, `config_render.rs`: persisted gateway configuration, mutation safety and in-place edits of `config.toml`.
 - `manager/`: lifecycle, imports, persistence, OAuth resources, pool lifecycle, protected routes, views, usage, and Code Mode runtime resolution.
 - `discovery/`: imports from supported client ecosystems.
 - `enrichment/`: optional metadata collection and summarization.

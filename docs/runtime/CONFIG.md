@@ -91,11 +91,25 @@ A key supplied by the external process environment
 before startup dotenv loading remains authoritative until process restart;
 gateway mutations do not overwrite that environment authority.
 
-Supported settings mutations create a mode-`0600` recovery copy beside
-`config.toml` before replacing it. Labby retains at most 10 copies, 30 days,
-and 64 MiB, while always preserving the newest recovery point. A successful
-mutation can therefore return `maintenance_warning` when the new configuration
-was durably committed but backup pruning or directory synchronization failed;
+Settings mutations and gateway edits (adding, updating or removing a server,
+Loadout, protected route or Code Mode setting) create a mode-`0600` recovery
+copy, `config.toml.bak.<nanos>.<pid>.<counter>`, beside `config.toml` before
+replacing it. Both share one retention: at most 10 copies, 30 days, and 64 MiB,
+while always preserving the newest recovery point. An edit that starts from the
+same text as the newest copy reuses that copy. Keep a hand-written original
+that must outlive ten edits under another name, outside `config.toml.bak.*`. A
+single `config.toml.bak` left by an earlier release is no longer written or
+pruned.
+
+An edit writes only the values it changes. The file header (the leading
+comments up to their last blank line), other comments, unset defaults and
+unknown keys stay as written. Comments directly above a removed entry go with
+it. If a changed section is spelled in a way Labby cannot edit in place, such
+as `upstream = [{ ... }]`, or its entries change order, that section alone is
+rewritten without its comments.
+
+A successful settings mutation can return `maintenance_warning` when the new
+configuration was durably committed but backup pruning or directory synchronization failed;
 do not retry the mutation as though it were unapplied. Verify the active file,
 run `labby doctor system --json`, preserve the newest
 `config.toml.bak.*`, then correct directory permissions/capacity and remove only
