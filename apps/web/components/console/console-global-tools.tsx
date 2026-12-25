@@ -17,7 +17,7 @@ import { PhoenixAgentQuestion } from './phoenix-agent-question'
 import { PhoenixCompletionMenu, usePhoenixCompletions } from './phoenix-completions'
 import { PhoenixApprovalCard } from './phoenix-approval-card'
 import { PhoenixConversation } from './phoenix-conversation'
-import { useOptionalConsoleShell } from './console-shell-context'
+import { useIsDesktop, useOptionalConsoleShell } from './console-shell-context'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { isComposing } from '@/lib/composing'
 
@@ -34,6 +34,8 @@ const askId = (sessionId: string | undefined, ask: PhoenixPendingApproval | Phoe
 export function PhoenixAvailability() {
   const shell = useOptionalConsoleShell()
   const setPhoenixDocked = shell?.setPhoenixDocked
+  // On a narrow screen the panel covers the page instead of standing beside it.
+  const docks = useIsDesktop()
   const session = useBrowserSession()
   // Re-renders on every session change, so the identity below stays current.
   useSyncExternalStore(subscribeToBrowserSession, getBrowserSessionEpoch, () => 0)
@@ -102,7 +104,14 @@ export function PhoenixAvailability() {
   }, [open, setPhoenixDocked])
 
   useEffect(() => {
-    if (open) panelRef.current?.focus()
+    if (!open) return
+    const opener = document.activeElement
+    panelRef.current?.focus()
+    return () => {
+      // Closed: the keyboard goes back to where it was, unless it has gone on already.
+      const { activeElement } = document
+      if ((!activeElement || activeElement === document.body) && opener instanceof HTMLElement) opener.focus()
+    }
   }, [open])
 
   // ⌘J and other dock-free triggers toggle the panel through a window event,
@@ -630,7 +639,7 @@ export function PhoenixAvailability() {
       </div>
     </header>
     {threadMenuOpen && <section aria-label="Phoenix threads" className="phoenix-menu"><div className="flex items-center justify-between px-2 py-1.5"><h3 className="text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Threads</h3><button type="button" onClick={startNewThread} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-bold text-aurora-accent-strong hover:bg-aurora-hover-bg"><span aria-hidden>+</span>New</button></div><div className="max-h-56 overflow-y-auto">{threadsRead?.error ? <p role="alert" className="px-2 py-2 text-xs text-aurora-status-error">{threadsRead.error}</p> : threadHistory.length === 0 ? <p className="px-2 py-5 text-center text-xs text-aurora-text-muted">{noThreads}</p> : null}{threadHistory.map((thread) => <div key={thread.session_id} className="group/thread flex items-center rounded-lg hover:bg-aurora-hover-bg"><button type="button" aria-current={thread.session_id === sessionId ? 'true' : undefined} onClick={() => void switchThread(thread.session_id)} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left aria-[current=true]:bg-aurora-accent-pink/10"><span className="grid size-7 shrink-0 place-items-center rounded-lg border border-aurora-accent-pink/30 text-aurora-accent-pink"><PhoenixMark/></span><span className="min-w-0 flex-1 truncate text-xs font-semibold">{thread.title}</span></button><button type="button" aria-label={`Close ${thread.title}`} title="Close thread" disabled={sending && thread.session_id === sessionId} onClick={() => void closeThread(thread.session_id)} className="mr-1 grid size-7 place-items-center rounded-lg text-aurora-text-muted opacity-0 hover:bg-aurora-hover-bg hover:text-aurora-status-error group-hover/thread:opacity-100 focus-visible:opacity-100 disabled:opacity-30"><X size={13}/></button></div>)}</div></section>}
-    {settingsOpen && <section aria-label="Phoenix settings menu" className="phoenix-menu p-3"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Phoenix settings</h3><div className="space-y-2 text-xs"><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Runtime</span><strong>Labby agent host</strong></div><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Access</span><strong>Asks before tools</strong></div><label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Working folder on the host</span><Input aria-label="Working folder on the host" placeholder="/path/to/project" value={hostFolder} onChange={(event) => { setHostFolder(event.target.value); setAgentHostWorkingFolder(event.target.value) }}/></label></div><Link href="/settings/" onClick={() => setSettingsOpen(false)} className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-3 py-2 text-xs font-bold text-aurora-text-primary hover:border-aurora-accent-primary"><Settings size={13}/>Open Labby settings</Link></section>}
+    {settingsOpen && <section aria-label="Phoenix settings menu" className="phoenix-menu p-3"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Phoenix settings</h3><div className="space-y-2 text-xs"><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Runtime</span><strong>Labby agent host</strong></div><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Access</span><strong>Asks before tools</strong></div><label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Working folder on the host</span><Input aria-label="Working folder on the host" placeholder="/path/to/project" value={hostFolder} onChange={(event) => { setHostFolder(event.target.value); setAgentHostWorkingFolder(event.target.value) }}/></label></div><Link href="/settings/" onClick={() => { setSettingsOpen(false); if (!docks) setOpen(false) }} className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-3 py-2 text-xs font-bold text-aurora-text-primary hover:border-aurora-accent-primary"><Settings size={13}/>Open Labby settings</Link></section>}
     {connecting ? <div role="status" className="m-auto flex items-center gap-2 rounded-[11px] border border-aurora-accent-pink/30 bg-aurora-accent-pink/[.06] px-4 py-3 text-[11.5px] font-bold text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span>Connecting to Phoenix</div> : available ? <>
       <div ref={scrollRef} role="log" aria-live="polite" className="aurora-scrollbar phoenix-chat">
         {messages.length === 0 && <p className="phoenix-meta">Connected to this Labby's agent host. Ask a question, or start with a suggestion below.</p>}

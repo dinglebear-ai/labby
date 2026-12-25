@@ -52,7 +52,9 @@ down the panel shows what it last had. A running turn opens the connection again
 idle chat catches up at the next thing Phoenix asks of the host.
 A closed panel watches the chat only while a turn it sent itself runs.
 
-The thread menu says that there are no threads only once the
+Closing the panel gives the keyboard back to the control it was opened from, unless it
+has moved on. Up to 900 pixels wide, the panel covers the page, so its link to Labby's
+settings also closes it. The thread menu says that there are no threads only once the
 host has listed them. Until then it says that they are loading, or why they could not be
 read, next to the ones listed before.
 

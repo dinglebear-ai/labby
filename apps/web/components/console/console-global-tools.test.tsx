@@ -280,6 +280,54 @@ test('the thread list is called empty only once the host has listed the threads'
   assert.doesNotMatch(threads(), /No previous Phoenix threads/)
 })
 
+test('closing Phoenix gives the keyboard back to where it was opened from', async (t) => {
+  const opener = document.body.appendChild(document.createElement('button'))
+  const other = document.body.appendChild(document.createElement('button'))
+  t.after(() => { opener.remove(); other.remove() })
+  const { toggle, panel, press } = await openedPhoenix(t)
+  opener.textContent = 'opener'
+  const focused = () => `the keyboard is on ${document.activeElement?.tagName} ${document.activeElement?.textContent}`
+  opener.focus()
+  await toggle()
+  assert.ok(document.activeElement === panel(), 'the panel takes the keyboard')
+  panel()!.querySelector('textarea')!.focus()
+  await act(async () => { panel()!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event) })
+  assert.ok(!panel())
+  assert.ok(document.activeElement === opener, focused())
+  await toggle()
+  await press('Close Phoenix panel')
+  assert.ok(document.activeElement === opener, focused())
+  // Who went on to another control stays there.
+  await toggle()
+  other.focus()
+  await toggle()
+  assert.ok(document.activeElement === other, focused())
+  // A control that is gone takes no focus.
+  await toggle()
+  other.remove()
+  await toggle()
+  assert.ok(document.activeElement === document.body, focused())
+})
+
+test('the settings link leaves a docked panel open, and closes one that covers the page', async (t) => {
+  const original = window.matchMedia
+  t.after(() => { window.matchMedia = original })
+  const { toggle, panel, press } = await openedPhoenix(t)
+  const follow = async (narrow: boolean) => {
+    window.matchMedia = ((query: string) => ({ matches: !narrow && query === '(min-width: 901px)', addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    await press('Phoenix settings')
+    const link = panel()!.querySelector<HTMLAnchorElement>('a[href^="/settings"]')!
+    link.addEventListener('click', (event) => event.preventDefault())
+    await act(async () => link.click())
+  }
+  await toggle()
+  await follow(false)
+  assert.ok(panel())
+  assert.ok(!panel()!.querySelector('[aria-label="Phoenix settings menu"]'))
+  await follow(true)
+  assert.ok(!panel())
+})
+
 test('Phoenix docks as the left column and tells the shell while it is open', async () => {
   __setBrowserSessionStateForTests({ status: 'unauthenticated' })
   const [{ PhoenixAvailability }, { ConsoleShellProvider, useConsoleShell }, { renderClient }] = await Promise.all([
