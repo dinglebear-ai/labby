@@ -369,6 +369,7 @@ where
                 {
                     instructions_delivered(&inner, &uri, &session).await;
                 }
+                let mut at_limit = None;
                 if let ProviderEvent::Notification { method, params, .. } = &event
                     && [
                         "session/update",
@@ -380,8 +381,15 @@ where
                     let account = inner.dispatcher.lock().account_of(&uri);
                     if let Some((account, began)) = account {
                         inner.accounts.note_update(&account, began, params);
+                        if method != "session/update" && crate::accounts::refused_at_limit(params) {
+                            let turn = inner.dispatcher.lock().active_turn(&uri);
+                            at_limit = Some(Job::AtLimit { account, turn });
+                        }
                     }
                     if method == crate::provider::RATE_LIMITED_METHOD {
+                        if let Some(job) = at_limit {
+                            inner.dispatcher.lock().enqueue(&uri, job);
+                        }
                         // The turn's own error tells the client.
                         continue;
                     }
@@ -392,6 +400,9 @@ where
                     session: &session,
                 };
                 inner.mapper.provider_event(context, event).await;
+                if let Some(job) = at_limit {
+                    inner.dispatcher.lock().enqueue(&uri, job);
+                }
             }
         })
     }
@@ -1455,6 +1466,9 @@ async fn run_session<S, P, A, M>(
                 }
                 core.settle_archive(&uri);
             }
+            Job::AtLimit { account, turn } => {
+                switch_account(&inner, &uri, &session, &account, turn).await;
+            }
             Job::Archive => sync_archive(&inner, &uri).await,
             Job::Rename => {
                 let waits = {
@@ -1924,6 +1938,140 @@ where
     // Such as a subagent still at work, which nothing reports on any more.
     let reason = crate::AgentHostError::HeldElsewhere.to_string();
     core.end_work(uri, Some(channel), HELD_ELSEWHERE, &reason);
+    core.stopped();
+}
+
+/// Move a session whose turn was refused at a limit of `account` to the next
+/// account of its pool, if the pool does that, and say so in the chat. Its next
+/// message starts the agent there. The refused one is not sent again: part of
+/// what it asked for may be done.
+async fn switch_account<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    session: &SessionId,
+    account: &AccountId,
+    refused: Option<String>,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    // The refusal gets here before the turn it ends is over.
+    for _ in 0..100 {
+        if refused.is_none() || inner.dispatcher.lock().active_turn(uri) != refused {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let record = {
+        let core = inner.dispatcher.lock();
+        core.sessions
+            .get(uri)
+            .filter(|entry| entry.reopens && !entry.rewinding)
+            .and_then(|entry| entry.record.clone())
+            // Another turn's refusal can have moved it already.
+            .filter(|record| record.account.as_ref() == Some(account))
+    };
+    let Some(record) = record else {
+        return;
+    };
+    let moved = async {
+        let Some(limit) = inner.accounts.after_limit(&record.owner, account).await? else {
+            return Ok(None);
+        };
+        let title = format!("{} has reached its limit", limit.account);
+        let Some((to, name)) = limit.next else {
+            let more = format!("No other account in the pool {} has any left.", limit.pool);
+            return Ok(Some((title, more)));
+        };
+        let from = inner
+            .accounts
+            .resolve(&record.owner, record.provider, Some(account))
+            .await?;
+        stop_agent(inner, uri, session).await;
+        if let Some(id) = &record.provider_session_id {
+            inner.accounts.move_session(&from, &to, id).await?;
+        }
+        let moved = {
+            let mut core = inner.dispatcher.lock();
+            if let Some(record) = core
+                .sessions
+                .get_mut(uri)
+                .and_then(|entry| entry.record.as_mut())
+            {
+                record.account = Some(to);
+            }
+            core.refreshed_record(uri)
+        };
+        if let Some(record) = moved {
+            inner.store.put_session(&record).await?;
+        }
+        let more = format!(
+            "This chat goes on under {name}, the next account in the pool {}. Send your message again to continue.",
+            limit.pool
+        );
+        Ok::<_, crate::AgentHostError>(Some((title, more)))
+    };
+    let (title, description) = match moved.await {
+        Ok(None) => return,
+        Ok(Some(said)) => said,
+        Err(error) => {
+            tracing::warn!(
+                surface = "agent_host",
+                kind = error.kind(),
+                "could not move a session to another account"
+            );
+            let title = "This chat could not move to another account".to_owned();
+            (title, error.to_string())
+        }
+    };
+    let notice = ProviderEvent::Notification {
+        session_id: session.clone(),
+        method: "session/update".to_owned(),
+        params: json!({"update": {
+            "sessionUpdate": "notice", "severity": "warning",
+            "title": title, "description": description,
+        }}),
+    };
+    let context = MapContext {
+        provider: &inner.provider,
+        dispatcher: &inner.dispatcher,
+        session,
+    };
+    inner.mapper.provider_event(context, notice).await;
+}
+
+/// Stop a session's agent, if it runs. The next message starts it again.
+async fn stop_agent<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    if !inner.dispatcher.lock().let_go(uri) {
+        return;
+    }
+    if let Err(error) = inner.provider.close(session).await {
+        tracing::warn!(
+            surface = "agent_host",
+            kind = error.kind(),
+            "an agent may still run after its session moved to another account"
+        );
+    }
+    inner.revoke_mcp(session);
+    let mut core = inner.dispatcher.lock();
+    let chat = core
+        .sessions
+        .get(uri)
+        .and_then(|entry| entry.state.default_chat.clone());
+    core.end_work(
+        uri,
+        chat.as_deref(),
+        PROVIDER_UNAVAILABLE,
+        "the chat moved to another account",
+    );
     core.stopped();
 }
 

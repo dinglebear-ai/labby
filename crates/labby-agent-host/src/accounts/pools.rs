@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
 
 use super::{Accounts, store, valid_label};
-use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result};
+use crate::{AccountId, AgentHostError, LimitReached, OwnerId, ProviderKind, Result};
 
 /// Created beside the accounts without a new schema version: a Labby from
 /// before pools refuses a version it does not know, but leaves tables alone.
@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS pools (
     provider TEXT NOT NULL,
     label TEXT NOT NULL,
     active TEXT NOT NULL,
+    switch_at_limit INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     UNIQUE (owner, provider, label)
 );
@@ -41,6 +42,10 @@ pub struct Pool {
     /// The account new sessions run under. `None` when the pool is empty,
     /// because its accounts were removed.
     pub active: Option<AccountId>,
+    /// Whether a chat whose account reaches its limit moves to another account
+    /// of the pool, which becomes the active one. Off until its owner turns it
+    /// on.
+    pub switch_at_limit: bool,
 }
 
 /// What to change in a pool. `None` leaves it as it is.
@@ -52,6 +57,8 @@ pub struct PoolChange {
     pub accounts: Option<Vec<AccountId>>,
     /// The account new sessions run under.
     pub active: Option<AccountId>,
+    /// Whether chats move to another account at a limit.
+    pub switch_at_limit: Option<bool>,
 }
 
 impl Accounts {
@@ -114,6 +121,12 @@ impl Accounts {
                 )
                 .map_err(|error| taken(error, &label))?;
             }
+            if let Some(switch) = change.switch_at_limit {
+                tx.execute(
+                    "UPDATE pools SET switch_at_limit = ?2 WHERE id = ?1",
+                    params![id.as_str(), switch],
+                )?;
+            }
             let mut active = change.active;
             if let Some(accounts) = change.accounts {
                 if provider_of(&tx, &owner, &accounts)? != before.provider {
@@ -162,6 +175,64 @@ impl Accounts {
         .await
     }
 
+    /// Where a chat goes on whose turn was refused at a limit of `account`: the
+    /// next account of its pool that has some left, which becomes the active
+    /// one. `None` when no pool that switches holds it.
+    pub(super) async fn next_in_pool(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+    ) -> Result<Option<LimitReached>> {
+        let pools = self.pools(owner).await?;
+        let Some(pool) = pools
+            .into_iter()
+            .find(|pool| pool.switch_at_limit && pool.accounts.contains(account))
+        else {
+            return Ok(None);
+        };
+        let labels = self.list(owner, Some(pool.provider)).await?;
+        let label = |id: &AccountId| {
+            let found = labels.iter().find(|account| &account.id == id);
+            found.map_or_else(|| id.to_string(), |account| account.label.clone())
+        };
+        // The active one first, where another chat may have gone already, then
+        // the ones after `account`, round to it.
+        let at = pool.accounts.iter().position(|id| id == account);
+        let (before, after) = pool.accounts.split_at(at.unwrap_or_default());
+        let mut others: Vec<_> = after
+            .iter()
+            .chain(before)
+            .filter(|id| *id != account)
+            .collect();
+        others.sort_by_key(|id| pool.active.as_ref() != Some(*id));
+        let mut next = None;
+        for id in others {
+            let ready = self.check(owner, id).await.is_ok_and(|health| health.ready);
+            let usage = match self.usage(owner, id).await {
+                Ok(usage) if ready && !usage.limit_reached => usage,
+                _ => continue,
+            };
+            if !usage.windows.is_empty() {
+                next = Some(id);
+                break;
+            }
+            // Its use is not known, so only when no other has some left for sure.
+            next = next.or(Some(id));
+        }
+        if let Some(id) = next.filter(|id| pool.active.as_ref() != Some(*id)) {
+            let change = PoolChange {
+                active: Some(id.clone()),
+                ..PoolChange::default()
+            };
+            self.update_pool(owner, &pool.id, change).await?;
+        }
+        Ok(Some(LimitReached {
+            account: label(account),
+            next: next.map(|id| (id.clone(), label(id))),
+            pool: pool.label,
+        }))
+    }
+
     /// The account to run under for `requested`: the active one when it is a
     /// pool, else itself.
     pub(super) async fn picked(&self, owner: &OwnerId, requested: &AccountId) -> Result<AccountId> {
@@ -186,9 +257,9 @@ fn list(connection: &Connection, owner: &OwnerId) -> Result<Vec<Pool>> {
 }
 
 fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Pool> {
-    let (of, provider, label, active) = connection
+    let (of, provider, label, active, switch_at_limit) = connection
         .query_row(
-            "SELECT owner, provider, label, active FROM pools WHERE id = ?1",
+            "SELECT owner, provider, label, active, switch_at_limit FROM pools WHERE id = ?1",
             [id.as_str()],
             |row| {
                 Ok((
@@ -196,6 +267,7 @@ fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Poo
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, bool>(4)?,
                 ))
             },
         )
@@ -225,6 +297,7 @@ fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Poo
         label,
         accounts,
         active,
+        switch_at_limit,
     })
 }
 

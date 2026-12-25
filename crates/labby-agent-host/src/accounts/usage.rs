@@ -45,6 +45,8 @@ pub struct AccountUsage {
     pub account_id: AccountId,
     /// Its limits. Empty when they are not known: `message` then says why.
     pub windows: Vec<UsageWindow>,
+    /// Whether one of its limits is used up.
+    pub limit_reached: bool,
     /// What the windows do not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -64,6 +66,17 @@ pub struct UsageWindow {
     pub resets_at: Option<jiff::Timestamp>,
     /// When the provider said this.
     pub read_at: jiff::Timestamp,
+}
+
+/// ACP's error code for a prompt that was refused because a quota is used up.
+const QUOTA_EXCEEDED: i64 = -32003;
+
+/// Whether `params`, of how a turn ended, say that it ended at a limit of its
+/// account's plan.
+pub(crate) fn refused_at_limit(params: &Value) -> bool {
+    let error = &params["error"];
+    error["code"] == json!(QUOTA_EXCEEDED)
+        || error.pointer("/data/rateLimit/status") == Some(&json!("rejected"))
 }
 
 /// `(windows, message)`, the parts of [`AccountUsage`] a provider fills.
@@ -187,10 +200,11 @@ impl ClaudeReports {
     }
 }
 
-/// Ask Codex about the account whose home is `home`.
-pub(super) async fn codex(program: &Path, home: &Path) -> Reading {
+/// Ask Codex about the account whose home is `home`. Also says whether Codex
+/// refuses work for a limit that no window shows.
+pub(super) async fn codex(program: &Path, home: &Path) -> (Reading, bool) {
     if !home.join(super::codex::LOGIN_FILE).is_file() {
-        return (Vec::new(), Some("not signed in".into()));
+        return unknown("not signed in");
     }
     match ask_codex(program, home).await {
         Ok(Ok(answer)) => codex_reading(&answer),
@@ -212,8 +226,8 @@ pub(super) async fn codex(program: &Path, home: &Path) -> Reading {
     }
 }
 
-fn unknown(why: &str) -> Reading {
-    (Vec::new(), Some(why.to_owned()))
+fn unknown(why: &str) -> (Reading, bool) {
+    ((Vec::new(), Some(why.to_owned())), false)
 }
 
 /// The result of `account/rateLimits/read`, or the error Codex answered with.
@@ -275,7 +289,7 @@ async fn ask_codex(program: &Path, home: &Path) -> std::io::Result<Result<Value,
 
 /// The windows of Codex's answer. `rateLimitsByLimitId` has all its limits, and
 /// an older Codex sends only `rateLimits`.
-fn codex_reading(answer: &Value) -> Reading {
+fn codex_reading(answer: &Value) -> (Reading, bool) {
     let read_at = jiff::Timestamp::now();
     let mut buckets: Vec<(Option<&str>, &Value)> = match answer["rateLimitsByLimitId"].as_object() {
         Some(all) if !all.is_empty() => all
@@ -343,14 +357,15 @@ fn codex_reading(answer: &Value) -> Reading {
     if account_refused && !account_shown {
         blocked.insert(0, "Codex says this account has reached a limit".to_owned());
     }
-    let message = if !blocked.is_empty() {
+    let hidden = !blocked.is_empty();
+    let message = if hidden {
         Some(blocked.join("; "))
     } else if windows.is_empty() {
         Some("Codex named no limits for this account".to_owned())
     } else {
         None
     };
-    (windows, message)
+    ((windows, message), hidden)
 }
 
 fn window_name(minutes: Option<u64>) -> String {

@@ -66,6 +66,39 @@ pub(super) fn home(root: &Path, id: &AccountId) -> Result<PathBuf> {
     Ok(root.join(id.as_str()))
 }
 
+/// Move the file Codex keeps `session` in from one home to another, where
+/// Codex then finds it by its name.
+pub(super) fn move_session(from: &Path, to: &Path, session: &str) -> Result<()> {
+    let id = uuid::Uuid::parse_str(session)
+        .map_err(|_| AgentHostError::InvalidRequest("the Codex session id is malformed".into()))?;
+    let names = ["jsonl", "jsonl.zst"].map(|kind| format!("-{id}.{kind}"));
+    // sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl
+    let mut folders = vec![from.join("sessions")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let name = entry.file_name();
+            if !names
+                .iter()
+                .any(|end| name.to_string_lossy().ends_with(end))
+            {
+                continue;
+            }
+            let day = path.strip_prefix(from).ok().and_then(Path::parent);
+            let day = to.join(day.unwrap_or(Path::new("sessions")));
+            std::fs::create_dir_all(&day)?;
+            std::fs::rename(&path, day.join(name))?;
+            return Ok(());
+        }
+    }
+    Err(AgentHostError::NotFound("the chat's Codex session".into()))
+}
+
 pub(super) fn prepare_home(home: &Path) -> Result<()> {
     if let Some(root) = home.parent() {
         private_dir(root, true)?;

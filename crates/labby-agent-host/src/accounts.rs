@@ -30,13 +30,14 @@ use ahp_types::state::SessionConfigPropertySchema;
 use serde::Serialize;
 
 use crate::{
-    AccountId, AccountLaunch, AccountResolver, AgentHostError, OwnerId, ProviderKind, Result,
-    SecretValue,
+    AccountId, AccountLaunch, AccountResolver, AgentHostError, LimitReached, OwnerId, ProviderKind,
+    Result, SecretValue,
 };
 
 pub use codex::CodexLogin;
 pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
+pub(crate) use usage::refused_at_limit;
 pub use usage::{AccountUsage, UsageWindow};
 
 /// The session config property that carries the account pick.
@@ -350,8 +351,8 @@ impl Accounts {
     /// this is what its chats last reported.
     pub async fn usage(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountUsage> {
         let record = self.owned(owner, account).await?;
-        let (windows, message) = match record.account.provider {
-            ProviderKind::Claude => self.claude_reports.read(account),
+        let ((windows, message), hidden) = match record.account.provider {
+            ProviderKind::Claude => (self.claude_reports.read(account), false),
             ProviderKind::Codex => {
                 let home = codex::home(&self.codex_root, account)?;
                 let (accounts, owner, account) = (self.clone(), owner.clone(), account.clone());
@@ -372,10 +373,11 @@ impl Accounts {
                 .map_err(join_error)??
             }
             // The store holds no accounts for custom agents.
-            ProviderKind::Custom(_) => (Vec::new(), None),
+            ProviderKind::Custom(_) => ((Vec::new(), None), false),
         };
         Ok(AccountUsage {
             account_id: account.clone(),
+            limit_reached: hidden || windows.iter().any(|window| window.limit_reached),
             windows,
             message,
         })
@@ -499,6 +501,32 @@ impl AccountResolver for Accounts {
         provider: ProviderKind,
     ) -> Result<Option<SessionConfigPropertySchema>> {
         self.session_config_property(owner, provider).await
+    }
+
+    async fn after_limit(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+    ) -> Result<Option<LimitReached>> {
+        self.next_in_pool(owner, account).await
+    }
+
+    async fn move_session(
+        &self,
+        from: &AccountLaunch,
+        to: &AccountId,
+        session: &str,
+    ) -> Result<()> {
+        // Claude keeps its sessions in one place for all accounts.
+        let Some(home) = from.env.get(CODEX_HOME_ENV) else {
+            return Ok(());
+        };
+        let from = PathBuf::from(home.expose());
+        let to = codex::home(&self.codex_root, to)?;
+        let session = session.to_owned();
+        tokio::task::spawn_blocking(move || codex::move_session(&from, &to, &session))
+            .await
+            .map_err(join_error)?
     }
 
     fn note_update(&self, account: &AccountId, began: Instant, params: &serde_json::Value) {

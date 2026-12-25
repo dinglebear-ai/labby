@@ -69,6 +69,12 @@ enum Job {
     EndHold,
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
+    /// A turn was refused at a limit of `account`: move the session to the next
+    /// account of its pool, once `turn` is over.
+    AtLimit {
+        account: AccountId,
+        turn: Option<String>,
+    },
     /// Write the session's title and working directories to the index.
     Persist,
     /// Write the session's extras beside the index.

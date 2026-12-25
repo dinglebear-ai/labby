@@ -188,7 +188,7 @@ async fn usage_is_the_owners_alone_and_goes_with_the_account() {
 
 #[test]
 fn codex_windows_are_named_by_their_length_and_model() {
-    let (windows, message) = codex_reading(&json!({
+    let ((windows, message), hidden) = codex_reading(&json!({
         "rateLimits": { "primary": { "usedPercent": 1 } },
         "rateLimitsByLimitId": {
             "codex": {
@@ -227,11 +227,12 @@ fn codex_windows_are_named_by_their_length_and_model() {
         message.as_deref(),
         Some("Codex says the limit for Small is reached")
     );
+    assert!(hidden);
 }
 
 #[test]
 fn a_block_of_the_whole_codex_account_is_not_hidden_by_one_models_limit() {
-    let (_, message) = codex_reading(&json!({
+    let ((_, message), hidden) = codex_reading(&json!({
         "ordinaryUsageAllowed": false,
         "rateLimitsByLimitId": {
             "codex": { "limitName": "Codex", "primary": { "usedPercent": 40 } },
@@ -242,11 +243,12 @@ fn a_block_of_the_whole_codex_account_is_not_hidden_by_one_models_limit() {
         message.as_deref(),
         Some("Codex says this account has reached a limit")
     );
+    assert!(hidden);
 }
 
 #[test]
 fn codex_limits_without_a_name_go_by_their_id_and_keep_their_order() {
-    let (windows, _) = codex_reading(&json!({
+    let ((windows, _), _) = codex_reading(&json!({
         "rateLimitsByLimitId": {
             "b": { "primary": { "usedPercent": -5, "windowDurationMins": 300 } },
             "a": { "primary": { "usedPercent": "odd" }, "secondary": { "usedPercent": 2, "windowDurationMins": 300 } },
@@ -276,6 +278,7 @@ fn a_codex_spending_limit_is_a_limit_too() {
             },
             "spendControlReached": reached,
         }}))
+        .0
     };
     let (windows, message) = read("20", 75, false);
     assert_eq!(
@@ -312,8 +315,9 @@ fn codex_answers_without_windows_say_so() {
             "reached a limit",
         ),
     ] {
-        let (_, message) = codex_reading(&answer);
+        let ((_, message), hidden) = codex_reading(&answer);
         assert!(message.unwrap().contains(says), "{answer}");
+        assert_eq!(hidden, says == "reached a limit", "{answer}");
     }
 }
 

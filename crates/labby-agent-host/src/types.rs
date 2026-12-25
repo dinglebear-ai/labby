@@ -682,6 +682,18 @@ pub trait SessionStore: Send + Sync {
     }
 }
 
+/// What becomes of a chat whose account has reached its limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitReached {
+    /// The owner's name for the account.
+    pub account: String,
+    /// The owner's name for the pool it is in.
+    pub pool: String,
+    /// The account the chat goes on under, and its name. `None` when no other
+    /// one of the pool can take it.
+    pub next: Option<(AccountId, String)>,
+}
+
 /// Chooses the account a session runs under. Implemented by accounts; the
 /// host calls it before [`ProviderRuntime::start`].
 pub trait AccountResolver: Send + Sync {
@@ -708,6 +720,27 @@ pub trait AccountResolver: Send + Sync {
     /// runs under `account` and began to start at `began`. They can say how
     /// much of its plan is left. Called for every update, so it must not block.
     fn note_update(&self, _account: &AccountId, _began: Instant, _params: &Value) {}
+
+    /// A turn under `account` was refused at a limit of its plan. `None` leaves
+    /// the chat where it is.
+    fn after_limit(
+        &self,
+        _owner: &OwnerId,
+        _account: &AccountId,
+    ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
+        async { Ok(None) }
+    }
+
+    /// Let the agent find `session`, its own id for a stopped session, when it
+    /// starts under `to` instead of `from`.
+    fn move_session(
+        &self,
+        _from: &AccountLaunch,
+        _to: &AccountId,
+        _session: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
 }
 
 impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
@@ -730,6 +763,23 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
 
     fn note_update(&self, account: &AccountId, began: Instant, params: &Value) {
         (**self).note_update(account, began, params);
+    }
+
+    fn after_limit(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+    ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
+        (**self).after_limit(owner, account)
+    }
+
+    fn move_session(
+        &self,
+        from: &AccountLaunch,
+        to: &AccountId,
+        session: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        (**self).move_session(from, to, session)
     }
 }
 

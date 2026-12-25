@@ -82,7 +82,7 @@ pub(super) struct SessionEntry {
     pub(super) attached: bool,
     /// Whether the agent can open this session again after it stops. One that
     /// cannot is not stopped for being idle: the conversation would be lost.
-    reopens: bool,
+    pub(super) reopens: bool,
     /// How many times this session's adapter has exited, so a start that
     /// raced an exit can tell.
     pub(super) exits: u64,
@@ -106,7 +106,7 @@ pub(super) struct SessionEntry {
     /// The last title that was not a client's.
     agent_title: Option<String>,
     /// Its agent is going back to where a client cut the history.
-    rewinding: bool,
+    pub(super) rewinding: bool,
     /// Settings a restarted agent could not go back to. The next message is
     /// held back to show them.
     lost: BTreeMap<String, Lost>,
@@ -2089,6 +2089,13 @@ impl Core {
     pub(super) fn account_of(&self, uri: &str) -> Option<(AccountId, Instant)> {
         let entry = self.sessions.get(uri)?;
         Some((entry.record.as_ref()?.account.clone()?, entry.began))
+    }
+
+    /// The turn the session's own chat is on.
+    pub(super) fn active_turn(&self, uri: &str) -> Option<String> {
+        let chat = self.sessions.get(uri)?.state.default_chat.as_ref()?;
+        let turn = self.chats.get(chat)?.state.active_turn.as_ref()?;
+        Some(turn.id.clone())
     }
 
     /// The session's index row with its title and working directories as the
