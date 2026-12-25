@@ -93,8 +93,16 @@ The binary includes the shipped snippets and their JSON fixtures. User snippets 
 
 ## Selected-Daemon CLI Execution
 
-`labby snippet run` keeps selecting source from the CLI's local snippet store
-when a daemon is selected. It sends that source to native `snippets.exec` with
+A configured Labby server (`--server`, `--context`, a selected context, or
+`LABBY_SERVER_URL`) owns the snippet store. Every `labby snippet` command then
+works on that server: `list`, `get`, `add`, `validate`, `remove`, `run`, `test`
+and `fixture`. The commands neither read nor change this machine's snippets, and
+the confirmation question, the dry-run preview and the result name the server
+(`server` in JSON output).
+
+With no configured server the commands use the local store. If a Labby daemon
+runs on this machine, `labby snippet run` (and `test --live`) then executes there
+but keeps selecting source from the CLI's local snippet store. It sends that source to native `snippets.exec` with
 an optional `body`, rather than using generic `codemode`. `source_format` is
 `markdown` by default or `javascript` for legacy bare `.js` files; frontmatter
 declarations remain authoritative in either format. The daemon validates

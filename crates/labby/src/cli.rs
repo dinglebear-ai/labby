@@ -133,7 +133,7 @@ pub enum Command {
     /// Execute Code Mode and manage its settings, UI, and upstream hints.
     #[cfg(feature = "gateway")]
     Code(server::CodeArgs),
-    /// Manage saved executable snippets in the local installation.
+    /// Manage saved executable snippets: on the configured Labby server, or else in the local installation.
     #[cfg(feature = "gateway")]
     #[command(name = "snippet")]
     Snippets(snippets::SnippetsArgs),

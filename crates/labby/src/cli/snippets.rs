@@ -7,7 +7,10 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
-use crate::cli::helpers::{print_dry_run, run_action_command, run_confirmable_action_command};
+use crate::cli::helpers::{
+    print_dry_run, print_dry_run_on, run_action_command, run_confirmable_action_command,
+    run_confirmable_action_command_on,
+};
 use crate::config::LabConfig;
 use crate::output::OutputFormat;
 
@@ -48,7 +51,7 @@ pub struct SnippetFixtureArgs {
     /// Compare current contracts with a saved fixture; never execute tools.
     #[arg(long, conflicts_with_all = ["output", "results"])]
     pub check: Option<PathBuf>,
-    /// Saved schema map keyed by upstream::tool; uses no gateway when supplied.
+    /// Saved schema map keyed by upstream::tool, used instead of the gateway's live schemas.
     #[arg(long)]
     pub schemas: Option<PathBuf>,
     /// Synthetic result overrides keyed by upstream::tool.
@@ -309,6 +312,15 @@ fn remote_target_configured(config: &LabConfig) -> bool {
             .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
 }
 
+/// Name the server in what it answered, so output from its store cannot be
+/// taken for this machine's.
+fn answered_by(server: &str, mut report: Value) -> Value {
+    if let Some(object) = report.as_object_mut() {
+        object.insert("server".into(), server.into());
+    }
+    report
+}
+
 /// Runs and tests can take as long as Code Mode allows; store reads and
 /// writes keep the client's ordinary bound.
 const REMOTE_EXECUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(10);
@@ -325,8 +337,10 @@ async fn run_on_remote_store(
         other => other,
     };
     let (action, params, yes, dry_run) = snippet_action(command)?;
+    let server = labby_runtime::redact::redact_url(live.server_url());
+    let server = server.as_str();
     if dry_run {
-        print_dry_run("snippets", &action, &params, format)?;
+        print_dry_run_on(Some(server), "snippets", &action, &params, format)?;
         return Ok(ExitCode::SUCCESS);
     }
     let live = if matches!(action.as_str(), "snippets.exec" | "snippets.test") {
@@ -335,14 +349,19 @@ async fn run_on_remote_store(
         live
     };
     if action == "snippets.remove" {
-        return run_confirmable_action_command(
+        return run_confirmable_action_command_on(
+            Some(server),
             "snippets",
             crate::dispatch::snippets::ACTIONS,
             action,
             params,
             yes,
             format,
-            |action, params| async move { live.dispatch_snippets_action(&action, params).await },
+            |action, params| async move {
+                live.dispatch_snippets_action(&action, params)
+                    .await
+                    .map(|report| answered_by(server, report))
+            },
         )
         .await;
     }
@@ -359,7 +378,7 @@ async fn run_on_remote_store(
             if action == "snippets.test" {
                 failed_flag.set(report["passed"] != true);
             }
-            Ok(report)
+            Ok(answered_by(server, report))
         },
     )
     .await?;
@@ -388,6 +407,7 @@ async fn test_all_on_remote_store(
             .dispatch_snippets_action("snippets.list", json!({}))
             .await?,
     )?;
+    let server = labby_runtime::redact::redact_url(live.server_url());
     let live = live.with_dispatch_timeout(REMOTE_EXECUTION_TIMEOUT);
     let mut results = Vec::with_capacity(names.len());
     for name in names {
@@ -403,7 +423,8 @@ async fn test_all_on_remote_store(
         results.push(report);
     }
     let passed = !results.is_empty() && results.iter().all(|value| value["passed"] == true);
-    crate::output::print(&json!({"passed": passed, "results": results}), format)?;
+    let report = answered_by(&server, json!({"passed": passed, "results": results}));
+    crate::output::print(&report, format)?;
     Ok(remote_test_exit_code(passed))
 }
 
@@ -440,8 +461,11 @@ async fn generate_fixture(
         && !live.allows_local_fallback()
     {
         validate_remote_team_selection(team_id)?;
-        live.dispatch_snippets_action("snippets.fixture", params)
-            .await?
+        answered_by(
+            &labby_runtime::redact::redact_url(live.server_url()),
+            live.dispatch_snippets_action("snippets.fixture", params)
+                .await?,
+        )
     } else if !saved {
         if let Some(live) = crate::live_gateway::detect(config, "cli").await? {
             validate_remote_team_selection(team_id)?;

@@ -87,15 +87,43 @@ pub fn print_dry_run(
     params: &Value,
     format: OutputFormat,
 ) -> Result<()> {
-    let preview = dry_run_value(service, action, params);
+    print_dry_run_on(None, service, action, params, format)
+}
+
+/// [`print_dry_run`] for a command whose destination is a Labby server: the
+/// preview names the server that would be changed.
+pub fn print_dry_run_on(
+    server: Option<&str>,
+    service: &str,
+    action: &str,
+    params: &Value,
+    format: OutputFormat,
+) -> Result<()> {
+    let mut preview = dry_run_value(service, action, params);
+    if let Some(server) = server {
+        preview["server"] = server.into();
+    }
     if format.is_json() {
         return print(&preview, format);
     }
     use std::io::Write as _;
     let theme = CliTheme::from_context(format.render_context());
     writeln!(std::io::stdout().lock(), "{} {}", theme.warn("[dry-run]"),
-        theme.muted(format!("would dispatch {service} action `{action}`; no operation was executed. Redacted parameters: {}", preview["params"])))?;
+        theme.muted(format!("would dispatch {service} action `{action}`{}; no operation was executed. Redacted parameters: {}", on_server(server), preview["params"])))?;
     Ok(())
+}
+
+fn on_server(server: Option<&str>) -> String {
+    server.map_or_else(String::new, |server| {
+        format!(" on the Labby server {server}")
+    })
+}
+
+fn confirmation_prompt(server: Option<&str>, service: &str, action: &str) -> String {
+    format!(
+        "{service} action `{action}`{} is destructive. Continue?",
+        on_server(server)
+    )
 }
 
 use crate::output::{OutputFormat, print};
@@ -160,6 +188,29 @@ where
     F: FnOnce(String, Value) -> Fut,
     Fut: Future<Output = Result<Value, ToolError>>,
 {
+    run_confirmable_action_command_on(
+        None, service, actions, action, params, yes, format, dispatch,
+    )
+    .await
+}
+
+/// [`run_confirmable_action_command`] for a command whose destination is a
+/// Labby server: the question and its refusal name the server.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_confirmable_action_command_on<F, Fut>(
+    server: Option<&str>,
+    service: &'static str,
+    actions: &[ActionSpec],
+    action: String,
+    params: Value,
+    yes: bool,
+    format: OutputFormat,
+    dispatch: F,
+) -> Result<ExitCode>
+where
+    F: FnOnce(String, Value) -> Fut,
+    Fut: Future<Output = Result<Value, ToolError>>,
+{
     if !yes
         && actions
             .iter()
@@ -174,13 +225,11 @@ where
             );
             return Err(ToolError::Sdk {
                 sdk_kind: "confirmation_required".to_string(),
-                message: format!("Action `{action}` was not executed because interactive confirmation is disabled. Review its effects and pass --yes to confirm."),
+                message: format!("Action `{action}`{} was not executed because interactive confirmation is disabled. Review its effects and pass --yes to confirm.", on_server(server)),
             }.into());
         }
         let confirmed = Confirm::new()
-            .with_prompt(format!(
-                "{service} action `{action}` is destructive. Continue?"
-            ))
+            .with_prompt(confirmation_prompt(server, service, &action))
             .default(false)
             .interact()
             .map_err(|e| anyhow::anyhow!("failed to read confirmation: {e}"))?;
@@ -309,6 +358,19 @@ mod tests {
         assert!(logs.contains("\"action\":\"snippets.get\""));
         assert!(logs.contains("\"kind\":\"missing_param\""));
     }
+
+    #[test]
+    fn confirmation_names_the_server_it_reaches() {
+        assert_eq!(
+            confirmation_prompt(None, "snippets", "snippets.remove"),
+            "snippets action `snippets.remove` is destructive. Continue?"
+        );
+        assert_eq!(
+            confirmation_prompt(Some("http://labby.test/"), "snippets", "snippets.remove"),
+            "snippets action `snippets.remove` on the Labby server http://labby.test/ is destructive. Continue?"
+        );
+    }
+
     #[test]
     fn previews_are_bounded_and_redact_nested_credentials_and_stdio_arguments() {
         let params = serde_json::json!({"spec": {

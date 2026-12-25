@@ -37,7 +37,7 @@ Help and completion work without a running gateway, a valid configuration file, 
 | `loadout` | Reusable capability selections; `set` patches only supplied fields. |
 | `auth` | Operator login, offline bootstrap, owner linking, moving people to another login, callback relays, and explicitly separate shared-provider revocation. |
 | `code` | Bounded catalog search/schema inspection, source execution, settings, UI, and metadata hints. |
-| `snippet` | Saved executable snippets in the local installation. |
+| `snippet` | Saved executable snippets: on the configured Labby server, or else in the local installation. |
 | `skill` | Local registry reads and daemon-backed upstream trust/exposure policy. |
 | `doctor` | Configuration, environment, authentication, proxy, and relay diagnosis. |
 | `logs` | Bounded local rolling process-log queries; explicit deployment journal access. |
@@ -90,7 +90,7 @@ Contexts occupy only the `[cli]` table of the canonical host `config.toml`. Writ
 
 `config show` emits a redacted snapshot; `config check` validates it without writing or loading environment overrides, names the key and line of a bad value without repeating the value, and lists keys Labby ignores under `warnings`. These and context reads work without a daemon. Explicit remote selectors on host-local operations are rejected rather than silently ignored. An implicit saved context does not retarget local host administration.
 
-Local snippet operations and local skill reads remain local. Private/shared artifact-backed skills still require the appropriate authenticated HTTP or MCP adapter. Renaming a command does not change its caller scope.
+`snippet` commands use one store. When a Labby server is configured (`--server`, `--context`, a selected context, or `LABBY_SERVER_URL`), every `snippet` command, `add` and `remove` included, works on that server's store and never on this machine's. The confirmation question, the dry-run preview and the result then name the server; JSON output carries it as `server`. Without a configured server they use the local store. Local skill reads remain local. Private/shared artifact-backed skills still require the appropriate authenticated HTTP or MCP adapter. Renaming a command does not change its caller scope.
 
 Code Mode selects its target before executing. Once a remote execution is attempted, any failure is returned without a local replay. A transport error can mean that side effects occurred before the response was lost. Inspect state and correlated logs before deciding whether to retry. Local execution remains possible only when no daemon was selected.
 
@@ -188,7 +188,7 @@ Named contexts, guided creation, cached completion, explicit duration units, and
 
 ## Verification
 
-`crates/labby/tests/cli_contract.rs` verifies public naming, fully qualified help for every public path, offline help with invalid configuration, canonical operands, migration errors, clean JSON, redacted previews, bounded logs, and correlation evidence. CLI unit tests preserve typed lowering and patch/replacement behavior; execution tests prove that a remote failure cannot invoke the local broker. Contract tests compare the complete JSON inventory exactly, inject invalid command names and aliases as negative controls, and verify that the controls fail for the intended reason. They snapshot actual installation files around offline discovery, preview, and refused removal, then prove confirmed removal really changes state. Mock gateway request counts assert local snippet administration performs no network requests. The plugin-validation recipe is parsed by the real CLI so stale command spellings fail the suite.
+`crates/labby/tests/cli_contract.rs` verifies public naming, fully qualified help for every public path, offline help with invalid configuration, canonical operands, migration errors, clean JSON, redacted previews, bounded logs, and correlation evidence. CLI unit tests preserve typed lowering and patch/replacement behavior; execution tests prove that a remote failure cannot invoke the local broker. Contract tests compare the complete JSON inventory exactly, inject invalid command names and aliases as negative controls, and verify that the controls fail for the intended reason. They snapshot actual installation files around offline discovery, preview, and refused removal, then prove confirmed removal really changes state. They also assert that snippet commands with a configured server never fall back to the local store. The plugin-validation recipe is parsed by the real CLI so stale command spellings fail the suite.
 
 `cli_workflows` verifies context persistence, destination/Team/credential isolation, noninteractive creation, redacted config reads, and duration conversion. `cli_completion` verifies cache expiry, corruption, authority separation, partial refresh, and generated shell wrapper behavior. `cli_lifecycle` checks observed completion, per-target outcomes, mutation counts, and actual persisted log records, including numeric elapsed time and matching request IDs. Shared gateway tests exercise real manager idempotence, bounded restart dispatch, in-flight deduplication, and completion after callers stop waiting.
 
