@@ -1,7 +1,6 @@
 'use client'
 
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { toast } from 'sonner'
 import {
   AlertTriangle,
   Check,
@@ -1375,6 +1374,7 @@ function HistoryNote() {
 
 function CodeBlock({ value }: { value: string }) {
   const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState<string | null>(null)
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Cancelled-flag pattern (see McpUiResourcePanel): the clipboard promise can
   // resolve after unmount, and its .then must neither set state nor schedule
@@ -1403,8 +1403,14 @@ function CodeBlock({ value }: { value: string }) {
         aria-label="Copy"
         title="Copy"
         onClick={() => {
+          setCopyError(null)
+          if (!navigator.clipboard) {
+            // Browsers withhold the clipboard from pages that are not served over HTTPS.
+            setCopyError('Clipboard access is unavailable in this browser.')
+            return
+          }
           void navigator.clipboard
-            ?.writeText(value)
+            .writeText(value)
             .then(() => {
               if (cancelledRef.current) return
               setCopied(true)
@@ -1415,9 +1421,13 @@ function CodeBlock({ value }: { value: string }) {
               }, 1200)
             })
             .catch((error) => {
-              toast.error('Could not copy Code Mode output', {
-                description: error instanceof Error ? error.message : 'Clipboard access is unavailable in this browser.',
-              })
+              if (cancelledRef.current) return
+              setCopied(false)
+              setCopyError(
+                error instanceof Error && error.message
+                  ? error.message
+                  : 'Clipboard access is unavailable in this browser.',
+              )
             })
         }}
         className="absolute right-1.5 top-1.5 flex size-5 cursor-pointer items-center justify-center rounded border border-transparent text-aurora-text-muted transition-colors hover:border-aurora-border-strong hover:text-aurora-text-primary"
@@ -1428,6 +1438,12 @@ function CodeBlock({ value }: { value: string }) {
           <Copy className="size-3" strokeWidth={1.75} />
         )}
       </button>
+      {/* Shown here because this page renders outside the admin layout that hosts toasts. */}
+      {copyError ? (
+        <p role="alert" className="mt-1 text-[11px] text-aurora-error">
+          Could not copy: {copyError}
+        </p>
+      ) : null}
     </div>
   )
 }

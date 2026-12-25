@@ -936,6 +936,38 @@ test('restarts copy feedback and clears its timer on unmount', async () => {
   await new Promise((resolve) => setTimeout(resolve, 650))
 })
 
+test('a copy that fails says so next to the block, and a later copy clears it', async () => {
+  installTestDom()
+  const setClipboard = (value: unknown) =>
+    Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value })
+  const { container, unmount } = await renderClient(
+    <CodeModeInspector
+      initialTrace={{
+        kind: 'code_mode_execute_trace',
+        call_count: 1,
+        calls: [{ id: 'arcane::containers', ok: true, elapsed_ms: 96, params: { action: 'list' } }],
+      }}
+    />,
+  )
+  const alert = () => container.querySelector('[role="alert"]')?.textContent
+  await clickButton(container, (text) => text.includes('containers'))
+
+  setClipboard(undefined)
+  await clickButtonByLabel(container, 'Copy')
+  assert.equal(alert(), 'Could not copy: Clipboard access is unavailable in this browser.')
+
+  setClipboard({ writeText: async () => { throw new Error('Write permission denied.') } })
+  await clickButtonByLabel(container, 'Copy')
+  assert.equal(alert(), 'Could not copy: Write permission denied.')
+  assert.equal(container.querySelector('button[aria-label="Copy"] .lucide-check'), null)
+
+  setClipboard({ writeText: async () => undefined })
+  await clickButtonByLabel(container, 'Copy')
+  assert.equal(alert(), undefined)
+  assert.ok(container.querySelector('button[aria-label="Copy"] .lucide-check'))
+  await unmount()
+})
+
 test('unmounting while a copy is pending neither warns nor schedules feedback', async () => {
   installTestDom()
   let resolveWrite: (() => void) | undefined
