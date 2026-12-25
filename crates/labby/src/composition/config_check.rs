@@ -170,6 +170,15 @@ pub(crate) fn validate_startup_config(config: &LabConfig) -> Vec<ConfigProblem> 
     } else {
         false
     };
+    problems.extend(
+        crate::config::retired_service_references(config)
+            .into_iter()
+            .map(|(_, message)| ConfigProblem {
+                code: "config_service_retired",
+                fatal: false,
+                message,
+            }),
+    );
     // Non-fatal: a rejected source starts serve with that source disabled on
     // every Artifact path; a construction failure starts serve with Artifact
     // services unavailable.
