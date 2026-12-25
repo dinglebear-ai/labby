@@ -1,6 +1,5 @@
 'use client'
 
-import Link from 'next/link'
 import { Bot } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
@@ -29,7 +28,6 @@ export function FleetSheet() {
         eyebrow="Workspace"
         title="Devices"
         sub="Devices, the agents running on them, and the servers they reach. Close this sheet for the live map."
-        actions={<Link href="/settings/devices/" className="orbit-btn orbit-btn-outline">Add a device</Link>}
       />
       <OrbitTable
         columns={columns}

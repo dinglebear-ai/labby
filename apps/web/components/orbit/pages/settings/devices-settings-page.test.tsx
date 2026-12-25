@@ -14,7 +14,7 @@ test.afterEach(() => {
 })
 
 type Call = { url: string; action: string; params: Record<string, unknown> }
-type Reply = (call: Call) => Response | undefined
+type Reply = (call: Call) => Response | Promise<Response> | undefined
 
 const FINGERPRINT = 'SHA256:made-up-fingerprint'
 const known = { host_key: { known: true }, signed_in: true }
@@ -62,6 +62,7 @@ async function open(reply: Reply) {
       })
     },
     submit: async () => {
+      // The accounts' form comes before the one for a device.
       await act(async () => { document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
       await settle()
     },
@@ -86,6 +87,7 @@ test('a known host is added with nothing but its name, shows its step, then open
     assert.deepEqual(page.sent('devices.check').map((call) => call.params), [{ ssh: 'dev' }])
     assert.deepEqual(page.sent('devices.add').map((call) => call.params), [{ ssh: 'dev', name: 'dev' }])
     assert.match(page.text(), /Step 3 of 6: Installing Node\.js/)
+    assert.match(page.container.querySelector('[role=status]')?.textContent ?? '', /dev: Step 3 of 6/)
     assert.equal(page.button('Remove dev'), undefined)
     assert.equal(page.input('device-ssh').value, '')
     listed = [{ name: 'dev', ssh: 'dev', state: 'ready' }]
@@ -207,26 +209,173 @@ test('removing asks first, and only an unreachable device can be forgotten', asy
   } finally { await page.unmount() }
 })
 
-test('signing in on a device never touches this gateway’s accounts', async () => {
-  const later = new Date(Date.now() + 900_000).toISOString()
-  const account = { id: 'id-1', provider: 'claude', label: 'work', is_default: true, created_at: '2026-12-01T09:00:00Z' }
+const old = { name: 'old', ssh: 'old', state: 'ready', online: true, version: '3.0.0' }
+const claude = { id: 'id-1', provider: 'claude', label: 'work', is_default: false, created_at: '2026-12-01T09:00:00Z' }
+const signIn = { expires_at: new Date(Date.now() + 900_000).toISOString(), sign_in_id: 's-1', provider: 'claude', url: 'https://claude.example/oauth', needs_code: true }
+
+test('every account action, and the token, goes to the open device and never to this gateway', async () => {
+  let listed: unknown[] = []
+  const answers: Record<string, () => unknown> = {
+    'devices.list': () => ({ devices: [ready, old] }),
+    'accounts.list': () => listed,
+    'accounts.sign_in': () => signIn,
+    'accounts.sign_in_finish': () => { listed = [claude]; return { status: 'done', account: claude } },
+    'accounts.sign_in_cancel': () => ({}),
+    'accounts.add': () => ({ account: claude }),
+    'accounts.check': () => ({ account_id: 'id-1', ready: true, message: 'ready' }),
+    'accounts.set_default': () => claude,
+    'accounts.remove': () => claude,
+  }
+  const page = await open((call) => {
+    const answer = answers[call.action.replace('agent_host.', '')]
+    return answer && Response.json(answer())
+  })
+  const signInFromForm = async () => { await page.type('agent-account-label', 'work'); await page.submit() }
+  try {
+    await page.click('Accounts on dev')
+    await signInFromForm()
+    await page.type('agent-sign-in-code', 'made-up#code')
+    await page.submit()
+    assert.match(page.text(), /Signed in to Claude work/)
+    await page.click('Check Claude work')
+    await page.click('Make Claude work the default')
+    await signInFromForm()
+    await page.click('Cancel')
+    await page.click('Paste a token instead')
+    await page.type('agent-account-label', 'work')
+    await page.type('agent-account-token', 'made-up-token-for-tests')
+    await page.submit()
+    await page.click('Remove Claude work')
+    await page.click('Remove account')
+    for (const action of Object.keys(answers).filter((name) => name.startsWith('accounts.'))) {
+      const sent = page.sent(action)
+      assert.ok(sent.length > 0, `${action} was not sent`)
+      for (const call of sent) assert.match(call.url, /\/v1\/agent-host\/peers\/dev$/, action)
+    }
+    await page.click('Accounts on old')
+    assert.match(page.sent('accounts.list').at(-1)?.url ?? '', /\/peers\/old$/)
+    assert.match(page.text(), /Accounts on old/)
+    assert.doesNotMatch(page.text(), /Accounts on dev/)
+  } finally { await page.unmount() }
+})
+
+test('closing the accounts stops a sign-in that is still waiting, also one that only just started', async () => {
+  let start: (reply: Response) => void = () => undefined
   const page = await open((call) => {
     if (call.action === 'agent_host.devices.list') return Response.json({ devices: [ready] })
-    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ expires_at: later, sign_in_id: 's-1', provider: 'claude', url: 'https://claude.example/oauth', needs_code: true })
-    if (call.action === 'agent_host.accounts.sign_in_finish') return Response.json({ status: 'done', account })
+    if (call.action === 'agent_host.accounts.sign_in') return new Promise<Response>((resolve) => { start = resolve })
+    if (call.action === 'agent_host.accounts.sign_in_cancel') return Response.json({})
+    return undefined
+  })
+  const begin = async () => { await page.click('Accounts on dev'); await page.type('agent-account-label', 'work'); await page.submit() }
+  try {
+    await begin()
+    start(Response.json(signIn))
+    await page.settle()
+    assert.ok(page.input('agent-sign-in-code'))
+    await page.click('Accounts on dev')
+    assert.equal(page.sent('accounts.sign_in_cancel').length, 1)
+    await begin()
+    await page.click('Accounts on dev')
+    start(Response.json(signIn))
+    await page.settle()
+    assert.equal(page.sent('accounts.sign_in_cancel').length, 2)
+  } finally { await page.unmount() }
+})
+
+test('a device that gets ready leaves the open accounts alone, and one that moved to another host does not', async () => {
+  let listed: unknown[] = [ready]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.devices.list') return Response.json({ devices: listed })
+    if (call.action === 'agent_host.devices.check') return Response.json(known)
+    if (call.action === 'agent_host.devices.add') return Response.json({ name: 'old', ssh: 'old', state: 'installing' })
     return undefined
   })
   try {
     await page.click('Accounts on dev')
-    await page.type('agent-account-label', 'work')
-    await page.submit()
-    await page.type('agent-sign-in-code', 'made-up#code')
-    await page.submit()
-    assert.match(page.text(), /Signed in to Claude work|No accounts yet/)
-    const calls = ['accounts.list', 'accounts.sign_in', 'accounts.sign_in_finish'].flatMap(page.sent)
-    assert.ok(calls.length >= 4)
-    for (const call of calls) assert.match(call.url, /\/v1\/agent-host\/peers\/dev$/)
+    await page.type('agent-account-label', 'half typed')
+    await page.type('device-ssh', 'old')
+    await act(async () => { document.getElementById('device-ssh')!.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    listed = [ready, old]
+    await page.settle(2100)
+    assert.ok(page.button('Accounts on old'))
+    assert.match(page.text(), /Accounts on dev/)
+    assert.equal(page.input('agent-account-label').value, 'half typed')
+    listed = [{ ...ready, ssh: 'other' }, old]
+    document.dispatchEvent(new Event('visibilitychange'))
+    await page.settle()
+    assert.equal(page.input('agent-account-label').value, '')
   } finally { await page.unmount() }
+})
+
+test('a failed removal is only removed again, never installed again', async () => {
+  let listed: unknown[] = [ready]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.devices.list') return Response.json({ devices: listed })
+    if (call.action === 'agent_host.devices.remove') {
+      listed = [{ ...ready, online: undefined, state: 'failed', error: { kind: 'device_unreachable', message: 'dev does not answer' } }]
+      return Response.json({ ...ready, state: 'removing' })
+    }
+    return undefined
+  })
+  try {
+    await page.click('Remove dev')
+    await page.click('Remove device')
+    assert.match(page.alert(), /dev does not answer/)
+    assert.equal(page.button('Try dev again'), undefined)
+    assert.ok(page.button('Remove dev'))
+    assert.ok(page.button('Forget dev'))
+  } finally { await page.unmount() }
+})
+
+test('a device that is ready is not installed again from the form', async () => {
+  const page = await open((call) => call.action === 'agent_host.devices.list' ? Response.json({ devices: [ready] }) : undefined)
+  try {
+    await page.type('device-ssh', 'dev')
+    await page.submit()
+    assert.match(page.alert(), /already have a device named dev/)
+    assert.equal(page.sent('devices.check').length, 0)
+  } finally { await page.unmount() }
+})
+
+test('a list asked for before an add does not hide the new device', async () => {
+  let slow: ((reply: Response) => void) | undefined
+  let lists = 0
+  // Another one is installing, so the page keeps asking at the same pace.
+  const devices = [{ name: 'other', ssh: 'other', state: 'installing' }]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.devices.list') return ++lists === 2 ? new Promise<Response>((resolve) => { slow = resolve }) : Response.json({ devices })
+    if (call.action === 'agent_host.devices.check') return Response.json(known)
+    if (call.action === 'agent_host.devices.add') return Response.json({ name: 'dev', ssh: 'dev', state: 'installing' })
+    return undefined
+  })
+  try {
+    await page.type('device-ssh', 'dev')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await page.submit()
+    assert.match(page.text(), /dev: Connecting/)
+    slow!(Response.json({ devices }))
+    await page.settle()
+    assert.match(page.text(), /dev: Connecting/)
+  } finally { await page.unmount() }
+})
+
+test('a hidden or closed page asks for nothing', async () => {
+  const page = await open((call) => call.action === 'agent_host.devices.list' ? Response.json({ devices: [{ name: 'dev', ssh: 'dev', state: 'installing' }] }) : undefined)
+  const hide = (hidden: boolean) => { Object.defineProperty(document, 'hidden', { configurable: true, value: hidden }); document.dispatchEvent(new Event('visibilitychange')) }
+  try {
+    hide(true)
+    await page.settle(2300)
+    assert.equal(page.sent('devices.list').length, 1)
+    hide(false)
+    await page.settle()
+    assert.equal(page.sent('devices.list').length, 2)
+  } finally {
+    await page.unmount()
+    hide(false)
+  }
+  await new Promise((resolve) => setTimeout(resolve, 2300))
+  assert.equal(page.sent('devices.list').length, 2)
 })
 
 test('a gateway without agent sessions says so and offers no form', async () => {
@@ -240,7 +389,7 @@ test('a gateway without agent sessions says so and offers no form', async () => 
 test('a name is suggested from the host', async () => {
   const { suggestedName } = await import('./devices-settings-page')
   assert.deepEqual(
-    ['dev', 'me@Build-1.example.com:2222', 'ssh://me@box', '10.0.0.5', 'me@', 'my_host'].map(suggestedName),
-    ['dev', 'build-1', 'box', '10-0-0-5', '', 'my-host'],
+    ['dev', 'me@Build-1.example.com', '10.0.0.5', 'me@', 'my_host'].map(suggestedName),
+    ['dev', 'build-1', '10-0-0-5', '', 'my-host'],
   )
 })

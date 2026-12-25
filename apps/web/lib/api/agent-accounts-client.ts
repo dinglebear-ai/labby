@@ -63,10 +63,10 @@ export class AgentAccountsApiError extends Error implements ServiceActionError {
   }
 }
 
-/** Whether the connection, or a proxy on the way, dropped a call the server may still be answering. */
+/** Whether the connection, a proxy on the way or the way to a device dropped a call the server may still be answering. */
 export function isDroppedCall(reason: unknown): boolean {
   if (!(reason instanceof AgentAccountsApiError)) return false
-  return reason.code === 'backend_unreachable' || (reason.code === undefined && [502, 503, 504].includes(reason.status))
+  return reason.code === 'backend_unreachable' || reason.code === 'device_unreachable' || (reason.code === undefined && [502, 503, 504].includes(reason.status))
 }
 
 const MOCK_ACCOUNTS: AgentAccount[] = [

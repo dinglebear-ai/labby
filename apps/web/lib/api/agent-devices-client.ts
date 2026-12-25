@@ -19,9 +19,6 @@ export interface SshCheck {
   host_key: { known: boolean; type?: string; fingerprint?: string }
   /** False while the host key is not known: Labby does not try. */
   signed_in: boolean
-  os?: string
-  arch?: string
-  user?: string
 }
 
 const mocked = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
@@ -32,8 +29,8 @@ export async function listAgentDevices(signal?: AbortSignal): Promise<AgentDevic
 }
 
 /** Whether Labby can sign in to a host, and its key if that is new. */
-export function checkSshHost(ssh: string, signal?: AbortSignal): Promise<SshCheck> {
-  return agentHostAction('devices.check', { ssh }, { signal })
+export function checkSshHost(ssh: string): Promise<SshCheck> {
+  return agentHostAction('devices.check', { ssh })
 }
 
 /** Start installing Labby there. `fingerprint` is the new host key the person confirmed. */

@@ -34,10 +34,15 @@ const named = (account: AgentAccount): string => `${PROVIDER_NAMES[account.provi
 
 type Notice = { ok: boolean; text: string }
 
-function loadFailure(reason: unknown): string {
+function loadFailure(reason: unknown, device?: string): string {
   return reason instanceof AgentAccountsApiError && reason.status === 404
-    ? 'This gateway does not run agent sessions, so it keeps no agent accounts.'
+    ? `${device ?? 'This gateway'} does not run agent sessions, so it keeps no agent accounts.`
     : getErrorMessage(reason, 'Could not load your agent accounts.')
+}
+
+/** It ends by itself after a while if this does not reach the server. */
+function stopSignIn(id: string, device?: string): void {
+  cancelAgentSignIn(id, device).catch(() => undefined)
 }
 
 /** Settings › Agent accounts: the caller's Claude and Codex logins for agent sessions. */
@@ -72,6 +77,9 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   const token = useRef<HTMLInputElement>(null)
   // Only the newest list counts, so a slow older one never brings back a removed account.
   const latestLoad = useRef(0)
+  // The sign-in the server waits for, stopped when these accounts are closed.
+  const waiting = useRef<string>(undefined)
+  const closed = useRef(false)
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
     const turn = ++latestLoad.current
@@ -82,7 +90,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       setLoadError(undefined)
     } catch (reason) {
       if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
-      setLoadError(loadFailure(reason))
+      setLoadError(loadFailure(reason, device))
     }
   }, [device])
 
@@ -91,6 +99,14 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
     void load(controller.signal)
     return () => controller.abort()
   }, [load])
+
+  useEffect(() => {
+    closed.current = false
+    return () => {
+      closed.current = true
+      if (waiting.current) stopSignIn(waiting.current, device)
+    }
+  }, [device])
 
   async function add(event: React.FormEvent): Promise<void> {
     event.preventDefault()
@@ -129,7 +145,10 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
     setAddError(undefined)
     setLoginCommand(undefined)
     try {
-      setSignIn({ start: await startAgentSignIn(wanted, device), name })
+      const start = await startAgentSignIn(wanted, device)
+      if (closed.current) return stopSignIn(start.sign_in_id, device)
+      waiting.current = start.sign_in_id
+      setSignIn({ start, name })
       // The form makes way for the steps, and its token goes with it.
       setHasToken(false)
     } catch (reason) {
@@ -139,10 +158,9 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
     }
   }
 
-  function cancelSignIn(id: string): void {
+  function endSignIn(): void {
+    waiting.current = undefined
     setSignIn(undefined)
-    // It ends by itself after a while if this does not reach the server.
-    cancelAgentSignIn(id, device).catch(() => undefined)
   }
 
   async function run(account: AgentAccount, work: () => Promise<Notice | undefined>): Promise<void> {
@@ -228,18 +246,18 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             agentName={PROVIDER_NAMES[signIn.start.provider]}
             device={device}
             onDone={(account) => {
-              setSignIn(undefined)
+              endSignIn()
               setLabel('')
               setNotices((all) => ({ ...all, [account.id]: { ok: true, text: `Signed in to ${named(account)}.` } }))
               void load()
             }}
             onFailed={(message) => {
-              setSignIn(undefined)
+              endSignIn()
               setAddError(message)
               // The account can be there even so, when only the answer was lost.
               void load()
             }}
-            onCancel={() => cancelSignIn(signIn.start.sign_in_id)}
+            onCancel={() => { endSignIn(); stopSignIn(signIn.start.sign_in_id, device) }}
           />
         </SettingsCard>
       ) : accounts ? <form onSubmit={(event) => void add(event)}>
