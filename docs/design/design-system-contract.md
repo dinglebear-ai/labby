@@ -222,6 +222,7 @@ All new page and component styling should use semantic Aurora tokens rather than
 
 - `--aurora-border-default: #1d3d4e`
 - `--aurora-border-strong: #24536c`
+- `--aurora-border-subtle`: 70% of `--aurora-border-default`, for a line inside a panel that is quieter than the panel's own border
 - `--aurora-control-outline: #73a5c1` (light `#3f5c68`): the outline of an unticked checkbox or radio. It keeps at least 3:1 on every page, panel, control and hover surface, on an accent-tinted row, and in a row faded to 70% such as a tool that is not exposed. Use it for any control known only by its box; `--aurora-border-default` and `--aurora-border-strong` stay below 3:1 and only separate surfaces.
 - `--aurora-text-primary: #e6f4fb`
 - `--aurora-text-muted: #a9c6d8` — Labby's current consumer value, lifted from the original `#90a9b9` to clear WCAG AA (≥4.5:1) on `--aurora-panel-medium`. If the canonical Aurora registry carries a different shared value, reconcile that drift upstream-first rather than treating this local snapshot as a second authority.
@@ -256,6 +257,7 @@ Use these through `color-mix()` against the semantic color token, for example `c
 - `--aurora-error: #c78490`
 - `--aurora-success: #7dd3c7` — muted teal in the accent family; used for success/connected/authorized states. Reads calm, not neon.
 - `--aurora-focus-ring: rgba(41, 182, 246, 0.34)`
+- `--aurora-focus-ring-strong`: 52% of `--aurora-accent-primary`, the ring colour of a field that is being edited. It is a colour, so write it inside a shadow: `shadow-[0_0_0_2px_var(--aurora-focus-ring-strong)]`
 - `--aurora-active-glow: 0 0 0 1px rgba(41, 182, 246, 0.18), 0 0 16px rgba(41, 182, 246, 0.08)`
 
 ### Data Visualization Tokens
@@ -264,7 +266,7 @@ Charts must use chart-specific tokens, not badge/status tokens by habit.
 
 - `--aurora-chart-positive` — positive deltas and up-trends; distinct from `--aurora-success`
 - `--aurora-chart-negative` — negative deltas and down-trends; distinct from `--aurora-error`
-- `--aurora-chart-grid` — grid lines; lighter and quieter than `--aurora-border-default`
+- `--aurora-chart-grid` — grid lines; `--aurora-border-subtle`, quieter than `--aurora-border-default`
 - `--aurora-chart-axis-label` — axis and tick labels; quieter than `--aurora-text-muted` where needed
 
 Sequential chart ramps should use a five-step Aurora ramp from control surface to accent strong:
@@ -282,6 +284,24 @@ Do not use `--aurora-success` / `--aurora-error` for chart fills unless the char
 ### Interaction Helper Tokens
 
 - `--aurora-hover-bg: #17364b` — single source for hover backgrounds on outline/ghost controls. Use the `bg-aurora-hover-bg` utility, never the raw hex.
+- `--aurora-selected-bg`: 14% of `--aurora-accent-primary` in dark mode, 10% in light mode, over whatever is behind it — the chosen row, tab, option or view (`bg-aurora-selected-bg`). Accent-strong, primary and muted text read at 4.5:1 on it.
+
+### Names By Role
+
+These utility names stand for a token above and follow its theme:
+
+| Name | Paints with |
+|---|---|
+| `aurora-status-error`, `aurora-status-success` | `--aurora-error`, `--aurora-success` |
+| `aurora-error-surface`, `aurora-success-surface` | 12% of that status colour over `--aurora-panel-medium` |
+| `aurora-accent`, `aurora-accent-soft` | `--aurora-accent-primary`, `--aurora-selected-bg` |
+| `aurora-border` | `--aurora-border-default` |
+| `aurora-panel`, `aurora-raised` | `--aurora-panel-medium`, `--aurora-panel-strong` |
+| `aurora-panel-low`, `aurora-surface-muted` | `--aurora-control-surface` |
+| `aurora-text-secondary`, `aurora-text-dim`, `aurora-text-subtle` | `--aurora-text-muted` |
+| `shadow-aurora-panel` | `--aurora-shadow-strong` |
+
+A utility or variable that no theme defines paints nothing and raises no build error. `apps/web/app/theme-names.test.ts` compiles every Aurora class used in the web code and checks every variable it reads, so a new name has to be added to `app/globals.css` first. Prefer the token's own name in new code.
 
 ### Live-Preview Tokens (restricted scope)
 

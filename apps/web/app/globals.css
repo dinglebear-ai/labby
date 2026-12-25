@@ -60,6 +60,8 @@
   --aurora-control-surface-top: rgba(18, 40, 56, 0.96);
   --aurora-border-default: #1d3d4e;
   --aurora-border-strong: #24536c;
+  /* Hairline inside a panel, quieter than its outer border. Follows the theme. */
+  --aurora-border-subtle: color-mix(in srgb, var(--aurora-border-default) 70%, transparent);
   /* Outline of a control known only by its box (checkbox, radio): at least 3:1 on every surface,
      on an accent-tinted or hovered row, and in a row faded to 70%. */
   --aurora-control-outline: #73a5c1;
@@ -81,12 +83,15 @@
   --aurora-success: #7dd3c7;
   /* Catalog identities: stable type colors shared by Discovery and Library. */
   --aurora-focus-ring: rgba(41, 182, 246, 0.34);
+  --aurora-focus-ring-strong: color-mix(in srgb, var(--aurora-accent-primary) 52%, transparent);
   --aurora-active-glow: 0 0 0 1px rgba(41, 182, 246, 0.18), 0 0 16px rgba(41, 182, 246, 0.08);
   --aurora-shadow-medium: 0 12px 24px rgba(0, 0, 0, 0.18);
   --aurora-shadow-strong: 0 20px 38px rgba(0, 0, 0, 0.26);
   --aurora-highlight-medium: inset 0 1px 0 rgba(255, 255, 255, 0.035);
   --aurora-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --aurora-hover-bg: #17364b;
+  /* The chosen row, tab, option or view. */
+  --aurora-selected-bg: color-mix(in srgb, var(--aurora-accent-primary) 14%, transparent);
 
   /* Live-preview palette — intentionally brighter than Aurora muted tones.
      Used only by exposure-policy-editor to signal allowed/unmatched/highlight
@@ -137,6 +142,8 @@
   --axon-orange: #ff9645;
   --axon-orange-strong: #ffb474;
   --axon-orange-deep: #c96a1c;
+
+  --aurora-chart-grid: var(--aurora-border-subtle);
 
   --aurora-shadow-subtle: 0 8px 16px rgba(0, 0, 0, 0.16);
   --aurora-pressed-bg: color-mix(in srgb, var(--aurora-accent-primary) 16%, transparent);
@@ -203,6 +210,7 @@
   --gw0-0_42: rgba(7, 17, 26, 0.42);
   --gw0-0_44: rgba(7, 17, 26, 0.44);
   --gw0-0_45: rgba(7, 17, 26, 0.45);
+  --gw0-0_46: rgba(7, 17, 26, 0.46);
   --gw0-0_48: rgba(7, 17, 26, 0.48);
   --gw0-0_50: rgba(7, 17, 26, 0.5);
   --gw0-0_55: rgba(7, 17, 26, 0.55);
@@ -363,6 +371,7 @@
   --aurora-highlight-medium: inset 0 1px 0 rgba(255, 255, 255, 0.7);
   --aurora-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --aurora-hover-bg: #dcedf2;
+  --aurora-selected-bg: color-mix(in srgb, var(--aurora-accent-primary) 10%, transparent);
   --aurora-accent-text: var(--aurora-accent-strong);
   --aurora-fill-control: linear-gradient(180deg, var(--aurora-panel-medium), var(--aurora-control-surface));
   --aurora-fill-selected: linear-gradient(180deg, var(--aurora-control-surface), var(--aurora-hover-bg));
@@ -405,6 +414,7 @@
   --gw0-0_42: rgba(13, 35, 52, 0.076);
   --gw0-0_44: rgba(13, 35, 52, 0.079);
   --gw0-0_45: rgba(13, 35, 52, 0.081);
+  --gw0-0_46: rgba(13, 35, 52, 0.083);
   --gw0-0_48: rgba(13, 35, 52, 0.086);
   --gw0-0_50: rgba(13, 35, 52, 0.09);
   --gw0-0_55: rgba(13, 35, 52, 0.099);
@@ -514,6 +524,7 @@
   --color-aurora-control-surface: var(--aurora-control-surface);
   --color-aurora-border-default: var(--aurora-border-default);
   --color-aurora-border-strong: var(--aurora-border-strong);
+  --color-aurora-border-subtle: var(--aurora-border-subtle);
   --color-aurora-control-outline: var(--aurora-control-outline);
   --color-aurora-text-primary: var(--aurora-text-primary);
   --color-aurora-text-muted: var(--aurora-text-muted);
@@ -524,6 +535,8 @@
   --color-aurora-error: var(--aurora-error);
   --color-aurora-success: var(--aurora-success);
   --color-aurora-hover-bg: var(--aurora-hover-bg);
+  --color-aurora-selected-bg: var(--aurora-selected-bg);
+  --color-aurora-focus-ring: var(--aurora-focus-ring);
   --color-aurora-accent-pink: var(--aurora-accent-pink);
   --color-aurora-accent-pink-strong: var(--aurora-accent-pink-strong);
   --color-aurora-accent-pink-deep: var(--aurora-accent-pink-deep);
@@ -534,12 +547,30 @@
   --color-aurora-preview-unmatched: var(--aurora-preview-unmatched);
   --color-aurora-preview-highlight: var(--aurora-preview-highlight);
 
+  /* Names by role for the tokens above, so each follows the theme with no value of its own.
+     app/theme-names.test.ts fails on a name the UI uses that is missing here. */
+  --color-aurora-status-error: var(--aurora-error);
+  --color-aurora-status-success: var(--aurora-success);
+  --color-aurora-error-surface: color-mix(in srgb, var(--aurora-error) 12%, var(--aurora-panel-medium));
+  --color-aurora-success-surface: color-mix(in srgb, var(--aurora-success) 12%, var(--aurora-panel-medium));
+  --color-aurora-accent: var(--aurora-accent-primary);
+  --color-aurora-accent-soft: var(--aurora-selected-bg);
+  --color-aurora-border: var(--aurora-border-default);
+  --color-aurora-panel: var(--aurora-panel-medium);
+  --color-aurora-panel-low: var(--aurora-control-surface);
+  --color-aurora-raised: var(--aurora-panel-strong);
+  --color-aurora-surface-muted: var(--aurora-control-surface);
+  --color-aurora-text-secondary: var(--aurora-text-muted);
+  --color-aurora-text-dim: var(--aurora-text-muted);
+  --color-aurora-text-subtle: var(--aurora-text-muted);
+
   /* Shadow/highlight token forwarding — enables Tailwind utilities:
      shadow-aurora-medium, shadow-aurora-strong, shadow-aurora-active-glow,
      shadow-aurora-highlight-medium, shadow-aurora-highlight-strong */
   --shadow-aurora-subtle: var(--aurora-shadow-subtle);
   --shadow-aurora-medium: var(--aurora-shadow-medium);
   --shadow-aurora-strong: var(--aurora-shadow-strong);
+  --shadow-aurora-panel: var(--aurora-shadow-strong);
   --shadow-aurora-active-glow: var(--aurora-active-glow);
   --shadow-aurora-highlight-medium: var(--aurora-highlight-medium);
   --shadow-aurora-highlight-strong: var(--aurora-highlight-strong);
