@@ -316,7 +316,7 @@ pub enum HostServiceCommand {
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
     },
-    /// Stop, disable, and remove labby.service.
+    /// Stop, disable, and remove labby.service and its optional watchdog units.
     Uninstall {
         /// Confirm service removal.
         #[arg(short = 'y', long, alias = "no-confirm")]
