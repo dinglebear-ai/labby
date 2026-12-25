@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import React, { act } from 'react'
 
-import { __setBrowserSessionStateForTests } from '@/lib/auth/session-store.ts'
+import { __setBrowserSessionStateForTests, logoutBrowserSession } from '@/lib/auth/session-store.ts'
 import { installTestDom } from '@/lib/testing/dom-install.ts'
 
 const dom = installTestDom()
@@ -25,7 +25,8 @@ async function openPage(address: string, session: Record<string, unknown>) {
   __setBrowserSessionStateForTests({ status: 'loading' })
   globalThis.fetch = async (input) => {
     requests.push(String(input))
-    return String(input) === '/auth/session' ? Response.json(session) : Response.json({}, { status: 403 })
+    if (String(input) === '/auth/session') return Response.json(session)
+    return Response.json({}, { status: String(input) === '/auth/logout' ? 200 : 403 })
   }
   const { AuthBootstrap } = await import('./auth-bootstrap.tsx')
   const { renderClient } = await import('@/lib/testing/dom-test-utils.tsx')
@@ -90,17 +91,17 @@ for (const [name, session] of [
   })
 }
 
-test('a setup link opened after signing out is redeemed again', async () => {
+test('a setup link opened after signing out is redeemed', async () => {
   const view = await openPage('/settings/', signedIn)
   try {
-    await act(async () => { __setBrowserSessionStateForTests({ status: 'unauthenticated' }) })
+    await act(async () => { await logoutBrowserSession() })
     await act(async () => {
       window.location.hash = link
       window.dispatchEvent(new window.Event('hashchange'))
     })
     await settle()
     assert.equal(address(), '/settings/')
-    assert.deepEqual(requests, ['/auth/session', '/auth/setup-handoff/redeem'])
+    assert.deepEqual(requests, ['/auth/session', '/auth/logout', '/auth/setup-handoff/redeem'])
   } finally {
     await view.unmount()
   }
