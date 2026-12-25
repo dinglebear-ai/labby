@@ -177,6 +177,7 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
           // The rows show shell keys (⌘,), so those keep working from inside.
           data-shell-keys
           data-anim="menu"
+          className="aurora-scrollbar"
           style={{
             position: 'fixed',
             top: placement === 'topbar' ? 76 : undefined,
@@ -184,6 +185,8 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
             bottom: placement === 'sidebar' ? 64 : undefined,
             left: placement === 'sidebar' ? 10 : undefined,
             width: 236,
+            // Keeps 10px of the screen free past the menu's far end; a taller menu scrolls.
+            maxHeight: placement === 'topbar' ? 'calc(100dvh - 86px)' : 'calc(100dvh - 74px)',
             zIndex: 70,
             borderRadius: 'var(--radius-2)',
             border:
@@ -191,7 +194,8 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
             background:
               'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))',
             boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,0.05)',
-            overflow: 'hidden',
+            overflowX: 'hidden',
+            overflowY: 'auto',
           }}
         >
           <div
