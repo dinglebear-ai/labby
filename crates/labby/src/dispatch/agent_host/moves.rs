@@ -254,9 +254,9 @@ pub(super) async fn move_session(
     if let Some(account) = optional_str(params, "account_id")? {
         wanted["account"] = json!(account);
     }
-    let connect = context
+    let host = context
         .host
-        .clone()
+        .as_ref()
         .ok_or_else(|| super::unavailable("it did not start"))?;
     let progress = Progress::start(&context.owner, &uri, &name, leaves)?;
     let other = match other(context, &name).await {
@@ -267,7 +267,10 @@ pub(super) async fn move_session(
             return outcome;
         }
     };
-    let here = Ends::from(connect(context.owner.clone(), context.actor.clone()));
+    let here = Ends::from(host.connector()(
+        context.owner.clone(),
+        context.actor.clone(),
+    ));
     // On a task of its own: a client that hangs up must not stop the move
     // halfway.
     let moving = tokio::spawn(async move {

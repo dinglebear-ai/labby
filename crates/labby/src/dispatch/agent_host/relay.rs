@@ -241,10 +241,10 @@ pub fn start(
                 let (preferences, oauth, gate) = host.clone();
                 Box::pin(async move {
                     let opened = super::installation_host(&preferences, oauth.as_ref(), gate).await;
-                    let (connector, _) = opened.map_err(|error| {
+                    let (host, _) = opened.map_err(|error| {
                         AgentHostError::Unavailable(error.user_message().to_owned())
                     })?;
-                    Ok(connector(owner, None))
+                    Ok(host.connector()(owner, None))
                 })
             });
             let open_usage: OpenUsage = Arc::new(move || {

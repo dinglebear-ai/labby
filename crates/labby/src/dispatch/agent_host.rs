@@ -893,8 +893,6 @@ pub struct AgentHostDispatchContext {
     pub relay: Option<Arc<relay::Relay>>,
     /// The caller's way to linked Labbys.
     pub links: Result<peers::Links, ToolError>,
-    /// This Labby's own agent host, for [`MOVE_SESSION`].
-    pub host: Option<Connector>,
     /// Stands for the caller in that host's log.
     pub actor: Option<Arc<str>>,
     /// What the caller may see of token use.
@@ -1705,7 +1703,6 @@ mod tests {
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),
-            host: None,
             actor: None,
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
@@ -1948,7 +1945,6 @@ mod tests {
             made_by: None,
             relay: None,
             links: context.links.clone(),
-            host: None,
             actor: None,
             caller: usage::UsageCaller::default(),
             devices: context.devices.clone(),
@@ -2083,7 +2079,6 @@ mod tests {
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),
-            host: None,
             actor: None,
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
@@ -2122,6 +2117,9 @@ mod tests {
         let mut context = AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts,
+            made_by: None,
+            relay: None,
+            actor: None,
             links: peers::Links::new(None, "user-test", None),
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),

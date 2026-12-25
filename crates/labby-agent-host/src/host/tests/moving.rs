@@ -1502,10 +1502,11 @@ async fn a_chat_that_another_session_took_meanwhile_is_not_put_in_place() {
     assert!(created.get("error").is_none(), "{created}");
     let other = SessionId::new("other");
     until(|| mac.store.0.lock().unwrap().contains_key(&other)).await;
-    let mut rows = mac.store.0.lock().unwrap();
-    let agent_session = id_of(&two).as_str().to_owned();
-    rows.get_mut(&other).unwrap().provider_session_id = Some(agent_session);
-    drop(rows);
+    {
+        let mut rows = mac.store.0.lock().unwrap();
+        let agent_session = id_of(&two).as_str().to_owned();
+        rows.get_mut(&other).unwrap().provider_session_id = Some(agent_session);
+    }
     step(&mut there, "finish", id).await.unwrap_err();
     assert!(!mac.has_agent_session() && !has_history(&mac, &two));
     assert_eq!(waiting(&mac), 1, "it can still be finished");

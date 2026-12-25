@@ -320,7 +320,6 @@ async fn handle_action(
                 None
             };
             let context = AgentHostDispatchContext {
-                host,
                 actor,
                 owner,
                 accounts: accounts::installation_accounts(&state.config.agent_host).await?,
