@@ -18,6 +18,8 @@ use super::{UpstreamConnection, UpstreamPool};
 /// the subject, relay and generic connections one after the other, each up to
 /// `STDIO_SHUTDOWN_TIMEOUT` plus the pause before `SIGKILL`.
 const EXIT_DRAIN_GRACE: Duration = Duration::from_secs(10);
+/// Part of `EXIT_DRAIN_GRACE` in which calls that still run may end.
+const EXIT_CALL_GRACE: Duration = Duration::from_secs(1);
 /// Time to detach whatever the grace period left behind.
 const EXIT_DETACH_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -263,6 +265,10 @@ impl UpstreamPool {
 
     pub async fn drain_for_swap(&self, reason: &'static str) {
         let _invocations = self.invocation_barrier.write().await;
+        self.drain_connections(reason).await;
+    }
+
+    async fn drain_connections(&self, reason: &'static str) {
         // Connects in progress end with the pool instead of outliving it.
         let configured = self
             .configured_upstreams
@@ -313,9 +319,7 @@ impl UpstreamPool {
         // hold) before the pool-level connections are torn down.
         self.evict_all_relay_connections().await;
         self.close_task_companions(reason).await;
-        self.configured_upstreams.clear();
-        self.upstream_config_fingerprints.clear();
-        self.upstream_bearer_authorities.clear();
+        self.refuse_new_connections();
         self.rate_limit_holds.clear_all();
         self.cancel_all_upstream_subscriptions().await;
 
@@ -364,21 +368,34 @@ impl UpstreamPool {
         );
     }
 
+    /// Forget the published definitions: a connection that is still being opened
+    /// fails its final definition check and is dropped with its process group.
+    fn refuse_new_connections(&self) {
+        self.configured_upstreams.clear();
+        self.upstream_config_fingerprints.clear();
+        self.upstream_bearer_authorities.clear();
+    }
+
     /// Drain the pool of a process that is about to end.
     ///
     /// Nothing drops the published pool at process exit, so without this a
     /// stdio upstream that ignores the end of its input outlives Labby. A call
-    /// that is still running cannot hold this up: after the grace period every
-    /// remaining connection is dropped, which kills its process group.
+    /// that is still running holds this up only for `EXIT_CALL_GRACE`; its
+    /// caller has already been given the time to finish. After
+    /// `EXIT_DRAIN_GRACE` every remaining connection is dropped, which kills
+    /// its process group.
     pub async fn drain_for_exit(&self) {
-        self.drain_for_exit_within(EXIT_DRAIN_GRACE).await;
+        self.drain_for_exit_within(EXIT_CALL_GRACE, EXIT_DRAIN_GRACE)
+            .await;
     }
 
-    async fn drain_for_exit_within(&self, grace: Duration) {
-        if tokio::time::timeout(grace, self.drain_for_swap("process.exit"))
-            .await
-            .is_ok()
-        {
+    async fn drain_for_exit_within(&self, call_grace: Duration, grace: Duration) {
+        let drain = async {
+            let _calls = tokio::time::timeout(call_grace, self.invocation_barrier.write()).await;
+            self.refuse_new_connections();
+            self.drain_connections("process.exit").await;
+        };
+        if tokio::time::timeout(grace, drain).await.is_ok() {
             return;
         }
         tracing::warn!(
@@ -422,6 +439,7 @@ async fn detach(connections: impl Future<Output = ()>) {
 mod tests {
     use super::super::testsupport::*;
     use super::UpstreamPool;
+    use std::time::Duration;
 
     /// P-H2: after `drain_for_swap`, the drained pool's connections, catalog,
     /// and subject-connection cache are all empty.  The purpose of the test is
@@ -463,13 +481,11 @@ mod tests {
         assert_eq!(pool.catalog.read().await.len(), 0);
     }
 
+    /// A pool whose upstream `alpha` owns the returned process.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn drain_for_exit_kills_upstream_processes_while_a_call_still_runs() {
-        use std::time::Duration;
-
+    async fn pool_with_process() -> (std::sync::Arc<UpstreamPool>, tokio::process::Child) {
         let pool = static_catalog_pool("alpha").await;
-        let mut child = tokio::process::Command::new("sleep")
+        let child = tokio::process::Command::new("sleep")
             .arg("300")
             .process_group(0)
             .kill_on_drop(true)
@@ -482,20 +498,57 @@ mod tests {
             .expect("connected")
             .runtime
             .pgid = child.id();
-        let _running_call = pool.invocation_barrier.read().await;
+        (pool, child)
+    }
 
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            pool.drain_for_exit_within(Duration::from_millis(50)),
-        )
-        .await
-        .expect("a running call does not hold up the exit");
-
+    #[cfg(unix)]
+    async fn assert_exits(mut child: tokio::process::Child) {
         tokio::time::timeout(Duration::from_secs(5), child.wait())
             .await
             .expect("the upstream process is stopped")
             .expect("exit status");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn drain_for_exit_waits_for_a_running_call_only_for_a_moment() {
+        let (pool, child) = pool_with_process().await;
+        let config = named_test_upstream_config("alpha");
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        assert!(pool.upstream_config_matches(&config));
+        let _running_call = pool.invocation_barrier.read().await;
+
+        let started = std::time::Instant::now();
+        pool.drain_for_exit_within(Duration::from_millis(50), Duration::from_secs(60))
+            .await;
+
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_exits(child).await;
         assert_eq!(pool.connection_count_for_tests().await, 0);
+        assert!(!pool.upstream_config_matches(&config));
+    }
+
+    /// Work that never ends keeps the drain from reaching the connections.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn drain_for_exit_kills_upstream_processes_at_its_deadline() {
+        let (pool, child) = pool_with_process().await;
+        let config = named_test_upstream_config("alpha");
+        pool.seed_lazy_upstreams(std::slice::from_ref(&config))
+            .await;
+        pool.lifecycle_tasks.spawn(std::future::pending::<()>());
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            pool.drain_for_exit_within(Duration::from_millis(50), Duration::from_millis(100)),
+        )
+        .await
+        .expect("the drain is bounded");
+
+        assert_exits(child).await;
+        assert_eq!(pool.connection_count_for_tests().await, 0);
+        assert!(!pool.upstream_config_matches(&config));
     }
 
     #[tokio::test]

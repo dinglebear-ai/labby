@@ -1616,6 +1616,18 @@ async fn run_http(
 
     #[cfg(unix)]
     let stopping = notifier.peers.stopping.clone();
+    #[cfg(all(unix, feature = "gateway"))]
+    let stop_deadline = {
+        let stopping = stopping.clone();
+        let deadline = tokio::spawn({
+            let stopping = stopping.clone();
+            async move {
+                stopping.cancelled().await;
+                tokio::time::Instant::now() + SHUTDOWN_CALL_GRACE
+            }
+        });
+        (stopping, deadline)
+    };
     // Bind once before the router captures AppState. Port zero and hostname
     // resolution must use the socket the server will actually serve.
     let (state, tcp_listener) = if matches!(transport, Transport::Http) {
@@ -1762,7 +1774,26 @@ async fn run_http(
     }
     #[cfg(feature = "gateway")]
     if let Some(manager) = code_mode_shutdown {
-        manager.shutdown_code_mode_runner_pool().await;
+        // Scripts share the time that calls get; one without a connection, such
+        // as a background run, is not seen by the listener.
+        #[cfg(unix)]
+        let deadline = {
+            let (stopping, deadline) = stop_deadline;
+            let now = tokio::time::Instant::now();
+            if stopping.is_cancelled() {
+                deadline.await.unwrap_or(now)
+            } else {
+                deadline.abort();
+                now + SHUTDOWN_CALL_GRACE
+            }
+        };
+        #[cfg(not(unix))]
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_CALL_GRACE;
+        finish_code_mode_runs(
+            manager.shutdown_code_mode_runner_pool(),
+            tokio::time::sleep_until(deadline),
+        )
+        .await;
     }
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::relay::shut_down().await;
@@ -1770,6 +1801,51 @@ async fn run_http(
     crate::dispatch::agent_host::shutdown_installation_host().await;
     hosted_result?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Time a stopping server gives to calls and scripts that still run.
+const SHUTDOWN_CALL_GRACE: Duration = Duration::from_secs(30);
+/// Time to put idle runners away once nothing waits for a script any more.
+#[cfg(feature = "gateway")]
+const CODE_MODE_STOP_GRACE: Duration = Duration::from_secs(1);
+
+/// Wait for RUNS, the drain of the Code Mode runner pool, until STOP and a
+/// moment more. A script that still runs then ends with the process.
+#[cfg(feature = "gateway")]
+async fn finish_code_mode_runs(runs: impl Future<Output = ()>, stop: impl Future<Output = ()>) {
+    tokio::pin!(runs);
+    tokio::select! {
+        () = &mut runs => return,
+        () = stop => {}
+    }
+    if tokio::time::timeout(CODE_MODE_STOP_GRACE, runs)
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            surface = "dispatch",
+            service = "code_mode",
+            action = "pool.shutdown",
+            "Code Mode scripts are still running at process exit and are cut"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "gateway"))]
+mod finish_code_mode_runs_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn scripts_may_finish_until_the_stop_and_are_then_cut() {
+        let started = tokio::time::Instant::now();
+        let sleep = |seconds| tokio::time::sleep(Duration::from_secs(seconds));
+        finish_code_mode_runs(sleep(20), sleep(30)).await;
+        assert_eq!(started.elapsed().as_secs(), 20);
+
+        let started = tokio::time::Instant::now();
+        finish_code_mode_runs(std::future::pending(), sleep(30)).await;
+        assert_eq!(started.elapsed().as_secs(), 31);
+    }
 }
 
 async fn prune_resource_leases(
@@ -2311,7 +2387,7 @@ async fn serve_tcp_listener(
             stop,
             hosted_shutdown("http", status.auto_update),
             &status.stopping,
-            Duration::from_secs(30),
+            SHUTDOWN_CALL_GRACE,
         )
         .await?;
     }
@@ -2416,7 +2492,7 @@ async fn serve_unix_listener(
         stop,
         hosted_shutdown("unix_socket", status.auto_update),
         &status.stopping,
-        Duration::from_secs(30),
+        SHUTDOWN_CALL_GRACE,
     )
     .await?;
     Ok(())
@@ -3343,14 +3419,28 @@ fn run_stdio(
         // Handling the signal also keeps one that a client sends after closing
         // the input from ending the process before its upstreams are stopped.
         #[cfg(unix)]
-        let server_result: Result<()> = tokio::select! {
-            result = serving => result,
-            result = wait_for_shutdown_signal("stdio") => result,
+        let mut signal = std::pin::pin!(wait_for_shutdown_signal("stdio"));
+        #[cfg(unix)]
+        let (server_result, signalled): (Result<()>, bool) = tokio::select! {
+            result = serving => (result, false),
+            result = &mut signal => (result, true),
         };
         #[cfg(not(unix))]
         let server_result: Result<()> = serving.await;
+        // A script may finish after its client closed the input, but no signal
+        // waits for it.
         #[cfg(feature = "gateway")]
-        gateway_manager.shutdown_code_mode_runner_pool().await;
+        finish_code_mode_runs(gateway_manager.shutdown_code_mode_runner_pool(), async {
+            #[cfg(unix)]
+            if !signalled {
+                let _ = signal.await;
+            }
+            #[cfg(not(unix))]
+            std::future::pending::<()>().await;
+        })
+        .await;
+        #[cfg(all(unix, not(feature = "gateway")))]
+        let _ = signalled;
         file_stash_shutdown.shutdown().await;
         #[cfg(feature = "gateway")]
         gateway_manager.shutdown_upstream_pool().await;
