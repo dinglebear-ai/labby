@@ -294,6 +294,17 @@ pub trait SignInGate: Send + Sync {
         identity: &'a crate::VerifiedIdentity,
         email: &'a str,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>>;
+
+    /// Whether the product made this person an administrator itself, on top of
+    /// the configured administrator addresses. Asked when somebody else wants
+    /// to be given, or to renew, an `:admin` scope. An error means "cannot tell
+    /// now": nothing is issued and nothing they have ends.
+    fn is_administrator<'a>(
+        &'a self,
+        _identity: &'a crate::VerifiedIdentity,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, AuthError>> + Send + 'a>> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 /// Finds the gateway's live OAuth manager for an upstream and the subject whose
