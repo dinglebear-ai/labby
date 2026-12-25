@@ -922,6 +922,31 @@ function CallRows({
   )
 }
 
+/**
+ * Trust boundary for upstream `ui://` HTML (docs/dev/CODE_MODE.md, "Widget
+ * isolation in the Code Mode inspector"). The frame has an opaque origin and
+ * may run its own inline script and style, but it loads nothing from the
+ * network and opens no window or download. `allow-forms` stays because without
+ * it a widget's own `submit` handler never fires; `form-action 'none'` stops
+ * the navigation instead.
+ */
+const MCP_UI_SANDBOX = 'allow-scripts allow-forms'
+const MCP_UI_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  'img-src data: blob:',
+  'media-src data: blob:',
+  'font-src data:',
+  "form-action 'none'",
+  "base-uri 'none'",
+].join('; ')
+
+/** Puts the policy ahead of everything the upstream sent, so its markup cannot run before or outside it. */
+function isolatedMcpUiDocument(html: string): string {
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${MCP_UI_CSP}">${html}`
+}
+
 function McpUiResourcePanel({
   ui,
   resourceReader,
@@ -1016,8 +1041,9 @@ function McpUiResourcePanel({
             title={`${ui.resourceUri} MCP UI`}
             className="block min-h-[320px] w-full border-0 bg-white"
             style={{ height: 'min(620px, 72vh)' }}
-            sandbox="allow-scripts allow-forms allow-popups allow-downloads"
-            srcDoc={html}
+            sandbox={MCP_UI_SANDBOX}
+            referrerPolicy="no-referrer"
+            srcDoc={isolatedMcpUiDocument(html)}
           />
         ) : (
           <div className="flex min-h-[220px] items-center justify-center px-5 text-center text-xs text-[#4a6872]">

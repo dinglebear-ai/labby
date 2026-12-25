@@ -227,7 +227,16 @@ test('renders upstream MCP UI resources below the minimized inspector', async ()
     assert.match(container.textContent ?? '', /quick-shell/)
     const iframe = container.querySelector('iframe[title="ui://quick-shell/app.html MCP UI"]')
     assert.ok(iframe)
-    assert.match(iframe.getAttribute('srcdoc') ?? '', /Quick shell/)
+    const srcdoc = iframe.getAttribute('srcdoc') ?? ''
+    assert.match(srcdoc, /Quick shell/)
+    // The policy precedes everything the server sent, so no markup can opt out.
+    const [preamble] = srcdoc.split('<main>')
+    assert.match(preamble, /^<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none';/)
+    assert.match(preamble, /form-action 'none'/)
+    assert.doesNotMatch(preamble, /https?:|connect-src|\*/)
+    // Forms stay enabled so an app's submit handler runs; the policy stops the navigation.
+    assert.deepEqual((iframe.getAttribute('sandbox') ?? '').split(' ').sort(), ['allow-forms', 'allow-scripts'])
+    assert.equal(iframe.getAttribute('referrerpolicy'), 'no-referrer')
     await unmount()
   } finally {
     globalThis.window.ExtApps = undefined
