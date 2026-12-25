@@ -159,6 +159,11 @@ The limits are fixed in code:
 | Terminal input nobody reads | 1 MiB | `the program in the terminal is not reading its input` |
 | Slow terminal client | 16 messages, then 30 seconds | the terminal's output waits for the client; one still behind after that is disconnected |
 | Unwatched terminal | 30 minutes, checked every 5 | a terminal that a client holds and nobody is subscribed to is closed |
+| Changed files in a changeset | 3,000, or 8 MiB of what `git` prints | the changeset shows the error; add generated files to `.gitignore` |
+| Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 60 seconds for one `git` command | the changeset shows the error and is tried again |
+| Folders looked at at once | 8 | the others wait their turn |
+| Slow changeset client | 8 messages, then 30 seconds | the changeset waits for the client; one still behind after that is disconnected |
+| File that a changeset puts back or shows as it was | 64 MiB | the operation or read is refused |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
@@ -333,6 +338,54 @@ A copy or delete goes 128 folders deep at most. An owner has at most 16 watches,
 the host 64, and each watched folder takes one of the inotify watches the
 system gives Labby's OS user, so watch a project, not a disk. One client's file
 requests run one after another, beside its other messages.
+
+### Changesets
+
+Each working directory of a session has a changeset: the files that differ from
+the last commit, staged or not, and new ones that are not ignored. The session
+lists them in `changesets`, and a client that subscribes to one gets the files
+and, while it stays, what changes. Labby asks the `git` on its machine, so that
+must be installed. A folder without a repository has the status `error` and the
+reason. A session without a working directory has no changeset. Neither has
+Labby on Windows.
+
+- **What a file shows.** Its URIs before and after, and how many lines differ. A
+  moved file is one deleted and one new file. The content after is the
+  file itself; the one before is a `labby-changeset-blob:` URI that
+  `resourceRead` serves while the changeset lists it. Submodules, other
+  repositories inside the folder and Labby's own state are left out.
+- **Discarding a change.** The one operation, `revert`, makes a file as it is in
+  the last commit, in the index too, and deletes a new one. It takes one
+  file (`resource`), not a range and not the whole changeset. It cannot be undone,
+  so it carries a `confirmation` for the client to show.
+  A link, a file with other hard links and a read-only file are replaced rather
+  than written to, so what they share is not changed.
+- **Newer edits are safe.** Labby looks again before it changes anything. A
+  file whose content, staged copy or committed copy is not as the changeset last
+  showed is refused with `Conflict`, also when the client sent no `nonce`.
+  The nonce is built on the weak `etag` above, and has its limits: an
+  edit of the same size in the same tick of the clock, or one by a program in the
+  very moment of the write, is not seen.
+- **What is refused.** A file with merge conflicts, a link, a name that is not
+  text, a file whose folder has become a link, and one with a content filter, such as
+  Git LFS. The answer says why and the file stays as
+  it was.
+- **Reviewed marks** (`changeset/filesReviewChanged`) are shared by the owner's
+  clients. A mark goes when its file changes, and all go when Labby restarts.
+- **Nothing that a repository or `git` configuration names runs.** Labby's
+  `git` runs outside the agent's sandbox, so it does not use the
+  repository's configuration, nor the OS user's: no hooks, file monitors, diff
+  programs or content filters. It takes only plain settings from them, such as
+  those for line endings, and works on a copy of the index. So a file under
+  Git LFS that was written again shows as changed even when it is not. This
+  needs `git` 2.32 or later.
+- **Where it reads and writes.** The objects and the index of a linked worktree,
+  or of a repository around the session's folder, are outside that folder.
+  Labby reads them there, and discarding a staged change writes that index. A
+  repository that keeps or borrows its objects in Labby's own state is refused.
+
+A client that reconnects and missed a change gets a snapshot. There are no
+changesets for one chat, one turn or a whole branch.
 
 On a [linked Labby](#linked-labbys), the peer applies these rules to the link
 token's one identity: everyone who comes through one link reaches the files of
@@ -684,9 +737,9 @@ agents' own history.
   Labby redacts known secret shapes in adapter output before forwarding or
   logging it.
 - **Protocol pins.** AHP is pinned to 1.1.0 and serves its root, session, chat,
-  terminal and resource-watch channels and its [file requests](#session-files);
-  changeset, canvas, annotation and
-  automation channels are not served. ACP is on protocol v1, and on the v2
+  terminal, resource-watch and changeset channels and its
+  [file requests](#session-files); canvas, annotation and automation channels
+  are not served. ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
@@ -734,7 +787,7 @@ the release commit of the `ahp` crates the host uses (`AHP_RELEASE` in
 tests fail if the download fails. Two tests run them on the host rather than
 on the SDK:
 
-- `host::ahp_fixtures` puts each root, session, chat and terminal reducer fixture's
+- `host::ahp_fixtures` puts each root, session, chat, terminal and changeset reducer fixture's
   initial state on a channel, applies its actions through the host's commit
   path, and checks that the host accepts each one (an unknown action type is
   refused, which leaves the state alone), adds no action of its own, and ends
@@ -745,7 +798,7 @@ on the SDK:
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures for the channel
-kinds the host does not serve (changesets, canvases, annotations,
+kinds the host does not serve (canvases, annotations,
 automations) are left out.
 
 Pools of lent logins and sharing with linked Labbys are later phases and are not
