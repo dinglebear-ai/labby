@@ -1206,7 +1206,7 @@ async fn download(
     result
 }
 
-/// Async reader that owns the opened blob until EOF/drop, while its independent
+/// Async reader that owns the opened blob until it is dropped, while its independent
 /// watchdog cancels the stream and releases admission at the total deadline.
 ///
 /// The download succeeds when the declared byte count has been handed to the
@@ -1250,6 +1250,12 @@ impl AsyncRead for HeldBlob {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
+        if this.remaining == 0 {
+            // Everything declared was handed over, so the body ends here even
+            // when a consumer that reads to EOF returns after the deadline.
+            this.observation.finish("success", None);
+            return Poll::Ready(Ok(()));
+        }
         if this.cancel.is_cancelled() {
             this.observation.finish("error", Some("timeout"));
             return Poll::Ready(Err(std::io::Error::new(
@@ -1263,9 +1269,11 @@ impl AsyncRead for HeldBlob {
                 let count = buf.filled().len() - before;
                 let remaining = this
                     .remaining
-                    .checked_sub(u64::try_from(count).unwrap_or(u64::MAX));
-                let Some(remaining) = remaining.filter(|left| count > 0 || *left == 0) else {
-                    // The blob ended early or ran past its declared size.
+                    .checked_sub(u64::try_from(count).unwrap_or(u64::MAX))
+                    .filter(|_| count > 0);
+                let Some(remaining) = remaining else {
+                    // The blob ended early, or this read ran past its declared
+                    // size.
                     this.observation.finish("error", Some("integrity_error"));
                     return Poll::Ready(Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
@@ -1273,12 +1281,10 @@ impl AsyncRead for HeldBlob {
                     )));
                 };
                 this.remaining = remaining;
-                if count > 0 {
-                    this.observation.add_bytes(count);
-                    this.idle
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + this.blob.idle_timeout);
-                }
+                this.observation.add_bytes(count);
+                this.idle
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + this.blob.idle_timeout);
                 if remaining == 0 {
                     this.observation.finish("success", None);
                 }
@@ -1879,6 +1885,106 @@ mod tests {
             assert_eq!(events[0].2.as_deref(), Some("integrity_error"));
             runtime.shutdown().await;
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn download_past_its_deadline_records_timeout_only_while_bytes_are_owed() {
+        use http_body_util::BodyExt as _;
+
+        let _lock = crate::test_support::TRACING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_router, service, principal, runtime, _temp) = ready_router_fixture().await;
+        for (size, kind) in [(4096, None), (4097, Some("timeout".to_owned()))] {
+            let file_id = store_file(&service, &principal, size).await;
+            let (logs, _guard) = capture_events();
+            let (_, opened) = service
+                .open_download(&principal, &file_id, false)
+                .await
+                .unwrap();
+            let deadline = opened.cancellation();
+            let mut body = blob_body(opened, file_id.clone(), std::time::Instant::now());
+            let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(first.len(), 4096);
+            deadline.cancel();
+            let next = body.frame().await;
+            assert_eq!(next.is_none(), kind.is_none(), "{size}");
+            assert!(next.is_none_or(|frame| frame.is_err()), "{size}");
+            drop(body);
+            tokio::task::yield_now().await;
+            let result = if kind.is_none() { "success" } else { "error" };
+            assert_eq!(
+                download_events(&logs),
+                [(file_id, result.to_owned(), kind, 4096)]
+            );
+        }
+        runtime.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn download_never_hands_over_more_than_the_declared_bytes() {
+        use http_body_util::BodyExt as _;
+
+        let _lock = crate::test_support::TRACING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_router, service, principal, runtime, temp) = ready_router_fixture().await;
+        // One full read: growth after it is not seen, and must not be sent.
+        let file_id = store_file(&service, &principal, 4096).await;
+        let (logs, _guard) = capture_events();
+        let (_, opened) = service
+            .open_download(&principal, &file_id, false)
+            .await
+            .unwrap();
+        let blob = std::fs::read_dir(temp.path().join("stash/blobs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| std::fs::metadata(path).unwrap().len() == 4096)
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(blob)
+            .unwrap()
+            .set_len(5000)
+            .unwrap();
+        let body = blob_body(opened, file_id.clone(), std::time::Instant::now());
+        assert_eq!(body.collect().await.unwrap().to_bytes(), vec![7_u8; 4096]);
+        assert_eq!(
+            download_events(&logs),
+            [(file_id, "success".to_owned(), None, 4096)]
+        );
+        runtime.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn compressed_download_records_success_with_the_uncompressed_size() {
+        use http_body_util::BodyExt as _;
+
+        let _lock = crate::test_support::TRACING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
+        let router = router.layer(tower_http::compression::CompressionLayer::new());
+        let file_id = store_file(&service, &principal, 300_001).await;
+        let (logs, _guard) = capture_events();
+        let request = Request::get(format!("/v1/stash/files/{file_id}/content"))
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+        assert!(!response.headers().contains_key(header::CONTENT_LENGTH));
+        let sent = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(sent.len() < 300_001);
+        assert_eq!(
+            download_events(&logs),
+            [(file_id, "success".to_owned(), None, 300_001)]
+        );
+        runtime.shutdown().await;
     }
 
     #[test]
