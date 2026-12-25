@@ -81,6 +81,12 @@ enable, restart, or readiness failure restores that snapshot. A failed restore
 is reported together with the original activation error and requires operator
 reconciliation.
 
+Neither that restore nor a later rollback writes `.env`, its backups,
+`config.toml` or the service drop-ins. A failed activation can therefore leave a
+newly generated `LABBY_TOKEN_ENCRYPTION_KEY` or a pinned Microsandbox image in
+place. Both stay valid for the restored release, and stored provider credentials
+can already depend on the key.
+
 A successful `--install-self` upgrade retains the verified prior binary and its
 exact service state. Roll it back through the same host-service transaction:
 
