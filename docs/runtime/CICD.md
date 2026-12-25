@@ -668,7 +668,8 @@ the installed binary.
    releases cannot resolve state outside the fixture. Config bytes and the
    original credential must survive; startup may add unrelated dotenv keys.
 5. The final gated job verifies archive checksums and creates one SPDX JSON SBOM
-   for each archive and installer. It records every
+   for each archive and installer, with bytes that depend only on the tag, the
+   subject, and the pinned Syft version. It records every
    subject digest in `release-manifest.json`, records every published checksum
    as an auxiliary subject, and attests the archives, checksums, SBOMs, and
    manifest.
@@ -729,6 +730,40 @@ an existing byte-identical asset is reused and byte drift fails closed rather
 than clobbering it. Publishers are idempotent and the aggregate
 incident remains open until observations match the manifest. Never create a
 replacement tag or bump the version merely to hide partial publication.
+
+Which rerun to choose when the `Publish validated release` job fails:
+
+- **Re-run failed jobs** is the normal choice. The job downloads the archives of
+  the same workflow run and produces every other asset again with the same
+  bytes: an SBOM carries the release commit's time and its subject's digest
+  instead of the scan time and a random namespace, and a provenance bundle
+  already on the draft is kept when it verifies for that exact file. Missing
+  assets are added.
+- **Re-run all jobs**, or a rerun of a build job, packages the archives again.
+  Their file times change, so their digests do too, and the upload step stops
+  with `immutable release asset differs from existing bytes` (exit 73) when the
+  draft already holds the archive. The same stop follows when an SBOM scan has
+  another result.
+
+After such a stop, empty the draft by hand. This is allowed only while none of
+its bytes were ever public: the release is still a draft, and the step `Publish
+qualified draft release` started in no attempt of the run (a rollback turns a
+published release back into a draft). If that step did start, do not delete
+anything; ship the next version. The npm package and the MCP Registry entry hold
+no archive digests, so they stay valid. SBOMs, the manifest, and the bundles
+belong to the old archives, so remove all assets, not only the archives:
+
+```bash
+tag=vX.Y.Z
+repo=dinglebear-ai/labby
+gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft   # must print true
+gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' |
+  xargs -I{} gh release delete-asset "$tag" {} --repo "$repo" --yes
+```
+
+Then choose **Re-run failed jobs**, which uploads the archives of the latest
+build. A rerun uses the scripts of its tag: for a tag made before SBOMs were
+repeatable, empty the draft before every rerun that follows an upload.
 
 Six releases from `v1.17.3` to `v2.3.2` carry an Incus image asset and a release
 manifest. Labby no longer builds one. The reconciler still checks those published assets against

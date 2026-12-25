@@ -521,6 +521,8 @@ jobs:
       - name: Install Syft for subject-specific SBOMs
         uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610
       - name: Generate one SPDX SBOM per shipped subject
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: scripts/ci/generate-release-sboms.sh
       - name: Qualify complete release candidate
         env:

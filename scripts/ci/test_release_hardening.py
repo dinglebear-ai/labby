@@ -675,9 +675,9 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             for name in list(work.iterdir()):
                 (work / f"{name.name}.sha256").write_text(f"{'0' * 64}  {name.name}\n")
             syft = work / "fake-syft"
-            syft.write_text('#!/usr/bin/env bash\nfor arg; do [[ "$arg" == spdx-json=* ]] && printf "{}" > "${arg#spdx-json=}"; done\n')
+            syft.write_text('#!/usr/bin/env bash\nfor arg; do [[ "$arg" == spdx-json=* ]] && printf \'{"creationInfo":{}}\' > "${arg#spdx-json=}"; done\n')
             syft.chmod(0o755)
-            env = os.environ | {"SYFT_BIN": str(syft)}
+            env = os.environ | {"SYFT_BIN": str(syft), "RELEASE_TAG": "v1.2.3", "GITHUB_REPOSITORY": "acme/labby"}
             subprocess.run(["bash", str(ROOT / "scripts/ci/generate-release-sboms.sh")], cwd=work, env=env, check=True)
             for sbom in ("lab-x86_64-unknown-linux-gnu.spdx.json", "lab-aarch64-unknown-linux-gnu.spdx.json", "lab-aarch64-apple-darwin.spdx.json",
                          "labby-install.sh.spdx.json"):
@@ -694,6 +694,155 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 cwd=work, text=True, capture_output=True, check=False,
             )
             self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_release_job_rerun_reuses_uploaded_assets_and_still_rejects_drift(self) -> None:
+        # Syft stamps a new time and namespace on every scan and names the
+        # document after the scanned path unless --source-name is given. Every
+        # job attempt adds one attestation for the same digest.
+        syft_source = '''#!/usr/bin/env python3
+import datetime, json, os, sys, uuid
+args = sys.argv[1:]
+path = args[0].removeprefix("dir:")
+name = args[args.index("--source-name") + 1] if "--source-name" in args else path
+output = next(arg for arg in args if arg.startswith("spdx-json=")).removeprefix("spdx-json=")
+json.dump({"spdxVersion": "SPDX-2.3", "name": name,
+           "documentNamespace": f"https://anchore.com/syft/dir/{name}-{uuid.uuid4()}",
+           "creationInfo": {"created": datetime.datetime.now().isoformat(), "creators": ["Tool: syft"]},
+           "packages": [{"name": item, "versionInfo": os.environ["CATALOG"]} for item in sorted(os.listdir(path))]},
+          open(output, "w"))
+'''
+        gh_source = '''#!/usr/bin/env python3
+import hashlib, os, pathlib, shutil, sys, uuid
+args = sys.argv[1:]
+work = pathlib.Path(os.environ["FIXTURE"])
+digest = lambda path: hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+option = lambda name: args[args.index(name) + 1]
+if args == ["--version"]:
+    print("gh version 2.102.0")
+elif args == ["attestation", "verify", "--help"]:
+    pass
+elif args[:2] == ["release", "download"]:
+    asset = work / "remote" / option("--pattern")
+    if not asset.is_file():
+        sys.exit(1)
+    shutil.copy(asset, option("--dir"))
+elif args[:2] == ["release", "upload"]:
+    target = work / "remote" / pathlib.Path(args[3]).name
+    if target.exists():
+        sys.exit("asset already exists")
+    shutil.copy(args[3], target)
+elif args[:2] == ["attestation", "download"]:
+    shutil.copy(work / "attested" / digest(args[2]), f"sha256-{digest(args[2])}.jsonl")
+elif args[:2] == ["attestation", "verify"]:
+    if digest(args[2]) not in pathlib.Path(option("--bundle")).read_text():
+        sys.exit("bundle does not attest this artifact")
+else:
+    sys.exit(f"unexpected call: {args}")
+'''
+        archive = "lab-x86_64-unknown-linux-gnu.tar.gz"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            remote = fixture / "remote"; remote.mkdir()
+            attested = fixture / "attested"; attested.mkdir()
+            tools = fixture / "bin"; tools.mkdir()
+            for name, source in (("syft", syft_source), ("gh", gh_source)):
+                (tools / name).write_text(source); (tools / name).chmod(0o755)
+            built = fixture / "built"; built.mkdir()
+
+            def package(mtime: int) -> None:
+                (built / "labby").write_text("binary")
+                os.utime(built / "labby", (mtime, mtime))
+                with tarfile.open(built / archive, "w:gz") as tar:
+                    tar.add(built / "labby", arcname="labby")
+                value = hashlib.sha256((built / archive).read_bytes()).hexdigest()
+                (built / f"{archive}.sha256").write_text(f"{value}  {archive}\n")
+
+            def attempt(catalog: str = "1.0") -> subprocess.CompletedProcess:
+                # The steps of the release job from the SBOMs to the bundles.
+                with tempfile.TemporaryDirectory() as checkout:
+                    work = Path(checkout)
+                    for name in (archive, f"{archive}.sha256"):
+                        (work / name).write_bytes((built / name).read_bytes())
+                    (work / "labby-install.sh").write_text("installer")
+                    (work / "labby-install.sh.sha256").write_text("digest")
+                    env = os.environ | {
+                        "PATH": f"{tools}:{os.environ['PATH']}", "GH_VERIFIER": str(tools / "gh"),
+                        "FIXTURE": str(fixture), "CATALOG": catalog, "SYFT_BIN": str(tools / "syft"),
+                        "RELEASE_TAG": "v1.2.3", "GITHUB_REPOSITORY": "acme/labby",
+                    }
+                    script = f'''set -euo pipefail
+ci={ROOT}/scripts/ci
+"$ci/generate-release-sboms.sh"
+files=(lab-*.tar.gz lab-*.sha256 lab-*.spdx.json labby-install.sh labby-install.sh.sha256 labby-install.sh.spdx.json)
+python3 "$ci/create-release-manifest.py" --tag v1.2.3 --repository acme/labby \\
+  --mcp-manifest-sha256 {"b" * 64} "${{files[@]}}"
+files+=(release-manifest.json)
+"$ci/upload-immutable-release-assets.sh" -- "${{files[@]}}"
+for file in "${{files[@]}}"; do
+  digest=$(sha256sum "$file" | cut -d" " -f1)
+  echo "$digest $RANDOM$RANDOM$RANDOM" >> "$FIXTURE/attested/$digest"
+done
+"$ci/export-release-attestation-bundles.sh" "${{files[@]}}"
+"$ci/upload-immutable-release-assets.sh" -- *.sigstore.jsonl
+'''
+                    return subprocess.run(["bash", "-c", script], cwd=work, env=env, text=True, capture_output=True)
+
+            def assets() -> dict[str, bytes]:
+                return {path.name: path.read_bytes() for path in remote.iterdir()}
+
+            package(1_000_000_000)
+            first = attempt()
+            self.assertEqual(0, first.returncode, first.stderr)
+            uploaded = assets()
+            self.assertEqual(14, len(uploaded))
+
+            # The failed job runs again, after a complete and a partial upload.
+            again = attempt()
+            self.assertEqual(0, again.returncode, again.stderr)
+            self.assertEqual(uploaded, assets())
+            for name in ("release-manifest.json", "labby-install.sh.spdx.json"):
+                (remote / name).unlink()
+            partial = attempt()
+            self.assertEqual(0, partial.returncode, partial.stderr)
+            self.assertEqual(uploaded, assets())
+
+            digest = hashlib.sha256(uploaded[archive]).hexdigest()
+            sbom = json.loads(uploaded["lab-x86_64-unknown-linux-gnu.spdx.json"])
+            self.assertIn(digest, sbom["documentNamespace"])
+            self.assertRegex(sbom["creationInfo"]["created"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+            self.assertEqual([{"name": "labby", "versionInfo": "1.0"}], sbom["packages"])
+
+            # A scan with another result is drift, not noise.
+            drift = attempt(catalog="2.0")
+            self.assertEqual(73, drift.returncode)
+            self.assertIn(".spdx.json", drift.stderr)
+            # An uploaded bundle that does not attest the artifact is not reused.
+            bundle = remote / f"{archive}.sigstore.jsonl"
+            bundle.write_text("other")
+            foreign = attempt()
+            self.assertEqual(73, foreign.returncode)
+            self.assertIn(bundle.name, foreign.stderr)
+            self.assertEqual("other", bundle.read_text())
+            bundle.write_bytes(uploaded[bundle.name])
+
+            # A rebuilt archive never replaces the uploaded one, and one that
+            # does go up never keeps the SBOM of the archive it replaced.
+            package(1_100_000_000)
+            rebuilt = attempt()
+            self.assertEqual(73, rebuilt.returncode)
+            self.assertIn(archive, rebuilt.stderr)
+            self.assertEqual(uploaded, assets())
+            for name in (archive, f"{archive}.sha256"):
+                (remote / name).unlink()
+            stale = attempt()
+            self.assertEqual(73, stale.returncode)
+            self.assertIn("lab-x86_64-unknown-linux-gnu.spdx.json", stale.stderr)
+
+            # The documented way out: empty the draft, then run again.
+            for path in remote.iterdir():
+                path.unlink()
+            emptied = attempt()
+            self.assertEqual(0, emptied.returncode, emptied.stderr)
 
     def test_only_stable_preflight_requires_the_registry_key(self) -> None:
         release = yaml.load(self.text(".github/workflows/release.yml"), Loader=yaml.BaseLoader)
