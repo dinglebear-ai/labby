@@ -42,7 +42,7 @@ import { WorkflowStepEditor } from './workflow-step-editor'
 import { generateWorkflowCode, readWorkflowPlan, type WorkflowPlan } from './workflow-model'
 import { mappedParameterError, type ParameterSchema } from './tool-parameter-model'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
-import { snippetsApi } from '@/lib/api/snippets-client'
+import { snippetsApi, SnippetsApiError } from '@/lib/api/snippets-client'
 import type { ResolvedSnippet, SnippetExecutionReceipt, SnippetInfo, SnippetInputSpec, SnippetListResponse } from '@/lib/types/snippets'
 import {
   buildSnippetParams,
@@ -593,6 +593,13 @@ export function SnippetsPageContent() {
   /** Whether the draft that was being saved still belongs to the signed-in user. */
   const sameSession = () => getBrowserSessionEpoch() === authorityEpoch
 
+  /** Replace the saved source that was read; a snippet that already overrides a built-in keeps doing so. */
+  const replacing = (name: string, digest: string | undefined) => ({
+    force: true,
+    expected_digest: digest,
+    ...(overriddenNames.includes(name) ? { shadow_builtin: true } : {}),
+  })
+
   const createSnippet = async (runAfterSave = false) => {
     const name = createName.trim()
     if (!name) {
@@ -604,6 +611,7 @@ export function SnippetsPageContent() {
       return
     }
 
+    const replaces = builderEdit?.content_digest && builderEdit.name === name ? builderEdit.content_digest : undefined
     setCreating(true)
     setCreateError(null)
     try {
@@ -613,7 +621,7 @@ export function SnippetsPageContent() {
         name,
         body: createBody,
         // Under a new name this is a copy: without force the server refuses a name that is taken.
-        ...(builderEdit?.content_digest && builderEdit.name === name ? {force:true,expected_digest:builderEdit.content_digest} : {}),
+        ...(replaces ? replacing(name, replaces) : {}),
         ...(createDescription.trim() ? { description: createDescription.trim() } : {}),
       })
       await reload()
@@ -624,10 +632,14 @@ export function SnippetsPageContent() {
       if (runAfterSave) {
         setExecutionPreview({name:created.name,params:runParams,epoch:authorityEpoch})
       } else {
-        setActionState(created, { kind: 'success', label: 'Create', detail: `Created ${created.name}` })
+        setActionState(created, replaces
+          ? { kind: 'success', label: 'Save', detail: `Saved ${created.name}` }
+          : { kind: 'success', label: 'Create', detail: `Created ${created.name}` })
       }
     } catch (err) {
-      if (sameSession()) setCreateError(errorMessage(err))
+      if (sameSession()) setCreateError(err instanceof SnippetsApiError && err.code === 'confirmation_required'
+        ? `${name} is the name of a built-in snippet. Choose another name.`
+        : errorMessage(err))
     } finally {
       setCreating(false)
     }
@@ -663,8 +675,7 @@ export function SnippetsPageContent() {
         name: selected.name,
         body,
         ...(editDescription.trim() ? { description: editDescription.trim() } : {}),
-        force: true,
-        expected_digest: editDigest,
+        ...replacing(selected.name, editDigest),
       })
       await reload()
       if (!sameSession()) return

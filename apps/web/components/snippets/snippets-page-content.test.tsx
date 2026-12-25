@@ -1837,7 +1837,7 @@ for (const during of ['the check', 'the reload'] as const) {
 }
 
 /** Opens the saved workflow `flow` in the builder, against a store that saves by the native create action's rules. */
-async function savedWorkflows(run: (store: Map<string, string>, writes: Array<Record<string, unknown>>) => Promise<void>) {
+async function savedWorkflows(run: (store: Map<string, string>, writes: Array<Record<string, unknown>>) => Promise<void>, builtins: string[] = []) {
   const flow = await draftSnippet()
   const store = new Map([['flow', flow.body], ['taken', 'async () => "theirs"']])
   const writes: Array<Record<string, unknown>> = []
@@ -1846,7 +1846,8 @@ async function savedWorkflows(run: (store: Map<string, string>, writes: Array<Re
   const refuse = (kind: string, message: string) => new Response(JSON.stringify({ kind, message }), { status: kind === 'conflict' ? 409 : 422, headers: { 'content-type': 'application/json' } })
   const view = await remediationPage((async (_url, init) => {
     const { action, params } = JSON.parse(String(init?.body))
-    if (action === 'snippets.list') return jsonResponse({ snippets: [...store.keys()].map(snippet) })
+    if (action === 'snippets.list') return jsonResponse({ snippets: [
+      ...[...store.keys()].map(snippet), ...builtins.map((name) => ({ ...snippet(name), source: 'builtin', shadowed: store.has(name) }))] })
     if (action === 'snippets.get') return jsonResponse(snippet(params.name))
     if (action === 'snippets.validate' || action === 'snippets.create') {
       const declared = /^---\n[^]*?^name: (.*)$/m.exec(params.body)?.[1]
@@ -1854,6 +1855,7 @@ async function savedWorkflows(run: (store: Map<string, string>, writes: Array<Re
     }
     if (action === 'snippets.create') {
       writes.push(params)
+      if (builtins.includes(params.name) && !params.shadow_builtin) return refuse('confirmation_required', `snippet \`${params.name}\` matches a built-in snippet; pass shadow_builtin:true to create a user override`)
       if (store.has(params.name) && !params.force) return refuse('conflict', `user snippet \`${params.name}\` already exists`)
       if (params.expected_digest !== undefined && (!store.has(params.name) || digest(params.name) !== params.expected_digest))
         return refuse('conflict', `snippet \`${params.name}\` changed since it was read; reload before editing`)
@@ -1967,4 +1969,37 @@ test('typed code that is kept follows a new workflow name, but a name typed in t
     await waitFor(() => assert.match(draftText(), /name `mine` does not match snippet name `flow`/))
     assert.equal(store.get('flow'), original)
   })
+})
+
+test('a snippet that overrides a built-in is saved in both editors, and stays an override', async () => {
+  await savedWorkflows(async (store, writes) => {
+    await setField('snippet-description', 'Guided')
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.match(store.get('flow')!, /description: Guided/)
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Saved flow/))
+    await waitFor(() => assert.equal(buttonNamed('Edit').disabled, false))
+    await press('Edit')
+    await setField('snippet-edit-description', 'By hand')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.match(store.get('flow')!, /description: By hand/)
+    assert.deepEqual(writes.map(({ force, shadow_builtin }) => [force, shadow_builtin]), [[true, true], [true, true]])
+  }, ['flow'])
+})
+
+test('a workflow copy never takes the name of a built-in snippet, overridden or not', async () => {
+  await savedWorkflows(async (store, writes) => {
+    const before = [...store]
+    for (const name of ['shipped', 'taken']) {
+      await setField('snippet-name', name)
+      await press('Build draft')
+      await press('Validate and save')
+      await waitFor(() => assert.ok(draftText().includes(`${name} is the name of a built-in snippet. Choose another name.`)))
+      await press('Back')
+    }
+    assert.deepEqual([...store], before)
+    assert.equal(writes.some((params) => 'force' in params || 'shadow_builtin' in params), false)
+  }, ['shipped', 'taken'])
 })
