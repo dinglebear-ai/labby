@@ -30,6 +30,7 @@ mod settings_search;
 mod state;
 #[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminal;
+mod window;
 
 use std::future::Future;
 
@@ -42,6 +43,7 @@ pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
 pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
+pub use window::Outbound;
 
 pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
 pub(crate) use state::WorkerChat;
@@ -76,11 +78,17 @@ enum Job {
     },
     /// A client cut the session's history: have the agent go back with it.
     Rewind(Rewind),
+    /// Stop the agent and start it again, for a change that ACP lets it take
+    /// only when it opens a session.
+    Reopen(Reopen),
     /// Every message accepted before one was held back has had its turn in the
     /// queue, so the ones after it were sent knowing why.
     EndHold,
     /// The idle reaper stopped the adapter; the next turn resumes it.
     Detach,
+    /// A turn was refused at a limit of this account, by an agent that began to
+    /// start then: move the session to the next account of its pool.
+    AtLimit(AccountId, std::time::Instant),
     /// A client opened the chat of a session that has not run since the host
     /// started: read its history from the agent. Only a few sessions are read
     /// at a time, and this one may go ahead once it holds a permit.
@@ -94,6 +102,17 @@ enum Job {
     Archive,
     /// Tell the agent the title a client gave the session.
     Rename,
+}
+
+/// A client's change of a session's folders or MCP servers.
+#[derive(Debug)]
+struct Reopen {
+    /// The action's type, to name it when the agent does not start again.
+    method: String,
+    /// The id of the MCP server it starts, or stops when `false`.
+    server: Option<(String, bool)>,
+    /// It has waited for work that the agent began by itself.
+    waited: bool,
 }
 
 /// What is left of a `createChat` once the chat's agent runs, or does not.
@@ -266,6 +285,11 @@ pub trait Mapper<P>: Send + Sync + 'static {
         result: serde_json::Value,
     ) -> serde_json::Value {
         result
+    }
+
+    /// Whether the session's agent is on a turn now.
+    fn is_working(&self, _session: &SessionId) -> bool {
+        false
     }
 
     /// The session config values the agent last confirmed, without a client's

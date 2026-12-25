@@ -211,6 +211,7 @@ fn extras() -> SessionExtras {
         mcp_servers: vec![
             serde_json::json!({"name": "browser", "command": "agent-browser", "args": [], "env": [{"name": "TOKEN", "value": "made-up-secret"}]}),
         ],
+        stopped_mcp_servers: vec!["browser".to_owned()],
         system_prompt: Some(
             serde_json::json!({"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]}),
         ),
@@ -229,6 +230,17 @@ fn extras() -> SessionExtras {
             automation: "ahp-automation:/a".into(),
             run: "ahp-automation-run:/r".into(),
         }),
+        unprompted: true,
+        annotations: vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "n1",
+                "origin": {"session": "ahp-session:/s1"},
+                "resource": "file:///a.rs",
+                "resolved": false,
+                "entries": [{"id": "e1", "text": "why?"}],
+            }))
+            .unwrap(),
+        ],
         parent: Some("ahp-session:/s0".into()),
         chat: Some("ahp-chat:/side".into()),
         chats: vec!["ahp-chat:/side".into()],
@@ -236,6 +248,19 @@ fn extras() -> SessionExtras {
         own_directories: true,
         first_closed: true,
         context: Some("What was said.".into()),
+        replies: vec![crate::KeptReply {
+            turn_id: "t1".into(),
+            asked: "made-up-secret".into(),
+            attached: true,
+            nth: 1,
+            later: 1,
+            above: vec!["above".into()],
+            goes_on: true,
+            started_at: "2026-12-25T00:00:00Z".into(),
+            duration: Some(5),
+            stopped: true,
+            words: vec!["made-up-secret".into()],
+        }],
     }
 }
 
@@ -250,7 +275,8 @@ async fn extras_are_kept_sealed_and_removed_with_their_session() {
     store.put_session(&session).await.unwrap();
     store.put_extras(&session.id, &extras()).await.unwrap();
 
-    // Never in the clear on disk.
+    // Never in the logs, or in the clear on disk.
+    assert!(!format!("{:?}", extras()).contains("made-up-secret"));
     let raw: Vec<u8> = Connection::open(&path)
         .unwrap()
         .query_row("SELECT sealed FROM agent_session_extras", [], |row| {

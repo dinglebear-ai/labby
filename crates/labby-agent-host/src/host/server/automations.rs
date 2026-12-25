@@ -21,7 +21,7 @@ use crate::host::automations::{
     Admission, Answered, AutomationRecord, OwnerGate, RunRecord, webhooks_of,
 };
 use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
-use crate::host::state::{Conversation, RunEnd, Signal};
+use crate::host::state::{AutomationAction, Conversation, RunEnd, Signal};
 use crate::store::SqliteSessionStore;
 
 pub(in crate::host) mod webhooks;
@@ -686,10 +686,9 @@ async fn settle<S, P, A, M>(
 pub(super) async fn dispatch<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
-    channel: &str,
-    client_seq: i64,
-    raw: &Value,
+    asked: &AutomationAction,
 ) {
+    let (channel, client_seq) = (asked.channel.as_str(), asked.client_seq);
     let Some(automations) = inner.automations.get() else {
         return;
     };
@@ -699,7 +698,7 @@ pub(super) async fn dispatch<S, P, A, M>(
         let Some(owner) = core.owner_of(conn) else {
             return;
         };
-        let Some(opened) = core.open_action(conn, channel, client_seq, raw) else {
+        let Some(opened) = core.open_action(conn, channel, client_seq, &asked.action) else {
             return;
         };
         (opened, owner)

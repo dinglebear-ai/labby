@@ -386,13 +386,68 @@ async fn lists_do_not_pile_up_for_a_client_that_does_not_read() {
     }
     let sent = |m: &Value| action_of(m, "changeset/fileSet");
     let before = desk.alice.seen.iter().filter(|m| sent(m)).count();
-    while let Ok(text) = desk.alice.conn.outbound.try_recv() {
+    while desk.alice.conn.outbound.len() > 0 {
+        let text = desk.alice.conn.outbound.recv().await.unwrap();
         desk.alice.seen.push(serde_json::from_str(&text).unwrap());
     }
     // Those looks waited for it; one may have been under way.
     let after = desk.alice.seen.iter().filter(|m| sent(m)).count();
     assert!(after - before <= 2, "{before} {after}");
     desk.shows("new4.txt").await;
+}
+
+#[tokio::test]
+async fn a_changeset_waits_for_the_credit_of_a_window() {
+    let mut desk = Desk::new().await;
+    desk.write("a.txt", "changed\n");
+    desk.shows("a.txt").await;
+    let mut slow = Client::new(&desk.host, "alice");
+    slow.initialize("c2").await;
+    let changeset = desk.changeset.clone();
+    let offer = json!({"receive": {"windowBytes": 1024, "maxFrameBytes": 1024}});
+    slow.call(
+        "subscribe",
+        json!({"channel": changeset, "flowControl": offer}),
+    )
+    .await;
+    for name in ["one.txt", "two.txt"] {
+        desk.write(name, "n");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    // One look may have been under way.
+    let two = desk.uri("two.txt");
+    let now = desk.host.dispatcher().lock().changeset_state(&changeset);
+    assert!(file(&now.unwrap(), &two).is_none());
+    let done = json!({"channel": changeset});
+    slow.send(json!({"jsonrpc": "2.0", "method": "unsubscribe", "params": done}))
+        .await;
+    desk.shows("two.txt").await;
+}
+
+/// The replay ring does not hold what changed in a changeset.
+#[tokio::test]
+async fn a_changeset_on_a_window_starts_over_when_it_changed_meanwhile() {
+    let mut desk = Desk::new().await;
+    desk.write("a.txt", "changed\n");
+    desk.shows("a.txt").await;
+    let mut away = Client::new(&desk.host, "alice");
+    away.initialize("c2").await;
+    let changeset = desk.changeset.clone();
+    let offer = json!({"receive": {"windowBytes": 65536, "maxFrameBytes": 65536}});
+    let wants = json!({"channel": changeset, "flowControl": offer});
+    away.call("subscribe", wants).await;
+    let first = away.wait(|m| m["method"] == "channel/snapshot").await;
+    let applied = first["params"]["snapshot"]["fromSeq"].clone();
+    drop(away);
+    desk.write("one.txt", "n");
+    desk.shows("one.txt").await;
+    let mut back = Client::new(&desk.host, "alice");
+    let item = json!({"channel": changeset, "flowControl": offer, "lastAppliedServerSeq": applied});
+    let params = json!({"channel": "ahp-root://", "clientId": "c2", "lastSeenServerSeq": applied,
+        "subscriptions": [changeset], "windows": {"items": [item]}});
+    let answer = back.call("reconnect", params).await;
+    let kept = &answer["result"]["windows"]["items"][0];
+    assert_eq!(kept["recovery"], "snapshot", "{answer}");
 }
 
 #[tokio::test]
@@ -453,30 +508,40 @@ async fn a_review_mark_lasts_until_the_file_changes() {
 
 #[tokio::test]
 async fn a_changeset_follows_the_sessions_folder() {
-    let plain = tempfile::tempdir().unwrap();
-    let plain = file_uri(&plain.path().canonicalize().unwrap());
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let plain = |dir: &tempfile::TempDir| file_uri(&dir.path().canonicalize().unwrap());
     let mut desk = Desk::new().await;
-    desk.write("a.txt", "changed\n");
-    desk.shows("a.txt").await;
+    let kept = desk.changeset.clone();
+    let others = |listed: Vec<Value>| {
+        let uris = listed
+            .iter()
+            .map(|one| one["uriTemplate"].as_str().unwrap());
+        let others = uris.filter(|uri| *uri != kept).map(str::to_owned);
+        others.collect::<Vec<_>>()
+    };
+    let add = json!({"type": "session/workingDirectorySet", "directory": plain(&first)});
+    desk.alice.dispatch(SESSION, 1, add).await;
+    let changed = |m: &Value| action_of(m, "session/changesetsChanged");
+    desk.alice.wait(changed).await;
+    let before = others(catalogue(&mut desk.alice, SESSION).await);
+    assert_eq!(before.len(), 1, "{before:?}");
+    // A folder without a repository says so.
+    let failed = |state: &Value| state["status"] == "error";
+    let state = until(&mut desk.alice, &before[0], failed).await;
+    assert_ne!(state["error"]["message"], "");
+
     let replace = json!({
         "type": "session/workingDirectoryReplaced",
-        "directory": file_uri(&desk.top), "replacement": plain,
+        "directory": plain(&first), "replacement": plain(&second),
     });
-    desk.alice.dispatch(SESSION, 1, replace).await;
+    desk.alice.dispatch(SESSION, 2, replace).await;
     desk.alice.wait(|m| action_of(m, "changeset/cleared")).await;
-    desk.alice
-        .wait(|m| action_of(m, "session/changesetsChanged"))
-        .await;
-    let gone = json!({"channel": desk.changeset});
+    let gone = json!({"channel": before[0]});
     let answer = desk.alice.call("subscribe", gone).await;
     assert_eq!(answer["error"]["code"], ahp::NOT_FOUND, "{answer}");
-
-    // A folder without a repository says so.
-    let listed = catalogue(&mut desk.alice, SESSION).await;
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    let uri = listed[0]["uriTemplate"].as_str().unwrap();
-    let state = until(&mut desk.alice, uri, |state| state["status"] == "error").await;
-    assert_ne!(state["error"]["message"], "");
+    let after = others(catalogue(&mut desk.alice, SESSION).await);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_ne!(after, before);
 }
 
 #[tokio::test]

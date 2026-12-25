@@ -196,7 +196,7 @@ impl Core {
     pub(in crate::host) fn end_watch(&mut self, uri: &str) {
         for conn in self.watches.remove(uri).into_iter().flat_map(|w| w.subs) {
             if let Some(entry) = self.conns.get_mut(&conn) {
-                entry.subs.remove(uri);
+                entry.forget(uri);
             }
         }
     }
@@ -206,10 +206,11 @@ impl Core {
     pub(in crate::host) fn watch_is_behind(&self, uri: &str) -> bool {
         self.watches.get(uri).is_some_and(|watch| {
             !watch.subscribed
-                || watch
-                    .subs
-                    .iter()
-                    .any(|conn| self.waiting(*conn).is_some_and(|n| n > BEHIND))
+                || watch.subs.iter().any(|conn| {
+                    let window = self.conns.get(conn).map(|entry| &entry.windows);
+                    window.is_some_and(|windows| windows.waits(uri))
+                        || self.waiting(*conn).is_some_and(|n| n > BEHIND)
+                })
         })
     }
 
@@ -241,7 +242,7 @@ impl Core {
             }),
         );
         for conn in subscribers {
-            self.send(conn, message.clone());
+            self.send_on(conn, uri, message.clone(), None);
         }
         true
     }

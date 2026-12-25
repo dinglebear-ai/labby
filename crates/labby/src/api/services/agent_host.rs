@@ -9,8 +9,8 @@
 //!
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
-//! Codex accounts, pick defaults, and open webhooks), bound to the caller as
-//! owner.
+//! Codex accounts, pick defaults, group them in pools, and open webhooks) and
+//! the caller's own sign-in to a linked Labby, bound to the caller as owner.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use std::net::SocketAddr;
@@ -36,12 +36,12 @@ use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::state::AppState;
+use crate::dispatch::agent_host::peers::Links;
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
 use crate::dispatch::error::ToolError;
 
 const MAX_MESSAGE_BYTES: usize = 4 << 20;
 
-#[cfg(feature = "gateway")]
 mod peers;
 pub mod webhooks;
 
@@ -72,7 +72,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes or checks the caller's Claude and Codex accounts, and gives webhook triggers their keys",
+                "adds, signs in, removes, checks or pools the caller's Claude and Codex accounts, reads their plan use, or gives webhook triggers their keys",
             ),
         RouteDescriptor::new(
             "GET",
@@ -83,7 +83,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         )
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
-        .side_effects("AHP WebSocket relayed to a linked Labby's agent host with the link's token"),
+        .side_effects("AHP WebSocket relayed to a linked Labby's agent host as the caller"),
     ]
 }
 
@@ -139,6 +139,7 @@ async fn handle_action(
         peer.map(|Extension(ConnectInfo(address))| address),
     );
     let identity = identity.map(|Extension(identity)| identity);
+    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     let public_url = state.auth_config.as_ref();
     let public_url = public_url.and_then(|config| config.public_url.clone());
@@ -152,6 +153,7 @@ async fn handle_action(
             let context = AgentHostDispatchContext {
                 owner,
                 accounts: accounts::installation_accounts().await?,
+                links,
             };
             let mut result = accounts::dispatch(&context, &action, params).await?;
             if action == "agent_host.webhooks.open"
@@ -220,16 +222,17 @@ async fn upgrade(
         .on_upgrade(move |socket| pump(socket, connection)))
 }
 
-/// A linked Labby's agent host, relayed with the link's token (`peers.rs`).
-/// The caller needs `lab:admin` here as for this host's own socket.
+/// A linked Labby's agent host, relayed as the caller (`peers.rs`). The
+/// caller needs `lab:admin` here as for this host's own socket.
 async fn peer_upgrade(
     State(state): State<AppState>,
     Path(upstream): Path<String>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
+    identity: Option<Extension<VerifiedIdentity>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    require_admin(auth)?;
+    let auth = require_admin(auth)?;
     if !same_origin(&headers) {
         return Err(ApiError::new(ToolError::Forbidden {
             message: "the agent host accepts browser connections only from this host's origin"
@@ -237,33 +240,17 @@ async fn peer_upgrade(
             required_scopes: Vec::new(),
         }));
     }
-    #[cfg(feature = "gateway")]
-    {
-        let manager = state.gateway_manager.clone().ok_or_else(|| {
-            ApiError::new(ToolError::Sdk {
-                sdk_kind: "gateway_unavailable".to_string(),
-                message: "this Labby has no gateway, so it links no other Labby".to_string(),
-            })
-        })?;
-        let request = peers::peer_request(&manager, &upstream)
-            .await
-            .map_err(ApiError::new)?;
-        let peer = peers::open_peer(&upstream, request)
-            .await
-            .map_err(ApiError::new)?;
-        Ok(upgrade
-            .max_message_size(MAX_MESSAGE_BYTES)
-            .max_frame_size(MAX_MESSAGE_BYTES)
-            .on_upgrade(move |socket| peers::relay(socket, peer)))
-    }
-    #[cfg(not(feature = "gateway"))]
-    {
-        let _ = (state, upstream, upgrade);
-        Err(ApiError::new(ToolError::Sdk {
-            sdk_kind: "gateway_unavailable".to_string(),
-            message: "this Labby has no gateway, so it links no other Labby".to_string(),
-        }))
-    }
+    let identity = identity.map(|Extension(identity)| identity);
+    let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref())
+        .map_err(ApiError::new)?;
+    let (request, sign_in) = links.request(&upstream).await.map_err(ApiError::new)?;
+    let peer = peers::open_peer(&upstream, request)
+        .await
+        .map_err(ApiError::new)?;
+    Ok(upgrade
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| peers::relay(socket, peer, sign_in)))
 }
 
 /// Copy text frames both ways until either side closes.

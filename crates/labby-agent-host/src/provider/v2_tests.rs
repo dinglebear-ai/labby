@@ -35,7 +35,7 @@ fn says(message: &str, body: &str) -> Value {
 }
 
 /// The chat's finished turns, once there are `count` and none is running.
-async fn turns(agent: &CustomAgent, count: usize) -> Vec<Value> {
+pub(super) async fn turns(agent: &CustomAgent, count: usize) -> Vec<Value> {
     let done = || {
         let state = agent.dispatcher.chat_state(&agent.chat)?;
         (state.active_turn.is_none() && state.turns.len() >= count).then_some(state.turns)
@@ -48,7 +48,7 @@ async fn turns(agent: &CustomAgent, count: usize) -> Vec<Value> {
         .collect()
 }
 
-async fn ask(agent: &mut CustomAgent, turn: &str) {
+pub(super) async fn ask(agent: &mut CustomAgent, turn: &str) {
     let chat = agent.chat.clone();
     let started = json!({
         "type": "chat/turnStarted",
@@ -169,6 +169,57 @@ async fn a_failed_v2_turn_says_why() {
         "{turn}"
     );
     agent.runtime.shutdown().await;
+}
+
+/// What Claude's adapter says of the plan's limits, in an update or in the
+/// error of a turn that was refused, reaches the account in both ACP versions.
+#[tokio::test]
+async fn an_agents_limits_reach_its_account() {
+    let limit = |status: &str| {
+        json!({"status": status, "rateLimitType": "five_hour", "utilization": 0.5,
+            "resetsAt": jiff::Timestamp::now().as_second() + 3600})
+    };
+    let update = json!({"sessionUpdate": "usage_update", "used": 1, "size": 100,
+        "_meta": {"_claude/rateLimit": limit("allowed")}});
+    let error = json!({"code": -32003, "message": "Quota exceeded",
+        "data": {"errorKind": "rate_limit", "rateLimit": limit("rejected")}});
+    for (script, profile, v2, reached) in [
+        (
+            MOCK_AGENT,
+            json!({"on": {"session/prompt": {"updates": [update], "result": {"stopReason": "end_turn"}}}}),
+            false,
+            false,
+        ),
+        (
+            MOCK_AGENT,
+            json!({"on": {"session/prompt": {"error": error}}}),
+            false,
+            true,
+        ),
+        (
+            MOCK_V2_AGENT,
+            json!({"prompt": [["answer", "u1"], state("running"), ["update", update], idle("end_turn")]}),
+            true,
+            false,
+        ),
+        (
+            MOCK_V2_AGENT,
+            json!({"prompt": [["answer", "u1"], state("running"),
+                ["update", {"sessionUpdate": "state_update", "state": "idle", "stopReason": "error",
+                    "error": error}]]}),
+            true,
+            true,
+        ),
+    ] {
+        let mut agent = CustomAgent::start_as(script, profile, v2).await;
+        ask(&mut agent, "t1").await;
+        turns(&agent, 1).await;
+        let windows = || agent.accounts.reported(&AccountId::new("helper:own-login"));
+        eventually(|| !windows().is_empty()).await;
+        assert_eq!(windows()[0].used_percent, Some(50.0), "v2: {v2}");
+        assert_eq!(windows()[0].limit_reached, reached, "v2: {v2}");
+        agent.runtime.shutdown().await;
+    }
 }
 
 /// The turn ends on the agent's word, not after the 15 quiet seconds a v1
@@ -406,6 +457,7 @@ fn start(session: &str, resume: Option<&str>) -> StartSession {
             env: BTreeMap::new(),
         },
         cwd: PathBuf::from("/tmp"),
+        additional_directories: Vec::new(),
         mcp_servers: Vec::new(),
         resume: resume.map(str::to_owned),
         fork: None,

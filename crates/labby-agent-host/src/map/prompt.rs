@@ -6,6 +6,10 @@
 //! runtime checks the blocks against the agent's `promptCapabilities` before
 //! it sends the prompt.
 
+use std::collections::HashSet;
+
+use ahp_types::common::StringOrMarkdown;
+use ahp_types::state::Annotation;
 use serde_json::{Value, json};
 
 use super::turns::text;
@@ -13,7 +17,115 @@ use super::turns::text;
 const ALLOW: &[&str] = &["allow_once", "allow_always"];
 const REJECT: &[&str] = &["reject_once", "reject_always"];
 
-fn attachment_block(attachment: &Value) -> Result<Option<Value>, String> {
+/// A session's comments on files, and the channel they are on.
+pub(super) type Annotations = (String, Vec<Annotation>);
+
+/// `text` on one line.
+fn on_one_line(text: &str) -> String {
+    let ends = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    text.replace(ends, " ")
+}
+
+/// A URI as a URI has it, so that nothing in it reads as what comes after it.
+fn no_spaces(uri: &str) -> String {
+    let mut clean = String::with_capacity(uri.len());
+    for c in uri.chars() {
+        if c.is_whitespace() || c.is_control() {
+            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                clean.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            clean.push(c);
+        }
+    }
+    clean
+}
+
+/// `text` with every line after the first indented, whatever ends its lines.
+fn indented(text: &str) -> String {
+    let ends = |c: char| {
+        matches!(
+            c,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    text.replace("\r\n", "\n").replace(ends, "\n  ")
+}
+
+/// The comments an attachment names, as the agent reads them. Those in
+/// `already` are in the message: a short message could name one many times over.
+fn comments(
+    attachment: &Value,
+    label: &str,
+    kept: &Annotations,
+    already: &mut HashSet<String>,
+) -> Result<String, String> {
+    let (channel, kept) = kept;
+    let label = on_one_line(label);
+    if text(attachment, "resource") != Some(channel) {
+        return Err(format!(
+            "attachment {label} is not of this session's annotations"
+        ));
+    }
+    let named: Vec<&Annotation> = match attachment.get("annotationIds").and_then(Value::as_array) {
+        None => kept.iter().collect(),
+        Some(ids) => {
+            let gone = || format!("attachment {label} names a comment that is gone");
+            let ids: Option<HashSet<&str>> = ids.iter().map(Value::as_str).collect();
+            let ids = ids.ok_or_else(gone)?;
+            let named: Vec<_> = kept
+                .iter()
+                .filter(|annotation| ids.contains(annotation.id.as_str()))
+                .collect();
+            if named.len() < ids.len() {
+                return Err(gone());
+            }
+            named
+        }
+    };
+    let mut said = format!("Comments on files ({label}):");
+    if named.is_empty() {
+        said.push_str(" none");
+    }
+    let some = !named.is_empty();
+    let new: Vec<_> = named
+        .into_iter()
+        .filter(|annotation| already.insert(annotation.id.clone()))
+        .collect();
+    if some && new.is_empty() {
+        said.push_str(" the ones above");
+    }
+    for annotation in new {
+        said.push_str("\n\n");
+        said.push_str(&no_spaces(&annotation.resource));
+        if let Some(range) = &annotation.range {
+            // Editors and agents count lines and columns from 1.
+            said.push_str(&format!(
+                ", line {} column {} to line {} column {}",
+                range.start.line.saturating_add(1),
+                range.start.character.saturating_add(1),
+                range.end.line.saturating_add(1),
+                range.end.character.saturating_add(1)
+            ));
+        }
+        if annotation.resolved {
+            said.push_str(" (resolved)");
+        }
+        for entry in &annotation.entries {
+            let (StringOrMarkdown::Plain(body) | StringOrMarkdown::Markdown { markdown: body }) =
+                &entry.text;
+            said.push_str("\n- ");
+            said.push_str(&indented(body));
+        }
+    }
+    Ok(said)
+}
+
+fn attachment_block(
+    attachment: &Value,
+    annotations: &Annotations,
+    already: &mut HashSet<String>,
+) -> Result<Option<Value>, String> {
     let label = text(attachment, "label").unwrap_or("attachment");
     match text(attachment, "type") {
         Some("simple") => Ok(text(attachment, "modelRepresentation")
@@ -42,6 +154,8 @@ fn attachment_block(attachment: &Value) -> Result<Option<Value>, String> {
                 "resource": {"uri": uri, "mimeType": mime, "blob": data},
             })))
         }
+        Some("annotations") => comments(attachment, label, annotations, already)
+            .map(|body| Some(json!({"type": "text", "text": body}))),
         other => Err(format!(
             "{} attachments are not supported by this host yet",
             other.unwrap_or("untyped")
@@ -49,9 +163,20 @@ fn attachment_block(attachment: &Value) -> Result<Option<Value>, String> {
     }
 }
 
+/// Whether a message names comments on files.
+pub(super) fn names_annotations(message: &Value) -> bool {
+    let attachments = message.get("attachments").and_then(Value::as_array);
+    let named = |attachment: &Value| text(attachment, "type") == Some("annotations");
+    attachments.is_some_and(|all| all.iter().any(named))
+}
+
 /// An AHP message as an ACP prompt: its text, then one block per attachment.
-pub(super) fn to_acp_prompt(message: &Value) -> Result<Vec<Value>, String> {
+pub(super) fn to_acp_prompt(
+    message: &Value,
+    annotations: &Annotations,
+) -> Result<Vec<Value>, String> {
     let mut blocks = Vec::new();
+    let mut already = HashSet::new();
     if let Some(said) = text(message, "text").filter(|said| !said.is_empty()) {
         blocks.push(json!({"type": "text", "text": said}));
     }
@@ -61,7 +186,7 @@ pub(super) fn to_acp_prompt(message: &Value) -> Result<Vec<Value>, String> {
         .into_iter()
         .flatten()
     {
-        blocks.extend(attachment_block(attachment)?);
+        blocks.extend(attachment_block(attachment, annotations, &mut already)?);
     }
     if blocks.is_empty() {
         return Err("the message is empty".to_owned());

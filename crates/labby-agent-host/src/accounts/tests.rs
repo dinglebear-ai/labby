@@ -5,7 +5,7 @@ use super::*;
 
 /// A stand-in sealer: reversible, and refuses a value sealed under another
 /// account's `aad`.
-struct TestSealer;
+pub(super) struct TestSealer;
 
 impl SecretSealer for TestSealer {
     fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
@@ -485,4 +485,71 @@ fn provider_names_round_trip_and_refuse_bad_names() {
     for bad in ["", "Happier", "1st", "has space", "a/b", &"x".repeat(33)] {
         assert!(ProviderKind::from_name(bad).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn a_codex_session_is_copied_and_only_its_newest_copy_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    let day = "sessions/2026/12/25";
+    let id = "01a2abf9-7ca2-70d2-a50c-aa72af722c66";
+    let name = format!("rollout-2026-12-25T06-53-04-{id}.jsonl");
+    for home in [&a, &b] {
+        std::fs::create_dir_all(home.join(day)).unwrap();
+    }
+    std::fs::write(a.join(day).join(&name), "{}").unwrap();
+    std::fs::write(a.join(day).join("rollout-other.jsonl"), "other").unwrap();
+    // From when it ran under b before, compressed since.
+    std::fs::write(b.join(day).join(format!("{name}.zst")), "old").unwrap();
+    codex::copy_session(&a, &b, id).unwrap();
+    let files: Vec<_> = std::fs::read_dir(b.join(day))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files, [name.clone()]);
+    assert_eq!(std::fs::read(b.join(day).join(&name)).unwrap(), b"{}");
+    assert!(a.join(day).join(&name).exists());
+
+    let unknown = uuid::Uuid::new_v4().to_string();
+    let missing = codex::copy_session(&a, &b, &unknown);
+    assert!(matches!(missing, Err(AgentHostError::NotFound(_))));
+    assert!(codex::copy_session(&a, &b, "../x").is_err());
+}
+
+/// Codex 0.180 does not open a fork without the file of its original.
+#[test]
+fn a_codex_fork_brings_its_originals_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    let [first, second, third] = [1, 2, 3].map(|n| uuid::Uuid::from_u128(n).to_string());
+    let file = |home: &std::path::Path, id: &str| {
+        let folder = if id == first {
+            "archived_sessions"
+        } else {
+            "sessions/2026/12/25"
+        };
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+        home.join(folder).join(format!("rollout-x-{id}.jsonl"))
+    };
+    let meta = |base: Option<&str>| {
+        let base = base.map(|id| serde_json::json!({ "thread_id": id }));
+        format!(
+            "{}\n",
+            serde_json::json!({ "payload": { "history_base": base } })
+        )
+    };
+    std::fs::write(file(&a, &first), meta(None)).unwrap();
+    std::fs::write(file(&a, &second), meta(Some(&first)) + "more").unwrap();
+    std::fs::write(file(&a, &third), meta(Some(&second))).unwrap();
+    // The first one goes on under b, and an older copy of the second is there.
+    std::fs::write(file(&b, &first), meta(None) + "went on").unwrap();
+    std::fs::write(file(&b, &second), meta(Some(&first))).unwrap();
+    codex::copy_session(&a, &b, &third).unwrap();
+    let read = |id: &str| std::fs::read_to_string(file(&b, id)).unwrap();
+    assert_eq!(read(&first), meta(None) + "went on");
+    assert_eq!(read(&second), meta(Some(&first)) + "more");
+    assert_eq!(read(&third), meta(Some(&second)));
+
+    std::fs::remove_file(file(&a, &first)).unwrap();
+    assert!(codex::copy_session(&a, &b, &third).is_err());
 }

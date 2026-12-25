@@ -193,6 +193,25 @@ impl SqliteStore {
         .await
     }
 
+    /// Every `(upstream_name, subject)` with a credential, a dynamic
+    /// registration or a pending state: what [`Self::clear_upstream_oauth_identity`] removes.
+    pub async fn upstream_oauth_identities(&self) -> Result<Vec<(String, String)>, AuthError> {
+        self.with_conn(|conn| {
+            conn.prepare(
+                "SELECT upstream_name, subject FROM upstream_oauth_credentials
+                 UNION SELECT upstream_name, subject FROM upstream_oauth_dynamic_clients
+                 UNION SELECT upstream_name, subject FROM upstream_oauth_state",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            })
+            .map_err(sqlite_error)
+        })
+        .await
+    }
+
     pub async fn save_upstream_oauth_state(
         &self,
         row: UpstreamOauthStateRow,
