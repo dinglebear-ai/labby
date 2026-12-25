@@ -51,6 +51,12 @@ def validate(root, candidate, tag, main_ref='origin/main', repository=None):
     commit = run(root, 'git', 'rev-parse', candidate + '^{commit}')
     if release['channel'] == 'stable':
         run(root, 'git', 'merge-base', '--is-ancestor', commit, main_ref)
+        if repository:
+            try:
+                require_green_main(root, commit, repository)
+            except ValueError as error:
+                raise ValueError(f'{tag} is not releasable at {commit}: {error}; '
+                                 'rerun that CI run, then rerun this check') from error
         return commit
     parents = run(root, 'git', 'rev-list', '--parents', '-n', '1', commit).split()
     if len(parents) != 2:

@@ -2,7 +2,7 @@ name: release-please
 
 # Drives versioning + changelog from Conventional Commits.
 #
-# On every green CI run on main, release-please maintains a "release PR" that
+# On every green CI run for a push to main, release-please maintains a "release PR" that
 # bumps `.release-please-manifest.json` and updates CHANGELOG.md. Merging that
 # PR creates the git tag (vX.Y.Z) and a draft GitHub Release. Pushing that tag
 # triggers the GitHub-hosted candidate qualification for Linux/macOS
@@ -68,7 +68,7 @@ concurrency:
 jobs:
   stabilize-release-pr:
     name: Pause an existing release PR while it is refreshed
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -119,7 +119,7 @@ jobs:
 
   release-please:
     needs: stabilize-release-pr
-    if: ${{ needs.stabilize-release-pr.outputs.skip_refresh != 'true' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success') }}
+    if: ${{ needs.stabilize-release-pr.outputs.skip_refresh != 'true' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
