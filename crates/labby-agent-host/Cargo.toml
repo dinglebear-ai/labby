@@ -23,6 +23,7 @@ ahp-types.workspace = true
 base64.workspace = true
 hmac.workspace = true
 jiff.workspace = true
+rand.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

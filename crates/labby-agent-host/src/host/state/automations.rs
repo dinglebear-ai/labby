@@ -11,7 +11,7 @@ use ahp_types::actions::{
 };
 use ahp_types::state::{
     AutomationEntry, AutomationOperation, AutomationRunLifecycle, AutomationRunSummary,
-    AutomationState, ErrorInfo, Message, UsageInfo,
+    AutomationState, AutomationTriggeredRunOrigin, ErrorInfo, Message, UsageInfo,
 };
 
 use super::*;
@@ -33,6 +33,18 @@ pub(in crate::host) enum RunEnd {
 pub(in crate::host) enum Signal {
     Wake,
     Ended { run: String, end: RunEnd },
+}
+
+/// Where an event's conversation is.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::host) enum Conversation {
+    /// It has no session, or none that can go on.
+    New,
+    /// Its session waits for the next message. `running` says whether its
+    /// agent does too.
+    Open { session: String, running: bool },
+    /// Something in it is not over.
+    Busy,
 }
 
 struct Held {
@@ -74,8 +86,22 @@ pub(super) fn ring_key(owner: &OwnerId, uri: &str) -> String {
     }
 }
 
+fn created_at(lifecycle: &AutomationRunLifecycle) -> jiff::Timestamp {
+    let at = match lifecycle {
+        AutomationRunLifecycle::Pending(run) => &run.created_at,
+        AutomationRunLifecycle::Running(run) => &run.created_at,
+        AutomationRunLifecycle::Completed(run) => &run.created_at,
+        AutomationRunLifecycle::Failed(run) => &run.created_at,
+        AutomationRunLifecycle::Cancelled(run) => &run.created_at,
+    };
+    at.parse().unwrap_or_default()
+}
+
 /// How long a session made for a run keeps its agent when nobody watches it.
 const RUN_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+/// The same when more events of its conversation may come: an agent that still
+/// runs answers them sooner.
+const CONVERSATION_IDLE: std::time::Duration = std::time::Duration::from_mins(5);
 
 impl Core {
     pub(in crate::host) fn start_automations(
@@ -181,9 +207,10 @@ impl Core {
             .filter(|held| held.record.is_due(held.next, now))
             .map(|held| {
                 let busy = held.runs.iter().filter_map(|uri| runs.get(uri));
-                let busy = busy
-                    .map(|entry| &entry.run)
-                    .any(|run| run.trigger().is_some() && !run.is_over());
+                let busy = busy.map(|entry| &entry.run).any(|run| {
+                    let scheduled = |o: &AutomationTriggeredRunOrigin| o.scheduled_for.is_some();
+                    run.trigger().is_some_and(scheduled) && !run.is_over()
+                });
                 (held.record.clone(), busy)
             })
             .collect()
@@ -201,9 +228,8 @@ impl Core {
             .runs
             .values()
             .filter_map(|entry| match &entry.run.state.lifecycle {
-                AutomationRunLifecycle::Pending(pending) => {
-                    let at = pending.created_at.parse().unwrap_or_default();
-                    Some((at, entry.run.clone()))
+                pending @ AutomationRunLifecycle::Pending(_) => {
+                    Some((created_at(pending), entry.run.clone()))
                 }
                 _ => None,
             })
@@ -218,6 +244,79 @@ impl Core {
         runs.map(|entry| &entry.run)
             .filter(|run| run.owner == *owner && run.trigger().is_none() && !run.is_over())
             .count()
+    }
+
+    /// How many runs a webhook trigger made in the last hour, and how many of
+    /// its automation's are not over.
+    pub(in crate::host) fn event_runs(
+        &self,
+        owner: &OwnerId,
+        automation: &str,
+        trigger: &str,
+        now: jiff::Timestamp,
+    ) -> (usize, usize) {
+        let held = self.position(owner, automation).into_iter();
+        let uris = held.flat_map(|at| &self.automations.held[at].runs);
+        let runs = uris.filter_map(|uri| Some(&self.automations.runs.get(uri)?.run));
+        let hour = jiff::SignedDuration::from_hours(1);
+        let (mut lately, mut active) = (0, 0);
+        for run in runs {
+            active += usize::from(!run.is_over());
+            let own = run
+                .trigger()
+                .is_some_and(|origin| origin.trigger_id == trigger);
+            let at = created_at(&run.state.lifecycle);
+            lately += usize::from(own && now.duration_since(at) < hour);
+        }
+        (lately, active)
+    }
+
+    /// Where the conversation of a run that is about to start is. Its runs go
+    /// one at a time, in the order their events came.
+    pub(in crate::host) fn conversation_of(
+        &self,
+        run: &RunRecord,
+        conversation: &str,
+    ) -> Conversation {
+        let automation = &run.state.automation;
+        let created = created_at(&run.state.lifecycle);
+        let before = self.active_runs_of(&run.owner, automation);
+        if before.iter().any(|other| {
+            let event = other.event.as_ref();
+            event.is_some_and(|event| event.conversation.as_deref() == Some(conversation))
+                && created_at(&other.state.lifecycle) < created
+        }) {
+            return Conversation::Busy;
+        }
+        let sessions = self.sessions.iter().filter(|(_, entry)| {
+            let made_for = entry.extras.automation.as_ref();
+            entry.owner == run.owner
+                && entry.extras.conversation.as_deref() == Some(conversation)
+                && made_for.is_some_and(|made| made.automation == *automation)
+                // One a person put away stays so.
+                && !entry.extras.archived
+                && entry.state.lifecycle != SessionLifecycle::Failed
+        });
+        let newest = sessions.max_by_key(|(_, entry)| entry.created_at.clone());
+        let Some((uri, entry)) = newest else {
+            return Conversation::New;
+        };
+        let chat = entry.state.default_chat.as_ref();
+        let Some(chat) = chat.and_then(|chat| self.chats.get(chat)) else {
+            return Conversation::New;
+        };
+        let queued = chat.state.queued_messages.iter().flatten().next();
+        if self.automations.waiting.contains_key(uri)
+            || entry.state.lifecycle != SessionLifecycle::Ready
+            || chat.state.active_turn.is_some()
+            || queued.is_some()
+        {
+            return Conversation::Busy;
+        }
+        Conversation::Open {
+            session: uri.clone(),
+            running: entry.attached,
+        }
     }
 
     /// Whether another agent can start, `starting` being about to. Triggers
@@ -365,6 +464,10 @@ impl Core {
     /// Show where a run is now: on its own channel, then in its automation.
     pub(in crate::host) fn set_run(&mut self, next: &RunRecord) {
         let uri = &next.state.resource;
+        let pending = matches!(next.state.lifecycle, AutomationRunLifecycle::Pending(_));
+        if let Some(entry) = self.automations.runs.get_mut(uri).filter(|_| !pending) {
+            entry.run.event = None;
+        }
         for session in &next.state.sessions {
             let set = AutomationRunSessionSetAction {
                 session: session.clone(),
@@ -502,12 +605,14 @@ impl Core {
         &mut self,
         run: &RunRecord,
         uri: &str,
+        conversation: Option<String>,
         provider: ProviderKind,
         working_directories: Vec<String>,
-        message: Message,
+        message: &Message,
         job: Job,
     ) -> mpsc::UnboundedReceiver<Job> {
         let extras = SessionExtras {
+            conversation,
             automation: Some(ahp_types::state::AutomationSessionOrigin {
                 automation: run.state.automation.clone(),
                 run: run.state.resource.clone(),
@@ -516,6 +621,30 @@ impl Core {
         };
         let owner = run.owner.clone();
         let jobs = self.open_session(owner, uri, provider, working_directories, None, extras, job);
+        self.queue_for_run(run, uri, message);
+        jobs
+    }
+
+    /// Go on with the session of a run's conversation, if it is still there.
+    pub(in crate::host) fn continue_run_session(
+        &mut self,
+        run: &RunRecord,
+        uri: &str,
+        message: &Message,
+    ) -> bool {
+        let Some(chat) = self.default_chat(uri) else {
+            return false;
+        };
+        self.queue_for_run(run, uri, message);
+        // Stopping the turn before did not stop the conversation.
+        if let Some(entry) = self.chats.get_mut(&chat) {
+            entry.held = false;
+        }
+        self.consume_queued(&chat);
+        true
+    }
+
+    fn queue_for_run(&mut self, run: &RunRecord, uri: &str, message: &Message) {
         self.automations
             .waiting
             .insert(uri.to_owned(), run.state.resource.clone());
@@ -526,11 +655,10 @@ impl Core {
                     "type": "chat/pendingMessageSet",
                     "kind": "queued",
                     "id": uuid::Uuid::new_v4().to_string(),
-                    "message": to_value(&message),
+                    "message": to_value(message),
                 })),
             );
         }
-        jobs
     }
 
     pub(super) fn default_chat(&self, session: &str) -> Option<String> {
@@ -628,12 +756,11 @@ impl Core {
     /// run stops soon after it, or frequent runs would take every slot.
     pub(in crate::host) fn idle_timeout_of(&self, uri: &str) -> std::time::Duration {
         let timeout = self.limits.idle_timeout;
-        let reopens = self.sessions.get(uri).is_some_and(|entry| entry.reopens);
-        let for_run = reopens && self.is_for_run(uri);
-        if for_run {
-            timeout.min(RUN_IDLE)
-        } else {
-            timeout
+        let entry = self.sessions.get(uri).filter(|entry| entry.reopens);
+        match entry.map(|entry| &entry.extras) {
+            Some(extras) if extras.conversation.is_some() => timeout.min(CONVERSATION_IDLE),
+            Some(extras) if extras.automation.is_some() => timeout.min(RUN_IDLE),
+            _ => timeout,
         }
     }
 }
@@ -650,6 +777,7 @@ impl Core {
             owner,
             request_id: None,
             state,
+            event: None,
         };
         let entry = RunEntry {
             inc: 1,

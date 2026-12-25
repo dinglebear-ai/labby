@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-mod automations;
+pub(super) mod automations;
 
 use super::dispatchable::{self, Cuts, Kind, session_id_of};
 use super::owners::{Limits, StormBreaker};
@@ -645,7 +645,8 @@ where
                     )
                 })?
                 .to_owned();
-            restore(inner, conn).await;
+            let owner = inner.dispatcher.lock().owner_of(conn);
+            restore(inner, owner).await;
             let initial = p.initial_subscriptions.unwrap_or_default();
             inner
                 .dispatcher
@@ -654,7 +655,8 @@ where
         }
         "reconnect" => {
             let p: ReconnectParams = params(raw)?;
-            restore(inner, conn).await;
+            let owner = inner.dispatcher.lock().owner_of(conn);
+            restore(inner, owner).await;
             inner.dispatcher.lock().reconnect(
                 conn,
                 &p.client_id,
@@ -1466,14 +1468,14 @@ where
 }
 
 /// Add the owner's stored sessions that this process does not hold yet.
-async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId)
+async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, owner: Option<OwnerId>)
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let Some(owner) = inner.dispatcher.lock().owner_of(conn) else {
+    let Some(owner) = owner else {
         return;
     };
     // A disposal during the read makes the listing stale: read it again.

@@ -80,6 +80,8 @@ pub(crate) struct RunRecord {
     /// The client's key for a run it asked for.
     pub(crate) request_id: Option<String>,
     pub(crate) state: AutomationRunState,
+    /// The event it was made of, until it starts.
+    pub(crate) event: Option<webhook::Event>,
 }
 
 impl RunRecord {
@@ -162,15 +164,20 @@ fn check(definition: &AutomationDefinition) -> Result<(), String> {
     }
     let mut ids = HashSet::new();
     for trigger in &definition.triggers {
-        let AutomationTrigger::Schedule(trigger) = trigger else {
-            return Err("this host has no event triggers, only schedules".to_owned());
+        let id = match trigger {
+            AutomationTrigger::Schedule(trigger) => &trigger.id,
+            AutomationTrigger::Event(trigger) => &trigger.id,
         };
-        if trigger.id.is_empty() || !ids.insert(&trigger.id) {
-            return Err(format!(
-                "trigger id {:?} is empty or used twice",
-                trigger.id
-            ));
+        if id.is_empty() || !ids.insert(id) {
+            return Err(format!("trigger id {id:?} is empty or used twice"));
         }
+        let trigger = match trigger {
+            AutomationTrigger::Schedule(trigger) => trigger,
+            AutomationTrigger::Event(trigger) => {
+                webhook::check(trigger).map_err(|why| format!("trigger {id:?}: {why}"))?;
+                continue;
+            }
+        };
         if let Some(AutomationMisfirePolicy::Unknown(policy)) = &trigger.misfire_policy {
             return Err(format!("unknown misfire policy {policy:?}"));
         }
@@ -336,6 +343,30 @@ impl AutomationRecord {
         for considered in self.considered.values_mut() {
             *considered = now.min(*considered);
         }
+    }
+
+    /// The webhook trigger with this id, and what it asks for.
+    pub(crate) fn webhook(&self, id: &str) -> Option<webhook::Config> {
+        let mut triggers = self.definition.triggers.iter();
+        triggers.find_map(|trigger| match trigger {
+            AutomationTrigger::Event(trigger) if trigger.id == id => {
+                webhook::Config::parse(trigger.config.as_ref()).ok()
+            }
+            _ => None,
+        })
+    }
+
+    /// Count a run made of an event, unless the automation takes none now.
+    pub(crate) fn take_event(&mut self, now: Timestamp) -> bool {
+        self.disable_if_met(now);
+        if !self.definition.enabled {
+            return false;
+        }
+        if let Some(count) = &mut self.run_count {
+            *count += 1;
+        }
+        self.disable_if_met(now);
+        true
     }
 
     /// Deal with what is due: mark it considered, count it, and return the run

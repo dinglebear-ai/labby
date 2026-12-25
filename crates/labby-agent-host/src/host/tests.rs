@@ -367,6 +367,8 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
         self.0.lock().unwrap().push(kind);
         if let StateAction::ChatTurnStarted(start) = action
             && !["hold", "keep going"].contains(&start.message.text.as_str())
+            // With an event behind it.
+            && !start.message.text.starts_with("hold\n")
         {
             let mut done = json!({
                 "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,

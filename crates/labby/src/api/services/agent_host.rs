@@ -9,7 +9,8 @@
 //!
 //! `POST /v1/agent-host` takes the account actions of
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
-//! Codex accounts, and pick defaults), bound to the caller as owner.
+//! Codex accounts, pick defaults, and open webhooks), bound to the caller as
+//! owner.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use std::net::SocketAddr;
@@ -42,6 +43,7 @@ const MAX_MESSAGE_BYTES: usize = 4 << 20;
 
 #[cfg(feature = "gateway")]
 mod peers;
+pub mod webhooks;
 
 pub fn routes(_state: AppState) -> RouteGroup {
     let mut descriptors = descriptors().into_iter();
@@ -70,7 +72,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes or checks the caller's Claude and Codex accounts",
+                "adds, signs in, removes or checks the caller's Claude and Codex accounts, and gives webhook triggers their keys",
             ),
         RouteDescriptor::new(
             "GET",
@@ -138,6 +140,8 @@ async fn handle_action(
     );
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let public_url = state.auth_config.as_ref();
+    let public_url = public_url.and_then(|config| config.public_url.clone());
     handle_action_with_meta(
         accounts::SERVICE,
         "api",
@@ -149,7 +153,14 @@ async fn handle_action(
                 owner,
                 accounts: accounts::installation_accounts().await?,
             };
-            accounts::dispatch(&context, &action, params).await
+            let mut result = accounts::dispatch(&context, &action, params).await?;
+            if action == "agent_host.webhooks.open"
+                && let Some(base) = public_url
+                && let Some(path) = result["path"].as_str()
+            {
+                result["url"] = format!("{}{path}", base.as_str().trim_end_matches('/')).into();
+            }
+            Ok(result)
         },
     )
     .await

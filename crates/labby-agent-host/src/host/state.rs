@@ -31,7 +31,7 @@ mod changesets;
 #[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminals;
 
-pub(super) use automations::{RunEnd, Signal};
+pub(super) use automations::{Conversation, RunEnd, Signal};
 use changesets::ChangesetEntry;
 use terminals::TerminalEntry;
 

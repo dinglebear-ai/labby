@@ -3275,6 +3275,7 @@ dependencies = [
  "jiff 0.2.24",
  "notify 9.0.1",
  "pty-process",
+ "rand 0.10.2",
  "regex",
  "rusqlite",
  "rustix",

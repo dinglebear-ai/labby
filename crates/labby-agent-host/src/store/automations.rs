@@ -4,11 +4,14 @@
 //! allows one run for each occurrence of a trigger and each client request, so
 //! neither can start twice, whatever stops in between.
 
+use std::sync::Arc;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::SqliteSessionStore;
+use crate::accounts::SecretSealer;
 use crate::host::automations::{AutomationRecord, RUN_HISTORY_LIMIT, RunRecord};
-use crate::{OwnerId, Result};
+use crate::{AgentHostError, OwnerId, Result, SecretValue};
 
 fn put(db: &Connection, record: &AutomationRecord) -> Result<()> {
     db.execute(
@@ -27,8 +30,9 @@ fn insert_run(db: &Connection, run: &RunRecord) -> Result<()> {
     let trigger = run.trigger();
     db.execute(
         "INSERT INTO agent_automation_runs
-            (resource, owner, automation, request_id, trigger_id, scheduled_for, over, state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (resource, owner, automation, request_id, trigger_id, scheduled_for, over, state,
+             event)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             run.state.resource,
             run.owner.as_str(),
@@ -38,6 +42,7 @@ fn insert_run(db: &Connection, run: &RunRecord) -> Result<()> {
             trigger.and_then(|origin| origin.scheduled_for.as_ref()),
             run.is_over(),
             serde_json::to_string(&run.state)?,
+            run.event.as_ref().map(serde_json::to_string).transpose()?,
         ],
     )?;
     Ok(())
@@ -110,21 +115,31 @@ impl SqliteSessionStore {
                 .filter_map(|record| readable(record, |record| serde_json::from_str(&record)))
                 .collect::<Result<_>>()?;
             let mut query = db.prepare(
-                "SELECT owner, request_id, state FROM agent_automation_runs
+                "SELECT owner, request_id, state, event FROM agent_automation_runs
                  WHERE state IS NOT NULL ORDER BY id",
             )?;
             let runs = query
                 .query_map([], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get(3)?,
+                    ))
                 })?
                 .filter_map(|row| {
-                    readable(row, |(owner, request_id, state): (String, _, _)| {
-                        Ok(RunRecord {
-                            owner: OwnerId::new(owner),
-                            request_id,
-                            state: serde_json::from_str(&state)?,
-                        })
-                    })
+                    readable(
+                        row,
+                        |(owner, request_id, state, event): (String, _, _, Option<String>)| {
+                            let event = event.map(|event| serde_json::from_str(&event));
+                            Ok(RunRecord {
+                                owner: OwnerId::new(owner),
+                                request_id,
+                                state: serde_json::from_str(&state)?,
+                                event: event.transpose()?,
+                            })
+                        },
+                    )
                 })
                 .collect::<Result<_>>()?;
             Ok((records, runs))
@@ -143,6 +158,7 @@ impl SqliteSessionStore {
         self.transact(move |tx| {
             for (table, column) in [
                 ("agent_automation_runs", "automation"),
+                ("agent_webhooks", "automation"),
                 ("agent_automations", "resource"),
             ] {
                 tx.execute(
@@ -170,12 +186,12 @@ impl SqliteSessionStore {
         .await
     }
 
-    /// Store where a run is now.
+    /// Store where a run is now. Its event is not kept past its start.
     pub(crate) async fn put_run(&self, run: &RunRecord) -> Result<()> {
         let run = run.clone();
         self.transact(move |tx| {
             tx.execute(
-                "UPDATE agent_automation_runs SET over = ?2, state = ?3 WHERE resource = ?1",
+                "UPDATE agent_automation_runs SET over = ?2, state = ?3, event = NULL WHERE resource = ?1",
                 params![
                     run.state.resource,
                     run.is_over(),
@@ -216,8 +232,97 @@ impl SqliteSessionStore {
     }
 }
 
+/// Binds a sealed key to its address.
+const WEBHOOK_AAD: &str = "labby-agent-host/webhook/v1:";
+
+/// A webhook trigger that has an address, and the key its sender signs with.
+pub(crate) struct Webhook {
+    pub(crate) owner: OwnerId,
+    pub(crate) automation: String,
+    pub(crate) trigger_id: String,
+    pub(crate) key: SecretValue,
+}
+
+impl SqliteSessionStore {
+    fn webhook_sealer(&self) -> Result<Arc<dyn SecretSealer>> {
+        self.sealer.clone().ok_or_else(|| {
+            AgentHostError::Conflict("this host has no key to seal webhook keys with".to_owned())
+        })
+    }
+
+    /// Give a trigger a key in place of the one before, and return its address,
+    /// which stays the same.
+    pub(crate) async fn put_webhook(&self, webhook: Webhook) -> Result<String> {
+        let sealer = self.webhook_sealer()?;
+        self.transact(move |tx| {
+            let (owner, automation) = (webhook.owner.as_str(), &webhook.automation);
+            let known = tx
+                .query_row(
+                    "SELECT address FROM agent_webhooks
+                     WHERE owner = ?1 AND automation = ?2 AND trigger_id = ?3",
+                    params![owner, automation, webhook.trigger_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let address = known.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+            let aad = format!("{WEBHOOK_AAD}{address}");
+            let sealed = sealer.seal(aad.as_bytes(), webhook.key.expose().as_bytes())?;
+            tx.execute(
+                "INSERT INTO agent_webhooks (address, owner, automation, trigger_id, sealed)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(address) DO UPDATE SET sealed = excluded.sealed",
+                params![address, owner, automation, webhook.trigger_id, sealed],
+            )?;
+            Ok(address)
+        })
+        .await
+    }
+
+    pub(crate) async fn webhook(&self, address: &str) -> Result<Option<Webhook>> {
+        let sealer = self.webhook_sealer()?;
+        let address = address.to_owned();
+        self.run(move |db| {
+            let row = db
+                .query_row(
+                    "SELECT owner, automation, trigger_id, sealed FROM agent_webhooks
+                     WHERE address = ?1",
+                    [&address],
+                    |row| {
+                        let sealed: Vec<u8> = row.get(3)?;
+                        Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, sealed))
+                    },
+                )
+                .optional()?;
+            row.map(|(owner, automation, trigger_id, sealed)| {
+                let aad = format!("{WEBHOOK_AAD}{address}");
+                Ok(Webhook {
+                    owner: OwnerId::new(owner),
+                    automation,
+                    trigger_id,
+                    key: sealer.open(aad.as_bytes(), &sealed)?,
+                })
+            })
+            .transpose()
+        })
+        .await
+    }
+}
+
 #[cfg(test)]
 impl SqliteSessionStore {
+    /// Fail to store new runs, as a full disk would.
+    pub(crate) async fn refuse_runs(&self, refuse: bool) {
+        let sql = if refuse {
+            "CREATE TRIGGER refuse_new BEFORE INSERT ON agent_automation_runs
+             BEGIN SELECT RAISE(FAIL, 'disk full'); END"
+        } else {
+            "DROP TRIGGER refuse_new"
+        };
+        self.run(move |db| Ok(db.execute_batch(sql)?))
+            .await
+            .unwrap();
+    }
+
     /// Fail every later change to a run, as a full disk would.
     pub(crate) async fn refuse_run_changes(&self, refuse: bool) {
         let sql = if refuse {

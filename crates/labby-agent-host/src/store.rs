@@ -17,6 +17,7 @@
 //! not depend on the product crate.
 
 mod automations;
+pub(crate) use automations::Webhook;
 mod schema;
 
 use std::path::{Path, PathBuf};
@@ -309,3 +310,5 @@ fn create_private_file(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::TagSealer;

@@ -324,6 +324,8 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// The webhook conversation it goes on for: later events of it come here.
+    pub conversation: Option<String>,
     /// The automation and run the session was started for.
     pub automation: Option<ahp_types::state::AutomationSessionOrigin>,
     /// For a chat beside a session's first: the URI of the session that lists it.
@@ -355,6 +357,7 @@ impl SessionExtras {
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && self.conversation.is_none()
             && self.automation.is_none()
             && self.parent.is_none()
             && self.chat.is_none()
@@ -378,6 +381,7 @@ impl fmt::Debug for SessionExtras {
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("conversation", &self.conversation)
             .field("automation", &self.automation)
             .field("parent", &self.parent)
             .field("chat", &self.chat)

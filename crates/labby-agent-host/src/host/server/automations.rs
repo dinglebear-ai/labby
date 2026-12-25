@@ -11,15 +11,18 @@ use ahp_types::state::{
     AutomationCancelledRunLifecycle, AutomationCompletedRunLifecycle, AutomationDefinition,
     AutomationFailedRunLifecycle, AutomationManualRunOrigin, AutomationPendingRunLifecycle,
     AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState, AutomationRunningRunLifecycle,
-    ErrorInfo,
+    AutomationTriggeredRunOrigin, ErrorInfo,
 };
 use jiff::Timestamp;
 
 use super::*;
+use crate::host::automations::webhook::{self, WEBHOOK};
 use crate::host::automations::{Admission, AutomationRecord, OwnerGate, RunRecord};
 use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
-use crate::host::state::{RunEnd, Signal};
+use crate::host::state::{Conversation, RunEnd, Signal};
 use crate::store::SqliteSessionStore;
+
+pub(in crate::host) mod webhooks;
 
 /// How soon to look again for a run that waits for room.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -146,6 +149,7 @@ fn new_run(
             primary_session: None,
             meta: None,
         },
+        event: None,
     }
 }
 
@@ -395,8 +399,35 @@ async fn start<S, P, A, M>(
     M: Mapper<P>,
 {
     let triggered = run.trigger().is_some();
+    let conversation = run.event.as_ref().and_then(|e| e.conversation.clone());
+    let mut known = None;
+    if let Some(conversation) = &conversation {
+        let find = || {
+            let core = inner.dispatcher.lock();
+            core.conversation_of(&run, conversation)
+        };
+        let mut found = find();
+        if matches!(found, Conversation::New) {
+            // Its session may not have been read back since Labby started.
+            restore(inner, Some(run.owner.clone())).await;
+            found = find();
+        }
+        match found {
+            Conversation::New => {}
+            Conversation::Open { session, running } => known = Some((session, running)),
+            Conversation::Busy => {
+                automations.waits(
+                    &run,
+                    "its conversation is busy",
+                    "it goes on when the turn or run before it is over; answer or stop that one if it is stuck",
+                );
+                return;
+            }
+        }
+    }
+    let running = known.as_ref().is_some_and(|(_, running)| *running);
     let starting = inner.starting.load(Ordering::SeqCst);
-    if !inner.dispatcher.lock().has_room(starting, triggered) {
+    if !running && !inner.dispatcher.lock().has_room(starting, triggered) {
         automations.waits(
             &run,
             "too many agents are running",
@@ -442,7 +473,7 @@ async fn start<S, P, A, M>(
             return;
         }
     };
-    if !inner.storm.admit_quietly(&inner.limits, triggered) {
+    if known.is_none() && !inner.storm.admit_quietly(&inner.limits, triggered) {
         automations.waits(
             &run,
             "too many sessions were created in the last minute",
@@ -450,7 +481,12 @@ async fn start<S, P, A, M>(
         );
         return;
     }
-    let session = dispatchable::session_uri(&uuid::Uuid::new_v4().to_string());
+    let continued = known.is_some();
+    let session = known.map_or_else(
+        || dispatchable::session_uri(&uuid::Uuid::new_v4().to_string()),
+        |(session, _)| session,
+    );
+    let event = run.event.take();
     if let AutomationRunLifecycle::Pending(pending) = &run.state.lifecycle {
         run.state.lifecycle = AutomationRunLifecycle::Running(AutomationRunningRunLifecycle {
             created_at: pending.created_at.clone(),
@@ -459,6 +495,10 @@ async fn start<S, P, A, M>(
     }
     run.state.sessions = vec![session.clone()];
     run.state.primary_session = Some(session.clone());
+    let mut message = record.definition.message;
+    if let Some(event) = &event {
+        message.text = event.told(&message.text);
+    }
     // Stored first: after a stop from here on, it counts as started.
     if let Err(error) = automations.store.put_run(&run).await {
         automations.waits(
@@ -479,26 +519,39 @@ async fn start<S, P, A, M>(
         run = last_part(&uri),
         session = last_part(&session),
         provider = plan.provider.as_str(),
+        continued,
         "a run starts"
     );
-    let jobs = {
-        let mut core = inner.dispatcher.lock();
-        core.set_run(&run);
-        core.create_run_session(
-            &run,
-            &session,
-            plan.provider,
-            plan.directories,
-            record.definition.message,
-            Job::Create {
-                account: plan.account,
-                resume: None,
-                fork: None,
-                config: plan.config,
-                chat: None,
-            },
-        )
-    };
+    inner.dispatcher.lock().set_run(&run);
+    if continued {
+        let goes_on = inner
+            .dispatcher
+            .lock()
+            .continue_run_session(&run, &session, &message);
+        if !goes_on {
+            let gone = error_info(
+                "sessionGone",
+                "the session of its conversation was removed just then; send the message again for a new one",
+            );
+            drop(settle(inner, automations, &uri, RunEnd::Failed(gone)).await);
+        }
+        return;
+    }
+    let jobs = inner.dispatcher.lock().create_run_session(
+        &run,
+        &session,
+        conversation,
+        plan.provider,
+        plan.directories,
+        &message,
+        Job::Create {
+            account: plan.account,
+            resume: None,
+            fork: None,
+            config: plan.config,
+            chat: None,
+        },
+    );
     tokio::spawn(run_session(Arc::downgrade(inner), session, jobs));
 }
 
@@ -754,10 +807,11 @@ pub(super) async fn command<S, P, A, M>(
             core.show_more_runs(&owner, &p.automation, p.cursor.as_deref())
                 .map(|()| json!({}))
         }),
-        // Schedules are not in this list, and this host has no other triggers.
+        // Schedules are not in this list.
         _ => params(raw).and_then(|p: ListAutomationTriggerDefinitionsParams| {
             let agents = inner.dispatcher.lock().agents();
-            pick_agent(&agents, p.provider.as_deref()).map(|_| json!({"items": []}))
+            pick_agent(&agents, p.provider.as_deref())
+                .map(|_| json!({"items": [webhook::definition()]}))
         }),
     })
 }

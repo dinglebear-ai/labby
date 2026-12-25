@@ -37,8 +37,10 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
 use ahp_types::state::Turn;
 
+pub use automations::webhook::Signed as SignedWebhook;
 pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
+pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 
 pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};

@@ -1,0 +1,379 @@
+//! Webhook triggers: who can make a run with one, that one event makes one
+//! run, and that a conversation goes on in its own session.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use hmac::{Hmac, KeyInit as _, Mac as _};
+
+use super::*;
+use crate::host::{OpenedWebhook, Receipt, SignedWebhook, Webhooks as _};
+use crate::store::TagSealer;
+
+fn store() -> SqliteSessionStore {
+    let store = SqliteSessionStore::memory().unwrap();
+    store.with_sealer(Arc::new(TagSealer))
+}
+
+async fn hooks() -> Rig {
+    rig_on(store(), Limits::default()).await
+}
+
+/// A webhook for messages of the user `me`, one conversation for each `chat`.
+fn hooked(text: &str) -> Value {
+    let mut definition = definition(text);
+    definition["triggers"] = json!([{"kind": "event", "id": "w", "type": "webhook",
+        "title": "Webhook", "events": [{"id": "received", "title": "Received"}],
+        "config": {"signature": "standard", "only": {"/from": ["me"]},
+            "conversation": ["/chat"], "eventId": "/id"}}]);
+    definition
+}
+
+fn event(id: &str, chat: &str) -> Value {
+    json!({"id": id, "chat": chat, "from": "me", "text": format!("event {id}")})
+}
+
+impl Rig {
+    async fn open(&self, owner: &str) -> Result<OpenedWebhook> {
+        self.host.open(&OwnerId::new(owner), A, "w").await
+    }
+
+    /// `event` as who has the key sends it.
+    async fn deliver(&self, to: &OpenedWebhook, event: &Value) -> Receipt {
+        let (at, body) = (Timestamp::now().as_second().to_string(), event.to_string());
+        let key = to.key.expose().strip_prefix("whsec_").unwrap();
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&STANDARD.decode(key).unwrap()).unwrap();
+        mac.update(format!("m.{at}.{body}").as_bytes());
+        let signature = format!("v1,{}", STANDARD.encode(mac.finalize().into_bytes()));
+        let signed = SignedWebhook {
+            id: Some("m"),
+            timestamp: Some(&at),
+            signature: Some(&signature),
+        };
+        self.host
+            .receive(&to.address, signed, body.as_bytes())
+            .await
+    }
+}
+
+fn runs(count: usize, status: &'static str) -> impl Fn(&Value) -> bool {
+    move |entry| {
+        let runs = entry["runs"].as_array().unwrap();
+        runs.len() == count && runs[0]["lifecycle"]["status"] == status
+    }
+}
+
+/// What was said in the first chat of a session.
+async fn said(client: &mut Client, session: &Value) -> Vec<String> {
+    let state = client.call("subscribe", json!({"channel": session})).await;
+    let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+    let chat = client.call("subscribe", json!({"channel": chat})).await;
+    let turns = &chat["result"]["snapshot"]["state"]["turns"];
+    let turns = turns.as_array().unwrap().iter();
+    turns
+        .map(|turn| turn["message"]["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_event_makes_one_run_and_its_conversation_goes_on() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("Answer it.")).await;
+    let to = rig.open("alice").await.unwrap();
+    assert!(rig.host.knows(&to.address).await);
+
+    assert_eq!(rig.deliver(&to, &event("1", "x")).await, Receipt::Accepted);
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let first = entry["runs"][0].clone();
+    assert_eq!(first["origin"]["triggerId"], "w");
+    assert_eq!(
+        first["origin"]["event"],
+        json!({"type": "webhook", "id": "1"})
+    );
+    // Sent again, also at once and after its run is over.
+    assert_eq!(rig.deliver(&to, &event("1", "x")).await, Receipt::Accepted);
+
+    assert_eq!(rig.deliver(&to, &event("2", "x")).await, Receipt::Accepted);
+    let entry = rig.entry("alice", runs(2, "completed")).await;
+    assert_eq!(entry["runs"][0]["primarySession"], first["primarySession"]);
+    let said = said(&mut alice, &first["primarySession"]).await;
+    assert_eq!(said.len(), 2);
+    assert!(said[0].starts_with("Answer it."));
+    assert!(said[0].contains("event 1") && said[1].contains("event 2"));
+
+    assert_eq!(rig.deliver(&to, &event("3", "y")).await, Receipt::Accepted);
+    let entry = rig.entry("alice", runs(3, "completed")).await;
+    assert_ne!(entry["runs"][0]["primarySession"], first["primarySession"]);
+    assert_eq!(rig.starts(), 2);
+}
+
+#[tokio::test]
+async fn events_of_a_conversation_go_one_at_a_time_in_order() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("hold")).await;
+    let to = rig.open("alice").await.unwrap();
+    for id in ["1", "2", "3"] {
+        assert_eq!(rig.deliver(&to, &event(id, "x")).await, Receipt::Accepted);
+    }
+    for at in [2, 1, 0] {
+        let entry = rig
+            .entry("alice", |entry| {
+                entry["runs"][at]["lifecycle"]["status"] == "running"
+            })
+            .await;
+        for later in 0..at {
+            assert_eq!(entry["runs"][later]["lifecycle"]["status"], "pending");
+        }
+        rig.host.tick_automations(Timestamp::now()).await;
+        let made = entry["runs"][at]["resource"].as_str().unwrap().to_owned();
+        alice.call("subscribe", json!({"channel": made})).await;
+        let cancel = json!({"type": "automationRun/cancelRequested"});
+        alice.dispatch(&made, 10 - at as i64, cancel).await;
+        rig.entry("alice", |entry| {
+            entry["runs"][at]["lifecycle"]["status"] == "cancelled"
+        })
+        .await;
+        rig.host.tick_automations(Timestamp::now()).await;
+    }
+    let entry = rig.entry("alice", |_| true).await;
+    let said = said(&mut alice, &entry["runs"][0]["primarySession"]).await;
+    let order: Vec<bool> = (1..=3)
+        .map(|id| said[id - 1].contains(&format!("event {id}")))
+        .collect();
+    assert_eq!(order, [true, true, true], "{said:?}");
+    assert_eq!(rig.starts(), 1);
+}
+
+#[tokio::test]
+async fn a_person_in_the_session_is_not_interrupted() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let session = entry["runs"][0]["primarySession"].clone();
+    let state = alice.call("subscribe", json!({"channel": session})).await;
+    let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+    let chat = chat.as_str().unwrap().to_owned();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let turn = json!({"type": "chat/turnStarted", "turnId": "mine", "startedAt": "2026-01-01T00:00:00Z",
+        "message": {"text": "hold", "origin": {"kind": "user"}}});
+    alice.dispatch(&chat, 2, turn).await;
+    alice.wait(|m| action_of(m, "chat/turnStarted")).await;
+
+    rig.deliver(&to, &event("2", "x")).await;
+    rig.host.tick_automations(Timestamp::now()).await;
+    rig.entry("alice", runs(2, "pending")).await;
+    let stop = json!({"type": "chat/turnCancelled", "turnId": "mine", "duration": 1});
+    alice.dispatch(&chat, 3, stop).await;
+    alice.wait(|m| action_of(m, "chat/turnCancelled")).await;
+    rig.host.tick_automations(Timestamp::now()).await;
+    let entry = rig.entry("alice", runs(2, "completed")).await;
+    assert_eq!(entry["runs"][0]["primarySession"], session);
+}
+
+#[tokio::test]
+async fn a_restart_loses_no_event_and_no_conversation() {
+    let limits = Limits {
+        max_running_sessions: 1,
+        ..Limits::default()
+    };
+    let rig = rig_on(store(), limits).await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let session = entry["runs"][0]["primarySession"].clone();
+    // The only place is taken, so this one waits.
+    rig.deliver(&to, &event("2", "y")).await;
+    rig.entry("alice", runs(2, "pending")).await;
+
+    let later = rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default()).await;
+    let entry = later.entry("alice", runs(2, "completed")).await;
+    let mut alice = later.client("alice").await;
+    let said = said(&mut alice, &entry["runs"][0]["primarySession"]).await;
+    assert!(said[0].contains("event 2"), "{said:?}");
+    assert_eq!(
+        later.deliver(&to, &event("1", "x")).await,
+        Receipt::Accepted
+    );
+    assert_eq!(
+        later.deliver(&to, &event("3", "x")).await,
+        Receipt::Accepted
+    );
+    let entry = later.entry("alice", runs(3, "completed")).await;
+    assert_eq!(entry["runs"][0]["primarySession"], session);
+}
+
+#[tokio::test]
+async fn a_conversation_put_away_starts_anew() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let first = entry["runs"][0]["primarySession"].clone();
+    alice
+        .call("disposeSession", json!({"channel": first}))
+        .await;
+    rig.deliver(&to, &event("2", "x")).await;
+    let entry = rig.entry("alice", runs(2, "completed")).await;
+    let second = entry["runs"][0]["primarySession"].clone();
+    assert_ne!(second, first);
+    alice.call("subscribe", json!({"channel": second})).await;
+    let archive = json!({"type": "session/isArchivedChanged", "isArchived": true});
+    alice.dispatch(second.as_str().unwrap(), 2, archive).await;
+    alice
+        .wait(|m| action_of(m, "session/isArchivedChanged"))
+        .await;
+    rig.deliver(&to, &event("3", "x")).await;
+    let entry = rig.entry("alice", runs(3, "completed")).await;
+    assert_ne!(entry["runs"][0]["primarySession"], second);
+}
+
+#[tokio::test]
+async fn only_the_owner_opens_a_webhook_and_only_its_newest_key_counts() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    assert!(rig.open("alice").await.is_err());
+    create(&mut alice, 1, A, hooked("go")).await;
+    let not_found = rig.open("bob").await.unwrap_err();
+    assert_eq!(not_found.kind(), "not_found");
+    let other = rig.host.open(&OwnerId::new("alice"), A, "t").await;
+    assert_eq!(other.unwrap_err().kind(), "not_found");
+    let no = Admission::No("no administrator".into());
+    rig.gate.0.lock().unwrap().insert("alice", no);
+    assert_eq!(rig.open("alice").await.unwrap_err().kind(), "conflict");
+    rig.gate.0.lock().unwrap().clear();
+
+    let old = rig.open("alice").await.unwrap();
+    let new = rig.open("alice").await.unwrap();
+    assert_eq!(old.address, new.address);
+    assert_eq!(rig.deliver(&old, &event("1", "x")).await, Receipt::Forged);
+    assert_eq!(rig.deliver(&new, &event("1", "x")).await, Receipt::Accepted);
+    let nowhere = OpenedWebhook {
+        address: "nowhere".into(),
+        key: new.key.clone(),
+    };
+    assert!(!rig.host.knows("nowhere").await);
+    assert_eq!(
+        rig.deliver(&nowhere, &event("1", "x")).await,
+        Receipt::Unknown
+    );
+    let mut stranger = event("2", "x");
+    stranger["from"] = json!("you");
+    assert_eq!(rig.deliver(&new, &stranger).await, Receipt::Ignored);
+
+    let remove = json!({"type": "automation/removed", "resource": A});
+    alice.dispatch(CATALOGUE, 2, remove).await;
+    alice.wait(|m| action_of(m, "automation/removed")).await;
+    assert!(!rig.host.knows(&new.address).await);
+    assert_eq!(rig.deliver(&new, &event("3", "x")).await, Receipt::Unknown);
+    // Nor does one made anew under its name take the old sender's events.
+    create(&mut alice, 3, A, hooked("go")).await;
+    assert_eq!(rig.deliver(&new, &event("4", "x")).await, Receipt::Unknown);
+}
+
+#[tokio::test]
+async fn events_stop_at_the_limits_of_their_automation() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    let mut few = hooked("go");
+    few["triggers"][0]["config"]["mostPerHour"] = json!(2);
+    create(&mut alice, 1, A, few.clone()).await;
+    let to = rig.open("alice").await.unwrap();
+    for id in ["1", "2"] {
+        assert_eq!(rig.deliver(&to, &event(id, id)).await, Receipt::Accepted);
+    }
+    assert_eq!(rig.deliver(&to, &event("3", "3")).await, Receipt::Busy);
+    // One that has its run is not told to come again.
+    assert_eq!(rig.deliver(&to, &event("1", "1")).await, Receipt::Accepted);
+
+    few["triggers"][0]["config"]["mostPerHour"] = json!(10);
+    let changes = json!({"triggers": few["triggers"],
+        "disableConditions": [{"kind": "afterRuns", "max": 1}]});
+    update(&mut alice, 2, changes).await;
+    assert_eq!(rig.deliver(&to, &event("4", "4")).await, Receipt::Accepted);
+    assert_eq!(rig.deliver(&to, &event("5", "5")).await, Receipt::Ignored);
+    let off = rig.entry("alice", |entry| entry["runCount"] == 1).await;
+    assert_eq!(off["definition"]["enabled"], false);
+}
+
+#[tokio::test]
+async fn an_event_that_could_not_be_stored_is_asked_for_again() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.store.refuse_runs(true).await;
+    let refused = rig.deliver(&to, &event("1", "x")).await;
+    assert_eq!(refused, Receipt::Unavailable);
+    assert_eq!(rig.entries("alice").await[0]["runs"], json!([]));
+    rig.store.refuse_runs(false).await;
+    assert_eq!(rig.deliver(&to, &event("1", "x")).await, Receipt::Accepted);
+    rig.entry("alice", runs(1, "completed")).await;
+}
+
+#[tokio::test]
+async fn the_log_names_no_key_and_nothing_a_sender_wrote() {
+    let log = Log::default();
+    let writer = log.clone();
+    let lines = tracing_subscriber::fmt().json();
+    let _reading = tracing::subscriber::set_default(
+        lines
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "chat-of-mine")).await;
+    let mut stranger = event("2", "chat-of-mine");
+    stranger["from"] = json!("you");
+    rig.deliver(&to, &stranger).await;
+    rig.entry("alice", runs(1, "completed")).await;
+    assert_eq!(log.of("webhook.open").len(), 1);
+    assert_eq!(log.of("webhook.receive")[0]["outcome"], "ignored");
+    let all = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    for hidden in [to.key.expose(), &to.address, "chat-of-mine", "event 1"] {
+        assert!(!all.contains(hidden), "{hidden}: {all}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_can_list_and_check_the_trigger() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    let list = json!({"channel": "ahp-root://"});
+    let answer = alice.call("listAutomationTriggerDefinitions", list).await;
+    let item = &answer["result"]["items"][0];
+    assert_eq!(item["type"], "webhook");
+    assert_eq!(item["events"][0]["id"], "received");
+    assert_eq!(
+        item["configSchema"]["required"],
+        json!(["signature", "only"])
+    );
+    for (seq, (at, value, why)) in [
+        ("type", json!("mail"), "no trigger type"),
+        ("events", json!([]), "one event"),
+        ("config", json!({"signature": "standard"}), "`only`"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut bad = hooked("go");
+        bad["triggers"][0][at] = value;
+        let action =
+            json!({"type": "automation/createRequested", "resource": A, "definition": bad});
+        let seq = i64::try_from(seq).unwrap() + 1;
+        alice.dispatch(CATALOGUE, seq, action).await;
+        let refused = refusal(&mut alice, seq).await;
+        assert!(refused.contains(why), "{refused}");
+    }
+}

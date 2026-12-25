@@ -7,6 +7,8 @@ use super::*;
 use crate::host::{Admission, OwnerGate};
 use crate::store::SqliteSessionStore;
 
+mod webhooks;
+
 const CATALOGUE: &str = "ahp-automations://";
 const A: &str = "ahp-automation:/a";
 
@@ -33,7 +35,14 @@ struct Rig {
 }
 
 async fn rig_on(store: SqliteSessionStore, limits: Limits) -> Rig {
-    let (host, sessions, provider, _) = host(limits);
+    rig_over(store, Store::default(), limits).await
+}
+
+/// On a session index that may hold sessions already.
+async fn rig_over(store: SqliteSessionStore, sessions: Store, limits: Limits) -> Rig {
+    let provider = Provider::default();
+    let (index, agents) = (sessions.clone(), provider.clone());
+    let host = Host::new(limits, index, agents, Accounts, Recorder::default());
     let gate = Gate::default();
     host.start_automations(store.clone(), Arc::new(gate.clone()))
         .await
@@ -529,7 +538,7 @@ async fn what_the_host_will_not_do_is_refused() {
 
     let list = json!({"channel": "ahp-root://"});
     let answer = alice.call("listAutomationTriggerDefinitions", list).await;
-    assert_eq!(answer["result"], json!({"items": []}));
+    assert_eq!(answer["result"]["items"][0]["type"], "webhook");
     let elsewhere = json!({"channel": "ahp-root://", "automation": A, "requestId": "r"});
     let answer = alice.call("runAutomation", elsewhere).await;
     assert_eq!(answer["error"]["code"], -32602);

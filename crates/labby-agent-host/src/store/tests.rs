@@ -178,7 +178,7 @@ async fn finds_the_host_session_running_an_agent_session_of_any_owner() {
 }
 
 /// Seals by tagging the AAD, so a row opened under another session fails.
-struct TagSealer;
+pub(crate) struct TagSealer;
 
 impl SecretSealer for TagSealer {
     fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
@@ -220,6 +220,7 @@ fn extras() -> SessionExtras {
         archived: true,
         agent_archived: true,
         replaced_title: Some("Its own".into()),
+        conversation: Some("c".into()),
         automation: Some(ahp_types::state::AutomationSessionOrigin {
             automation: "ahp-automation:/a".into(),
             run: "ahp-automation-run:/r".into(),
@@ -318,7 +319,7 @@ fn a_version_1_index_is_brought_forward() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let tables: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name = 'agent_session_extras'",
