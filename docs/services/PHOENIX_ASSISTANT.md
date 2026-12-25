@@ -17,6 +17,16 @@ it leaves it, so the host can stop idle adapters. A dropped connection is reopen
 with a new client id and fresh snapshots, not AHP reconnect replay, and a turn
 being sent when it drops fails.
 
+The approval card shows all of the input that the host sends with the call: a
+command, a path, the old and new text of an edit, each field in full. Long input
+scrolls inside the card, which then gives its length, and the answers stay below
+it. Input that its fields cannot show exactly, such as text that is not JSON or a
+number too large for the browser, shows as it was sent. The card also lists the
+file changes that a host announces for the call, and says so when no input came at
+all. Everything on it is the agent's text and is never read as markup. Characters
+that draw nothing or change the direction of text show by their code, such as
+`[U+202E]`. The row of the call in the timeline stays a one-line summary.
+
 The operator answers an agent's question there: picks from its choices, or types an
 answer where the agent allows one, or declines. When an answer misses something the
 agent requires, the host asks again and says what, with the answers kept. When the host
@@ -116,6 +126,7 @@ The focused suite covers:
 - context usage parsing;
 - attachment-only and text-file input conversion;
 - Enter leaves a word alone unless the marked item goes on from it or an arrow key marked the item, and the menu lists only what the host answered;
+- an approval card that shows the whole input of its call, with hidden characters by their code;
 - each unavailable reason in the table above.
 
 Browser regression coverage should additionally exercise paste, steering while

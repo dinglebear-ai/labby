@@ -14,6 +14,7 @@ type ToolCall = {
   invocationMessage?: unknown
   toolInput?: unknown
   confirmationTitle?: unknown
+  edits?: { items?: unknown }
   options?: Array<{ id: string; label: string; kind: string }>
   [key: string]: unknown
 }
@@ -40,6 +41,10 @@ export type PhoenixPendingApproval = {
   toolCallId: string
   title: string
   detail?: string
+  /** All that the call was given, as the host sent it. */
+  input?: string
+  /** The file changes the host announced for the call, as JSON. */
+  edits?: string
   options: Array<{ id: string; label: string; kind: 'approve' | 'deny' }>
 }
 
@@ -190,6 +195,9 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
           toolCallId: call.toolCallId,
           title: text(call.confirmationTitle) ?? text(call.invocationMessage) ?? call.displayName ?? call.toolName,
           detail: text(call.invocationMessage),
+          // Input that is no text names where the host keeps it.
+          input: typeof call.toolInput === 'string' || !call.toolInput ? call.toolInput as string | undefined : JSON.stringify({ toolInput: call.toolInput }),
+          edits: call.edits?.items ? JSON.stringify({ edits: call.edits.items }) : undefined,
           options: (call.options ?? [])
             .filter((option) => option.kind === 'approve' || option.kind === 'deny')
             .map((option) => ({ id: option.id, label: option.label, kind: option.kind as 'approve' | 'deny' })),

@@ -15,6 +15,7 @@ import { phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeli
 import { PhoenixAgentPicker, useAgentChoices } from './phoenix-agent-settings'
 import { PhoenixAgentQuestion } from './phoenix-agent-question'
 import { PhoenixCompletionMenu, usePhoenixCompletions } from './phoenix-completions'
+import { PhoenixApprovalCard } from './phoenix-approval-card'
 import { PhoenixConversation } from './phoenix-conversation'
 import { useOptionalConsoleShell } from './console-shell-context'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
@@ -534,12 +535,7 @@ export function PhoenixAvailability() {
       <div ref={scrollRef} role="log" aria-live="polite" className="aurora-scrollbar phoenix-chat">
         {messages.length === 0 && <p className="phoenix-meta">Connected to this Labby's agent host. Ask a question, or start with a suggestion below.</p>}
         <PhoenixConversation messages={messages} events={events} copiedIndex={copiedIndex} onRetry={retryFrom} onCopy={(text, index) => { void copyMessage(text, index) }} onEdit={(index, text) => { setInput(text); setMessages(messages.slice(0, index)); setNewThreadOnSend(true) }}/>
-        {approvals.map((approval) => <section key={approval.toolCallId} aria-label="Approval request" data-phoenix-approval="pending" className="phoenix-approval">
-          <span className="phoenix-eyebrow">APPROVAL NEEDED</span>
-          <span className="phoenix-approval-action">{approval.title}</span>
-          {approval.detail && approval.detail !== approval.title ? <span className="phoenix-meta">{approval.detail}</span> : null}
-          <div className="flex flex-wrap gap-1.5">{approval.options.map((option) => <Button key={option.id} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => void answerApproval(approval, option.id)}>{option.label}</Button>)}</div>
-        </section>)}
+        {approvals.map((approval) => <PhoenixApprovalCard key={approval.toolCallId} approval={approval} onAnswer={(optionId) => void answerApproval(approval, optionId)}/>)}
         {inputs.map((request) => <PhoenixAgentQuestion key={`${sessionId}:${request.requestId}`} request={request} problem={unanswered?.id === `${sessionId}:${request.requestId}` ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}
