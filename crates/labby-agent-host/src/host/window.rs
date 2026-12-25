@@ -406,9 +406,12 @@ impl Windows {
         }
     }
 
-    pub(super) fn is_drained(&self, channel: &str) -> bool {
+    /// Whether the client was sent all there was, but for a new snapshot.
+    pub(super) fn is_told(&self, channel: &str) -> bool {
         let state = self.lock();
-        state.subs.get(channel).is_none_or(Outgoing::is_drained)
+        let told = |item: &Item| !matches!(item, Item::Message(message) if !message.snapshot);
+        let sub = state.subs.get(channel);
+        sub.is_none_or(|sub| sub.queue.iter().all(told))
     }
 
     /// Drop what still waits on a subscription, and keep the subscription.
@@ -417,8 +420,7 @@ impl Windows {
         let State { subs, waiting, .. } = &mut *state;
         if let Some(sub) = subs.get_mut(channel) {
             *waiting = waiting.saturating_sub(sub.waiting());
-            sub.queue
-                .retain(|item| !matches!(item, Item::Message(message) if !message.snapshot));
+            sub.queue.retain(|item| matches!(item, Item::Gate(_)));
         }
     }
 

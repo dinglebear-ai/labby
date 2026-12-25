@@ -460,3 +460,15 @@ fn a_client_never_waits_for_credit_the_host_keeps() {
         .count();
     assert_eq!(full as u64, HOST_RECEIVE.bytes / HOST_RECEIVE.frame);
 }
+
+#[test]
+fn what_was_discarded_no_longer_counts_as_waiting() {
+    let windows = Windows::default();
+    windows.open(CHANNEL, window(1024, 1024), None, Vec::new());
+    for _ in 0..3 {
+        assert_eq!(windows.push(CHANNEL, OUTPUT, None, 200), Pushed::Waits);
+        windows.discard(CHANNEL);
+    }
+    open_all(&windows);
+    assert_eq!(windows.next(), None);
+}
