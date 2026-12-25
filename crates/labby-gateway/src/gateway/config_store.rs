@@ -8,8 +8,8 @@
 //!
 //! The manager reaches those host concerns exclusively through this trait. The
 //! host (`lab`) implements it over its live `Arc<RwLock<LabConfig>>` + the
-//! shared `config_render` toml_edit logic. The manager mutates its in-memory `GatewayConfig` and then
-//! calls [`GatewayConfigStore::persist`] to write it back through the host.
+//! shared `config_render` toml_edit logic. The manager mutates its in-memory
+//! `GatewayConfig` and then calls [`GatewayConfigStore::persist`] to write it back through the host.
 //!
 //! **Consistency invariant.** The gateway-owned config sections (`upstream`,
 //! `loadouts`, `code_mode`, …) are only ever mutated through
@@ -78,6 +78,14 @@ pub trait GatewayConfigStore: Send + Sync {
     /// The host writes `cfg` into its live `LabConfig`, renders via the existing
     /// foreign-key-preserving toml_edit path, and atomically replaces the file.
     fn persist(&self, cfg: &GatewayConfig) -> Result<(), ToolError>;
+
+    /// Return `config.toml` to `previous` after the last [`Self::persist`]
+    /// could not be applied. Hosts that kept the text it replaced put that text
+    /// back when the file has not changed since, so comments of a removed entry
+    /// return too.
+    fn roll_back(&self, previous: &GatewayConfig) -> Result<(), ToolError> {
+        self.persist(previous)
+    }
 
     /// Called after a reload applied `config.toml` cleanly, whatever started
     /// it (SIGUSR1, the file watcher, `gateway.reload`, or a config
