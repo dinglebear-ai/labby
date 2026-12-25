@@ -5,7 +5,8 @@ use labby_agent_host::usage::{Counts, ModelUse, TurnState, UsageRow};
 use labby_auth::upstream::encryption::load_key;
 
 use super::*;
-use crate::dispatch::agent_host::InstallationSealer;
+use crate::dispatch::agent_host::devices::Devices;
+use crate::dispatch::agent_host::{InstallationSealer, peers};
 
 struct Fixture {
     context: AgentHostDispatchContext,
@@ -73,12 +74,12 @@ async fn fixture(is_admin: bool) -> Fixture {
     let people = [("bob-subject".to_owned(), "bob@example.com".to_owned())];
     Fixture {
         context: AgentHostDispatchContext {
-            made_by: None,
-            relay: None,
-            links: crate::dispatch::agent_host::peers::Links::new(None, "ann", None),
-            devices: Err(ToolError::internal_message("no devices here")),
             owner: ann,
             accounts: Arc::new(accounts),
+            made_by: None,
+            relay: None,
+            links: peers::Links::new(None, "ann-subject", None),
+            devices: Ok(Devices::open(folder.path(), "no-ssh-here".into()).unwrap()),
             caller: UsageCaller {
                 is_admin,
                 people: people.into(),

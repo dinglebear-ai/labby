@@ -294,11 +294,7 @@ impl Accounts {
             })
             .await?;
         for account in &changes.new_login {
-            self.claude_reports.forget(account);
-            self.refused
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(account);
+            self.forget_limits(account);
         }
         for (account, windows) in windows {
             if mine.contains(&account) {
@@ -321,6 +317,35 @@ impl Accounts {
         Ok(record
             .and_then(|record| record.mirrored)
             .map(|mirrored| (mirrored.version, self.claude_reports.read(account).0)))
+    }
+
+    /// What an earlier login met says nothing of the one the account has now.
+    fn forget_limits(&self, account: &AccountId) {
+        self.claude_reports.forget(account);
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(account);
+    }
+
+    /// `account` was lent with the login `version`. When that is another one
+    /// than was known here, agents that run have the old one, and their limits
+    /// do not count for it. [`Self::mirror`] often learns of it only later.
+    pub async fn borrowed_login(&self, account: &AccountId, version: &str) -> Result<()> {
+        let (id, version) = (account.clone(), version.to_owned());
+        let changed = self
+            .blocking(move |connection| {
+                Ok(connection.execute(
+                    "UPDATE borrowed_accounts SET version = ?2
+                     WHERE account_id = ?1 AND version <> ?2",
+                    params![id.as_str(), version],
+                )?)
+            })
+            .await?;
+        if changed > 0 {
+            self.forget_limits(account);
+        }
+        Ok(())
     }
 
     /// How to start an agent under a borrowed account.
@@ -363,7 +388,7 @@ impl Accounts {
     ) -> Result<Option<String>> {
         let home = codex::home(&self.codex_root, &account.id)?;
         let (signed_in, here) =
-            tokio::task::spawn_blocking(move || (codex::signed_in(&home), codex::identity(&home)))
+            tokio::task::spawn_blocking(move || (codex::has_login(&home), codex::identity(&home)))
                 .await
                 .map_err(super::join_error)?;
         let (label, from) = (&account.label, &mirrored.from.name);

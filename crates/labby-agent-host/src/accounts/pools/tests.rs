@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::super::tests::{TestSealer, fixture, owner};
+use super::super::tests::{TestSealer, fixture, on_a_machine, owner};
 use super::super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV, codex};
 use super::*;
 use crate::{AccountResolver as _, SecretValue};
@@ -688,4 +688,101 @@ async fn a_limit_shown_later_ends_when_the_provider_says() {
     let limit = accounts.after_limit(&jake, &b, Instant::now()).await;
     let (name, at) = limit.unwrap().unwrap().first_free.unwrap();
     assert_eq!((name.as_str(), at.as_second()), ("a", now + 300));
+}
+
+/// `on_a_machine` gives `user-jake` the machine's logins.
+#[tokio::test]
+async fn the_machines_login_runs_for_a_pool_only_when_its_owner_picks_it() {
+    let (_dir, mut accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    let machine = accounts
+        .add_machine_login(&jake, ProviderKind::Claude, "machine")
+        .await
+        .unwrap()
+        .id;
+    let own = claude(&accounts, &jake, "own").await;
+    let pool = accounts
+        .create_pool(&jake, "main", vec![own.clone(), machine.clone()])
+        .await
+        .unwrap();
+    let pool = accounts
+        .update_pool(&jake, &pool.id, switching())
+        .await
+        .unwrap();
+
+    // Not at a limit, although nothing else is left.
+    used(&accounts, &own, "rejected");
+    let limit = accounts.after_limit(&jake, &own, Instant::now()).await;
+    let limit = limit.unwrap().unwrap();
+    assert_eq!(limit.next, None);
+    // Also at its own limit, it is not named as the one to go to.
+    used(&accounts, &machine, "rejected");
+    let limit = accounts.after_limit(&jake, &own, Instant::now()).await;
+    let first = limit.unwrap().unwrap().first_free;
+    assert!(first.is_none_or(|(name, _)| name == "own"));
+    // Nor when the picked one is gone.
+    accounts.remove(&jake, &own).await.unwrap();
+    assert_eq!(accounts.pools(&jake).await.unwrap()[0].active, None);
+    let nobodys = accounts.resolve(&jake, ProviderKind::Claude, Some(&pool.id));
+    assert!(matches!(nobodys.await, Err(AgentHostError::NotFound(_))));
+
+    accounts
+        .update_pool(&jake, &pool.id, active(&machine))
+        .await
+        .unwrap();
+    assert_eq!(runs_under(&accounts, &jake, &pool.id).await, machine);
+    // An owner who is no longer listed is refused, also through the pool.
+    accounts.machine.owners.clear();
+    let delisted = accounts.resolve(&jake, ProviderKind::Claude, Some(&pool.id));
+    assert!(matches!(
+        delisted.await,
+        Err(AgentHostError::InvalidRequest(why)) if why.contains("machine_login_owners")
+    ));
+}
+
+#[tokio::test]
+async fn a_chat_that_leaves_the_machines_codex_login_changes_nothing_there() {
+    let (dir, accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    let machine = accounts
+        .add_machine_login(&jake, ProviderKind::Codex, "machine")
+        .await
+        .unwrap()
+        .id;
+    let (own, login) = accounts.add_codex(&jake, "own").await.unwrap();
+    let id = uuid::Uuid::from_u128(1).to_string();
+    let name = format!("sessions/rollout-x-{id}.jsonl");
+    let home = dir.path().join("home/.codex");
+    std::fs::create_dir(home.join("sessions")).unwrap();
+    std::fs::write(home.join(&name), "{}").unwrap();
+    let from = accounts
+        .resolve(&jake, ProviderKind::Codex, Some(&machine))
+        .await
+        .unwrap();
+    accounts.copy_session(&from, &own.id, &id).await.unwrap();
+    assert_eq!(std::fs::read(login.codex_home.join(&name)).unwrap(), b"{}");
+    assert!(!login.codex_home.join("auth.json").exists());
+    assert_eq!(std::fs::read(home.join(&name)).unwrap(), b"{}");
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn a_chat_leaves_the_machines_claude_login_only_with_its_history() {
+    let (dir, mut accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    let machine = accounts
+        .add_machine_login(&jake, ProviderKind::Claude, "machine")
+        .await
+        .unwrap()
+        .id;
+    let own = claude(&accounts, &jake, "own").await;
+    for elsewhere in [None, Some(dir.path().join("claude"))] {
+        accounts.machine.claude_config = elsewhere.clone();
+        let from = accounts
+            .resolve(&jake, ProviderKind::Claude, Some(&machine))
+            .await
+            .unwrap();
+        let moved = accounts.copy_session(&from, &own, "chat").await;
+        assert_eq!(moved.is_ok(), elsewhere.is_none());
+    }
 }

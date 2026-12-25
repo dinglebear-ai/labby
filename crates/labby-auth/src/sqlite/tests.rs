@@ -525,6 +525,7 @@ async fn offline_auth_recovery_set_restores_real_schema_ciphertext_and_signing_k
             azp: "backup-client".to_string(),
             identity_issuer: Some("https://accounts.google.com".to_string()),
             identity_credential_id: Some("backup-subject".to_string()),
+            grant_family: None,
         })
         .unwrap();
 

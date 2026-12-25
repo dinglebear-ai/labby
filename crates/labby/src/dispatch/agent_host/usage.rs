@@ -43,7 +43,7 @@ pub(super) async fn report(
     context: &AgentHostDispatchContext,
     params: &Value,
 ) -> Result<Value, ToolError> {
-    let usage = super::installation_usage().await?;
+    let usage = super::installation_usage(&context.caller.agents).await?;
     report_from(context, &usage, params).await
 }
 

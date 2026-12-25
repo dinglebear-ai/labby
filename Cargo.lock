@@ -113,6 +113,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahp-ws"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b796fa20bdcc36a17352e299b4458efa480128168ddaec064f55ecd84a66173"
+dependencies = [
+ "ahp",
+ "futures-util",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+]
+
+[[package]]
 name = "aliasable"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3170,6 +3185,9 @@ dependencies = [
 name = "labby"
 version = "2.11.0"
 dependencies = [
+ "ahp",
+ "ahp-types",
+ "ahp-ws",
  "anyhow",
  "arc-swap",
  "axum",
@@ -3272,6 +3290,7 @@ dependencies = [
  "cap-std",
  "globset",
  "jiff 0.2.24",
+ "labby-runtime",
  "notify 9.0.1",
  "pty-process",
  "rusqlite",
@@ -3283,6 +3302,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "vt100",
 ]

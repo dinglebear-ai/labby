@@ -222,8 +222,8 @@ impl Core {
             extras.agent_options = agent.extras.agent_options.clone();
         }
         if provider.as_str() == session.state.provider {
-            // They name the session's servers. A source chat that was moved in
-            // can have others of the same name.
+            // What a client asked for this session, not for the one that a
+            // source chat was moved in from.
             extras.approve_mcp_servers = session.extras.approve_mcp_servers.clone();
         }
         match (&p.source, from) {
@@ -710,7 +710,12 @@ impl Core {
         };
         let news = action(json!({"type": "session/configChanged", "config": change}));
         if let Err(error) = self.commit(&uri, news, Source::Client, None, None) {
-            tracing::warn!(surface = "agent_host", error, "chat settings not passed on");
+            tracing::warn!(
+                surface = "agent_host",
+                chat,
+                error,
+                "chat settings not passed on"
+            );
         }
     }
 
@@ -1017,6 +1022,7 @@ impl Core {
                     self.stopping += 1;
                 }
                 self.disposals += 1;
+                self.run_ended(uri, RunEnd::Cancelled);
                 self.enqueue(uri, Job::Dispose { attached, closed });
                 self.disposing.insert(uri.clone());
                 self.remove_session(uri);

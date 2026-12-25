@@ -281,6 +281,42 @@ async fn a_borrowed_codex_pool_uses_an_account_this_machine_is_signed_in_to() {
 }
 
 #[tokio::test]
+async fn an_empty_borrowed_pool_says_where_to_add_an_account() {
+    let (_dir, accounts, _fake) = joined().await;
+    let group = id();
+    mirror(&accounts, &[], &[pool(&group, CLAUDE, &[])]).await;
+    let refused = accounts.resolve(&owner("jake"), CLAUDE, Some(&group)).await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("pick or add one on tootie"), "{refused}");
+}
+
+#[tokio::test]
+async fn looking_for_copies_of_a_codex_session_asks_the_lender_for_nothing() {
+    let (dir, accounts, fake) = joined().await;
+    let (one, two) = (id(), id());
+    let list = [account(&one, CODEX, "one"), account(&two, CODEX, "two")];
+    mirror(&accounts, &list, &[]).await;
+    sign_in(&dir, &one, "jake");
+    let session = "0199b6f0-0000-7000-8000-000000000001";
+    let copies = accounts
+        .copies(&owner("jake"), CODEX, &one, session)
+        .await
+        .unwrap();
+    assert!(copies.is_empty());
+    assert_eq!(*fake.asked.lock().unwrap(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_refused_borrowed_claude_login_is_signed_in_to_where_it_belongs() {
+    let (_dir, accounts, _fake) = joined().await;
+    let work = id();
+    mirror(&accounts, &[account(&work, CLAUDE, "work")], &[]).await;
+    let list = accounts.list(&owner("jake"), None).await.unwrap();
+    let advice = super::super::login::sign_in_again(&list[0]);
+    assert!(advice.contains("again on tootie"), "{advice}");
+}
+
+#[tokio::test]
 async fn a_borrowed_pool_moves_on_as_its_labby_says_or_by_itself() {
     let (_dir, accounts, fake) = joined().await;
     let jake = owner("jake");

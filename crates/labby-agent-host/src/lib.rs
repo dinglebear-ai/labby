@@ -25,6 +25,8 @@ pub mod usage;
 
 mod error;
 mod side_chat;
+#[cfg(test)]
+mod test_log;
 mod types;
 
 pub use error::{AgentHostError, Result};
@@ -34,6 +36,30 @@ pub use types::{
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StartedSession,
     StoredSession, Turnstile,
 };
+
+/// How long to wait before the try after `failures` failed ones: longer each
+/// time, up to a minute, and not the same for all that wait.
+pub(crate) fn retry_delay(failures: u32) -> std::time::Duration {
+    let (_, seed) = uuid::Uuid::new_v4().as_u64_pair();
+    let delay = labby_runtime::backoff::reprobe_backoff(failures.saturating_sub(1));
+    labby_runtime::backoff::jitter_delay(delay, seed)
+}
+
+/// Have the kernel stop a program, and what it starts from now on, before Labby
+/// when memory runs out: then only the sessions it runs end. Labby itself can
+/// run with a score already, as in some containers.
+pub(crate) fn stop_before_labby(pid: Option<u32>) {
+    let Some(pid) = pid.filter(|_| cfg!(target_os = "linux")) else {
+        return;
+    };
+    let score = |of: &str| format!("/proc/{of}/oom_score_adj");
+    let own = std::fs::read_to_string(score("self")).unwrap_or_default();
+    let own: i32 = own.trim().parse().unwrap_or_default();
+    let more = (own + 500).min(1000).to_string();
+    if let Err(error) = std::fs::write(score(&pid.to_string()), more) {
+        tracing::debug!(%error, "could not have a program stopped before Labby");
+    }
+}
 
 /// Delete the folder `path` and all in it, if it is there. An agent can write
 /// in such a folder and nest it as deep as it likes. The standard library

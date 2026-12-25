@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
@@ -20,10 +20,12 @@ use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::SecretValue;
 use labby_agent_host::accounts::{Machine, MadeBy};
 use labby_agent_host::host::Connection;
+use labby_auth::state::AuthState;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::access::identity_move::MoveRefusal;
 use crate::api::client_ip::forwarded_client_ip;
 use crate::api::error::ApiError;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
@@ -63,8 +65,10 @@ pub(super) async fn is_admin(state: &AppState, by: MadeBy) -> Result<bool, ToolE
         })?;
         // Labby forgets it some time after they signed out.
         let email = proven.map(|(email, _)| email).or(by.email);
-        if labby_auth::is_configured_admin_email(&auth.config.admin_emails, email.as_deref()) {
-            return Ok(true);
+        if let Some(email) = email
+            && labby_auth::is_configured_admin_email(&auth.config.admin_emails, Some(&email))
+        {
+            return not_suspended(state, auth, &by.issuer, &by.subject, email).await;
         }
     }
     let authenticator = labby_auth::Authenticator::BrowserSession;
@@ -74,6 +78,36 @@ pub(super) async fn is_admin(state: &AppState, by: MadeBy) -> Result<bool, ToolE
     };
     let manages = state.access_runtime.manages_platform(identity).await;
     manages.map_err(|error| crate::dispatch::access_errors::map_runtime_error(SERVICE, error))
+}
+
+/// Whether a listed administrator could still sign in. Where a sign-in would
+/// turn a suspended person away, their machines lose the relay too.
+async fn not_suspended(
+    state: &AppState,
+    auth: &AuthState,
+    issuer: &str,
+    subject: &str,
+    email: String,
+) -> Result<bool, ToolError> {
+    if !auth.inbound_provider.kind().open_to_anyone() {
+        return Ok(true);
+    }
+    let Ok(identity) = labby_auth::verified_browser_session_identity(issuer, subject, &auth.config)
+    else {
+        return Ok(false);
+    };
+    let refusal = state.access_runtime.sign_in_refusal(identity, email).await;
+    match refusal {
+        Ok(None) => Ok(true),
+        Ok(Some(MoveRefusal::Busy | MoveRefusal::Undecided)) => Err(ToolError::Sdk {
+            sdk_kind: "service_unavailable".into(),
+            message: "this Labby could not check whether the machine's owner may still sign in; try again".into(),
+        }),
+        Ok(Some(_)) => Ok(false),
+        Err(error) => Err(crate::dispatch::access_errors::map_runtime_error(
+            SERVICE, error,
+        )),
+    }
 }
 
 fn still_admin(state: AppState) -> StillAdmin {
@@ -490,9 +524,10 @@ pub(super) async fn carry(socket: WebSocket, connection: Connection, leash: Canc
     let Connection {
         inbound,
         mut outbound,
+        dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
-    let writer = async move {
+    let writer = async {
         let mut ping = tokio::time::interval(PING_EVERY);
         loop {
             let message = tokio::select! {
@@ -506,9 +541,16 @@ pub(super) async fn carry(socket: WebSocket, connection: Connection, leash: Canc
                 break;
             }
         }
+        if let Some(why) = dropped.get() {
+            let frame = CloseFrame {
+                code: close_code::AGAIN,
+                reason: why.as_str().into(),
+            };
+            drop(sink.send(Message::Close(Some(frame))).await);
+        }
         drop(sink.close().await);
     };
-    let reader = async move {
+    let reader = async {
         while let Ok(Some(Ok(message))) = tokio::time::timeout(SILENT_FOR, source.next()).await {
             match message {
                 Message::Text(text) => {
@@ -516,7 +558,13 @@ pub(super) async fn carry(socket: WebSocket, connection: Connection, leash: Canc
                         break;
                     }
                 }
-                Message::Close(_) => break,
+                Message::Close(said) => {
+                    // Before `inbound` closes, where whoever reads it looks.
+                    if let Some(said) = said.filter(|said| !said.reason.is_empty()) {
+                        drop(dropped.set(said.reason.to_string()));
+                    }
+                    break;
+                }
                 _ => {}
             }
         }

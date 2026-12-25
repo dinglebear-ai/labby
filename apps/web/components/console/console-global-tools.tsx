@@ -395,9 +395,12 @@ export function PhoenixAvailability() {
     })
   }
 
+  // Why an answer was not taken, said at its question.
+  const [unanswered, setUnanswered] = useState<{ id: string; reason: string }>()
   const answerInput = async (request: PhoenixPendingInput, response: 'accept' | 'decline', answers?: PhoenixAnswers) => {
     if (!sessionId) return
     setError(undefined)
+    setUnanswered(undefined)
     const requestGeneration = requestGenerationRef.current
     try {
       // The question stays, with what was typed, until the agent host has the answer.
@@ -405,7 +408,7 @@ export function PhoenixAvailability() {
       // A dropped connection stops following the turn, which goes on with the answer.
       if (requestGeneration === requestGenerationRef.current) setSending(true)
     } catch (reason) {
-      if (requestGeneration === requestGenerationRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not answer that question')
+      if (requestGeneration === requestGenerationRef.current) setUnanswered({ id: `${sessionId}:${request.requestId}`, reason: reason instanceof Error ? reason.message : 'Phoenix could not answer that question' })
     }
   }
 
@@ -534,7 +537,7 @@ export function PhoenixAvailability() {
           {approval.detail && approval.detail !== approval.title ? <span className="phoenix-meta">{approval.detail}</span> : null}
           <div className="flex flex-wrap gap-1.5">{approval.options.map((option) => <Button key={option.id} type="button" size="sm" variant={option.kind === 'approve' ? 'default' : 'outline'} onClick={() => void answerApproval(approval, option.id)}>{option.label}</Button>)}</div>
         </section>)}
-        {inputs.map((request) => <PhoenixAgentQuestion key={`${sessionId}:${request.requestId}`} request={request} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
+        {inputs.map((request) => <PhoenixAgentQuestion key={`${sessionId}:${request.requestId}`} request={request} problem={unanswered?.id === `${sessionId}:${request.requestId}` ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}
       </div>

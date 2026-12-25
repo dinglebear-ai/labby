@@ -17,6 +17,8 @@ use crate::dispatch::agent_host::{self, AgentHostDispatchContext};
 
 const TOKEN: &str = "sk-ant-oat-made-up";
 const CLAUDE: ProviderKind = ProviderKind::Claude;
+const DROP_ME: &str = "drop me";
+const FELL_BEHIND: &str = "this client fell behind; connect again";
 
 /// Binds a value to its account and nothing more.
 struct Plain;
@@ -50,13 +52,18 @@ impl Labby {
         let database = folder.path().join(format!("{name}.sqlite3"));
         let accounts = Accounts::open(&database, folder.path().join(name), Arc::new(Plain));
         let accounts = Arc::new(accounts.unwrap());
-        // Says whose chats these are and then repeats what it hears.
+        // Says whose chats these are and then repeats what it hears, until it
+        // is asked to drop the client.
         let open_host: OpenHost = Arc::new(move |owner| {
             Box::pin(async move {
                 let (client, mut host) = pipe();
                 tokio::spawn(async move {
                     host.inbound.send(format!("{owner} on {name}")).await.ok();
                     while let Some(text) = host.outbound.recv().await {
+                        if text == DROP_ME {
+                            host.dropped.set(FELL_BEHIND.into()).unwrap();
+                            break;
+                        }
                         if host.inbound.send(text).await.is_err() {
                             break;
                         }
@@ -134,8 +141,8 @@ impl Labby {
                 email: None,
             }),
             relay: Some(Arc::clone(&self.relay)),
-            caller: agent_host::usage::UsageCaller::default(),
             links: agent_host::peers::Links::new(None, "", None),
+            caller: agent_host::usage::UsageCaller::default(),
             devices: Err(ToolError::internal_message("no devices here")),
         };
         agent_host::dispatch(&context, &format!("agent_host.{action}"), params).await
@@ -462,6 +469,10 @@ async fn machines_open_each_others_agent_hosts_through_the_main_labby() {
             let same = hear(&mut chat).await.unwrap() == text;
             assert!(same, "{to} did not repeat it");
         }
+        // The host's reason comes through every Labby between.
+        chat.inbound.send(DROP_ME.into()).await.unwrap();
+        assert_eq!(hear(&mut chat).await, None);
+        assert_eq!(chat.dropped.get().map(String::as_str), Some(FELL_BEHIND));
     }
     let nobody = main.relay.open(&main.owner, "nobody").await.unwrap();
     assert!(nobody.is_none());
@@ -779,7 +790,7 @@ async fn an_owner_who_signed_out_keeps_their_machines() {
         ),
         ..labby_auth::config::AuthConfig::default()
     };
-    let auth = labby_auth::state::AuthState::new(config).await.unwrap();
+    let auth = AuthState::new(config).await.unwrap();
     let issuer = "https://accounts.google.com";
     // Signed in an hour ago; the session is gone since.
     let then = jiff::Timestamp::now().as_second() - 3600;
@@ -966,4 +977,58 @@ async fn a_turn_from_a_wrong_clock_does_not_hold_up_the_others() {
         })
         .await;
     assert_eq!(status["joined"]["usage"]["problem"], Value::Null);
+}
+
+/// A chat that began under the old login is refused after the new one was
+/// borrowed for another chat, and before the list was brought up to date.
+#[tokio::test]
+async fn a_limit_of_an_old_chat_is_not_counted_against_the_login_borrowed_since() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = Labby::start(&folder, "main");
+    let (one, two) = (main.share("one").await, main.share("two").await);
+    let pool = json!({"label": "all", "account_ids": [one, two]});
+    let pool = main.ask("pools.create", pool).await["id"].clone();
+    let switch = json!({"pool_id": pool, "switch_at_limit": true});
+    main.ask("pools.update", switch).await;
+    main.ask("relay.share", json!({"id": pool})).await;
+    // A proxy that passes no WebSockets on, which the relay allows for.
+    let yes: StillAdmin = Arc::new(|_| Box::pin(async { Ok(true) }));
+    let plain = axum::middleware::from_fn(
+        |request: axum::extract::Request, next: axum::middleware::Next| async move {
+            if request.uri().path().ends_with("/connect") {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            next.run(request).await
+        },
+    );
+    let router = test_router(Arc::clone(&main.relay), yes).layer(plain);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let server = Server { address, task };
+    let laptop = Labby::start(&folder, "laptop");
+    laptop.join(&main, &server, "laptop").await;
+
+    let began = Instant::now();
+    assert_eq!(laptop.token(Some(&one)).await.unwrap(), TOKEN);
+    // Signed in to again on the main Labby.
+    let database = rusqlite::Connection::open(folder.path().join("main.sqlite3")).unwrap();
+    let read = "SELECT sealed FROM accounts WHERE id = ?1";
+    let mut sealed: Vec<u8> = database
+        .query_row(read, [one.as_str()], |row| row.get(0))
+        .unwrap();
+    let at = sealed.len() - TOKEN.len() - 1;
+    sealed[at] ^= 0xff;
+    let write = "UPDATE accounts SET sealed = ?2 WHERE id = ?1";
+    database
+        .execute(write, rusqlite::params![one.as_str(), sealed])
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Another chat starts under the new login.
+    assert_eq!(laptop.token(Some(&one)).await.unwrap(), TOKEN);
+    let limit = laptop
+        .accounts
+        .after_limit(&laptop.owner, &one, began)
+        .await;
+    assert_eq!(limit.unwrap().unwrap().next.unwrap().0, one);
 }

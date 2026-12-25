@@ -129,7 +129,7 @@ async fn a_client_that_did_not_ask_is_still_asked() {
 }
 
 #[tokio::test]
-async fn only_tool_calls_of_the_named_servers_are_approved() {
+async fn only_tool_calls_of_labbys_own_server_are_approved() {
     let f = codex("workspace-write", approving()).await;
     f.update(mcp_call("c1", "github")).await;
     asks(&f, 1, question("acp-s1", "c1")).await;
@@ -264,4 +264,64 @@ async fn read_only_counts_as_soon_as_the_state_shows_it() {
     assert_eq!(f.setting("mode"), "read-only");
     asks(&f, 1, question("acp-s1", "c1")).await;
     waits(&f, 0);
+}
+
+/// What Labby approved for a client shows in its log, by server and tool.
+#[tokio::test]
+async fn an_approval_is_in_the_log() {
+    let log = crate::test_log::TestLog::start();
+    let f = codex("workspace-write", approving()).await;
+    let mut call = mcp_call("c1", "labby");
+    call["rawInput"]["arguments"] = json!({"code": "made-up-argument"});
+    f.update(call).await;
+    asks(&f, 7, question("acp-s1", "c1")).await;
+    log.line(&[
+        "INFO",
+        "approved an MCP",
+        "session=s1",
+        "\"labby\"",
+        "codemode",
+    ]);
+    assert!(!log.text().contains("made-up-argument"), "{}", log.text());
+}
+
+#[tokio::test]
+async fn an_approval_that_does_not_arrive_is_in_the_log() {
+    let log = crate::test_log::TestLog::start();
+    let f = codex("workspace-write", approving()).await;
+    f.adapter.answer("respond", json!("broken pipe"));
+    f.update(mcp_call("c1", "labby")).await;
+    asks(&f, 7, question("acp-s1", "c1")).await;
+    log.line(&[
+        "WARN",
+        "not delivered",
+        "session=s1",
+        "codemode",
+        "broken pipe",
+    ]);
+}
+
+/// The agent waits for this answer, so the stop would never end.
+#[tokio::test]
+async fn an_answer_after_a_stop_that_does_not_arrive_is_in_the_log() {
+    let log = crate::test_log::TestLog::start();
+    let mut f = codex("workspace-write", approving()).await;
+    f.adapter.answer("respond", json!("broken pipe"));
+    f.update(mcp_call("c1", "labby")).await;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/cancel").len() == 1)
+        .await;
+    asks(&f, 7, question("acp-s1", "c1")).await;
+    f.eventually(|_| log.text().contains("a stopped turn"))
+        .await;
+    log.line(&["WARN", "a stopped turn", "session=s1", "broken pipe"]);
+}
+
+#[tokio::test]
+async fn the_replies_a_shutdown_ends_are_in_the_log() {
+    let log = crate::test_log::TestLog::start();
+    let f = codex("workspace-write", approving()).await;
+    f.host.dispatcher().end_sessions().await;
+    log.line(&["INFO", "Labby is stopping", "replies=1", "s1"]);
 }

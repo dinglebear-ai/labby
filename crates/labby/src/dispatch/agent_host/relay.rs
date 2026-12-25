@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use super::automations::AdministratorGate;
 use super::{AgentHostDispatchContext, SERVICE, tool_error, unknown_action};
 use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
@@ -214,7 +215,7 @@ impl std::fmt::Debug for Relay {
     }
 }
 
-static RELAY: std::sync::OnceLock<Arc<Relay>> = std::sync::OnceLock::new();
+static RELAY: OnceLock<Arc<Relay>> = OnceLock::new();
 
 /// The installation's relay, once [`start`] ran.
 pub fn installation_relay() -> Option<Arc<Relay>> {
@@ -227,34 +228,40 @@ pub fn installation_relay() -> Option<Arc<Relay>> {
 pub fn start(
     preferences: AgentHostPreferences,
     oauth: Option<Arc<labby_auth::state::AuthState>>,
+    gate: AdministratorGate,
     installation: String,
     public_url: Option<String>,
 ) {
     tokio::spawn(async move {
         let name = own_name(preferences.name.as_deref());
         for tries in 1.. {
-            let host = (preferences.clone(), oauth.clone());
+            let of_usage = preferences.clone();
+            let host = (preferences.clone(), oauth.clone(), gate.clone());
             let open_host: OpenHost = Arc::new(move |owner| {
-                let (preferences, oauth) = host.clone();
+                let (preferences, oauth, gate) = host.clone();
                 Box::pin(async move {
-                    let opened = super::installation_host(&preferences, oauth.as_ref()).await;
+                    let opened = super::installation_host(&preferences, oauth.as_ref(), gate).await;
                     let (connector, _) = opened.map_err(|error| {
                         AgentHostError::Unavailable(error.user_message().to_owned())
                     })?;
-                    Ok(connector(owner))
+                    Ok(connector(owner, None))
                 })
+            });
+            let open_usage: OpenUsage = Arc::new(move || {
+                let preferences = of_usage.clone();
+                Box::pin(async move { super::installation_usage(&preferences).await })
             });
             let started = async {
                 let relay = match RELAY.get() {
                     Some(relay) => Arc::clone(relay),
                     None => {
                         let relay = Relay::new(Setup {
-                            accounts: super::installation_accounts().await?,
+                            accounts: super::installation_accounts(&preferences).await?,
                             installation: installation.clone(),
                             name: name.clone(),
                             public_url: public_url.clone(),
                             open_host,
-                            open_usage: Arc::new(|| Box::pin(super::installation_usage())),
+                            open_usage,
                         })?;
                         Arc::clone(RELAY.get_or_init(|| relay))
                     }
@@ -834,18 +841,21 @@ pub(super) async fn dispatch(
 }
 
 /// Two ends of one tunnel inside this process: what goes into one comes out
-/// of the other, and dropping either ends both.
+/// of the other, and dropping either ends both. Why it ended is said to both.
 pub fn pipe() -> (Connection, Connection) {
     let (up, from_up) = mpsc::channel(TUNNEL_BUFFER);
     let (down, from_down) = mpsc::channel(TUNNEL_BUFFER);
+    let dropped = Arc::<OnceLock<String>>::default();
     (
         Connection {
             inbound: up,
             outbound: from_down.into(),
+            dropped: Arc::clone(&dropped),
         },
         Connection {
             inbound: down,
             outbound: from_up.into(),
+            dropped,
         },
     )
 }

@@ -402,6 +402,7 @@ fn oauth_claims(resource: &str, issuer: &str, scope: &str) -> AccessClaims {
         azp: "proxy-test".to_string(),
         identity_issuer: Some("https://accounts.google.com".to_string()),
         identity_credential_id: None,
+        grant_family: None,
     }
 }
 

@@ -73,6 +73,8 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   const [label, setLabel] = useState('')
   // A Claude token, or Codex's command to run on the host, instead of the sign-in.
   const [byHand, setByHand] = useState(false)
+  // The login the gateway's machine already has, instead of a new one.
+  const [onMachine, setOnMachine] = useState(false)
   const [signIn, setSignIn] = useState<{ start: AgentSignIn; name: string; accountId?: string }>()
   const [hasToken, setHasToken] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -98,8 +100,17 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
     const asked = { at: Date.now() }
     usageAsked.current[id] = asked
     readAgentAccountUsage(id, device)
-      .catch((reason: unknown): AgentAccountUsage => ({ account_id: id, windows: [], message: getErrorMessage(reason, 'could not be read') }))
-      .then((read) => { if (usageAsked.current[id] === asked) setUsage((all) => ({ ...all, [id]: read })) })
+      .then(
+        (read) => { if (usageAsked.current[id] === asked) setUsage((all) => ({ ...all, [id]: read })) },
+        (reason: unknown) => {
+          if (usageAsked.current[id] !== asked) return
+          // Coming back to the page tries again at once.
+          asked.at = 0
+          if (isAbortError(reason)) return
+          // What was read before says when, so it stays.
+          setUsage((all) => ({ ...all, [id]: { account_id: id, windows: all[id]?.windows ?? [], message: getErrorMessage(reason, 'could not be read') } }))
+        },
+      )
   }, [device])
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
@@ -116,7 +127,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
       setLoadError(loadFailure(reason, device))
     }
-  }, [device, readUsage])
+  }, [readUsage, device])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -125,28 +136,30 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   }, [load])
 
   useEffect(() => {
-    const onFocus = (): void => {
-      for (const { id } of accounts ?? []) {
-        if (Date.now() - (usageAsked.current[id]?.at ?? 0) > USAGE_FRESH_MS) readUsage(id)
-      }
-    }
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [accounts, readUsage])
-
-  /** Read plan use again after a sign-in, which can be to another login. */
-  function forgetUsage(id: string): void {
-    setUsage((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)))
-    readUsage(id)
-  }
-
-  useEffect(() => {
     closed.current = false
     return () => {
       closed.current = true
       if (waiting.current) stopSignIn(waiting.current, device)
     }
   }, [device])
+
+  useEffect(() => {
+    const onFocus = (): void => {
+      // Accounts and pools can change elsewhere, and a limit moves a pool on.
+      void load()
+      for (const { id } of accounts ?? []) {
+        if (Date.now() - (usageAsked.current[id]?.at ?? 0) > USAGE_FRESH_MS) readUsage(id)
+      }
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [accounts, load, readUsage])
+
+  /** Read plan use again after a sign-in, which can be to another login. */
+  function forgetUsage(id: string): void {
+    setUsage((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)))
+    readUsage(id)
+  }
 
   async function add(event: React.FormEvent): Promise<void> {
     event.preventDefault()
@@ -157,15 +170,16 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       return
     }
     if (adding || !name) return
-    if (!byHand) return startSignIn({ provider, label: name }, `${PROVIDER_NAMES[provider]} ${name}`)
-    if (provider === 'claude' && !secret) return
+    if (!byHand && !onMachine) return startSignIn({ provider, label: name }, `${PROVIDER_NAMES[provider]} ${name}`)
+    if (byHand && provider === 'claude' && !secret) return
     setAdding(true)
     setAddError(undefined)
     setLoginCommand(undefined)
     setCopied(undefined)
     try {
       const added = await addAgentAccount(
-        provider === 'claude' ? { provider, label: name, token: secret } : { provider, label: name },
+        onMachine ? { provider, label: name, machine_login: true }
+          : provider === 'claude' ? { provider, label: name, token: secret } : { provider, label: name },
         device,
       )
       if (token.current) token.current.value = ''
@@ -237,7 +251,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             <SettingsRow
               key={account.id}
               label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null} {account.shared ? <OrbitBadge tone="accent">Shared</OrbitBadge> : null}</>}
-              description={`${PROVIDER_NAMES[account.provider]} · ${account.borrowed ? `${account.borrowed.withdrawn ? 'no longer shared by' : 'borrowed from'} ${account.borrowed.name} · ` : ''}added ${new Date(account.created_at).toLocaleDateString()}`}
+              description={`${PROVIDER_NAMES[account.provider]}${account.machine_login ? ' · the machine’s own login' : ''} · ${account.borrowed ? `${account.borrowed.withdrawn ? 'no longer shared by' : 'borrowed from'} ${account.borrowed.name} · ` : ''}added ${new Date(account.created_at).toLocaleDateString()}`}
               meta={<>
                 <AgentUsageLines name={named(account)} usage={usage[account.id]} />
                 {notice ? <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
@@ -256,12 +270,12 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                       return { ok: health.ready, text: health.message }
                     })}
                   >Check</OrbitButton>
-                  {account.borrowed && account.provider === 'claude' ? null : <OrbitButton
+                  {account.machine_login || (account.borrowed && account.provider === 'claude') ? null : <OrbitButton
                     aria-label={`Sign in to ${named(account)} again`}
                     disabled={busy !== undefined || adding || signIn !== undefined}
                     onClick={() => void startSignIn({ account_id: account.id }, named(account))}
                   >Sign in again</OrbitButton>}
-                  {account.borrowed || device ? null : (
+                  {account.borrowed || account.machine_login || device ? null : (
                     <OrbitButton
                       aria-label={account.shared ? `Stop sharing ${named(account)}` : `Share ${named(account)} with your machines`}
                       disabled={busy !== undefined}
@@ -293,7 +307,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
         })}
       </SettingsCard>
 
-      {accounts?.length && !device ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} /> : null}
+      {accounts && !device ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} reloadAccounts={load} /> : null}
 
       {accounts && !device ? <AgentMachinesCard onChanged={() => void load()} /> : null}
 
@@ -343,7 +357,9 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             description="Your name for this login, such as personal or work."
             control={<Input id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} />}
           />
-          {!byHand ? null : provider === 'claude' ? (
+          {onMachine ? (
+            <SettingsRow label="Sign-in" description={`Sessions use the ${PROVIDER_NAMES[provider]} login and folder ${device ?? 'the gateway’s machine'} already has. The machine’s owner has to allow you first.`} />
+          ) : !byHand ? null : provider === 'claude' ? (
             <SettingsRow
               layout="stacked"
               label="Token"
@@ -357,11 +373,16 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
           <SettingsRow
             control={
               <>
-                <OrbitButton tone="ghost" disabled={adding} onClick={() => { setByHand(!byHand); setHasToken(false); setAddError(undefined) }}>
-                  {byHand ? 'Sign in instead' : provider === 'claude' ? 'Paste a token instead' : 'Sign in on the host instead'}
+                <OrbitButton tone="ghost" disabled={adding} onClick={() => { setByHand(!byHand && !onMachine); setOnMachine(false); setHasToken(false); setAddError(undefined) }}>
+                  {byHand || onMachine ? 'Sign in instead' : provider === 'claude' ? 'Paste a token instead' : 'Sign in on the host instead'}
                 </OrbitButton>
-                {byHand ? (
-                  <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim() || (provider === 'claude' && !hasToken)} icon={adding ? <Loader2 className="animate-spin" /> : <Plus aria-hidden="true" />}>
+                {onMachine ? null : (
+                  <OrbitButton tone="ghost" disabled={adding} onClick={() => { setOnMachine(true); setByHand(false); setHasToken(false); setAddError(undefined) }}>
+                    Use the machine’s login
+                  </OrbitButton>
+                )}
+                {byHand || onMachine ? (
+                  <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim() || (byHand && provider === 'claude' && !hasToken)} icon={adding ? <Loader2 className="animate-spin" /> : <Plus aria-hidden="true" />}>
                     Add account
                   </OrbitButton>
                 ) : (
@@ -393,9 +414,11 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       <ActionConfirmationDialog
         open={removing !== undefined}
         title={`Remove ${removing ? named(removing) : 'this account'}?`}
-        description={removing?.provider === 'codex'
+        description={`${removing?.machine_login
+          ? 'Sessions that use it can no longer start. The machine itself stays signed in.'
+          : removing?.provider === 'codex'
           ? 'Labby deletes this Codex login. Sessions that use it can no longer start.'
-          : 'Labby deletes the stored token. Sessions that use it can no longer start. The token itself stays valid at Anthropic.'}
+          : 'Labby deletes the stored token. Sessions that use it can no longer start. The token itself stays valid at Anthropic.'} A pool it is in goes on with its other accounts.`}
         confirmLabel="Remove account"
         busy={busy !== undefined}
         onOpenChange={(open) => { if (!open) setRemoving(undefined) }}

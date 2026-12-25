@@ -21,84 +21,204 @@ pub(super) use labby_gateway::upstream::agent_host_peer::open_peer;
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Copy text frames both ways until either side closes, or what the peer was
-/// opened with has ENDED; a close on one side closes the other. The close tells
-/// the client whether to open it again. Returns which of them ended it.
+/// opened with has ENDED, which gives the code and reason; a close on one side closes the other. The peer's own
+/// close is passed on; any other tells the client whether to open it again.
+/// Returns which of them ended it.
 pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     client: WebSocket,
     peer: WebSocketStream<S>,
-    ended: impl Future<Output = ()>,
+    ended: impl Future<Output = (u16, &'static str)>,
 ) -> &'static str {
     let (mut client_sink, mut client_source) = client.split();
     let (mut peer_sink, mut peer_source) = peer.split();
-    // Each says whether it was the peer that went.
+    let lost = || {
+        let why = "the connection to the other machine ended: open it again";
+        ("peer", close(close_code::RESTART, why))
+    };
+    let too_big = || close(close_code::SIZE, "a message was larger than Labby relays");
+    // Each gives who ended it, and the close the client gets.
     let up = async {
-        while let Some(Ok(message)) = client_source.next().await {
-            match message {
-                Message::Text(text) => {
-                    if peer_sink
-                        .send(tungstenite::Message::Text(text.as_str().into()))
-                        .await
-                        .is_err()
-                    {
-                        return true;
+        loop {
+            match client_source.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    let text = tungstenite::Message::Text(text.as_str().into());
+                    if peer_sink.send(text).await.is_err() {
+                        return lost();
                     }
                 }
-                Message::Close(_) => break,
-                _ => {}
+                Some(Ok(Message::Close(_))) | None => return ("client", None),
+                Some(Ok(_)) => {}
+                Some(Err(error)) => {
+                    let error = error.into_inner();
+                    let big = matches!(error.downcast_ref(), Some(tungstenite::Error::Capacity(_)));
+                    return ("client", if big { too_big() } else { None });
+                }
             }
         }
-        false
     };
     let down = async {
-        while let Some(Ok(message)) = peer_source.next().await {
-            match message {
-                tungstenite::Message::Text(text) => {
-                    if client_sink
-                        .send(Message::Text(text.as_str().into()))
-                        .await
-                        .is_err()
-                    {
-                        return false;
+        loop {
+            match peer_source.next().await {
+                Some(Ok(tungstenite::Message::Text(text))) => {
+                    let text = Message::Text(text.as_str().into());
+                    if client_sink.send(text).await.is_err() {
+                        return ("client", None);
                     }
                 }
-                tungstenite::Message::Close(_) => break,
-                _ => {}
+                Some(Ok(tungstenite::Message::Close(said))) => {
+                    let said = said.and_then(|said| close(said.code.into(), said.reason.as_str()));
+                    return ("peer", said);
+                }
+                Some(Ok(_)) => {}
+                Some(Err(tungstenite::Error::Capacity(_))) => return ("peer", too_big()),
+                Some(Err(_)) | None => return lost(),
             }
         }
-        true
     };
-    let peer_went = tokio::select! {
-        went = up => Some(went),
-        went = down => Some(went),
-        () = ended => None,
-    };
-    let (ended_by, close) = match peer_went {
-        Some(false) => ("client", None),
-        Some(true) => (
-            "peer",
-            Some((
-                close_code::RESTART,
-                "the connection to the other machine ended: open it again",
-            )),
-        ),
-        None => (
-            "revoked",
-            Some((
-                close_code::POLICY,
-                "the device was removed or the sign-in to that Labby ended",
-            )),
-        ),
+    let (ended_by, said) = tokio::select! {
+        end = up => end,
+        end = down => end,
+        (code, reason) = ended => ("revoked", close(code, reason)),
     };
     let closing = async {
-        if let Some((code, reason)) = close {
-            let frame = CloseFrame {
-                code,
-                reason: reason.into(),
-            };
-            drop(client_sink.send(Message::Close(Some(frame))).await);
+        if said.is_some() {
+            drop(client_sink.send(Message::Close(said)).await);
         }
+        drop(client_sink.close().await);
         drop(peer_sink.close().await);
     };
     drop(tokio::time::timeout(CLOSE_LIMIT, closing).await);
     ended_by
+}
+
+fn close(code: u16, reason: &str) -> Option<CloseFrame> {
+    Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{Router, extract::ws::WebSocketUpgrade, routing::any};
+    use tokio::io::DuplexStream;
+    use tokio::sync::{mpsc, oneshot};
+    use tungstenite::protocol::Role;
+
+    use super::*;
+
+    /// A client, and the peer it is relayed to with messages up to 1 KiB.
+    struct Relayed {
+        client: WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        peer: WebSocketStream<DuplexStream>,
+        revoke: oneshot::Sender<()>,
+        ended_by: mpsc::Receiver<&'static str>,
+    }
+
+    impl Relayed {
+        async fn new() -> Self {
+            let (near, far) = tokio::io::duplex(1 << 16);
+            let limits =
+                tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(1024));
+            let near = WebSocketStream::from_raw_socket(near, Role::Client, Some(limits)).await;
+            let peer = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
+            let (revoke, revoked) = oneshot::channel::<()>();
+            let (say, ended_by) = mpsc::channel(1);
+            let once = std::sync::Arc::new(std::sync::Mutex::new(Some((near, revoked))));
+            let route = any(move |upgrade: WebSocketUpgrade| async move {
+                let (near, revoked) = once.lock().unwrap().take().unwrap();
+                upgrade
+                    .max_message_size(1024)
+                    .on_upgrade(move |socket| async move {
+                        let revoked = async {
+                            if revoked.await.is_err() {
+                                std::future::pending::<()>().await;
+                            }
+                            (close_code::POLICY, "revoked")
+                        };
+                        say.send(relay(socket, near, revoked).await).await.unwrap();
+                    })
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/", listener.local_addr().unwrap());
+            drop(tokio::spawn(async move {
+                axum::serve(listener, Router::new().route("/", route)).await
+            }));
+            let (client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            Self {
+                client,
+                peer,
+                revoke,
+                ended_by,
+            }
+        }
+
+        /// The code the client is closed with, and who ended it.
+        async fn end(mut self) -> (Option<u16>, &'static str) {
+            let ended_by = self.ended_by.recv().await.unwrap();
+            match self.client.next().await {
+                Some(Ok(tungstenite::Message::Close(said))) => {
+                    (said.map(|said| said.code.into()), ended_by)
+                }
+                other => panic!("no close: {other:?}"),
+            }
+        }
+    }
+
+    fn text(text: &str) -> tungstenite::Message {
+        tungstenite::Message::Text(text.into())
+    }
+
+    #[tokio::test]
+    async fn the_client_is_told_whether_to_open_it_again() {
+        let mut relayed = Relayed::new().await;
+        relayed.client.send(text("up")).await.unwrap();
+        assert_eq!(relayed.peer.next().await.unwrap().unwrap(), text("up"));
+        relayed.peer.send(text("down")).await.unwrap();
+        assert_eq!(relayed.client.next().await.unwrap().unwrap(), text("down"));
+        drop(std::mem::replace(
+            &mut relayed.peer,
+            WebSocketStream::from_raw_socket(tokio::io::duplex(1).0, Role::Server, None).await,
+        ));
+        assert_eq!(relayed.end().await, (Some(1012), "peer"));
+
+        let mut relayed = Relayed::new().await;
+        let (revoke, _) = oneshot::channel();
+        let revoke = std::mem::replace(&mut relayed.revoke, revoke);
+        revoke.send(()).unwrap();
+        assert_eq!(relayed.end().await, (Some(1008), "revoked"));
+
+        // What the peer says itself is passed on.
+        let mut relayed = Relayed::new().await;
+        relayed.peer.close(None).await.unwrap();
+        assert_eq!(relayed.end().await, (None, "peer"));
+        let mut relayed = Relayed::new().await;
+        let said = tungstenite::protocol::CloseFrame {
+            code: 4001.into(),
+            reason: "why".into(),
+        };
+        relayed.peer.close(Some(said)).await.unwrap();
+        assert_eq!(relayed.end().await, (Some(4001), "peer"));
+    }
+
+    #[tokio::test]
+    async fn a_message_too_large_is_not_a_lost_connection() {
+        let mut relayed = Relayed::new().await;
+        relayed.peer.send(text(&"x".repeat(2048))).await.unwrap();
+        assert_eq!(relayed.end().await, (Some(1009), "peer"));
+        let mut relayed = Relayed::new().await;
+        relayed.client.send(text(&"x".repeat(2048))).await.unwrap();
+        assert_eq!(relayed.end().await, (Some(1009), "client"));
+    }
+
+    #[tokio::test]
+    async fn a_client_that_closes_gets_its_close_back() {
+        let mut relayed = Relayed::new().await;
+        relayed.client.close(None).await.unwrap();
+        assert!(matches!(
+            relayed.peer.next().await,
+            Some(Ok(tungstenite::Message::Close(_)))
+        ));
+        assert_eq!(relayed.end().await, (None, "client"));
+    }
 }

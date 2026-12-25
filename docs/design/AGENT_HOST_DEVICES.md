@@ -47,9 +47,10 @@ configuration.
 
 A device is `{"name","ssh","state","step"?,"error"?:{"kind","message"},"online"?,"version"?,"sharing"?}`.
 `sharing` is `{"connected","seen_at","loans"}` while the device can borrow accounts.
-`state` is `installing`, `ready`, `removing` or `failed`. A failed device with a
-`version` was installed, so its removal failed: remove it again. One without can
-be added again under the same name and host. Clients poll `list`
+`state` is `installing`, `ready`, `removing` or `failed`. `step` is where the
+setup is, or where it stopped. A failed device with a
+`version` was installed, so its removal failed: remove it again. One without can be
+removed, or added again under the same name and host. Clients poll `list`
 while a device is installing or removing; a removed one leaves the list. `online`
 is there only when `ready`, once the device was tried lately. While it is false,
 `error` says why.
@@ -77,8 +78,8 @@ the other way. So this Labby needs a public `https://` address, or one given as
 - **Only for a machine that one person here has.** To the Labby there everybody
   who comes over SSH is one owner, so another administrator's chats on it could
   use the accounts. Labby refuses to share then, and stops sharing when another
-  administrator adds the machine later: the next time anybody's devices are listed
-  or changed.
+  administrator adds the machine later: at once if the SSH name is the same, else
+  when the setup of their device tells which machine it is.
 - **It ends with the device.** Turning it off, removing and forgetting the device
   void its code and its key and close what it has open.
 

@@ -1,4 +1,4 @@
-use super::super::tests::{fixture, owner};
+use super::super::tests::{fixture, on_a_machine, owner};
 use super::super::{Account, PoolChange};
 use super::*;
 
@@ -399,4 +399,38 @@ async fn a_machine_is_removed_as_the_one_it_was() {
     assert_eq!(gone.unwrap().id, after.id);
     // Its owner made this code to let it in again.
     accounts.accept(open.code.expose(), "laptop").await.unwrap();
+}
+
+#[tokio::test]
+async fn the_machines_own_login_is_never_shared_or_lent() {
+    let (_dir, accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    let own = accounts
+        .add_machine_login(&jake, ProviderKind::Claude, "machine")
+        .await
+        .unwrap();
+    let refused = accounts.share(&jake, &own.id, true).await.unwrap_err();
+    assert!(refused.to_string().contains("stays on it"), "{refused}");
+
+    // In a shared pool the others go along without it.
+    let token = SecretValue::new(TOKEN);
+    let work = accounts.add_claude(&jake, "work", token).await.unwrap();
+    let members = vec![own.id.clone(), work.id.clone()];
+    let pool = accounts.create_pool(&jake, "all", members).await.unwrap();
+    assert_eq!(pool.active.as_ref(), Some(&own.id));
+    accounts.share(&jake, &pool.id, true).await.unwrap();
+    let catalog = accounts.catalog(&jake).await.unwrap();
+    let labels: Vec<_> = catalog.accounts.iter().map(|one| &one.label).collect();
+    assert_eq!(labels, ["work"]);
+    assert_eq!(catalog.pools[0].accounts, [work.id.clone()]);
+    assert_eq!(catalog.pools[0].active.as_ref(), Some(&work.id));
+    let list = accounts.list(&jake, None).await.unwrap();
+    let shared: Vec<_> = list.iter().filter(|one| one.shared).collect();
+    assert_eq!(shared.len(), 1);
+
+    let invite = accounts.invite(&jake, "laptop", false, None).await.unwrap();
+    let taken = accounts.accept(invite.code.expose(), "laptop").await;
+    let machine = taken.unwrap().machine;
+    assert_eq!(kind(accounts.lend(&machine, &own.id).await), "not_found");
+    accounts.lend(&machine, &work.id).await.unwrap();
 }

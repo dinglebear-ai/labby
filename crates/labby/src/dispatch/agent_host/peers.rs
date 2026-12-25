@@ -36,8 +36,8 @@ const LABBY_SERVER_NAME: &str = "labby";
 /// Marks a stored sign-in as one of these.
 const FILED_AS: &str = "agent_host.peers";
 
-/// How often an open relay checks that its sign-in is still there.
-const SIGNED_IN_CHECK: Duration = Duration::from_secs(5);
+/// How often an open relay checks its link and its sign-in.
+const OPEN_CHECK: Duration = Duration::from_secs(5);
 
 /// What a linked Labby lets into its agent host. The link's own `scopes` are
 /// for its tools, and agents here call those.
@@ -156,9 +156,57 @@ impl LinkCaller {
     }
 }
 
-/// A person's stored sign-in, which an open relay lasts as long as.
+/// What a relay was opened with, which it lasts as long as.
+pub struct OpenLink {
+    manager: Arc<GatewayManager>,
+    config: UpstreamConfig,
+    sign_in: Option<SignIn>,
+}
+
+impl std::fmt::Debug for OpenLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenLink").finish_non_exhaustive()
+    }
+}
+
+impl OpenLink {
+    /// Wait until the link is removed, turned off or changed, or the person's
+    /// sign-in ends, and give which it was.
+    pub async fn ended(&self) -> &'static str {
+        loop {
+            tokio::time::sleep(OPEN_CHECK).await;
+            match self.manager.upstream_config(&self.config.name).await {
+                None => return "the link to that Labby was removed",
+                Some(now) if !now.enabled => return "the link to that Labby was turned off",
+                Some(now) if !same_way_there(&self.config, &now) => {
+                    return "the link to that Labby was changed: open it again";
+                }
+                Some(_) => {}
+            }
+            if let Some(sign_in) = &self.sign_in
+                && sign_in.is_over().await
+            {
+                return "your sign-in to that Labby ended: sign in with `agent_host.peers.sign_in`";
+            }
+        }
+    }
+}
+
+/// Whether two versions of a link reach the same place with the same
+/// credential; its tools and names can change under an open relay.
+fn same_way_there(before: &UpstreamConfig, now: &UpstreamConfig) -> bool {
+    before.url == now.url
+        && before.transport == now.transport
+        && before.agent_host_url == now.agent_host_url
+        && before.headers == now.headers
+        && before.headers_env == now.headers_env
+        && before.bearer_token_env == now.bearer_token_env
+        && before.oauth == now.oauth
+}
+
+/// A person's stored sign-in to a linked Labby.
 #[derive(Debug)]
-pub struct SignIn {
+struct SignIn {
     store: SqliteStore,
     upstream: String,
     filed: String,
@@ -166,21 +214,16 @@ pub struct SignIn {
 }
 
 impl SignIn {
-    /// Wait until the sign-in is gone or replaced, or cannot be read.
-    pub async fn ended(&self) {
-        loop {
-            tokio::time::sleep(SIGNED_IN_CHECK).await;
-            if self.epoch.as_ref().is_some_and(|epoch| !epoch.is_current()) {
-                return;
-            }
-            let row = self
-                .store
-                .find_upstream_oauth_credentials(&self.upstream, &self.filed)
-                .await;
-            if !matches!(row, Ok(Some(_))) {
-                return;
-            }
+    /// Whether it is gone or replaced, or cannot be read.
+    async fn is_over(&self) -> bool {
+        if self.epoch.as_ref().is_some_and(|epoch| !epoch.is_current()) {
+            return true;
         }
+        let row = self
+            .store
+            .find_upstream_oauth_credentials(&self.upstream, &self.filed)
+            .await;
+        !matches!(row, Ok(Some(_)))
     }
 }
 
@@ -220,14 +263,10 @@ impl Links {
     }
 
     /// The upgrade request for upstream NAME's agent host as this caller,
-    /// after checking that NAME is a linked Labby, and the sign-in it uses.
-    pub async fn request(&self, name: &str) -> Result<(PeerRequest, Option<SignIn>), ToolError> {
-        let config = self
-            .manager
-            .upstream_config(name)
-            .await
-            .ok_or_else(|| unknown(name))?;
-        match &self.caller {
+    /// after checking that NAME is a linked Labby, and what it is open with.
+    pub async fn request(&self, name: &str) -> Result<(PeerRequest, OpenLink), ToolError> {
+        let config = self.turned_on(name).await?;
+        let (request, sign_in) = match &self.caller {
             LinkCaller::Person(person) => {
                 self.check_personal(&config).await?;
                 let filed = person.filed_under(config.url.as_deref());
@@ -241,7 +280,7 @@ impl Links {
                     filed,
                 };
                 let token = self.sign_in_token(name, &sign_in.filed).await?;
-                Ok((peer_request_with_sign_in(&config, &token)?, Some(sign_in)))
+                (peer_request_with_sign_in(&config, &token)?, Some(sign_in))
             }
             LinkCaller::StaticToken => {
                 // A link that signs people in has no token of its own.
@@ -250,19 +289,39 @@ impl Links {
                 }
                 let request = peer_request_with_link_token(&config)?;
                 self.check_labby(name, false).await?;
-                Ok((request, None))
+                (request, None)
             }
-        }
+        };
+        let open = OpenLink {
+            manager: Arc::clone(&self.manager),
+            config,
+            sign_in,
+        };
+        Ok((request, open))
     }
 
-    /// Start this person's own sign-in to linked Labby NAME.
-    pub async fn sign_in(&self, name: &str) -> Result<Value, ToolError> {
-        let person = self.person(name)?;
+    /// The link NAME, unless an administrator turned it off.
+    async fn turned_on(&self, name: &str) -> Result<UpstreamConfig, ToolError> {
         let config = self
             .manager
             .upstream_config(name)
             .await
             .ok_or_else(|| unknown(name))?;
+        if !config.enabled {
+            return Err(ToolError::InvalidParam {
+                message: format!(
+                    "the link to `{name}` is turned off: an administrator can turn it on again with `gateway.update` and `enabled` true"
+                ),
+                param: "upstream".to_string(),
+            });
+        }
+        Ok(config)
+    }
+
+    /// Start this person's own sign-in to linked Labby NAME.
+    pub async fn sign_in(&self, name: &str) -> Result<Value, ToolError> {
+        let person = self.person(name)?;
+        let config = self.turned_on(name).await?;
         self.check_personal(&config).await?;
         let filed = person.filed_under(config.url.as_deref());
         let oauth = self.oauth(name, &filed).await?;
@@ -578,7 +637,7 @@ mod tests {
         person.filed_under(url)
     }
 
-    fn token(request: &(PeerRequest, Option<SignIn>)) -> &str {
+    fn token(request: &(PeerRequest, OpenLink)) -> &str {
         request.0.headers()["authorization"].to_str().unwrap()
     }
 
@@ -830,7 +889,7 @@ mod tests {
         let cache = fixture.manager.oauth_client_cache().unwrap();
         cache.advance_subject_epoch("den", &anas);
         fixture.signed_in("ana", "anas-new-token").await;
-        tokio::time::timeout(SIGNED_IN_CHECK * 2, before.unwrap().ended())
+        tokio::time::timeout(OPEN_CHECK * 2, before.ended())
             .await
             .expect("the relay ends");
     }
@@ -895,11 +954,11 @@ mod tests {
         let (_, ana) = fixture.person("ana").request("den").await.unwrap();
         let (_, ben) = fixture.person("ben").request("den").await.unwrap();
         fixture.person("ana").sign_out("den").await.unwrap();
-        let wait = SIGNED_IN_CHECK * 2;
-        tokio::time::timeout(wait, ana.unwrap().ended())
+        let wait = OPEN_CHECK * 2;
+        tokio::time::timeout(wait, ana.ended())
             .await
             .expect("ana's relay ends");
-        tokio::time::timeout(wait, ben.unwrap().ended())
+        tokio::time::timeout(wait, ben.ended())
             .await
             .expect_err("ben's relay stays");
     }
@@ -938,5 +997,61 @@ mod tests {
         let fixture = Fixture::new().await;
         let error = fixture.person("ana").request("attic").await.unwrap_err();
         assert_eq!(error.kind(), "unknown_instance");
+    }
+
+    #[tokio::test]
+    async fn a_link_that_is_turned_off_opens_for_nobody() {
+        let fixture = Fixture::new().await;
+        fixture.signed_in("ana", "anas-token").await;
+        fixture.relink(|config| config.enabled = false).await;
+        let ana = fixture.person("ana");
+        for error in [
+            ana.request("den").await.unwrap_err(),
+            ana.sign_in("den").await.unwrap_err(),
+            fixture.static_token().request("den").await.unwrap_err(),
+        ] {
+            assert!(error.user_message().contains("is turned off"), "{error}");
+        }
+        // Leaving stays possible.
+        ana.sign_out("den").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_open_relay_ends_with_its_link() {
+        let fixture = Fixture::new().await;
+        fixture.signed_in("ana", "anas-token").await;
+        let wait = OPEN_CHECK * 2;
+        // Not what the relay goes through.
+        fixture.relink(|config| config.priority = 0.5).await;
+        let (_, open) = fixture.person("ana").request("den").await.unwrap();
+        fixture.relink(|config| config.priority = 0.7).await;
+        tokio::time::timeout(wait, open.ended())
+            .await
+            .expect_err("the relay stays");
+        fixture.relink(|config| config.enabled = false).await;
+        let why = tokio::time::timeout(wait, open.ended()).await.unwrap();
+        assert!(why.contains("turned off"), "{why}");
+        let elsewhere = Some("https://elsewhere.example/mcp".to_string());
+        fixture.relink(|config| config.url = elsewhere).await;
+        let why = tokio::time::timeout(wait, open.ended()).await.unwrap();
+        assert!(why.contains("changed"), "{why}");
+        fixture.manager.replace_config_for_tests(Vec::new()).await;
+        let why = tokio::time::timeout(wait, open.ended()).await.unwrap();
+        assert!(why.contains("removed"), "{why}");
+    }
+
+    /// Such a relay has no sign-in that could end.
+    #[tokio::test]
+    async fn a_shared_token_relay_ends_with_its_link() {
+        let fixture = Fixture::new().await;
+        let open = OpenLink {
+            manager: Arc::clone(&fixture.manager),
+            config: fixture.config.clone(),
+            sign_in: None,
+        };
+        fixture.manager.replace_config_for_tests(Vec::new()).await;
+        tokio::time::timeout(OPEN_CHECK * 2, open.ended())
+            .await
+            .expect("the relay ends");
     }
 }

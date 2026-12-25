@@ -1531,7 +1531,7 @@ Commands:
   list     List your accounts, defaults first. Tokens are never shown
   add      Add a Claude or Codex account by signing in to it in your browser
   login    Sign in again to an account you have, such as after its login expired
-  remove   Remove an account with its stored token or Codex login
+  remove   Remove an account with its stored token or Codex login. The machine's own login stays signed in
   default  Use an account for its provider's sessions that name none
   check    Check whether a session can start under an account
   usage    Show how much of its plan an account has used and when each limit resets
@@ -1617,6 +1617,8 @@ Add a Claude or Codex account by signing in to it in your browser.
 
 Prints a link to open on any device. Claude's page ends with a code to paste here; Codex shows a one-time code to type on its page. The server runs the agent program's own login (`claude setup-token`, `codex login`), so that program must be installed there.
 
+With `--machine-login` there is no sign-in: the account is the login the server's machine already has.
+
 Accounts belong to whoever is signed in, so use the same sign-in here (`labby auth login`) as in the client that starts the sessions.
 
 Usage: labby auth account add [OPTIONS] <PROVIDER> <LABEL>
@@ -1642,6 +1644,9 @@ Options:
 
           [default: auto]
           [possible values: auto, plain, color]
+
+      --machine-login
+          Use the login the server's machine already has (`~/.claude`, `~/.codex`) instead of a new one. Its config.toml must name you under `[agent_host]` `machine_login_owners`
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -1716,7 +1721,7 @@ Options:
 ## `labby auth account remove`
 
 ```text
-Remove an account with its stored token or Codex login
+Remove an account with its stored token or Codex login. The machine's own login stays signed in
 
 Usage: labby auth account remove [OPTIONS] <ACCOUNT>
 
@@ -1865,7 +1870,7 @@ Options:
 ```text
 Show how much of its plan an account has used and when each limit resets.
 
-Codex is asked now. Claude reports its limits only while a chat runs, so for Claude these are the last ones reported.
+Codex is asked now, but not on the machine's own login. Claude reports its limits only while a chat runs, so for Claude these are the last ones reported.
 
 Usage: labby auth account usage [OPTIONS] <ACCOUNT>
 

@@ -19,6 +19,7 @@
 //! retired in July 2026.
 
 mod authenticate;
+pub(crate) mod automations;
 mod dispatchable;
 mod owners;
 mod replay;
@@ -37,6 +38,7 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
 use ahp_types::state::Turn;
 
+pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 pub use window::Outbound;
@@ -85,6 +87,10 @@ enum Job {
     /// A turn was refused at a limit of this account, by an agent that began to
     /// start then: move the session to the next account of its pool.
     AtLimit(AccountId, std::time::Instant),
+    /// The provider refused this account's login, to an agent that began to start
+    /// then: stop it, so that the next message starts one with the login the
+    /// account has by then.
+    LoginRefused(AccountId, std::time::Instant),
     /// A client opened the chat of a session that has not run since the host
     /// started: read its history from the agent. Only a few sessions are read
     /// at a time, and this one may go ahead once it holds a permit.
@@ -161,15 +167,20 @@ const HELD_ELSEWHERE: &str = "heldElsewhere";
 /// Why a session's agent did not start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NotStarted {
+    /// For clients.
     message: String,
+    /// For the log, without the details that an agent's error can have.
+    logged: String,
     /// Another process has the agent's session open.
     held_elsewhere: bool,
 }
 
 impl<T: Into<String>> From<T> for NotStarted {
     fn from(message: T) -> Self {
+        let message = message.into();
         Self {
-            message: message.into(),
+            logged: message.clone(),
+            message,
             held_elsewhere: false,
         }
     }
@@ -179,7 +190,8 @@ impl From<crate::AgentHostError> for NotStarted {
     fn from(error: crate::AgentHostError) -> Self {
         Self {
             held_elsewhere: matches!(error, crate::AgentHostError::HeldElsewhere),
-            message: error.to_string(),
+            message: error.with_advice(),
+            logged: error.to_string(),
         }
     }
 }
@@ -286,6 +298,12 @@ pub trait Mapper<P>: Send + Sync + 'static {
     /// Whether the session's agent is on a turn now.
     fn is_working(&self, _session: &SessionId) -> bool {
         false
+    }
+
+    /// Whether the agent's answer to the prompt of `turn` still ends a turn: not
+    /// when that was cancelled, or is over.
+    fn is_on_turn(&self, _session: &SessionId, _turn: &str) -> bool {
+        true
     }
 
     /// The session config values the agent last confirmed, without a client's

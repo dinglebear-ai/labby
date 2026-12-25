@@ -312,8 +312,8 @@ pub struct SessionExtras {
     /// SDK's for Claude, `config.toml` keys for Codex. Only those that
     /// `check_agent_options` lets through.
     pub agent_options: serde_json::Map<String, Value>,
-    /// The MCP servers whose tool calls the host approves for a client that
-    /// asked for it, so that the agent goes on while no client is connected.
+    /// Labby's own MCP server, when a client asked that the host approves its
+    /// tool calls, so that the agent goes on while no client is connected.
     /// `None` when the client did not say.
     pub approve_mcp_servers: Option<Vec<String>>,
     /// A prompt has carried the `systemPrompt`'s text to an agent that takes
@@ -334,6 +334,8 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// The automation and run the session was started for.
+    pub automation: Option<ahp_types::state::AutomationSessionOrigin>,
     /// The agent opened the session as a new one and has had no message in it
     /// since, so it may have kept nothing of it.
     pub unprompted: bool,
@@ -402,6 +404,7 @@ impl SessionExtras {
             && !self.archived
             && !self.agent_archived
             && self.replaced_title.is_none()
+            && self.automation.is_none()
             && !self.unprompted
             && self.annotations.is_empty()
             && self.parent.is_none()
@@ -429,6 +432,7 @@ impl fmt::Debug for SessionExtras {
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("automation", &self.automation)
             .field("unprompted", &self.unprompted)
             .field("annotations", &self.annotations.len())
             .field("parent", &self.parent)
@@ -563,6 +567,11 @@ pub trait ProviderRuntime: Send + Sync {
         std::future::ready(false)
     }
 
+    /// The provider refused the login that the session's adapter runs on. One
+    /// that reads its login only once takes no more starts, so that the next one
+    /// reads the login of then. Its open sessions stay in it until they close.
+    fn retire_login(&self, _session_id: &SessionId) {}
+
     /// Stop a session; the adapter exits when it has no sessions left. An
     /// error says that the session may still run in it.
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
@@ -676,6 +685,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 
     fn is_held_elsewhere(&self, session_id: &SessionId) -> impl Future<Output = bool> + Send {
         (**self).is_held_elsewhere(session_id)
+    }
+
+    fn retire_login(&self, session_id: &SessionId) {
+        (**self).retire_login(session_id);
     }
 
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {
@@ -817,12 +830,12 @@ pub trait AccountResolver: Send + Sync {
     }
 
     /// The `params` of an update, or of how a turn ended, from an agent that
-    /// runs under `account` and began to start at `began`. They can say how
+    /// runs under `account`, whose login was picked at `began`. They can say how
     /// much of its plan is left. Called for every update, so it must not block.
     fn note_update(&self, _account: &AccountId, _began: Instant, _params: &Value) {}
 
     /// A turn under `account` was refused at a limit of its plan. Its agent
-    /// began to start at `began`. `None` leaves the chat where it is.
+    /// has the login picked at `began`. `None` leaves the chat where it is.
     fn after_limit(
         &self,
         _owner: &OwnerId,
@@ -830,6 +843,31 @@ pub trait AccountResolver: Send + Sync {
         _began: Instant,
     ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
         async { Ok(None) }
+    }
+
+    /// The provider did not take the login of `account`; `why` is the agent's
+    /// reason, if it gave one. Answers with what to tell `owner`; `None` keeps
+    /// the agent's own words.
+    fn login_refused(
+        &self,
+        _owner: &OwnerId,
+        _account: &AccountId,
+        _why: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+
+    /// The owner's other accounts that hold a copy of `session`, the agent's
+    /// own id, that nothing there needs any more. An error when a fork needs
+    /// the one with `account`, where it is now.
+    fn copies(
+        &self,
+        _owner: &OwnerId,
+        _provider: ProviderKind,
+        _account: &AccountId,
+        _session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        async { Ok(Vec::new()) }
     }
 
     /// Let the agent find `session`, its own id for a stopped session, when it
@@ -873,6 +911,25 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         began: Instant,
     ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
         (**self).after_limit(owner, account, began)
+    }
+
+    fn login_refused(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+        why: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        (**self).login_refused(owner, account, why)
+    }
+
+    fn copies(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        (**self).copies(owner, provider, account, session)
     }
 
     fn copy_session(
