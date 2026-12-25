@@ -192,11 +192,12 @@ function pendingInput(request: InputRequest): PhoenixPendingInput {
 function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
   const started = Date.parse(turn.startedAt ?? '')
   const timed = Number.isFinite(started)
-  // A turn from before Labby restarted has no start time, and stays behind the one above it.
   const above = Math.max(view.messages.at(-1)?.created_at_ms ?? 0, view.events.at(-1)?.received_at_ms ?? 0)
-  // One millisecond per part keeps the server's order when start times tie.
-  const base = timed ? started : above + 1
-  const time = timed ? {} : { time_unknown: true as const }
+  // The host's order counts, so every turn stays below the one above it. Start times come from the
+  // sender's clock, which can be behind, and a turn from before Labby restarted has none.
+  const base = timed && started > above ? started : above + 1
+  const time = !timed ? { time_unknown: true as const } : base === started ? {} : { sent_at_ms: started }
+  // One millisecond per part keeps the order within the turn.
   let tick = 0
   const at = () => base + ++tick
   view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, ...time, turn_id: turn.id })

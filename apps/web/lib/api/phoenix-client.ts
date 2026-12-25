@@ -22,6 +22,8 @@ export interface PhoenixMessage {
   created_at_ms?: number
   /** `created_at_ms` only keeps the message in its place; nobody knows when it was sent. */
   time_unknown?: true
+  /** The time to show, when the message needs another `created_at_ms` to keep its place. */
+  sent_at_ms?: number
   turn_id?: string | null
 }
 
