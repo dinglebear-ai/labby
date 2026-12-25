@@ -109,13 +109,17 @@ function userText(turn: TurnLike): string {
   return labels.length ? `Attached: ${labels.join(', ')}` : ''
 }
 
-function projectTurn(turn: TurnLike, index: number, finished: boolean, view: PhoenixChatView) {
+function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
   const started = Date.parse(turn.startedAt ?? '')
+  const timed = Number.isFinite(started)
+  // A turn from before Labby restarted has no start time, and stays behind the one above it.
+  const above = Math.max(view.messages.at(-1)?.created_at_ms ?? 0, view.events.at(-1)?.received_at_ms ?? 0)
   // One millisecond per part keeps the server's order when start times tie.
-  const base = Number.isFinite(started) ? started : index * 1_000_000
+  const base = timed ? started : above + 1
+  const time = timed ? {} : { time_unknown: true as const }
   let tick = 0
   const at = () => base + ++tick
-  view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, turn_id: turn.id })
+  view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, ...time, turn_id: turn.id })
   const answer: string[] = []
   const push = (method: string, params: Record<string, unknown>) => {
     view.events.push({ method, params: { turnId: turn.id, ...params }, received_at_ms: at(), sequence: view.events.length })
@@ -181,7 +185,7 @@ function projectTurn(turn: TurnLike, index: number, finished: boolean, view: Pho
     }
   }
   if (!finished) return
-  if (answer.length) view.messages.push({ role: 'assistant', text: answer.join(''), created_at_ms: at(), turn_id: turn.id })
+  if (answer.length) view.messages.push({ role: 'assistant', text: answer.join(''), created_at_ms: at(), ...time, turn_id: turn.id })
   if (turn.state === 'cancelled') push('turn/status', { message: 'Stopped' })
 }
 
@@ -189,10 +193,10 @@ function projectTurn(turn: TurnLike, index: number, finished: boolean, view: Pho
 export function projectAgentHostChat(chat: AgentHostChat | undefined): PhoenixChatView {
   const view: PhoenixChatView = { messages: [], events: [], approvals: [], inputs: [], running: false }
   if (!chat) return view
-  chat.turns.forEach((turn, index) => projectTurn(turn, index, true, view))
+  chat.turns.forEach((turn) => projectTurn(turn, true, view))
   if (chat.activeTurn) {
     view.running = true
-    projectTurn(chat.activeTurn, chat.turns.length, false, view)
+    projectTurn(chat.activeTurn, false, view)
   }
   const last = chat.turns.at(-1)
   if (!view.running && last?.state === 'error') {

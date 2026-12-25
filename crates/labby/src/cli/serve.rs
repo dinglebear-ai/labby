@@ -1848,11 +1848,16 @@ async fn wait_for_shutdown_signal(transport: &'static str) -> Result<()> {
 
 #[cfg(unix)]
 async fn hosted_shutdown(transport: &'static str, auto_update: bool) -> Result<()> {
-    tokio::select! {
+    let result = tokio::select! {
         result = wait_for_shutdown_signal(transport) => result,
         result = wait_for_reload_signals(transport) => result,
         () = crate::self_update::server_update_loop(), if auto_update => Ok(()),
-    }
+    };
+    // Before the drain: systemd signals the agents together with Labby, and
+    // clients still hear why their replies end.
+    #[cfg(feature = "gateway")]
+    crate::dispatch::agent_host::shutdown_installation_host().await;
+    result
 }
 
 #[cfg(unix)]

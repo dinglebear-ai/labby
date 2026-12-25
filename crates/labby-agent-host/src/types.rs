@@ -306,6 +306,10 @@ pub struct SessionExtras {
     /// SDK's for Claude, `config.toml` keys for Codex. Only those that
     /// `check_agent_options` lets through.
     pub agent_options: serde_json::Map<String, Value>,
+    /// The MCP servers whose tool calls the host approves for a client that
+    /// asked for it, so that the agent goes on while no client is connected.
+    /// `None` when the client did not say.
+    pub approve_mcp_servers: Option<Vec<String>>,
     /// A prompt has carried the `systemPrompt`'s text to an agent that takes
     /// none, so a restarted host does not send it again.
     pub instructions_delivered: bool,
@@ -350,6 +354,7 @@ impl SessionExtras {
         self.mcp_servers.is_empty()
             && self.system_prompt.is_none()
             && self.agent_options.is_empty()
+            && self.approve_mcp_servers.is_none()
             && self.settings.is_empty()
             && self.config.is_none()
             && !self.archived
@@ -372,6 +377,7 @@ impl fmt::Debug for SessionExtras {
             .field("mcp_servers", &self.mcp_servers.len())
             .field("system_prompt", &self.system_prompt.is_some())
             .field("agent_options", &self.agent_options.len())
+            .field("approve_mcp_servers", &self.approve_mcp_servers)
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
             .field("config", &self.config.is_some())

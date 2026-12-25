@@ -483,6 +483,8 @@ pub async fn shutdown_installation_host() {
         if let Some(scheduler) = scheduler {
             scheduler.abort();
         }
+        // First, while the replies can still say why they end.
+        dispatcher.end_sessions();
         tokio::join!(runtime.shutdown(), dispatcher.close_terminals());
     }
 }
