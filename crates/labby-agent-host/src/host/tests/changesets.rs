@@ -20,7 +20,7 @@ struct Desk {
     alice: Client,
     top: PathBuf,
     changeset: String,
-    _keep: tempfile::TempDir,
+    _keep: [tempfile::TempDir; 2],
 }
 
 /// The session's changesets, from a new look at the session.
@@ -58,6 +58,8 @@ impl Desk {
     async fn new() -> Self {
         let (keep, top) = repository();
         let (host, _, _, _) = host(Limits::default());
+        let labby = tempfile::tempdir().unwrap();
+        host.set_private_folder(labby.path().to_owned());
         let mut alice = Client::new(&host, "alice");
         alice.initialize("c1").await;
         create(&mut alice, SESSION, &[file_uri(&top)]).await;
@@ -69,7 +71,7 @@ impl Desk {
             alice,
             top,
             changeset,
-            _keep: keep,
+            _keep: [keep, labby],
         }
     }
 

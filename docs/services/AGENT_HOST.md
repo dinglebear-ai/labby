@@ -142,6 +142,7 @@ The limits are fixed in code:
 | Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 60 seconds for one `git` command | the changeset shows the error and is tried again |
 | Folders looked at at once | 8 | the others wait their turn |
 | Slow changeset client | 8 messages, then 30 seconds | the changeset waits for the client; one still behind after that is disconnected |
+| Index of a repository | 128 MiB | the changeset shows an error |
 | File that a changeset puts back or shows as it was | 64 MiB | the operation or read is refused |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
@@ -355,7 +356,10 @@ Labby on Windows.
   `git` runs outside the agent's sandbox, so it does not use the
   repository's configuration, nor the OS user's: no hooks, file monitors, diff
   programs or content filters. It takes only plain settings from them, such as
-  those for line endings, and works on a copy of the index. So a file under
+  those for line endings, and works on a copy of the index, in
+  `agent-host/git` in Labby's own folder. Keep that folder out of the reach of
+  agents' sandboxes, which can usually write to the temporary folder. There is
+  no changeset for a session folder that Labby's own folder is in. So a file under
   Git LFS that was written again shows as changed even when it is not. This
   needs `git` 2.32 or later.
 - **Where it reads and writes.** The objects and the index of a linked worktree,
