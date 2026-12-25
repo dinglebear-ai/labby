@@ -32,6 +32,9 @@ const HOST_SERVICE_ROLLBACK_JOURNAL: &str = "/var/lib/labby/host-service-rollbac
 const HOST_SERVICE_RESTORED_GARBAGE: &str = "/var/lib/labby/host-service-restored-garbage";
 const HOST_SERVICE_PREVIOUS_GARBAGE: &str = "/var/lib/labby/host-service-previous-garbage";
 const UPGRADE_ACTIVATED_MARKER: &str = "upgrade-activated";
+/// Written once a failed change starts to put the journaled release back.
+const RESTORE_STARTED_MARKER: &str = "restore-started";
+const SYSTEM_BINARY: &str = "/usr/local/bin/labby";
 const HOST_SERVICE_TRANSACTION_LOCK: &str = "/var/lib/labby/host-service.transaction.lock";
 const SYSTEM_INSTALLER_TRANSACTION_LOCK: &str = "/usr/local/bin/.labby-install/transaction-lock";
 
@@ -254,6 +257,8 @@ pub(crate) struct HostServiceStatus {
     pub local_ready: Option<bool>,
     pub local_ready_error: Option<String>,
     pub ready_owned_by_service: Option<bool>,
+    /// Set while an upgrade or rollback runs, and after one was cut off.
+    pub unfinished_change: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -525,7 +530,7 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
     } else {
         (load_previous_host_release_at(root)?, None)
     };
-    let destination = Path::new("/usr/local/bin/labby");
+    let destination = Path::new(SYSTEM_BINARY);
     let current = read_optional(destination)?;
     let unit_path = unit_path();
     let current_service = HostServiceSnapshot::capture(&unit_path).await?;
@@ -553,6 +558,7 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
     }
     .await;
     if let Err(primary) = activation {
+        mark_restore_started();
         let binary_restore = restore_executable(destination, current.as_deref());
         let service_restore = current_service.rollback(&unit_path).await;
         let journal_cleanup = if binary_restore.is_ok() && service_restore.is_ok() {
@@ -807,37 +813,102 @@ fn restore_retained_generation_files_at(
     restore_optional(unit_path, retained.unit.as_deref())
 }
 
-async fn recover_interrupted_host_service_rollback() -> Result<(), ToolError> {
-    let journal = Path::new(HOST_SERVICE_ROLLBACK_JOURNAL);
-    if !journal.exists() {
-        return Ok(());
-    }
-    if journal.join("committed").exists() {
-        return finish_committed_host_service_rollback_at(
-            journal,
-            Path::new(PREVIOUS_HOST_RELEASE_DIR),
-        );
-    }
-    if journal.join(UPGRADE_ACTIVATED_MARKER).exists() {
-        return commit_upgrade_journal_as_previous();
-    }
-    let (retained, snapshot) = load_full_recovery_snapshot_at(journal)?;
-    let live_unit_path = unit_path();
-    restore_executable(
-        Path::new("/usr/local/bin/labby"),
-        retained.binary.as_deref(),
-    )?;
-    snapshot.rollback(&live_unit_path).await?;
-    retire_recovery_journal()
+/// What the next command makes of a change that never finished.
+enum UnfinishedChange {
+    /// The installed release was never replaced; there is nothing to undo.
+    NotStarted,
+    /// The installed release was replaced. It stays, and the retained release
+    /// is the one that `labby host service rollback` returns to.
+    Kept,
+    /// The change had failed and its restore had put the binary back. The rest
+    /// of that restore is still due.
+    RestoreDue(Box<HostServiceSnapshot>),
 }
 
-async fn prepare_host_service_mutation() -> Result<(), ToolError> {
+/// Settle a journal without a completion marker. The cut can be weeks old, and
+/// the newer release may have served and upgraded its databases since, so the
+/// installed binary is never replaced here.
+fn settle_unfinished_change_at(
+    journal: &Path,
+    restored_garbage: &Path,
+    previous: &Path,
+    previous_garbage: &Path,
+    binary: &Path,
+) -> Result<UnfinishedChange, ToolError> {
+    let (journaled, snapshot) = load_full_recovery_snapshot_at(journal)?;
+    let installed = read_optional(binary)?;
+    if installed == journaled.binary {
+        if journal.join(RESTORE_STARTED_MARKER).exists() {
+            return Ok(UnfinishedChange::RestoreDue(Box::new(snapshot)));
+        }
+        retire_recovery_journal_at(journal, restored_garbage)?;
+        return Ok(UnfinishedChange::NotStarted);
+    }
+    if installed.is_some() {
+        // The cut can fall between the file replacement and its mode change.
+        set_executable_permissions(binary)?;
+    }
+    let rollback_began = installed.is_some()
+        && load_previous_host_release_at(previous)
+            .is_ok_and(|retained| retained.binary == installed);
+    if rollback_began {
+        // Keep the retained release, so that `rollback` can finish.
+        retire_recovery_journal_at(journal, restored_garbage)?;
+    } else {
+        commit_upgrade_journal_as_previous_at(journal, previous, previous_garbage)?;
+    }
+    Ok(UnfinishedChange::Kept)
+}
+
+/// Returns whether a cut-off change left its release installed.
+async fn settle_unfinished_change() -> Result<bool, ToolError> {
+    let journal = Path::new(HOST_SERVICE_ROLLBACK_JOURNAL);
+    if !journal.exists() {
+        return Ok(false);
+    }
+    if journal.join("committed").exists() {
+        finish_committed_host_service_rollback_at(journal, Path::new(PREVIOUS_HOST_RELEASE_DIR))?;
+        return Ok(false);
+    }
+    if journal.join(UPGRADE_ACTIVATED_MARKER).exists() {
+        commit_upgrade_journal_as_previous()?;
+        return Ok(false);
+    }
+    match settle_unfinished_change_at(
+        journal,
+        Path::new(HOST_SERVICE_RESTORED_GARBAGE),
+        Path::new(PREVIOUS_HOST_RELEASE_DIR),
+        Path::new(HOST_SERVICE_PREVIOUS_GARBAGE),
+        Path::new(SYSTEM_BINARY),
+    )? {
+        UnfinishedChange::NotStarted => Ok(false),
+        UnfinishedChange::Kept => Ok(true),
+        UnfinishedChange::RestoreDue(snapshot) => {
+            snapshot.rollback(&unit_path()).await?;
+            retire_recovery_journal()?;
+            Ok(false)
+        }
+    }
+}
+
+/// A failed change is about to put the journaled release back. Without the
+/// marker, a later command would leave a half-finished restore as it is.
+fn mark_restore_started() {
+    drop(atomic_write(
+        &Path::new(HOST_SERVICE_ROLLBACK_JOURNAL).join(RESTORE_STARTED_MARKER),
+        b"journaled-release-restoring\n",
+    ));
+}
+
+/// Returns whether a cut-off change left its release installed.
+async fn prepare_host_service_mutation() -> Result<bool, ToolError> {
     remove_directory_if_present(Path::new(HOST_SERVICE_RESTORED_GARBAGE))?;
     remove_directory_if_present(&recovery_journal_staging_path(Path::new(
         HOST_SERVICE_ROLLBACK_JOURNAL,
     )))?;
-    recover_interrupted_host_service_rollback().await?;
-    remove_directory_if_present(Path::new(HOST_SERVICE_PREVIOUS_GARBAGE))
+    let kept = settle_unfinished_change().await?;
+    remove_directory_if_present(Path::new(HOST_SERVICE_PREVIOUS_GARBAGE))?;
+    Ok(kept)
 }
 
 fn retire_recovery_journal() -> Result<(), ToolError> {
@@ -955,14 +1026,17 @@ pub(crate) async fn install_self_transaction(
     source: &Path,
 ) -> Result<HostServiceOutcome, ToolError> {
     let _transactions = acquire_binary_transaction_locks()?;
-    prepare_host_service_mutation().await?;
+    let kept_unfinished = prepare_host_service_mutation().await?;
     let port = preflight_port_available("install").await?;
     let path = unit_path();
     let text = unit_text();
     std::fs::create_dir_all(unit_dir()).map_err(io_error)?;
     let snapshot = HostServiceSnapshot::capture(&path).await?;
-    let destination = Path::new("/usr/local/bin/labby");
+    let destination = Path::new(SYSTEM_BINARY);
     let prior_binary = read_optional(destination)?;
+    // Repeating an upgrade that was cut off: the retained release is already the
+    // one before it, and must not be replaced by the one being installed.
+    let finishes_unfinished = kept_unfinished && prior_binary == read_optional(source)?;
     let changed = snapshot.unit.as_deref() != Some(text.as_bytes());
     persist_full_recovery_journal(
         Path::new(HOST_SERVICE_ROLLBACK_JOURNAL),
@@ -973,16 +1047,24 @@ pub(crate) async fn install_self_transaction(
         destination,
         prior_binary.as_deref(),
         async {
-            install_executable(source, destination)?;
-            let outcome = install_commit(port, path.clone(), text, changed).await?;
-            Ok(outcome)
+            let outcome = async {
+                install_executable(source, destination)?;
+                install_commit(port, path.clone(), text, changed).await
+            }
+            .await;
+            if outcome.is_err() {
+                mark_restore_started();
+            }
+            outcome
         },
         || snapshot.rollback(&path),
     )
     .await;
     match result {
         Ok(outcome) => {
-            if Path::new(HOST_SERVICE_ROLLBACK_JOURNAL).exists() {
+            if finishes_unfinished {
+                retire_recovery_journal()?;
+            } else if Path::new(HOST_SERVICE_ROLLBACK_JOURNAL).exists() {
                 atomic_write(
                     &Path::new(HOST_SERVICE_ROLLBACK_JOURNAL).join(UPGRADE_ACTIVATED_MARKER),
                     b"candidate-generation-active\n",
@@ -1695,13 +1777,24 @@ async fn systemd_status() -> Result<HostServiceStatus, ToolError> {
         local_ready,
         local_ready_error,
         ready_owned_by_service,
+        unfinished_change: unfinished_change_at(Path::new(HOST_SERVICE_ROLLBACK_JOURNAL)),
+    })
+}
+
+/// Reads no journal contents, so it works for an unprivileged caller too.
+fn unfinished_change_at(journal: &Path) -> Option<String> {
+    journal.exists().then(|| {
+        format!(
+            "an upgrade or rollback is running or was cut off (journal {}); if none is running, `labby host service install` keeps the installed release and `labby host service rollback` returns to the one before it",
+            journal.display()
+        )
     })
 }
 
 pub(crate) async fn installed_and_ready() -> Result<bool, ToolError> {
     let path = unit_path();
     let port = configured_local_port()?;
-    if !unit_file_is_current(&path) || !Path::new("/usr/local/bin/labby").is_file() {
+    if !unit_file_is_current(&path) || !Path::new(SYSTEM_BINARY).is_file() {
         return Ok(false);
     }
 
@@ -1735,19 +1828,24 @@ pub(crate) async fn installed_and_ready() -> Result<bool, ToolError> {
 
 pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     let _transaction = acquire_host_service_transaction_lock()?;
-    prepare_host_service_mutation().await?;
+    let kept_unfinished = prepare_host_service_mutation().await?;
     let port = preflight_port_available("restart").await?;
     let path = unit_path();
     provision_oauth_encryption_key_before_restart().await?;
     microsandbox_image::prepare_before_restart().await?;
     let restart = run_systemctl(&["restart", SERVICE_NAME]).await?;
     let mut stderr = restart.stderr;
+    let note = if kept_unfinished {
+        "; an earlier upgrade or rollback had been cut off, and the installed release was kept: `labby host service install` completes it, `labby host service rollback` returns to the retained release"
+    } else {
+        ""
+    };
     if let Err(err) = poll_ready(port).await {
         stderr.push_str(&format!("\nreadiness failed: {err}"));
         return Err(ToolError::Sdk {
             sdk_kind: "internal_error".into(),
             message: format!(
-                "restarted {SERVICE_NAME}, but local readiness did not pass: {err}\nstdout:\n{}\nstderr:\n{stderr}",
+                "restarted {SERVICE_NAME}, but local readiness did not pass: {err}{note}\nstdout:\n{}\nstderr:\n{stderr}",
                 restart.stdout
             ),
         });
@@ -1755,7 +1853,7 @@ pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     Ok(HostServiceOutcome {
         ok: true,
         changed: true,
-        message: format!("{SERVICE_NAME} restarted"),
+        message: format!("{SERVICE_NAME} restarted{note}"),
         unit_path: path,
         stdout: restart.stdout,
         stderr,
@@ -3120,6 +3218,121 @@ mod tests {
         retire_recovery_journal_at(&journal, &garbage).unwrap();
         assert!(!journal.exists());
         assert!(!garbage.exists());
+    }
+
+    /// Settles an unfinished change with `journaled`, `installed` and
+    /// `retained` as binaries; reports the outcome and the retained binary.
+    fn settle_fixture(
+        journaled: Option<&[u8]>,
+        installed: Option<&[u8]>,
+        retained: Option<&[u8]>,
+        restore_started: bool,
+    ) -> (UnfinishedChange, Option<Vec<u8>>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let snapshot = HostServiceSnapshot {
+            unit: Some(b"journaled unit".to_vec()),
+            watchdog_service: None,
+            watchdog_timer: None,
+            watchdog_escalation: None,
+            active: CapturedActiveState::Active,
+            enabled: CapturedUnitFileState::Enabled,
+            watchdog_active: CapturedActiveState::Inactive,
+            watchdog_enabled: CapturedUnitFileState::Disabled,
+            dropins: DirectorySnapshot {
+                existed: false,
+                files: Vec::new(),
+            },
+        };
+        persist_full_recovery_journal(&path("journal"), journaled, &snapshot).unwrap();
+        if restore_started {
+            std::fs::write(path("journal").join(RESTORE_STARTED_MARKER), b"x").unwrap();
+        }
+        if let Some(retained) = retained {
+            persist_full_recovery_journal(&path("previous"), Some(retained), &snapshot).unwrap();
+        }
+        if let Some(installed) = installed {
+            // As left by a cut before the mode change.
+            std::fs::write(path("labby"), installed).unwrap();
+        }
+        assert!(unfinished_change_at(&path("journal")).is_some());
+        let change = settle_unfinished_change_at(
+            &path("journal"),
+            &path("restored-garbage"),
+            &path("previous"),
+            &path("previous-garbage"),
+            &path("labby"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_optional(&path("labby")).unwrap().as_deref(),
+            installed,
+            "settling must not replace the installed binary"
+        );
+        assert_eq!(
+            unfinished_change_at(&path("journal")).is_some(),
+            matches!(change, UnfinishedChange::RestoreDue(_)),
+            "only a due restore keeps its journal"
+        );
+        #[cfg(unix)]
+        if matches!(change, UnfinishedChange::Kept) && installed.is_some() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(path("labby")).unwrap().permissions();
+            assert_eq!(mode.mode() & 0o777, 0o755);
+        }
+        let retained = path("previous")
+            .exists()
+            .then(|| load_previous_host_release_at(&path("previous")).unwrap())
+            .and_then(|release| release.binary);
+        (change, retained)
+    }
+
+    #[test]
+    fn an_unfinished_upgrade_keeps_the_installed_release() {
+        for (installed, retained) in [
+            (Some(b"newer".as_slice()), None),
+            (Some(b"newer".as_slice()), Some(b"oldest".as_slice())),
+            // Replaced by hand since, or removed.
+            (Some(b"other".as_slice()), None),
+            (None, None),
+        ] {
+            let (change, retained) = settle_fixture(Some(b"older"), installed, retained, false);
+            assert!(matches!(change, UnfinishedChange::Kept));
+            assert_eq!(retained.as_deref(), Some(b"older".as_slice()));
+        }
+        // First installation: there was no release before it.
+        let (change, retained) = settle_fixture(None, Some(b"first"), None, false);
+        assert!(matches!(change, UnfinishedChange::Kept));
+        assert_eq!(retained, None);
+    }
+
+    #[test]
+    fn an_unfinished_change_that_replaced_nothing_is_dropped() {
+        let (change, retained) =
+            settle_fixture(Some(b"older"), Some(b"older"), Some(b"oldest"), false);
+        assert!(matches!(change, UnfinishedChange::NotStarted));
+        assert_eq!(retained.as_deref(), Some(b"oldest".as_slice()));
+    }
+
+    #[test]
+    fn an_unfinished_rollback_can_be_finished() {
+        let (change, retained) =
+            settle_fixture(Some(b"newer"), Some(b"older"), Some(b"older"), false);
+        assert!(matches!(change, UnfinishedChange::Kept));
+        assert_eq!(retained.as_deref(), Some(b"older".as_slice()));
+    }
+
+    #[test]
+    fn a_failed_change_finishes_its_restore() {
+        let (change, _) = settle_fixture(Some(b"older"), Some(b"older"), None, true);
+        let UnfinishedChange::RestoreDue(snapshot) = change else {
+            panic!("the restore had put the binary back and is still due");
+        };
+        assert_eq!(snapshot.unit.as_deref(), Some(b"journaled unit".as_slice()));
+        // The binary was never put back, or was replaced since.
+        let (change, retained) = settle_fixture(Some(b"older"), Some(b"newer"), None, true);
+        assert!(matches!(change, UnfinishedChange::Kept));
+        assert_eq!(retained.as_deref(), Some(b"older".as_slice()));
     }
 
     #[test]

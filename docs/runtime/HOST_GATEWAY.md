@@ -94,6 +94,13 @@ exact service state. Roll it back through the same host-service transaction:
 labby host service rollback -y
 ```
 
+An upgrade or rollback can be cut off, for example by a dropped SSH session.
+`labby host service status` then reports `unfinished_change`. The next host-service
+command does not undo it: the installed release stays, also after a plain
+`restart`, and the release before it is retained. `labby host service install -y`
+completes the change, and `labby host service rollback -y` returns to the retained
+release.
+
 Set `LABBY_HOST_WATCHDOG=1` during installation to opt into an external bounded
 readiness owner. Its three-second active probe runs every 30 seconds and pauses
 while `/run/labby-maintenance` exists. A failed probe waits five seconds,
