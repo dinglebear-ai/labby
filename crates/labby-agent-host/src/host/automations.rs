@@ -17,9 +17,9 @@ use std::sync::Arc;
 
 use ahp_types::state::{
     AutomationDefinition, AutomationDefinitionPatch, AutomationDisableCondition,
-    AutomationEventTrigger, AutomationMisfirePolicy, AutomationRunLifecycle, AutomationRunOrigin,
-    AutomationRunState, AutomationSchedule, AutomationTrigger, AutomationTriggeredRunOrigin,
-    MessageKind,
+    AutomationEventTrigger, AutomationMisfirePolicy, AutomationPendingRunLifecycle,
+    AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState, AutomationSchedule,
+    AutomationTrigger, AutomationTriggeredRunOrigin, MessageKind,
 };
 use jiff::{SignedDuration, Timestamp};
 
