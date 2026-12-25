@@ -916,16 +916,16 @@ mod tests {
         assert!(ended.is_err());
     }
 
-    /// An OAuth client is asked about its grant, not its short-lived token.
-    #[tokio::test]
-    async fn an_open_socket_ends_with_its_grant() {
+    /// A Labby whose administrators sign in with OAuth.
+    async fn with_oauth(
+        directory: &tempfile::TempDir,
+        change: impl FnOnce(&mut labby_auth::config::AuthConfig),
+    ) -> labby_auth::state::AuthState {
         use labby_auth::config::{AuthConfig, AuthMode, GoogleConfig};
-        use labby_auth::types::{RefreshTokenRow, RegisteredClient};
 
-        let directory = crate::access::test_support::secure_tempdir();
         let root = directory.path().canonicalize().unwrap();
         let key = labby_auth::at_rest::TokenEncryptionKey::from_encoded(&"11".repeat(32));
-        let config = AuthConfig {
+        let mut config = AuthConfig {
             mode: AuthMode::OAuth,
             public_url: Some("https://lab.example.com".parse().unwrap()),
             sqlite_path: root.join("auth.db"),
@@ -941,8 +941,17 @@ mod tests {
             token_encryption_key: Some(key.unwrap()),
             ..Default::default()
         };
-        let auth_state = labby_auth::state::AuthState::new(config).await.unwrap();
-        let store = auth_state.store.clone();
+        change(&mut config);
+        labby_auth::state::AuthState::new(config).await.unwrap()
+    }
+
+    const RESOURCE: &str = "https://lab.example.com/mcp";
+
+    /// `owner-subject` allowed a client to act for them. Gives the grant.
+    async fn granted(auth_state: &labby_auth::state::AuthState) -> Option<String> {
+        use labby_auth::types::{RefreshTokenRow, RegisteredClient};
+
+        let store = &auth_state.store;
         let now = jiff::Timestamp::now().as_second();
         let client = RegisteredClient {
             client_id: "vml".into(),
@@ -954,18 +963,250 @@ mod tests {
             jwks_uri: None,
         };
         store.register_client(client).await.unwrap();
-        let resource = "https://lab.example.com/mcp";
         let saved = RefreshTokenRow {
             refresh_token: "made-up".into(),
             client_id: "vml".into(),
             subject: "owner-subject".into(),
-            resource: resource.into(),
+            resource: RESOURCE.into(),
             scope: "lab:admin".into(),
             provider_refresh_token: None,
             created_at: now,
             expires_at: now + 3600,
         };
         store.upsert_refresh_token(saved).await.unwrap();
+        store.refresh_grant_family("made-up").await.unwrap()
+    }
+
+    /// The header of an access token of `owner-subject` that ends in LASTS
+    /// seconds.
+    fn access_token(
+        auth_state: &labby_auth::state::AuthState,
+        grant_family: Option<String>,
+        lasts: i64,
+    ) -> HeaderMap {
+        let now = jiff::Timestamp::now().as_second();
+        let token = auth_state
+            .signing_keys
+            .issue_access_token(&labby_auth::jwt::AccessClaims {
+                iss: "https://lab.example.com".into(),
+                sub: "owner-subject".into(),
+                aud: RESOURCE.into(),
+                exp: usize::try_from(now + lasts).unwrap(),
+                iat: usize::try_from(now - 3600).unwrap(),
+                jti: "made-up".into(),
+                scope: "lab:admin".into(),
+                azp: "vml".into(),
+                identity_issuer: Some(auth_state.inbound_provider_binding().identity_issuer),
+                grant_family,
+                ..Default::default()
+            })
+            .unwrap();
+        headers(&[("authorization", &format!("Bearer {token}"))])
+    }
+
+    /// What a socket opened with SENT asks while it is open.
+    async fn opened(state: &AppState, sent: &HeaderMap) -> SignedIn {
+        let auth_state = state.oauth_state.clone().unwrap();
+        let layer = AuthLayer::from_state(auth_state).with_allow_session_cookie(true);
+        let mut request = axum::extract::Request::default();
+        *request.headers_mut() = sent.clone();
+        let mut request = layer.authenticate(request).await.unwrap();
+        elevate_request(state, &mut request).await;
+        let mut extensions = request.extensions().clone();
+        extensions.insert(layer);
+        let auth = extensions.get::<AuthContext>().cloned().map(Extension);
+        let auth = require_admin(auth).ok().unwrap();
+        SignedIn::new(state, sent, &auth, &extensions).ok().unwrap()
+    }
+
+    /// Somebody who is an administrator by a grant here, not by the
+    /// configuration, can lose that, their access or their session.
+    #[tokio::test]
+    async fn an_open_socket_ends_with_a_browsers_session_and_rights() {
+        use crate::access::test_support::{browser, fixture, secure_tempdir};
+        use labby_auth::types::BrowserSessionRow;
+
+        let directory = secure_tempdir();
+        let auth_state = with_oauth(&directory, |_| {}).await;
+        let store = auth_state.store.clone();
+        let (accounts, access, owner) = fixture().await;
+        access
+            .provision_allowlisted(
+                browser("ana"),
+                "ana@corp.example".into(),
+                crate::access::AllowedUserRole::Member,
+                crate::access::AllowlistAdmission::ConfiguredAdminEmail,
+            )
+            .await
+            .unwrap();
+        let ana = access.session_authority(browser("ana")).await.unwrap();
+        let administrator = || {
+            crate::access::PlatformAdministratorInput::new(owner.clone(), &ana.principal_id)
+                .unwrap()
+        };
+        access
+            .grant_platform_administrator(administrator())
+            .await
+            .unwrap();
+        let runtime = AccessRuntime::initialize(accounts.path().join("access.db")).await;
+        let state = AppState::new()
+            .with_access_runtime(Arc::new(runtime))
+            .with_oauth_state(auth_state.clone());
+
+        let now = jiff::Timestamp::now().as_second();
+        let session = async |id: &str, expires_at: i64| {
+            let row = BrowserSessionRow {
+                session_id: id.into(),
+                subject: "ana".into(),
+                email: Some("ana@corp.example".into()),
+                csrf_token: "made-up".into(),
+                created_at: now - 3600,
+                expires_at,
+                project_binding: None,
+            };
+            store.upsert_browser_session(row).await.unwrap();
+        };
+        let open = async |id: &str| {
+            let cookie = format!("{}={id}", auth_state.config.session_cookie_name);
+            opened(&state, &headers(&[("cookie", &cookie)])).await
+        };
+        let allow = async || {
+            (store.add_allowed_user("ana@corp.example", "owner", "member", now))
+                .await
+                .unwrap();
+        };
+        allow().await;
+        for id in ["first", "second", "third"] {
+            session(id, now + 3600).await;
+        }
+        let (first, second) = (open("first").await, open("second").await);
+        for open in [&first, &second] {
+            assert!(matches!(open.proof, Proof::Request(..)));
+            assert_eq!(open.check().await, EventAuthorityDecision::Current);
+        }
+
+        access
+            .revoke_platform_administrator(administrator())
+            .await
+            .unwrap();
+        assert_ne!(first.check().await, EventAuthorityDecision::Current);
+        access
+            .grant_platform_administrator(administrator())
+            .await
+            .unwrap();
+        assert_eq!(first.check().await, EventAuthorityDecision::Current);
+
+        // Signing out ends the sockets of that browser and no other.
+        store.revoke_browser_session("first").await.unwrap();
+        assert_ne!(first.check().await, EventAuthorityDecision::Current);
+        assert_eq!(second.check().await, EventAuthorityDecision::Current);
+        store.revoke_browser_session("second").await.unwrap();
+        session("second", now - 1).await;
+        assert_ne!(second.check().await, EventAuthorityDecision::Current);
+
+        let third = open("third").await;
+        assert_eq!(third.check().await, EventAuthorityDecision::Current);
+        store.remove_allowed_user("ana@corp.example").await.unwrap();
+        assert_ne!(third.check().await, EventAuthorityDecision::Current);
+        // Being let in again does not bring the old session back.
+        allow().await;
+        assert_ne!(third.check().await, EventAuthorityDecision::Current);
+    }
+
+    /// A project credential is asked about itself.
+    #[tokio::test]
+    async fn an_open_socket_ends_with_its_project_credential() {
+        let (_directory, access, adapter, bound) =
+            crate::access::test_support::checked_credential(r#"["lab:admin"]"#).await;
+        let state = AppState::new().with_access_credential_adapter(adapter);
+        let mut auth = unreadable().1;
+        auth.via_session = false;
+        let mut extensions = Extensions::new();
+        extensions.insert(bound);
+        let open = SignedIn::new(&state, &HeaderMap::new(), &auth, &extensions)
+            .ok()
+            .unwrap();
+        assert!(matches!(open.proof, Proof::Product(..)));
+        assert_eq!(open.check().await, EventAuthorityDecision::Current);
+        let store = access.store().await.unwrap();
+        store
+            .execute_test_statement(
+                "UPDATE project_credentials SET status='revoked',revoked_at=updated_at",
+            )
+            .await
+            .unwrap();
+        assert_eq!(open.check().await, EventAuthorityDecision::Revoked);
+        assert_eq!(open.ended().await, SIGNED_OUT);
+    }
+
+    /// At a login anyone can use, being suspended ends a client's connection
+    /// as it ends the renewal of its token.
+    #[tokio::test]
+    async fn an_open_socket_ends_when_its_person_is_suspended() {
+        use crate::access::test_support::{fixture, secure_tempdir, signed_in_at};
+        use labby_auth::config::{GoogleConfig, InboundProviderKind, OidcConfig};
+
+        const LOGIN: &str = "https://login.example.test";
+        let directory = secure_tempdir();
+        let auth_state = with_oauth(&directory, |config| {
+            config.google = GoogleConfig::default();
+            config.inbound_provider = Some(InboundProviderKind::Oidc);
+            config.oidc = Some(OidcConfig {
+                issuer_url: LOGIN.parse().unwrap(),
+                client_id: "labby".into(),
+            });
+        })
+        .await;
+        let issuer = auth_state.inbound_provider_binding().identity_issuer;
+        let now = jiff::Timestamp::now().as_second();
+        (auth_state.store)
+            .upsert_verified_inbound_identity(&issuer, "owner-subject", "owner@corp.example", now)
+            .await
+            .unwrap();
+        let (accounts, access, _) = fixture().await;
+        access
+            .provision_allowlisted(
+                signed_in_at(LOGIN, "owner-subject"),
+                "owner@corp.example".into(),
+                crate::access::AllowedUserRole::Member,
+                crate::access::AllowlistAdmission::ConfiguredAdminEmail,
+            )
+            .await
+            .unwrap();
+        let family = granted(&auth_state).await;
+        let runtime = AccessRuntime::initialize(accounts.path().join("access.db")).await;
+        let state = AppState::new()
+            .with_access_runtime(Arc::new(runtime))
+            .with_oauth_state(auth_state.clone());
+        let mut open = opened(&state, &access_token(&auth_state, family, 600)).await;
+        assert!(matches!(open.proof, Proof::Grant(_)));
+        assert_eq!(open.check().await, EventAuthorityDecision::Current);
+
+        access
+            .execute_test_statement(
+                "UPDATE team_memberships SET status='suspended' WHERE principal_id LIKE 'team-member-%'",
+            )
+            .await
+            .unwrap();
+        assert_eq!(open.check().await, EventAuthorityDecision::Revoked);
+        access
+            .execute_test_statement(
+                "UPDATE team_memberships SET status='active' WHERE principal_id LIKE 'team-member-%'",
+            )
+            .await
+            .unwrap();
+        assert_eq!(open.check().await, EventAuthorityDecision::Current);
+        // While accounts cannot be read, nobody is taken for suspended.
+        open.state = unreadable().0.with_oauth_state(auth_state);
+        assert_eq!(open.check().await, EventAuthorityDecision::RefreshRequired);
+    }
+
+    /// An OAuth client is asked about its grant, not its short-lived token.
+    #[tokio::test]
+    async fn an_open_socket_ends_with_its_grant() {
+        let directory = crate::access::test_support::secure_tempdir();
+        let auth_state = with_oauth(&directory, |_| {}).await;
+        let store = auth_state.store.clone();
         let address = async |email: &str| {
             store
                 .upsert_google_provider_credential("owner-subject", Some(email), "made-up")
@@ -973,43 +1214,22 @@ mod tests {
                 .unwrap();
         };
         address("owner@corp.example").await;
-        let family = store.refresh_grant_family("made-up").await.unwrap();
+        let family = granted(&auth_state).await;
+        let state = unreadable().0.with_oauth_state(auth_state.clone());
         let open = async |grant_family: Option<String>| {
-            let issued = usize::try_from(now).unwrap();
-            let token = auth_state
-                .signing_keys
-                .issue_access_token(&labby_auth::jwt::AccessClaims {
-                    iss: "https://lab.example.com".into(),
-                    sub: "owner-subject".into(),
-                    aud: resource.into(),
-                    exp: issued + 600,
-                    iat: issued,
-                    jti: "made-up".into(),
-                    scope: "lab:admin".into(),
-                    azp: "vml".into(),
-                    identity_issuer: Some("https://accounts.google.com".into()),
-                    grant_family,
-                    ..Default::default()
-                })
-                .unwrap();
-            let layer = AuthLayer::from_state(Arc::new(auth_state.clone()));
-            let sent = headers(&[("authorization", &format!("Bearer {token}"))]);
-            let mut request = axum::extract::Request::default();
-            *request.headers_mut() = sent.clone();
-            let request = layer.authenticate(request).await.unwrap();
-            let mut extensions = request.extensions().clone();
-            extensions.insert(layer);
-            let auth = extensions.get::<AuthContext>().unwrap().clone();
-            let state = unreadable().0.with_oauth_state(auth_state.clone());
-            SignedIn::new(&state, &sent, &auth, &extensions)
-                .ok()
-                .unwrap()
+            opened(&state, &access_token(&auth_state, grant_family, 600)).await
         };
         let named = open(family).await;
         assert!(matches!(named.proof, Proof::Grant(_)));
         // One that does not name its grant lasts as long as the token.
         let unnamed = open(None).await;
         assert!(matches!(unnamed.proof, Proof::Request(..)));
+        let mut over = open(None).await;
+        let Proof::Request(_, sent) = &mut over.proof else {
+            unreachable!("it names no grant either");
+        };
+        *sent = access_token(&auth_state, None, -600);
+        assert_ne!(over.check().await, EventAuthorityDecision::Current);
 
         assert_eq!(named.check().await, EventAuthorityDecision::Current);
         address("gone@corp.example").await;
