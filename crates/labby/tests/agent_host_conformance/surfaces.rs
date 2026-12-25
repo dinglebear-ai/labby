@@ -707,6 +707,11 @@ fn flow() -> Value {
     json!({"receive": {"windowBytes": 2048, "maxFrameBytes": 1024}})
 }
 
+/// The size of a message as a window counts it: UTF-16, two bytes a unit.
+fn size(message: &str) -> usize {
+    message.encode_utf16().count() * 2
+}
+
 /// The data messages of a windowed subscription, joined from their frames.
 /// Each is credited as it is read, or the host would have to stop.
 struct Window<'a> {
@@ -720,26 +725,10 @@ impl Window<'_> {
     async fn message(&mut self) -> Check<Value> {
         let mut joined = String::new();
         loop {
-            let (channel, skip) = (self.channel, self.next);
-            let count = std::cell::Cell::new(0);
-            let message = self
-                .peer
-                .wait("data on the windowed channel", |message| {
-                    let method = message["method"].as_str().unwrap_or_default();
-                    if message["params"]["channel"] != channel || method == "channel/credit" {
-                        return None;
-                    }
-                    let at = count.replace(count.get() + 1);
-                    if at != skip {
-                        return None;
-                    }
-                    count.set(0);
-                    Some(message.clone())
-                })
-                .await?;
+            let message = self.peer.windowed(self.channel, self.next).await?;
             self.next += 1;
-            self.consumed += message.to_string().encode_utf16().count();
-            let credit = json!({"channel": channel, "consumedBytes": self.consumed});
+            self.consumed += size(&message.to_string());
+            let credit = json!({"channel": self.channel, "consumedBytes": self.consumed});
             let client = &self.peer.client;
             client
                 .notify("channel/credit", credit)
@@ -756,33 +745,35 @@ impl Window<'_> {
     }
 }
 
+/// A connection the host forwards to a server of ours, with its window.
+async fn forwarded<'a>(peer: &'a Peer, uri: &'a str) -> Check<(tokio::net::TcpStream, Window<'a>)> {
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(text)?;
+    let port = server.local_addr().map_err(text)?.port();
+    let params = json!({"channel": uri, "host": "127.0.0.1", "port": port});
+    peer.call::<CreateTcpConnectionResult>("createTcpConnection", params)
+        .await?;
+    let (socket, _) = server.accept().await.map_err(text)?;
+    let result: SubscribeResult = peer
+        .call("subscribe", json!({"channel": uri, "flowControl": flow()}))
+        .await?;
+    ensure(
+        result.flow_control.is_some(),
+        "a TCP channel needs a window",
+    )?;
+    let window = Window {
+        peer,
+        channel: uri,
+        next: 0,
+        consumed: 0,
+    };
+    Ok((socket, window))
+}
+
 async fn forwarding(report: &Report, peer: &Peer, hello: &InitializeResult) {
     let uri = "ahp-tcp:/conformance";
-    let connected = async {
-        let server = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(text)?;
-        let port = server.local_addr().map_err(text)?.port();
-        let params = json!({"channel": uri, "host": "127.0.0.1", "port": port});
-        peer.call::<CreateTcpConnectionResult>("createTcpConnection", params)
-            .await?;
-        let (socket, _) = server.accept().await.map_err(text)?;
-        let result: SubscribeResult = peer
-            .call("subscribe", json!({"channel": uri, "flowControl": flow()}))
-            .await?;
-        ensure(
-            result.flow_control.is_some(),
-            "a TCP channel needs a window",
-        )?;
-        let window = Window {
-            peer,
-            channel: uri,
-            next: 0,
-            consumed: 0,
-        };
-        Ok::<_, String>((socket, window))
-    }
-    .await;
+    let connected = forwarded(peer, uri).await;
     let (mut link, why) = match connected {
         Ok(link) => (Some(link), String::new()),
         Err(why) => (None, why),
@@ -855,14 +846,35 @@ async fn forwarding(report: &Report, peer: &Peer, hello: &InitializeResult) {
             ensure(end["method"] == "tcp/eof", format!("{end}"))
         })
         .await;
-    for name in ["client-notification/tcp/reset", "notification/tcp/reset"] {
-        report
-            .check(name, async {
-                ensure(link.is_some(), why.clone())?;
-                Err("the host forwards TCP, but no case resets a connection yet".to_owned())
+    report
+        .check("client-notification/tcp/reset", async {
+            let uri = "ahp-tcp:/reset-by-client";
+            let (mut socket, _) = forwarded(peer, uri).await?;
+            let params = json!({"channel": uri});
+            peer.client
+                .notify("tcp/reset", params)
+                .await
+                .map_err(text)?;
+            let end = within("the reset", async {
+                Ok(socket.read(&mut [0; 1]).await.map_err(|error| error.kind()))
             })
-            .await;
-    }
+            .await?;
+            ensure(
+                end == Err(std::io::ErrorKind::ConnectionReset),
+                format!("the server saw {end:?}"),
+            )
+        })
+        .await;
+    report
+        .check("notification/tcp/reset", async {
+            let (socket, mut window) = forwarded(peer, "ahp-tcp:/reset-by-server").await?;
+            window.message().await?;
+            socket.set_zero_linger().map_err(text)?;
+            drop(socket);
+            let end = window.message().await?;
+            ensure(end["method"] == "tcp/reset", format!("{end}"))
+        })
+        .await;
 }
 
 async fn telemetry(report: &Report, peer: &Peer, hello: &InitializeResult) {
@@ -939,7 +951,7 @@ async fn windows(report: &Report, peer: &Peer) {
             });
             let frame = frame.ok_or("a long snapshot was not cut into frames")?;
             ensure(
-                frame.encode_utf16().count() <= 1024,
+                size(&frame) <= 1024,
                 "a frame is longer than the limit",
             )
         })
@@ -980,10 +992,10 @@ async fn windows(report: &Report, peer: &Peer) {
     report
         .check("notification/channel/credit", async {
             let limits = accepted.clone()?;
-            let size = limits["hostReceive"]["windowBytes"].as_u64();
-            let size = usize::try_from(size.ok_or("no window")?).map_err(text)?;
+            let window = limits["hostReceive"]["windowBytes"].as_u64();
+            let window = usize::try_from(window.ok_or("no window")?).map_err(text)?;
             let message: Value = serde_json::from_str(&change).map_err(text)?;
-            for _ in 0..=size / change.len() {
+            for _ in 0..=window / size(&change) {
                 peer.client
                     .notify("dispatchAction", message["params"].clone())
                     .await

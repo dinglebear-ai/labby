@@ -122,11 +122,17 @@ impl Log {
     }
 
     async fn wait<T>(&self, what: &str, find: impl Fn(&Value) -> Option<T>) -> Check<T> {
+        self.look(what, |messages| messages.iter().find_map(&find))
+            .await
+    }
+
+    /// [`Self::wait`] for something that takes all the messages to tell.
+    async fn look<T>(&self, what: &str, find: impl Fn(&[Value]) -> Option<T>) -> Check<T> {
         let mut changed = self.1.subscribe();
         within(what, async {
             loop {
                 changed.borrow_and_update();
-                match self.read(|log| (log.messages.iter().find_map(&find), log.closed)) {
+                match self.read(|log| (find(&log.messages), log.closed)) {
                     (Some(found), _) => return Ok(found),
                     (None, true) => return Err(format!("closed while waiting for {what}")),
                     (None, false) => drop(changed.changed().await),
@@ -404,6 +410,26 @@ impl Peer {
     /// The first thing `find` picks out of what the host sent, waiting for it.
     pub(crate) async fn wait<T>(&self, what: &str, find: impl Fn(&Value) -> Option<T>) -> Check<T> {
         self.log.wait(what, find).await
+    }
+
+    /// The data message number `at`, from 0, of a windowed subscription.
+    pub(crate) async fn windowed(&self, channel: &str, at: usize) -> Check<Value> {
+        let what = "data on the windowed channel";
+        let is = |message: &&Value, methods: &[&str]| {
+            methods.iter().any(|method| message["method"] == *method)
+        };
+        self.log
+            .look(what, |messages| {
+                let on_it = messages.iter();
+                on_it
+                    .filter(|message| message["params"]["channel"] == channel)
+                    .filter(|message| !is(message, &["channel/credit"]))
+                    // The root channel sends from the start, before it has a window.
+                    .skip_while(|message| !is(message, &["channel/snapshot", "channel/frame"]))
+                    .nth(at)
+                    .cloned()
+            })
+            .await
     }
 
     /// What `find` picks out of what the host has sent so far.
