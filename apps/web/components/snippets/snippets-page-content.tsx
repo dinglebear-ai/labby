@@ -1048,13 +1048,13 @@ export function SnippetsPageContent() {
               Turn an intent into a reusable workflow. You can inspect and edit every generated line before saving.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex shrink-0 gap-2" aria-label="Builder progress">
+          <ol className="flex shrink-0 gap-2" aria-label="Builder progress">
             {['Choose a pattern', 'Name and tools', 'Review and run'].map((label, index) => (
-              <div key={label} className={`flex-1 rounded-aurora-1 border px-3 py-2 text-xs ${index === createStep ? 'border-aurora-accent-primary/60 bg-aurora-accent-primary/10 text-aurora-accent-primary' : index < createStep ? 'border-aurora-success/30 text-aurora-success' : 'border-aurora-border-subtle text-aurora-text-muted'}`}>
+              <li key={label} aria-current={index === createStep ? 'step' : undefined} className={`flex-1 rounded-aurora-1 border px-3 py-2 text-xs ${index === createStep ? 'border-aurora-accent-primary/60 bg-aurora-accent-primary/10 text-aurora-accent-primary' : index < createStep ? 'border-aurora-success/30 text-aurora-success' : 'border-aurora-border-subtle text-aurora-text-muted'}`}>
                 <span className="mr-2 font-mono">{index + 1}</span>{label}
-              </div>
+              </li>
             ))}
-          </div>
+          </ol>
           <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto py-3">
             {createStep === 0 ? (
               <div className="grid grid-cols-2 gap-3">
@@ -1077,7 +1077,7 @@ export function SnippetsPageContent() {
                   <div className="grid gap-2"><Label htmlFor="snippet-description">What should it accomplish?</Label><Input id="snippet-description" value={createDescription} onChange={(event) => setCreateDescription(event.target.value)} placeholder="Check the fleet and highlight anything unhealthy" /></div>
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="snippet-tools">{createIntent === 'custom' ? 'Custom source' : 'Selected tools'}</Label>
+                  <strong className="text-sm leading-none font-medium">{createIntent === 'custom' ? 'Custom source' : 'Selected tools'}</strong>
                   <p className="text-xs text-aurora-text-muted">{createIntent === 'custom' ? 'Continue to edit your async JavaScript source. Tools are optional for custom code.' : 'Choose tools below. Each addition creates a separate named step.'}</p>
                   <p className="text-xs text-aurora-text-muted">{createIntent === 'custom' ? 'Validation checks source syntax and metadata before saving.' : 'Search the current authorized catalog. Add distinct steps, map values, and review dependencies before building.'}</p>
                 </div>
@@ -1094,7 +1094,7 @@ export function SnippetsPageContent() {
                 {expertCreate ? <Textarea id="snippet-body" aria-label="Snippet source" value={createBody} onChange={(event) => setCreateBody(event.target.value)} className="min-h-64 font-mono text-[12px] leading-5" spellCheck={false} /> : <pre className="max-h-64 overflow-auto rounded-aurora-2 border border-aurora-border-subtle bg-aurora-page-bg/60 p-4 font-mono text-xs leading-5 text-aurora-text-muted whitespace-pre-wrap">{createBody}</pre>}
               </div>
             )}
-            {createError ? <p className="text-sm text-aurora-error">{createError}</p> : null}
+            {createError ? <p role="alert" className="text-sm text-aurora-error">{createError}</p> : null}
           </div>
           <DialogFooter className="shrink-0">
             {createStep > 0 ? <Button variant="outline" onClick={() => setCreateStep((step) => step - 1)} disabled={creating}><ChevronLeft className="size-4" /> Back</Button> : <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>}
@@ -1131,7 +1131,7 @@ export function SnippetsPageContent() {
                 spellCheck={false}
               />
             </div>
-            {editError ? <p className="text-sm text-destructive">{editError}</p> : null}
+            {editError ? <p role="alert" className="text-sm text-destructive">{editError}</p> : null}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditOpen(false)} disabled={saving}>

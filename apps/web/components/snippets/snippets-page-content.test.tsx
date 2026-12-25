@@ -929,6 +929,45 @@ test('starting from code ignores parameter JSON left broken in the guided steps'
   } finally { await view.unmount() }
 })
 
+test('the snippet dialogs expose the current step, real labels and their errors', async () => {
+  const snippet = { name: 'mine', description: 'Mine', tags: [], inputs: {}, source: 'user', path: '/mine.md', shadowed: false }
+  const view = await remediationPage((async (_input, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse({ ...snippet, body: 'async () => 1', content_digest: 'digest' })
+    return jsonResponse({ receipts: [] })
+  }) as typeof fetch)
+  const click = async (name: string) => act(async () => { buttonNamed(name).click() })
+  const currentStep = () => Array.from(document.body.querySelectorAll('ol[aria-label="Builder progress"] > li[aria-current="step"]')).map((step) => step.textContent)
+  const danglingLabels = () => Array.from(document.body.querySelectorAll<HTMLLabelElement>('[role="dialog"] label[for]')).filter((label) => !document.getElementById(label.htmlFor)).map((label) => label.textContent)
+  const alerts = () => Array.from(document.body.querySelectorAll('[role="dialog"] [role="alert"]')).map((alert) => alert.textContent)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit').disabled, false))
+    await click('New snippet')
+    assert.deepEqual(currentStep(), ['1Choose a pattern'])
+    await act(async () => { Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!.click() })
+    await click('Use this pattern')
+    assert.deepEqual(currentStep(), ['2Name and tools'])
+    assert.deepEqual(danglingLabels(), [])
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'Not A Name'))
+    await click('Review code')
+    assert.deepEqual(alerts(), ['Workflow name must contain lowercase letters, digits, underscores, or hyphens and start with a letter or digit.'])
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'a-name'))
+    await click('Review code')
+    assert.deepEqual(currentStep(), ['3Review and run'])
+    assert.deepEqual(alerts(), [])
+    await click('Back')
+    await click('Back')
+    await click('Cancel')
+
+    await click('Edit')
+    assert.deepEqual(danglingLabels(), [])
+    await act(async () => reactChange(document.body.querySelector<HTMLTextAreaElement>('#snippet-edit-body')!, ' '))
+    await click('Validate and save')
+    assert.deepEqual(alerts(), ['Snippet body is required.'])
+  } finally { await view.unmount() }
+})
+
 test('description edits round-trip authoritative frontmatter and preserve other metadata', async () => {
   const original = '---\nname: description-edit\ndescription: Original description\ntags: [kept]\ninputs:\n  count:\n    type: integer\n    default: 2\ntools: []\n---\n\n```js\nasync () => ({ok:true})\n```'
   let stored = original
