@@ -161,7 +161,7 @@ test('a refused name keeps what was typed', async () => {
   } finally { await page.unmount() }
 })
 
-test('a failed device says why and can be tried again under its own name', async () => {
+test('a failed device says why and can be set up again under its own name', async () => {
   let check = refused('unreachable', 'me@dev does not answer', 502)
   const page = await open((call) => {
     if (call.action === 'agent_host.devices.list') return Response.json({ devices: [{ name: 'box', ssh: 'me@dev', state: 'failed', step: 'node', error: { kind: 'missing_tool', message: 'curl is not installed on me@dev' } }] })
@@ -174,11 +174,11 @@ test('a failed device says why and can be tried again under its own name', async
     const steps = () => [...page.container.querySelectorAll('ol li')].map((step) => step.textContent)
     assert.deepEqual(steps().slice(1, 4), ['Installing Labby, done', 'Installing Node.js, stopped here', 'Installing the Claude and Codex adapters, not started'])
     assert.match(page.text(), /keeps what is already installed/)
-    await page.click('Try box again')
+    await page.click('Set up box again')
     assert.match(page.alert(), /me@dev does not answer/)
     assert.equal(page.container.querySelectorAll('[role=alert]').length, 1, 'said once, on the device')
     check = Response.json(known)
-    await page.click('Try box again')
+    await page.click('Set up box again')
     assert.deepEqual(page.sent('devices.add').map((call) => call.params), [{ ssh: 'me@dev', name: 'box' }])
     assert.match(page.text(), /Step 1 of 6/)
     assert.equal(steps()[0], 'Checking the device, under way')
@@ -326,7 +326,7 @@ test('a failed removal is only removed again, never installed again', async () =
     await page.click('Remove dev')
     await page.click('Remove device')
     assert.match(page.alert(), /dev does not answer/)
-    assert.equal(page.button('Try dev again'), undefined)
+    assert.equal(page.button('Set up dev again'), undefined)
     assert.ok(page.button('Remove dev'))
     assert.ok(page.button('Forget dev'))
   } finally { await page.unmount() }

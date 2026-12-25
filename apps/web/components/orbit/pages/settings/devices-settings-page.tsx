@@ -42,8 +42,8 @@ const isWorking = (device: AgentDevice): boolean => device.state === 'installing
 const isUntried = (device: AgentDevice): boolean => device.state === 'ready' && device.online === undefined
 
 /**
- * A failed device can be installed again. One with a version was installed, so
- * what failed is its removal, and Remove is what tries that again.
+ * A failed device can be set up again. One with a version was installed, so what
+ * failed is its removal, and Remove is what tries that again.
  */
 const canInstallAgain = (device: AgentDevice): boolean => device.state === 'failed' && !device.version
 
@@ -54,9 +54,12 @@ export function suggestedName(ssh: string): string {
   return short.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 }
 
+/** Where the device's setup is in the steps, or -1. */
+const stepOf = (device: AgentDevice): number => DEVICE_STEPS.findIndex((step) => step === device.step)
+
 function progress(device: AgentDevice): string {
   if (device.state === 'removing') return 'Removing Labby from the device…'
-  const at = DEVICE_STEPS.findIndex((step) => step === device.step)
+  const at = stepOf(device)
   return at < 0 ? 'Connecting…' : `Step ${at + 1} of ${DEVICE_STEPS.length}: ${STEP_NAMES[DEVICE_STEPS[at]]}…`
 }
 
@@ -70,7 +73,7 @@ function badge(device: AgentDevice): { tone: OrbitTone; label: string; pulse?: b
 
 /** What is done, what is under way or went wrong, and what is still to come. */
 function Steps({ device }: { device: AgentDevice }): React.ReactElement {
-  const at = DEVICE_STEPS.findIndex((step) => step === device.step)
+  const at = stepOf(device)
   return (
     <ol aria-label={`Setting up ${device.name}`} className="grid gap-1.5 text-xs">
       {DEVICE_STEPS.map((step, index) => {
@@ -259,15 +262,15 @@ export function DevicesSettingsPage(): React.ReactElement {
                 description={<span className="[overflow-wrap:anywhere]">{[device.ssh, device.version && `Labby ${device.version}`].filter(Boolean).join(' · ')}</span>}
                 meta={device.state === 'ready' && !problem ? undefined : (
                   <div className="grid gap-2">
-                    {isWorking(device) && !device.step ? <p className="flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />{progress(device)}</p> : null}
-                    {device.step ? <Steps device={device} /> : null}
+                    {isWorking(device) && stepOf(device) < 0 ? <p className="flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />{progress(device)}</p> : null}
+                    {stepOf(device) >= 0 ? <Steps device={device} /> : null}
                     {!isWorking(device) && problem ? <p role="alert" className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]"><CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />{problem}</p> : null}
-                    {canInstallAgain(device) ? <p className="text-xs text-aurora-text-muted">Trying again keeps what is already installed there.</p> : null}
+                    {canInstallAgain(device) ? <p className="text-xs text-aurora-text-muted">Setting up again keeps what is already installed there.</p> : null}
                   </div>
                 )}
                 control={isWorking(device) ? undefined : (
                   <>
-                    {canInstallAgain(device) ? <OrbitButton aria-label={`Try ${device.name} again`} disabled={adding || newKey !== undefined} onClick={() => void connect(device.ssh, device.name, true)}>Try again</OrbitButton> : null}
+                    {canInstallAgain(device) ? <OrbitButton aria-label={`Set up ${device.name} again`} disabled={adding || newKey !== undefined} onClick={() => void connect(device.ssh, device.name, true)}>Set up again</OrbitButton> : null}
                     {device.state === 'ready' && (device.online || open === device.name) ? (
                       <OrbitButton aria-label={`Accounts on ${device.name}`} aria-expanded={open === device.name} onClick={() => setOpen(open === device.name ? undefined : device.name)}>Accounts</OrbitButton>
                     ) : null}

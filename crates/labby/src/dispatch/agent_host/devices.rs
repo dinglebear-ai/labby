@@ -52,7 +52,7 @@ const SETUP_ERRORS: [&str; 5] = [
 ];
 
 /// Downloads Labby, Node and the adapters over the device's own connection.
-const INSTALL_LIMIT: Duration = Duration::from_mins(20);
+const INSTALL_LIMIT: Duration = Duration::from_mins(60);
 const REMOVE_LIMIT: Duration = Duration::from_mins(3);
 const QUESTION_LIMIT: Duration = Duration::from_secs(30);
 /// Longer than a device waits for Claude to take a sign-in code.
@@ -488,16 +488,14 @@ impl Devices {
                 "a device was added or failed"
             );
             let done = this.write(move |this| {
-                this.change(&owner, &name, |device| {
-                    match installed {
-                        Ok((place, labby)) => {
-                            device.live.step = None;
-                            device.state = State::Ready;
-                            device.place = Some(place);
-                            device.labby = labby;
-                        }
-                        Err(error) => device.fail(&error),
+                this.change(&owner, &name, |device| match installed {
+                    Ok((place, labby)) => {
+                        device.live.step = None;
+                        device.state = State::Ready;
+                        device.place = Some(place);
+                        device.labby = labby;
                     }
+                    Err(error) => device.fail(&error),
                 });
                 Ok(())
             });
@@ -997,9 +995,16 @@ fn check_free(
                 existing_id: name.to_string(),
             })
         }
-        Some(device) if device.state == State::Ready || device.ssh != host => {
-            Err(in_use(name, "a device of yours"))
+        Some(device) if device.state == State::Failed && device.ssh != host => {
+            Err(ToolError::Conflict {
+                message: format!(
+                    "`{name}` is a device of yours that failed, at `{}`: remove or forget that one first, or choose another name",
+                    device.ssh
+                ),
+                existing_id: name.to_string(),
+            })
         }
+        Some(device) if device.state == State::Ready => Err(in_use(name, "a device of yours")),
         _ => Ok(()),
     }
 }

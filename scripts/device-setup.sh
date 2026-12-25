@@ -200,7 +200,7 @@ install_node() {
     fetch "https://nodejs.org/dist/$NODE_VERSION/$archive.tar.gz" "$TMP/node.tar.gz" ||
         stop "download_failed Node.js $NODE_VERSION could not be downloaded. Check that this machine reaches nodejs.org and has 1.3 GB of free space, then try again"
     digest_is "$TMP/node.tar.gz" "$node_digest" || stop "download_failed Node.js $NODE_VERSION does not match its checksum"
-    tar -xzf "$TMP/node.tar.gz" -C "$TMP" || stop "download_failed Node.js $NODE_VERSION could not be unpacked"
+    tar -xzf "$TMP/node.tar.gz" -C "$TMP" || stop "download_failed Node.js $NODE_VERSION could not be unpacked. Check that this machine has 1.3 GB of free space, then try again"
     rm -rf "${DIR:?}/node"
     mv "$TMP/$archive" "$DIR/node"
     "$NODE" --version >/dev/null || stop "unsupported Node.js $NODE_VERSION does not run on this machine; its system libraries may be too old"
@@ -316,7 +316,7 @@ install() {
     until answers "$DIR"; do
         tries=$((tries + 1))
         if [ "$tries" -ge 60 ]; then
-            [ "$OS" = Darwin ] || journalctl --user -u "$NAME.service" -n 30 --no-pager || :
+            if [ "$OS" = Darwin ]; then tail -n 30 "$DIR/serve.error.log"; else journalctl --user -u "$NAME.service" -n 30 --no-pager; fi || :
             stop "not_ready Labby is installed but did not answer within a minute; the log of the Labby you are adding it from says why"
         fi
         sleep 1

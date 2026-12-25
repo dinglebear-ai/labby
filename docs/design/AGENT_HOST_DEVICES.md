@@ -47,8 +47,8 @@ configuration.
 A device is `{"name","ssh","state","step"?,"error"?:{"kind","message"},"online"?,"version"?}`.
 `state` is `installing`, `ready`, `removing` or `failed`. `step` is where the
 setup is, or where it stopped. A failed device with a
-`version` was installed, so its removal failed: remove it again. One without can
-be added again under the same name and host. Clients poll `list`
+`version` was installed, so its removal failed: remove it again. One without can be
+removed, or added again under the same name and host. Clients poll `list`
 while a device is installing or removing; a removed one leaves the list. `online`
 is there only when `ready`, once the device was tried lately. While it is false,
 `error` says why.
