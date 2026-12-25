@@ -29,7 +29,7 @@ pub(crate) fn descriptors() -> Vec<crate::api::route_registry::RouteDescriptor> 
     ]
 }
 
-async fn handle(
+pub(crate) async fn handle(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
@@ -221,6 +221,77 @@ mod tests {
                 "action `{action}` should require lab:admin scope"
             );
         }
+    }
+
+    fn auth_context(scopes: &[&str]) -> AuthContext {
+        AuthContext {
+            scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
+            ..read_only_auth_context()
+        }
+    }
+
+    /// Creation follows the caller's authority: `lab` may add new names, and
+    /// replacing a snippet or shadowing a built-in belongs to `lab:admin`.
+    #[tokio::test]
+    async fn create_enforces_the_callers_authority() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::dispatch::helpers::TestLabHomeGuard::set(home.path().to_path_buf());
+        let stored = home.path().join("snippets/shared.md");
+        let reader = ["lab:read"];
+        let member = ["lab:read", "lab"];
+        let admin = ["lab:read", "lab:admin"];
+        let create = |scopes: &[&str], params: serde_json::Value| {
+            post_snippets(
+                app_with_auth(auth_context(scopes)),
+                json!({"action": "snippets.create", "params": params}),
+            )
+        };
+        let body = |value: &str| format!("async () => ({{ ok: true, by: '{value}' }})");
+
+        let response = create(&reader, json!({"name": "shared", "body": body("reader")})).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!stored.exists());
+
+        let response = create(&member, json!({"name": "shared", "body": body("member")})).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let original = std::fs::read_to_string(&stored).unwrap();
+        assert!(original.contains("by: 'member'"));
+
+        let response = create(&member, json!({"name": "shared", "body": body("again")})).await;
+        assert!(response.status().is_client_error());
+        for scopes in [&reader[..], &member[..]] {
+            for params in [
+                json!({"name": "shared", "body": body("other"), "force": true}),
+                json!({"name": "homelab-readonly-pulse", "body": body("other"), "shadow_builtin": true}),
+            ] {
+                let response = create(scopes, params.clone()).await;
+                assert_eq!(
+                    response.status(),
+                    StatusCode::FORBIDDEN,
+                    "{scopes:?} {params}"
+                );
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&stored).unwrap(), original);
+        assert!(
+            !home
+                .path()
+                .join("snippets/homelab-readonly-pulse.md")
+                .exists()
+        );
+
+        for params in [
+            json!({"name": "shared", "body": body("admin"), "force": true}),
+            json!({"name": "homelab-readonly-pulse", "body": body("admin"), "shadow_builtin": true}),
+        ] {
+            let response = create(&admin, params.clone()).await;
+            assert_eq!(response.status(), StatusCode::OK, "{params}");
+        }
+        assert!(
+            std::fs::read_to_string(&stored)
+                .unwrap()
+                .contains("by: 'admin'")
+        );
     }
 
     #[tokio::test]

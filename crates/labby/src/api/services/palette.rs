@@ -573,8 +573,23 @@ async fn execute_labby_action(
         }));
     }
     validate_labby_action_params(action, &request.params)?;
+    // Snippet and Artifact policy depends on who calls, so both go through the
+    // API handler that carries the caller. The registry dispatch has none.
     #[cfg(feature = "skills")]
-    let result = if service_name == "artifacts" {
+    let result = if service_name == "snippets" {
+        let Json(result) = super::snippets::handle(
+            State(state.clone()),
+            peer,
+            headers.clone(),
+            auth,
+            Json(crate::api::ActionRequest {
+                action: action_name.to_string(),
+                params: request.params,
+            }),
+        )
+        .await?;
+        result
+    } else if service_name == "artifacts" {
         let Json(result) = super::skills::handle(
             State(state.clone()),
             peer,
@@ -1256,6 +1271,107 @@ mod tests {
         let error: Value = serde_json::from_slice(&body).unwrap();
 
         assert_eq!(error["kind"], "service_unavailable");
+    }
+
+    /// The palette reaches the same snippet policy as `/v1/snippets`.
+    #[tokio::test]
+    async fn palette_snippet_actions_keep_the_callers_authority() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::dispatch::helpers::TestLabHomeGuard::set(home.path().to_path_buf());
+        let stored = home.path().join("snippets/from-palette.md");
+        let execute = async |scopes: &[&str], action: &str, params: Value| {
+            let manager = Arc::new(test_gateway_manager(
+                home.path().join("config.toml"),
+                GatewayRuntimeHandle::default(),
+            ));
+            let state =
+                AppState::from_registry(build_default_registry()).with_gateway_manager(manager);
+            let spec = crate::dispatch::snippets::ACTIONS
+                .iter()
+                .find(|spec| spec.name == action)
+                .unwrap();
+            let id = format!("labby:snippets::{action}");
+            let fingerprint = labby_action_schema(spec)
+                .as_ref()
+                .map(stable_json_fingerprint);
+            let hash = labby_action_contract_hash(&id, spec, fingerprint.as_deref());
+            let auth = AuthContext {
+                sub: "palette-user".into(),
+                actor_key: None,
+                scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
+                issuer: "test".into(),
+                via_session: false,
+                csrf_token: None,
+                email: None,
+            };
+            let response = super::routes(state.clone())
+                .router
+                .layer(axum::Extension(auth))
+                .with_state(state)
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/execute")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            json!({
+                                "id": id,
+                                "params": params,
+                                "expectedContractHash": hash,
+                                "confirmDestructive": true,
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        };
+        let draft = |force: bool| {
+            json!({
+                "name": "from-palette",
+                "body": "async () => ({ ok: true })",
+                "force": force,
+            })
+        };
+
+        let (status, body) = execute(&["lab:read"], "snippets.create", draft(false)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(!stored.exists());
+        let (status, body) = execute(&["lab"], "snippets.create", draft(false)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["result"]["name"], "from-palette");
+        let (status, body) = execute(&["lab"], "snippets.create", draft(true)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        // The listing shows user snippets to administrators only.
+        let names = |body: &Value| -> Vec<String> {
+            body["result"]["snippets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (_, body) = execute(&["lab"], "snippets.list", json!({})).await;
+        assert!(!names(&body).contains(&"from-palette".to_owned()), "{body}");
+        let (_, body) = execute(&["lab:admin"], "snippets.list", json!({})).await;
+        assert!(names(&body).contains(&"from-palette".to_owned()), "{body}");
+
+        // A reader has no execute authority, whichever route it takes.
+        let (status, body) = execute(
+            &["lab:read"],
+            "snippets.exec",
+            json!({"name": "from-palette", "params": {}}),
+        )
+        .await;
+        assert!(!status.is_success(), "{body}");
+        assert_eq!(body["kind"], "forbidden", "{body}");
     }
 
     // `insert_entry_for_test` lives behind labby-gateway's `testkit` feature,

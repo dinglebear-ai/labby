@@ -121,8 +121,10 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
     dispatch_inner(manager.as_deref(), action, params, None, None).await
 }
 
-/// Every operation that executes or accesses owner-scoped records must retain
-/// the surface's actual caller, route and capability ceiling.
+/// Every operation that executes, accesses owner-scoped records or decides by
+/// caller authority must retain the surface's actual caller, route and
+/// capability ceiling. Without a context, dispatch acts as the trusted local
+/// owner.
 pub fn requires_execution_context(action: &str) -> bool {
     matches!(
         action,
@@ -130,6 +132,7 @@ pub fn requires_execution_context(action: &str) -> bool {
             | "snippets.list"
             | "snippets.fixture"
             | "snippets.test"
+            | "snippets.create"
             | "snippets.promote"
             | "snippets.preview"
             | "snippets.replay"
