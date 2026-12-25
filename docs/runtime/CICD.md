@@ -119,6 +119,22 @@ Git stores it. A moved file counts under both its old and its new path, so movin
 a file out of a routed tree runs that tree's jobs just as deleting it does. Names
 with non-ASCII or special characters route like any other name.
 
+The npm launcher package ships copies of the root `README.md` and `LICENSE*`
+files. Edits to either enable `npm`, as `packages/labby-mcp/` and `server.json`
+do, so a stale copy fails the change that caused it. Refresh the copies with
+`node packages/labby-mcp/scripts/sync-readme.js`.
+
+Rust sources also include some files from outside `crates/`, or read them in a
+test: the root `README.md`, a few guides and contracts under `docs/`, installer
+scripts, and the web console's action clients and page directories. An edit to one
+of them can fail a Rust test, so `RUST_TEST_INPUTS` in `changed_paths.py` lists them
+and enables `rust_test`. Other prose keeps its light routing. When you add an
+`include_str!` or `include_bytes!` of a file outside `crates/`, add the file there;
+`crates/labby/tests/ci_changed_paths.rs` compares the list with the macros and names
+any file that is missing. Two groups need only `docs_check`: files under
+`docs/generated/`, which that job compares with the Rust sources, and the workflows
+and CI scripts that `ci_changed_paths.rs` itself reads, because the job runs it.
+
 The independent `tools/verification/` Cargo workspace has its own build, lint, test,
 and dependency-audit job. Changes under that tree enable `verification` without
 enabling the product Rust matrix. Its inherited `rust-toolchain.toml`,
@@ -325,7 +341,7 @@ jobs when their changed-path category is enabled:
 | Frontend build | `rust_compile`, `rust_test`, `docs_check`, `web`, or `release` | `./.github/actions/build-gateway-admin` (`pnpm install --frozen-lockfile && pnpm build` in `apps/web`); the aggregate requires this prerequisite on every routed path |
 | Gateway Admin browser tests | `web` | frozen install, pinned Playwright Chromium provisioning, and `pnpm test:browser`; explicitly aggregated by `ci-gate` |
 | Browser extension | `browser_extension` | frozen npm install, Node tests, and TypeScript type-check for extension and shared Browser Bridge protocol changes; explicitly aggregated by `ci-gate` |
-| npm launcher | `npm` | tests, checks, and dry-run packs `packages/labby-mcp` |
+| npm launcher | `npm` | `npm test`, `npm run check`, and `npm pack --dry-run` for `packages/labby-mcp`; the check compares the packaged README and license files with the root copies; aggregated by `ci-gate` |
 | Generated client plugins | `native_plugins` | runs `scripts/generate-native-plugins.py` and fails when the output differs from the checked-in plugin files |
 | Verification workspace | `verification` or `workflow` | `just verify-lint`, `just verify-check`, `just verify-test`, and pinned `cargo deny` for `tools/verification/` |
 | MSRV | `rust_features`, or `extended` with `rust_compile` | `cargo +1.99.1 check --workspace --all-features --all-targets --locked`; the pin is the MSRV, so on ordinary pull requests Clippy's all-target passes compile the same code with the same compiler |
@@ -333,7 +349,7 @@ jobs when their changed-path category is enabled:
 | Gateway-only compile | `rust_compile` | required by `ci-gate`; `cargo check -p labby --no-default-features --features gateway,proxy-testkit --all-targets --locked` after a product-only warm-up |
 | Gateway-only runtime suite | `extended` with `rust_compile` | required by `ci-gate` when routed; four unit partitions and five integration-target shards cover the `gateway,proxy-testkit` suite in parallel; shared embedded harness tests run once in their dedicated target |
 | Extracted crate slices | `rust_features`, or `extended` with `rust_compile` | crate-specific `cargo check` commands for extracted runtime crates |
-| Generated docs freshness | `docs_check` (documentation paths, `rust_api`, the ACP client disposition checker, or `client-requirements.json`) | `just docs-check`; the job also runs `python3 -m unittest scripts/ci/test_acp_client_conformance.py`, which keeps the ACP client dispositions in step with the agent host's tests |
+| Generated docs freshness | `docs_check` (documentation paths, `rust_api`, `.github/workflows/`, the ACP client disposition checker, or `client-requirements.json`) | `just docs-check`; the job also runs `python3 -m unittest scripts/ci/test_acp_client_conformance.py`, which keeps the ACP client dispositions in step with the agent host's tests |
 | Rustdoc | `rust_api` | strict `just rustdoc` build; doctests run in the `doctests` job |
 | Format | `rust_compile` | `cargo fmt --all -- --check` |
 | Lint | `rust_compile` | warm `labby` lib/bins first (which warms normal gateway dependencies), lint extracted workspace all-targets, then run `cargo clippy -p labby --all-features --all-targets --locked -- -D warnings` at unchanged Cargo concurrency; this is also the all-feature workspace compile check |
