@@ -913,23 +913,15 @@ fn set_mode(_: &Path, _: u32) -> Result<()> {
     Ok(())
 }
 fn ensure_version_compatible(producer: &str) -> Result<()> {
-    let parse = |version: &str| -> Result<(u64, u64, u64)> {
-        let core = version.split_once('-').map_or(version, |(core, _)| core);
-        let mut parts = core.split('.');
-        let major = parts.next().context("missing major version")?.parse()?;
-        let minor = parts.next().context("missing minor version")?.parse()?;
-        let patch = parts.next().context("missing patch version")?.parse()?;
-        ensure!(parts.next().is_none(), "invalid Labby version");
-        Ok((major, minor, patch))
-    };
-    let producer = parse(producer).context("invalid backup Labby version")?;
-    let current = parse(env!("CARGO_PKG_VERSION"))?;
+    ensure_compatible(producer, env!("CARGO_PKG_VERSION"))
+}
+
+fn ensure_compatible(producer: &str, current: &str) -> Result<()> {
+    let version = crate::self_update::version(producer).context("invalid backup Labby version")?;
+    let running = crate::self_update::version(current)?;
     ensure!(
-        producer.0 == current.0 && producer <= current,
-        "backup was created by incompatible Labby {}.{}.{}",
-        producer.0,
-        producer.1,
-        producer.2
+        version.base[0] == running.base[0] && !crate::self_update::newer(version, running),
+        "backup was created by incompatible Labby {producer}; this is Labby {current}"
     );
     Ok(())
 }

@@ -1025,3 +1025,24 @@ fn mid_transaction_failure_restores_exact_prior_bytes_and_mode() {
     assert_eq!(fs::read(&first).unwrap(), b"prior");
     assert_eq!(fs::metadata(first).unwrap().mode() & 0o777, 0o600);
 }
+
+#[test]
+fn only_bundles_of_the_same_major_that_are_not_newer_are_compatible() {
+    for (producer, current, compatible) in [
+        ("3.0.0-dev.3", "3.0.0-dev.3", true),
+        ("3.0.0-dev.2", "3.0.0-dev.10", true),
+        ("3.0.0-dev.3", "3.0.0", true),
+        ("3.0.0", "3.1.0-dev.1", true),
+        ("3.0.0-dev.3", "3.0.0-dev.1", false),
+        ("3.0.0", "3.0.0-dev.1", false),
+        ("3.0.1-dev.1", "3.0.0", false),
+        ("2.11.0", "3.0.0", false),
+        ("3.0.0-other", "3.0.0", false),
+    ] {
+        assert_eq!(
+            ensure_compatible(producer, current).is_ok(),
+            compatible,
+            "{producer} on {current}"
+        );
+    }
+}
