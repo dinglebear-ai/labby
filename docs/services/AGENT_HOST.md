@@ -562,7 +562,7 @@ default account there. It stops first, and a message sent to it during the move 
 then copied and checked, the first Labby gives it up, and only then can the other start it, so
 two agents never go on with one session. If anything fails before it is given up, the session
 goes on where it was. If something fails after that, the error is
-`agent_host_move_unfinished`: the session is on neither Labby until you ask for the same move
+`agent_host_move_unfinished`: the session may be on neither Labby until you ask for the same move
 again, which finishes it.
 
 Labby does not see a Codex session that is open in a terminal, as it does a Claude one. Close it
@@ -581,8 +581,11 @@ read from the first machine's environment.
 
 In the web UI, the arrows at the top of an open Phoenix chat move it to another machine.
 `agent_host.sessions.moves` lists your moves with their `state` (`moving`, `done`, `failed` or
-`unfinished`), `step` (`stopping`, `copying` or `finishing`), `copied_bytes` and `total_bytes`. The
-list is in memory: after a restart of Labby, ask for an unfinished move again by its session id.
+`unfinished`), `step` (`stopping`, `copying` or `finishing`), `copied_bytes` and `total_bytes`. With
+`forget`, a session's URI, it takes that session's move off the list first. The list is in memory:
+after a restart of Labby, ask for an unfinished move again by its session id. The Labby that the
+session left has it in its log (`session.moved_away`), and as the name, in hex, of a file in
+`agent-host/moved`.
 
 A client that is connected to both hosts can go through the same steps itself, with the
 `_labby/move/` requests that `labby_agent_host`'s `host::moving` describes.

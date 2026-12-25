@@ -4,13 +4,15 @@ import { gatewayAction } from './gateway-client.ts'
 
 /** A session on its way between this Labby and another machine's. */
 export interface AgentSessionMove {
+  /** Of this try. */
+  id: string
   /** The `ahp-session:` URI, the same on both machines. */
   session: string
   title: string | null
   /** The other machine: `to` when the session leaves this one. */
   to?: string
   from?: string
-  /** `failed`: it stayed where it was. `unfinished`: it is on neither machine until the same move is asked for again. */
+  /** `failed`: it stayed where it was. `unfinished`: it was given up, and may be on neither machine until the same move is asked for again. */
   state: 'moving' | 'done' | 'failed' | 'unfinished'
   step: 'stopping' | 'copying' | 'finishing'
   copied_bytes: number
@@ -23,18 +25,24 @@ export function listAgentSessionMoves(signal?: AbortSignal): Promise<AgentSessio
   return agentHostAction('sessions.moves', {}, { signal })
 }
 
+/** Take a move that is over or unfinished off the list. The rest of the list is the answer. */
+export function forgetAgentSessionMove(session: string): Promise<AgentSessionMove[]> {
+  return agentHostAction('sessions.moves', { forget: session })
+}
+
 /** The machines a session can move to: the caller's devices that are set up, and linked Labbys. */
 export async function listMoveMachines(signal?: AbortSignal): Promise<string[]> {
   const [devices, links] = await Promise.allSettled([
     listAgentDevices(signal),
-    gatewayAction<{ name: string; server_name?: string | null; connected?: boolean }[]>('gateway.status', {}, signal),
+    gatewayAction<{ name: string; server_name?: string | null }[]>('gateway.status', {}, signal),
   ])
-  // Either list is of use without the other.
-  if (devices.status === 'rejected' && links.status === 'rejected') throw devices.reason
   const names = [
     ...(devices.status === 'fulfilled' ? devices.value.filter((device) => device.state === 'ready').map((device) => device.name) : []),
     ...(links.status === 'fulfilled' ? links.value.filter((link) => link.server_name === 'labby').map((link) => link.name) : []),
   ]
+  // Either list is of use without the other, but an empty one can be for want of the other.
+  const failed = [devices, links].find((list) => list.status === 'rejected')
+  if (!names.length && failed) throw failed.reason
   return [...new Set(names)]
 }
 
@@ -46,6 +54,9 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
  * so when that drops, the server's list says how it went.
  */
 export async function moveAgentSession(wanted: { session: string; to?: string; from?: string; working_directory?: string }, pollMs = 1_000): Promise<void> {
+  const latest = (moves?: AgentSessionMove[]) => moves?.find((entry) => entry.session === wanted.session)
+  // An earlier move of the session can still be listed.
+  const earlier = latest(await listAgentSessionMoves().catch(() => undefined))?.id
   try {
     await agentHostAction('sessions.move', wanted)
     return
@@ -55,10 +66,12 @@ export async function moveAgentSession(wanted: { session: string; to?: string; f
       await wait(pollMs)
       const moves = await listAgentSessionMoves().catch(() => undefined)
       if (!moves) { misses += 1; continue }
-      const move = moves.find((entry) => entry.session === wanted.session)
-      if (move?.state === 'moving') { misses = 0; continue }
-      if (move?.state === 'done') return
-      throw move?.error ? new Error(move.error.message) : reason
+      const move = latest(moves)
+      // It never reached the server.
+      if (!move || move.id === earlier) throw reason
+      if (move.state === 'moving') { misses = 0; continue }
+      if (move.state === 'done') return
+      throw move.error ? new Error(move.error.message) : reason
     }
     throw reason
   }

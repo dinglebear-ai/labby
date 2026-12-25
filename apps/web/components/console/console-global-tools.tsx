@@ -458,7 +458,7 @@ export function PhoenixAvailability() {
     }
   }
 
-  const startNewThread = () => {
+  const leaveThread = () => {
     requestGenerationRef.current += 1
     setSending(false)
     setInterrupting(false)
@@ -471,18 +471,30 @@ export function PhoenixAvailability() {
     setEvents([])
     setApprovals([])
     setInputs([])
-    setAttachments([])
-    setInput('')
     setThreadMenuOpen(false)
   }
 
-  const moves = usePhoenixMoves(agentHost, open && session.status === 'authenticated' && status?.available === true, String(identity ?? ''), (moved, machine) => {
+  const startNewThread = () => {
+    leaveThread()
+    setAttachments([])
+    setInput('')
+  }
+
+  const allMoves = usePhoenixMoves(agentHost, open && session.status === 'authenticated' && status?.available === true, String(identity ?? ''), ({ session: moved, to: machine }) => {
     const name = threadHistory.find((thread) => thread.session_id === moved)?.title || 'The chat'
-    setThreadHistory((current) => current.filter((thread) => thread.session_id !== moved))
-    if (moved === sessionIdRef.current) startNewThread()
-    setMoveOpen(false)
+    // A chat that is set up to move meanwhile keeps its menu.
+    if (!sessionIdRef.current || moved === sessionIdRef.current) setMoveOpen(false)
+    if (machine) {
+      setThreadHistory((current) => current.filter((thread) => thread.session_id !== moved))
+      // What is typed stays.
+      if (moved === sessionIdRef.current) leaveThread()
+    } else {
+      void agentHost.list().then((result) => { if (identity === getBrowserSessionContextIdentity()) setThreadHistory(result.sessions ?? []) }, () => undefined)
+    }
     setWorkflowNotice(machine ? `${name} now runs on ${machine}. Open it from there.` : `${name} now runs here.`)
   })
+  // One that is here again needs no finishing.
+  const moves = { ...allMoves, open: allMoves.open.filter((move) => move.state === 'moving' || !threadHistory.some((thread) => thread.session_id === move.session)) }
 
   const commitTitle = async () => {
     const requestGeneration = requestGenerationRef.current

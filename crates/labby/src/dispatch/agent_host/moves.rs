@@ -59,6 +59,8 @@ enum State {
 /// What a client sees of a move.
 #[derive(Debug, Clone, Serialize)]
 struct About {
+    /// Of this try, so that nobody takes an earlier one for it.
+    id: String,
     session: String,
     title: Option<String>,
     /// The link or device at the other end.
@@ -73,38 +75,52 @@ struct About {
     total_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Value>,
+    /// Where an earlier try took the session when it was given up: `to` and
+    /// `from`.
+    #[serde(skip)]
+    given_up: Option<(Option<String>, Option<String>)>,
+}
+
+/// Whether to go on showing a move.
+fn is_current(shown: &Shown) -> bool {
+    matches!(shown.about.state, State::Moving | State::Unfinished)
+        || shown.changed.elapsed() < SHOWN
 }
 
 fn moves() -> MutexGuard<'static, HashMap<(OwnerId, String), Shown>> {
     MOVES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// OWNER's moves that are under way, unfinished, or were over a while ago.
-pub(super) fn list(owner: &OwnerId) -> Value {
+/// OWNER's moves that are under way, unfinished, or were over a while ago. The
+/// one of the session that PARAMS say to `forget` goes first, unless it goes on.
+pub(super) fn list(owner: &OwnerId, params: &Value) -> Result<Value, ToolError> {
+    let forget = optional_str(params, "forget")?;
     let mut moves = moves();
-    moves.retain(|_, shown| {
-        matches!(shown.about.state, State::Moving | State::Unfinished)
-            || shown.changed.elapsed() < SHOWN
+    moves.retain(|(of, session), shown| {
+        let is_forgotten = shown.about.state != State::Moving
+            && of == owner
+            && forget.is_some_and(|forget| forget == session);
+        is_current(shown) && !is_forgotten
     });
     let mut own: Vec<_> = moves.iter().filter(|((of, _), _)| of == owner).collect();
     own.sort_by_key(|(_, shown)| std::cmp::Reverse(shown.changed));
-    own.into_iter()
+    Ok(own
+        .into_iter()
         .map(|(_, shown)| json!(shown.about))
-        .collect()
+        .collect())
 }
 
 /// Keeps the list up to date about one move.
 struct Progress {
     key: (OwnerId, String),
     began: Instant,
-    /// An earlier try had the session given up.
-    was_unfinished: bool,
 }
 
 impl Progress {
     fn start(owner: &OwnerId, uri: &str, name: &str, leaves: bool) -> Result<Self, ToolError> {
         let key = (owner.clone(), uri.to_owned());
         let mut moves = moves();
+        moves.retain(|_, shown| is_current(shown));
         let before = moves.get(&key);
         if before.is_some_and(|shown| shown.about.state == State::Moving) {
             return Err(ToolError::Conflict {
@@ -114,6 +130,7 @@ impl Progress {
         }
         let unfinished = before.filter(|shown| shown.about.state == State::Unfinished);
         let about = About {
+            id: uuid::Uuid::new_v4().to_string(),
             session: uri.to_owned(),
             title: unfinished.and_then(|shown| shown.about.title.clone()),
             to: leaves.then(|| name.to_owned()),
@@ -123,14 +140,13 @@ impl Progress {
             copied_bytes: 0,
             total_bytes: 0,
             error: None,
+            given_up: unfinished.map(|shown| (shown.about.to.clone(), shown.about.from.clone())),
         };
-        let was_unfinished = unfinished.is_some();
         let changed = Instant::now();
         moves.insert(key.clone(), Shown { changed, about });
         Ok(Self {
             key,
             began: changed,
-            was_unfinished,
         })
     }
 
@@ -142,13 +158,11 @@ impl Progress {
     }
 
     fn end(self, outcome: &Result<Value, ToolError>) {
-        let state = match outcome {
-            Ok(_) => State::Done,
-            Err(error) if error.kind() == UNFINISHED || self.was_unfinished => State::Unfinished,
-            Err(_) => State::Failed,
-        };
-        let mut bytes = 0;
+        let (mut state, mut bytes) = (State::Done, 0);
         self.tell(|about| {
+            if let Err(error) = outcome {
+                state = about.stop(error.kind() == UNFINISHED);
+            }
             about.state = state;
             bytes = about.copied_bytes;
             about.error = outcome
@@ -180,18 +194,25 @@ impl Progress {
     }
 }
 
+impl About {
+    /// What it is after a try without success. A session that was GIVEN UP, now
+    /// or by an earlier try, is unfinished with the Labby that has its copy.
+    fn stop(&mut self, given_up: bool) -> State {
+        match self.given_up.take() {
+            Some(place) => (self.to, self.from) = place,
+            None if given_up => {}
+            None => return State::Failed,
+        }
+        State::Unfinished
+    }
+}
+
 impl Drop for Progress {
-    /// It stopped without an end: the caller hung up before it began, or it
-    /// panicked.
+    /// It stopped without an end, as when the caller hung up before it began.
     fn drop(&mut self) {
-        let begun = self.was_unfinished;
         self.tell(|about| {
             if about.state == State::Moving {
-                about.state = if begun || about.step == "finishing" {
-                    State::Unfinished
-                } else {
-                    State::Failed
-                };
+                about.state = about.stop(about.step == "finishing");
                 about.error = Some(json!({
                     "kind": "internal_error",
                     "message": "the move stopped before its end; ask for it again",
@@ -281,7 +302,11 @@ async fn carry(
     let offer = from.ask(uri, "offer", json!({})).await?;
     if let Some(id) = offer["committed"].as_str() {
         // An earlier move gave the session up and got no further.
-        progress.tell(|about| about.step = "finishing");
+        progress.tell(|about| {
+            about.step = "finishing";
+            let place = (about.to.clone(), about.from.clone());
+            about.given_up.get_or_insert(place);
+        });
         let mut finish = json!({"move": id, "agentSession": offer["agentSession"]});
         if let Some(account) = wanted.get("account") {
             finish["account"] = account.clone();
@@ -291,6 +316,8 @@ async fn carry(
             .map_err(|error| unfinished(&error))?;
         return Ok(json!({"session": uri, "resumed_move": true}));
     }
+    // The session is there after all, whatever became of an earlier try.
+    progress.tell(|about| about.given_up = None);
     let id = offer["manifest"]["move"].clone();
     let copied = copy(uri, &offer, wanted, from, to, progress).await;
     let folders = match copied {
@@ -688,6 +715,7 @@ mod tests {
     fn a_move_is_listed_for_its_owner_until_it_is_finished() {
         let (alice, eve) = (OwnerId::new("list-alice"), OwnerId::new("list-eve"));
         let start = || Progress::start(&alice, "ahp-session:/s", "mac", true);
+        let list = |owner| list(owner, &json!({})).unwrap();
         let state = || list(&alice)[0]["state"].clone();
         let failed = |kind: &str| -> Result<Value, ToolError> {
             Err(ToolError::Sdk {
@@ -711,14 +739,60 @@ mod tests {
         // Another try that does not even reach the other side changes nothing.
         start().unwrap().end(&failed("agent_host_peer_unreachable"));
         assert_eq!(state(), "unfinished");
+        // Nor does one that asks the wrong Labby.
+        let elsewhere = Progress::start(&alice, "ahp-session:/s", "tower", false);
+        elsewhere.unwrap().end(&failed(UNFINISHED));
+        assert_eq!(state(), "unfinished");
+        let shown = list(&alice)[0].clone();
+        assert_eq!((&shown["to"], shown.get("from")), (&json!("mac"), None));
         drop(start().unwrap());
         assert_eq!(state(), "unfinished");
         start().unwrap().end(&Ok(Value::Null));
         assert_eq!(state(), "done");
         assert!(list(&alice)[0].get("error").is_none());
+        // Two tries can be told apart.
+        assert_ne!(list(&alice)[0]["id"], shown["id"]);
         // One that stops on its own does not look busy for ever.
         drop(start().unwrap());
         assert_eq!(state(), "failed");
+    }
+
+    #[test]
+    fn a_move_is_forgotten_when_its_owner_says_so() {
+        let (alice, eve) = (OwnerId::new("forget-alice"), OwnerId::new("forget-eve"));
+        let forget = json!({"forget": "ahp-session:/s"});
+        let count = |owner, params| list(owner, params).unwrap().as_array().unwrap().len();
+        let going = Progress::start(&alice, "ahp-session:/s", "mac", true).unwrap();
+        assert_eq!(count(&alice, &forget), 1, "it goes on");
+        going.end(&Err(unfinished(&ToolError::Sdk {
+            sdk_kind: "x".into(),
+            message: "no".into(),
+        })));
+        assert_eq!(count(&eve, &forget), 0);
+        assert_eq!(count(&alice, &json!({})), 1);
+        assert_eq!(count(&alice, &forget), 0);
+        assert_eq!(count(&alice, &json!({})), 0);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_is_offered_again_is_not_unfinished() {
+        let log = Log::default();
+        let respond = |step: &str| match step {
+            "receive" => Some(Err(CONFLICT)),
+            step => plain(step),
+        };
+        let mut from = side("from", &log, respond).await;
+        let mut to = side("to", &log, respond).await;
+        let owner = OwnerId::new("offered again");
+        let start = || Progress::start(&owner, "ahp-session:/s", "mac", true).unwrap();
+        start().end(&Err(unfinished(&ToolError::Sdk {
+            sdk_kind: "x".into(),
+            message: "no".into(),
+        })));
+        let progress = start();
+        let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to, &progress).await;
+        progress.end(&moved);
+        assert_eq!(list(&owner, &json!({})).unwrap()[0]["state"], "failed");
     }
 
     #[tokio::test]
@@ -739,7 +813,7 @@ mod tests {
         let progress = Progress::start(&owner, "ahp-session:/s", "mac", false).unwrap();
         let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to, &progress).await;
         progress.end(&moved);
-        let shown = &list(&owner)[0];
+        let shown = &list(&owner, &json!({})).unwrap()[0];
         assert_eq!(shown["total_bytes"], MOVE_PART_BYTES + 5);
         assert_eq!(shown["copied_bytes"], shown["total_bytes"]);
         assert_eq!(

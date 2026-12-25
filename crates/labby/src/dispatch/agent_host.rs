@@ -137,7 +137,12 @@ pub const ACTIONS: &[ActionSpec] = &[
         description: "List your session moves that this Labby has under way, that wait to be finished, or that ended in the last ten minutes, with how much is copied",
         destructive: false,
         requires_admin: true,
-        params: &[],
+        params: &[ParamSpec {
+            name: "forget",
+            ty: "string",
+            required: false,
+            description: "`ahp-session:` URI of a session whose move to take off the list first, unless it is under way",
+        }],
         returns: "SessionMove[]",
         output_schema: None,
     },
@@ -641,7 +646,7 @@ pub async fn dispatch(
                 .map_err(tool_error)?,
         ),
         MOVE_SESSION => moves::move_session(context, &params).await,
-        "agent_host.sessions.moves" => Ok(moves::list(owner)),
+        "agent_host.sessions.moves" => moves::list(owner, &params),
         "agent_host.pools.list" => to_json(accounts.pools(owner).await.map_err(tool_error)?),
         "agent_host.pools.create" => {
             let label = require_str(&params, "label")?;

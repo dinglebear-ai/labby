@@ -7,10 +7,12 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import type { PhoenixHost } from '@/lib/api/phoenix-agent-host'
-import { listMoveMachines, moveAgentSession, type AgentSessionMove } from '@/lib/api/agent-moves-client'
+import { forgetAgentSessionMove, listMoveMachines, moveAgentSession, type AgentSessionMove } from '@/lib/api/agent-moves-client'
 import { getErrorMessage } from '@/lib/utils'
 
 const POLL_MS = 1_000
+// Another tab or program can move a chat too.
+const IDLE_POLL_MS = 30_000
 
 /** A move that this page has to show: it goes on, or waits for the person. */
 const isOpen = (move: AgentSessionMove): boolean => move.state === 'moving' || move.state === 'unfinished'
@@ -29,16 +31,19 @@ export interface PhoenixMoves {
   /** Why the last try did not work, by session. */
   problems: Record<string, string>
   busy: (session: string) => boolean
+  forget: (session: string) => void
   move: (wanted: { session: string; to?: string; from?: string; working_directory?: string }) => void
 }
 
-/** The caller's moves, kept up to date while `active`. `onMoved` hears of each session this page moved. */
-export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: string, onMoved: (session: string, machine: string | undefined) => void): PhoenixMoves {
+/** The caller's moves, kept up to date while `active`. `onMoved` hears of each session that moved, whoever asked for it. */
+export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: string, onMoved: (move: { session: string; to?: string }) => void): PhoenixMoves {
   // Another person's moves do not carry over.
   const [known, setKnown] = useState<{ identity: string; moves: AgentSessionMove[]; problems: Record<string, string>; asked: string[] }>({ identity, moves: [], problems: {}, asked: [] })
   const current = known.identity === identity ? known : { identity, moves: [], problems: {}, asked: [] }
   const moved = useRef(onMoved)
   const person = useRef(identity)
+  // Tries whose end the person knows, and sessions whose move this page waits for itself.
+  const over = useRef<{ identity: string; ids?: Set<string>; own: Set<string> }>({ identity, own: new Set() })
   useEffect(() => { moved.current = onMoved; person.current = identity })
 
   const change = useCallback((next: (before: typeof known) => Partial<typeof known>) => {
@@ -51,8 +56,15 @@ export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: st
   const load = useCallback(async (signal?: AbortSignal) => {
     // Only shows progress: a move that fails says so itself.
     const moves = await host.moves(signal).catch(() => undefined)
-    if (moves && !signal?.aborted) change(() => ({ moves }))
-  }, [change, host])
+    if (!moves || signal?.aborted || person.current !== identity) return
+    if (over.current.identity !== identity) over.current = { identity, own: new Set() }
+    const { ids, own } = over.current
+    const ended = moves.filter((move) => !isOpen(move))
+    const news = ids ? ended.filter((move) => !ids.has(move.id) && !own.has(move.session)) : []
+    over.current.ids = new Set(ended.map((move) => move.id))
+    change((before) => ({ moves, problems: { ...before.problems, ...Object.fromEntries(news.filter((move) => move.error).map((move) => [move.session, move.error!.message])) } }))
+    for (const move of news) if (move.state === 'done') moved.current(move)
+  }, [change, host, identity])
 
   const going = current.asked.length > 0 || current.moves.some((move) => move.state === 'moving')
   useEffect(() => {
@@ -61,7 +73,7 @@ export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: st
     let timer: ReturnType<typeof setTimeout> | undefined
     const poll = async () => {
       await load(controller.signal)
-      if (!controller.signal.aborted && going) timer = setTimeout(() => void poll(), POLL_MS)
+      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), going ? POLL_MS : IDLE_POLL_MS)
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
@@ -69,13 +81,15 @@ export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: st
 
   const move: PhoenixMoves['move'] = (wanted) => {
     if (current.asked.includes(wanted.session)) return
+    over.current.own.add(wanted.session)
     change((before) => ({ asked: [...before.asked, wanted.session], problems: { ...before.problems, [wanted.session]: '' } }))
     moveAgentSession(wanted).then(
-      () => { if (person.current === identity) moved.current(wanted.session, wanted.to) },
+      () => { if (person.current === identity) moved.current(wanted) },
       (reason: unknown) => change((before) => ({ problems: { ...before.problems, [wanted.session]: getErrorMessage(reason, 'The chat could not be moved.') } })),
-    ).then(() => load()).finally(() => change((before) => ({ asked: before.asked.filter((session) => session !== wanted.session) })))
+    ).then(() => load()).finally(() => { over.current.own.delete(wanted.session); change((before) => ({ asked: before.asked.filter((session) => session !== wanted.session) })) })
   }
-  return { open: current.moves.filter(isOpen), problems: current.problems, busy: (session) => current.asked.includes(session), move }
+  const forget = (session: string) => { void forgetAgentSessionMove(session).then((moves) => change(() => ({ moves })), (reason: unknown) => change((before) => ({ problems: { ...before.problems, [session]: getErrorMessage(reason, 'The move could not be taken off the list.') } }))) }
+  return { open: current.moves.filter(isOpen), problems: current.problems, busy: (session) => current.asked.includes(session), forget, move }
 }
 
 function OpenMove({ move, moves }: { move: AgentSessionMove; moves: PhoenixMoves }) {
@@ -89,9 +103,10 @@ function OpenMove({ move, moves }: { move: AgentSessionMove; moves: PhoenixMoves
   const problem = moves.problems[move.session] || move.error?.message
   return <section aria-label={`Unfinished move of ${name}`} className="grid gap-1.5 text-xs">
     <strong className="truncate">{name} {where} is not finished</strong>
-    <p className="phoenix-meta">The chat stopped halfway and runs on neither machine. Nothing is lost: finish the move once the other machine is reachable.</p>
+    <p className="phoenix-meta">The chat was given up on one machine, and the other did not say that it has it. Its history is kept. Finish the move once the other machine is reachable.</p>
     {problem ? <p role="alert" className="phoenix-agent-error">{problem}</p> : null}
     <Button data-visible-label type="button" size="sm" disabled={moves.busy(move.session)} onClick={() => moves.move({ session: move.session, ...(move.to ? { to: move.to } : { from: move.from }) })}>Finish the move</Button>
+    <Button data-visible-label type="button" size="sm" variant="ghost" disabled={moves.busy(move.session)} onClick={() => moves.forget(move.session)}>Take it off this list</Button>
   </section>
 }
 
@@ -130,7 +145,7 @@ export function PhoenixMoveMenu({ session, title, working, moves }: { session?: 
                 {machines.map((name) => <ToggleGroup.Item key={name} value={name}>{name}</ToggleGroup.Item>)}
               </ToggleGroup.Root>
               <label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Folder there</span><Input aria-label="Folder there" placeholder="Same folder as here" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} value={folder} onChange={(event) => setFolder(event.target.value)} /></label>
-              <p className="phoenix-meta">{title} stops here and goes on there with its whole history. Project files are not copied, so the folder must be there already.</p>
+              <p className="phoenix-meta">{title} stops here and goes on there, with its whole history and the session’s other chats. Project files are not copied, so the folder must be there already.</p>
               {problem ? <p role="alert" className="phoenix-agent-error">{problem}</p> : null}
               {working ? <p role="status" className="phoenix-meta">You can move it once the agent is done.</p> : null}
               <Button data-visible-label type="submit" size="sm" disabled={!machine || busy || working}>{busy ? 'Moving…' : machine ? `Move to ${machine}` : 'Choose a machine'}</Button>

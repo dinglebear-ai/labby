@@ -201,6 +201,8 @@ struct Left {
     /// Whether every history was taken away. Until then the session is not
     /// given up, and a restart gives back what was taken.
     taken: bool,
+    /// The ids that Labby had for the session and its other chats.
+    chats: Vec<SessionId>,
     /// The histories, by agent session.
     histories: Vec<(String, Transcript)>,
 }
@@ -406,6 +408,15 @@ fn is_broken(folder: &Path) -> bool {
     matches!(folder.join("complete").try_exists(), Ok(false))
 }
 
+/// The session of which a chat with this id waits below ROOT.
+fn waits_in(root: &Path, id: &SessionId) -> Option<SessionId> {
+    let folders = std::fs::read_dir(root).into_iter().flatten().flatten();
+    folders
+        .filter_map(|folder| read_json::<Waiting>(&folder.path().join("session.json")).ok()?)
+        .find(|waiting| waiting.records.iter().any(|record| record.id == *id))
+        .and_then(|waiting| Some(waiting.records.first()?.id.clone()))
+}
+
 /// Whether a move has this session id: a copy waits under it, or the session
 /// left and its old history is kept for it. A new session cannot have it.
 pub(super) async fn is_taken<S, P, A, M>(
@@ -416,7 +427,12 @@ pub(super) async fn is_taken<S, P, A, M>(
     else {
         return false;
     };
-    let is_noted = blocking(move || Ok(waiting.exists() || note.exists())).await;
+    let (root, id) = (waiting.parent().map(Path::to_owned), session.clone());
+    let is_noted = blocking(move || {
+        let as_chat = || root.is_some_and(|root| waits_in(&root, &id).is_some());
+        Ok(waiting.exists() || note.exists() || as_chat())
+    })
+    .await;
     let uri = dispatchable::session_uri(session.as_str());
     is_noted.unwrap_or(true) || lock(&inner.moves.coming).contains_key(&uri)
 }
@@ -483,9 +499,12 @@ fn undo(note: &Path, mut left: Left) -> Outcome<()> {
     // Not given up, before the agent has it again.
     left.taken = false;
     write_json(note, &left)?;
+    // Each that can be, also when another cannot.
+    let mut outcome = Ok(());
     for (from, kept) in left.places().iter().rev() {
-        files::give_back(from, kept)?;
+        outcome = outcome.and(files::give_back(from, kept));
     }
+    outcome?;
     std::fs::remove_file(note)
         .map_err(|error| format!("could not forget the move: {}", error.kind()))
 }
@@ -628,9 +647,9 @@ where
         restore(self.inner, self.conn).await?;
         let turn = self.inner.moves.turn.lock().await;
         if let Some(left) = self.left().await? {
-            self.remove().await;
+            self.remove(&left).await;
             drop(turn);
-            self.gone().await;
+            self.gone(&left.chats).await;
             return Ok(json!({"committed": left.id, "agentSession": left.agent_session}));
         }
         drop(turn);
@@ -863,9 +882,9 @@ where
             // Asked again, after an answer that got lost.
             return match self.left().await? {
                 Some(left) if left.id == asked.id => {
-                    self.remove().await;
+                    self.remove(&left).await;
                     drop(turn);
-                    self.gone().await;
+                    self.gone(&left.chats).await;
                     Ok(Value::Null)
                 }
                 _ => Err(not_moving()),
@@ -876,11 +895,14 @@ where
             owner: self.owner.clone(),
             agent_session: held.chats[0].agent_session.clone(),
             taken: false,
+            chats: (held.chats.iter())
+                .map(|chat| chat.record.id.clone())
+                .collect(),
             histories: (held.chats.iter())
                 .filter_map(|chat| Some((chat.agent_session.clone(), chat.transcript.clone()?)))
                 .collect(),
         };
-        let places = left.places();
+        let (places, chats) = (left.places(), left.chats.clone());
         let note = left_file(self.inner, &self.session)?;
         // Left from when the session came here or was here before. The copy
         // would bring it back to life here.
@@ -952,7 +974,7 @@ where
         // long its row takes to go.
         drop(held);
         drop(turn);
-        self.gone().await;
+        self.gone(&chats).await;
         Ok(Value::Null)
     }
 
@@ -1001,32 +1023,39 @@ where
         }
     }
 
-    /// Remove the session that left, if a restart brought it back because its
-    /// row was still there.
-    async fn remove(&self) {
-        let back: Vec<SessionId> = {
-            let core = self.inner.dispatcher.lock();
-            let own = core.sessions.get(self.uri).map(|own| own.id.clone());
-            let others = core.children(self.uri);
-            let others = others.iter().filter_map(|uri| core.sessions.get(uri));
-            own.into_iter()
-                .chain(others.map(|chat| chat.id.clone()))
-                .collect()
-        };
-        for chat in &back {
-            self.keep_workspace(chat).await;
+    /// Remove what a restart brought back of the session that LEFT, because its
+    /// row was still there. A chat whose session's row went first is then
+    /// listed as a session of its own.
+    async fn remove(&self, left: &Left) {
+        for chat in &left.chats {
+            let uri = dispatchable::session_uri(chat.as_str());
+            let is_back = self.inner.dispatcher.lock().sessions.contains_key(&uri);
+            if is_back {
+                self.keep_workspace(chat).await;
+            }
         }
-        if !back.is_empty() {
-            let mut core = self.inner.dispatcher.lock();
-            drop(core.dispose_session(self.conn, self.uri));
+        let mut core = self.inner.dispatcher.lock();
+        // The session's own is the first, and takes the others along.
+        for chat in &left.chats {
+            let uri = dispatchable::session_uri(chat.as_str());
+            if core.sessions.contains_key(&uri) {
+                drop(core.dispose_session(self.conn, &uri));
+            }
         }
     }
 
-    /// Wait a while for the row of a session that left to go. One that stays
+    /// Wait a while for the rows of the CHATS that left to go. One that stays
     /// longer has no history to go on with.
-    async fn gone(&self) {
+    async fn gone(&self, chats: &[SessionId]) {
+        let uris: Vec<_> = (chats.iter())
+            .map(|chat| dispatchable::session_uri(chat.as_str()))
+            .collect();
         let deadline = Instant::now() + SETTLE;
-        while self.inner.dispatcher.lock().is_disposing(self.uri) && Instant::now() < deadline {
+        let is_going = || {
+            let core = self.inner.dispatcher.lock();
+            uris.iter().any(|uri| core.is_disposing(uri))
+        };
+        while is_going() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
@@ -1084,6 +1113,17 @@ where
             return Err(rpc_error(rpc_codes::INVALID_PARAMS, "not a move"));
         }
         self.check_chats(&manifest, &extras)?;
+        // It may have left from here, and a restart brought some of it back.
+        restore(self.inner, self.conn).await?;
+        let turn = self.inner.moves.turn.lock().await;
+        let left = self.left().await?;
+        if let Some(left) = &left {
+            self.remove(left).await;
+        }
+        drop(turn);
+        if let Some(left) = &left {
+            self.gone(&left.chats).await;
+        }
         let _turn = self.inner.moves.turn.lock().await;
         sweep(self.inner).await;
         let account = account.map(AccountId::new);
@@ -1115,6 +1155,10 @@ where
                 private: self.workspace(&chat.session),
             });
         }
+        let privates: Vec<PathBuf> = places
+            .iter()
+            .filter_map(|place| place.private.clone())
+            .collect();
         let waiting = waiting_folder(self.inner, &self.session)?;
         let named = working_directories
             .map(|folders| {
@@ -1154,7 +1198,7 @@ where
         }
         // What is here for this session is from a move of the same owner that
         // broke off.
-        for private in places.iter().filter_map(|place| place.private.as_ref()) {
+        for private in &privates {
             discard_workspace(private).await;
         }
         let begun = async {
@@ -1202,6 +1246,10 @@ where
             }
             Err(error) => {
                 forget_received(self.inner, &self.session).await;
+                // Also of chats that no note names yet.
+                for private in &privates {
+                    discard_workspace(private).await;
+                }
                 lock(&self.inner.moves.coming).remove(self.uri);
                 Err(error)
             }
@@ -1250,7 +1298,7 @@ where
     }
 
     /// Refuse a chat that this host has, or whose agent session it has, or
-    /// whose id a move of another owner has.
+    /// whose id another move has.
     async fn is_free(
         &self,
         chat: &SessionId,
@@ -1267,8 +1315,16 @@ where
             waiting_folder(self.inner, chat)?,
             left_file(self.inner, chat)?,
         );
-        let owner = self.owner.clone();
+        let (owner, session, id) = (self.owner.clone(), self.session.clone(), chat.clone());
         let foreign = blocking(move || {
+            let root = waiting.parent().map(Path::to_owned);
+            // It comes with another session.
+            if root
+                .and_then(|root| waits_in(&root, &id))
+                .is_some_and(|of| of != session)
+            {
+                return Ok(true);
+            }
             let waiting = read_json::<Waiting>(&waiting.join("session.json"))?;
             let left = read_json::<Left>(&note)?;
             Ok(waiting.is_some_and(|waiting| !waiting.is_of(&owner))
@@ -1338,8 +1394,7 @@ where
 
     async fn check(&self, asked: Named) -> Result<Value, RpcError> {
         let (folder, waiting) = self.receiving(&asked.id)?;
-        // Since it was asked first, no other session can have come in between:
-        // the copy that waits has taken the id.
+        // The copy that waits has taken the ids, but not the agent sessions.
         self.are_free(&waiting).await?;
         blocking(move || {
             let mut received = Vec::with_capacity(waiting.manifest.files.len());
@@ -1389,6 +1444,7 @@ where
             })?;
         let mut waiting = waiting;
         self.are_free(&waiting).await?;
+        let is_named = asked.account.is_some();
         let asked = asked.account.map(AccountId::new);
         let own = waiting.records[0].provider;
         let mut places = Vec::with_capacity(waiting.records.len());
@@ -1412,6 +1468,12 @@ where
                 .ok_or_else(|| cannot_move(record.provider))?;
             record.account = Some(launch.account_id);
             places.push((history, self.workspace(&chat.session)));
+        }
+        if is_named {
+            // Should this stop halfway, the next try goes on with that account.
+            let (note, noted) = (folder.join("session.json"), serde_json::to_value(&waiting));
+            let noted = noted.map_err(|error| failed(error.to_string()))?;
+            blocking(move || write_json(&note, &noted)).await?;
         }
         let from = folder.clone();
         let (manifest, records) = (waiting.manifest, waiting.records);

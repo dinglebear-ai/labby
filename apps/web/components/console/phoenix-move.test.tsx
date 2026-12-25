@@ -9,17 +9,21 @@ installTestDom()
 for (const name of ['self', 'NodeFilter', 'HTMLInputElement'] as const) Object.defineProperty(globalThis, name, { configurable: true, value: name === 'self' ? window : window[name as never] })
 
 const CHAT = 'ahp-session:/1'
-const moving = (more: Partial<AgentSessionMove>): AgentSessionMove => ({ session: CHAT, title: 'Fix the build', to: 'tootie', state: 'moving', step: 'copying', copied_bytes: 0, total_bytes: 0, ...more })
+const moving = (more: Partial<AgentSessionMove>): AgentSessionMove => ({ id: 'a', session: CHAT, title: 'Fix the build', to: 'tootie', state: 'moving', step: 'copying', copied_bytes: 0, total_bytes: 0, ...more })
 const failure = (status: number, kind: string, message: string) => () => new Response(JSON.stringify({ kind, message }), { status })
 
 /** Phoenix with one chat open, on a server whose moves the test decides. */
-async function openPanel({ machines = ['tootie'], moves = [] as AgentSessionMove[], running = false } = {}) {
+async function openPanel({ threads = [CHAT], machines = ['tootie'], moves = [] as AgentSessionMove[], running = false } = {}) {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
   const server = { moves, asked: [] as object[], answer: (() => new Promise<Response>(() => undefined)) as () => Response | Promise<Response> }
   const realFetch = globalThis.fetch
   globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
     const { action, params } = JSON.parse(String(init.body)) as { action: string; params: object }
-    if (action === 'agent_host.sessions.moves') return Response.json(server.moves)
+    if (action === 'agent_host.sessions.moves') {
+      const { forget } = params as { forget?: string }
+      if (forget) server.moves = server.moves.filter((move) => move.session !== forget)
+      return Response.json(server.moves)
+    }
     if (action === 'agent_host.devices.list') return Response.json({ devices: machines.map((name) => ({ name, ssh: name, state: 'ready' })) })
     if (action === 'gateway.status') return Response.json([{ name: 'attic', server_name: 'labby' }, { name: 'github', server_name: 'github' }].filter(() => machines.length > 1))
     if (action === 'agent_host.sessions.move') { server.asked.push(params); return server.answer() }
@@ -32,7 +36,7 @@ async function openPanel({ machines = ['tootie'], moves = [] as AgentSessionMove
     status: async () => ({ enabled: true, available: true, service: 'agent-host', capabilities: { turn_lifecycle: ['interrupt'], unsupported: [] } }) as never,
     moves: async () => server.moves,
     models: async () => ({ models: [] }),
-    list: async () => ({ sessions: [{ session_id: CHAT, title: 'Fix the build', preview: '', message_count: 1, turn_status: 'ready' }] }) as never,
+    list: async () => ({ sessions: threads.map((session_id) => ({ session_id, title: 'Fix the build', preview: '', message_count: 1, turn_status: 'ready' })) }) as never,
     read: async () => ({ session_id: CHAT, status: 'ready', messages: [{ role: 'user', text: 'hello there' }], running }) as never,
   })
   const { PhoenixAvailability } = await import('./console-global-tools.tsx')
@@ -116,8 +120,7 @@ test('a move outlives the call that asked for it', async () => {
   try {
     await panel.openChat()
     await panel.click(MOVE)
-    panel.server.answer = () => new Response('gone', { status: 504 })
-    panel.server.moves = [moving({ total_bytes: 9 })]
+    panel.server.answer = () => { panel.server.moves = [moving({ total_bytes: 9 })]; return new Response('gone', { status: 504 }) }
     await panel.click('Move to tootie')
     await panel.settle(1_100)
     assert.equal(panel.alert(), undefined)
@@ -129,7 +132,7 @@ test('a move outlives the call that asked for it', async () => {
 })
 
 test('a move that broke off can be finished with no chat open', async () => {
-  const panel = await openPanel({ moves: [moving({ state: 'unfinished', step: 'finishing', error: { kind: 'agent_host_move_unfinished', message: 'the connection was lost' } })] })
+  const panel = await openPanel({ threads: [], moves: [moving({ state: 'unfinished', step: 'finishing', error: { kind: 'agent_host_move_unfinished', message: 'the connection was lost' } })] })
   try {
     await panel.click('Move chat, a move is not finished')
     assert.match(panel.menu(), /Fix the build to tootie is not finished/)
@@ -139,6 +142,71 @@ test('a move that broke off can be finished with no chat open', async () => {
     assert.deepEqual(panel.server.asked, [{ session: CHAT, to: 'tootie' }])
     assert.match(panel.panel(), /now runs on tootie/)
   } finally { await panel.close() }
+})
+
+test('an earlier move is not taken for one that never reached the server', async () => {
+  const panel = await openPanel({ moves: [moving({ state: 'done' })] })
+  try {
+    await panel.openChat()
+    await panel.click(MOVE)
+    panel.server.answer = () => { throw new TypeError('offline') }
+    await panel.click('Move to tootie')
+    await panel.settle(1_100)
+    assert.match(panel.alert() ?? '', /offline/)
+    assert.match(panel.panel(), /hello there/)
+    assert.doesNotMatch(panel.panel(), /now runs on/)
+  } finally { await panel.close() }
+})
+
+test('a chat that another tab moves leaves here too, and what is typed stays', async () => {
+  const panel = await openPanel({ moves: [moving({})] })
+  try {
+    await panel.openChat()
+    await panel.click(MOVE)
+    assert.equal(panel.submit(), null, 'it is on its way already')
+    const draft = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(draft, 'and then')
+      draft.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: 'and then' }) as unknown as Event)
+    })
+    panel.server.moves = [moving({ state: 'done' })]
+    await panel.settle(1_100)
+    assert.match(panel.panel(), /now runs on tootie/)
+    assert.doesNotMatch(panel.panel(), /hello there/)
+    assert.equal(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]')!.value, 'and then')
+  } finally { await panel.close() }
+})
+
+test('an unfinished move of a chat that is here again does not stand in its way', async () => {
+  const panel = await openPanel({ moves: [moving({ state: 'unfinished' })] })
+  try {
+    await panel.openChat()
+    await panel.click(MOVE)
+    assert.doesNotMatch(panel.menu(), /not finished/)
+    assert.equal(panel.submit()!.disabled, false)
+  } finally { await panel.close() }
+})
+
+test('an unfinished move can be taken off the list', async () => {
+  const panel = await openPanel({ threads: [], moves: [moving({ state: 'unfinished' })] })
+  try {
+    await panel.click('Move chat, a move is not finished')
+    await panel.click('Take it off this list')
+    assert.equal(panel.menu(), '')
+    assert.deepEqual(panel.server.asked, [])
+  } finally { await panel.close() }
+})
+
+test('a machine list that could not be read is not an empty one', async () => {
+  const { listMoveMachines } = await import('../../lib/api/agent-moves-client.ts')
+  const realFetch = globalThis.fetch
+  const answer = (links: object[]) => (async (_url: unknown, init: RequestInit) => JSON.parse(String(init.body)).action === 'gateway.status' ? Response.json(links) : new Response(JSON.stringify({ kind: 'x', message: 'no devices now' }), { status: 500 })) as typeof fetch
+  try {
+    globalThis.fetch = answer([])
+    await assert.rejects(listMoveMachines(), /no devices now/)
+    globalThis.fetch = answer([{ name: 'attic', server_name: 'labby' }])
+    assert.deepEqual(await listMoveMachines(), ['attic'])
+  } finally { globalThis.fetch = realFetch }
 })
 
 test('a chat whose agent works stays', async () => {
