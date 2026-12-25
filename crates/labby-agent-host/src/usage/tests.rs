@@ -1010,6 +1010,36 @@ fn a_new_claude_counts_a_turn_in_full_whatever_it_counts_from() {
     assert_eq!(costs, [cents(30), None, cents(30)]);
 }
 
+/// A cheap model did most of the work of one turn, a dear one of the next.
+#[test]
+fn a_new_claude_is_priced_by_each_model_it_used() {
+    let who = Who::new("alice", ProviderKind::Claude);
+    let usd = |amount: f64| json!({"amount": amount, "currency": "USD"});
+    let mut recorder = Recorder::new("here".into());
+    recorder.fresh("s1", 1);
+    let big = ("big", 100_000, 0, 0, 0);
+    let small = ("small", 1_000_000, 0, 0, 0);
+    let turns = [
+        (vec![big], 0.5),
+        (vec![small], 1.5),
+        (vec![big, small], 3.0),
+    ];
+    for (n, (models, total)) in turns.iter().enumerate() {
+        let turn = n.to_string();
+        let at = who.at(Some(&turn));
+        recorder.restarted("s1");
+        recorder.started(&at, 1);
+        recorder.cost(&at, &usd(*total), 1);
+        recorder.answered(&at, &claude(models), false, 1);
+        recorder.ended(&at, Ending::Complete, 1);
+    }
+    let mut rows = recorder.batch().rows;
+    rows.sort_by_key(|row| row.turn.clone());
+    // The second's model had no price yet: the total goes on, as it mostly does.
+    let costs: Vec<_> = rows.iter().map(|row| row.cost_micros).collect();
+    assert_eq!(costs, [Some(500_000), Some(1_000_000), Some(1_500_000)]);
+}
+
 /// Keeps a login as it is.
 struct Open;
 

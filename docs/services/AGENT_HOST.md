@@ -219,8 +219,9 @@ another person named an account, a pool or a chat.
   what it added. A Claude that was stopped goes on from its total; one that
   crashed, and versions before about 2.1.300, start from an older total or from
   zero. Labby then takes the total that fits the turn's tokens, going by what
-  the model's tokens cost in earlier turns. When none fits, that one turn's
-  cost is unknown.
+  each model's tokens cost in earlier turns. When none fits, that one turn's
+  cost is unknown. For a model with no earlier turn, a higher total is taken to
+  go on.
 - **What is not known is not zero.** A turn whose agent did not say what it used
   is counted as a turn, and its tokens are `null` in the API and `unknown`
   elsewhere. `turns_unknown`, `turns_partial`, `turns_without_cost` and
