@@ -71,11 +71,13 @@ file_mode() {
 }
 
 make_release() {
-    local fixtures=$1 tag=$2 body=$3
+    # $4 replaces the generated program, which reports its tag as a version.
+    local fixtures=$1 tag=$2 body=$3 program=${4:-}
     local release_dir="$fixtures/releases/$tag"
     local archive_root="$test_root/archive-$tag"
     mkdir -p "$release_dir" "$archive_root"
-    printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$(printf %q "$body")" >"$archive_root/labby"
+    [ -n "$program" ] || printf -v program '#!/bin/sh\n[ "${1:-}" != --version ] || { echo "labby %s"; exit 0; }\nprintf "%%s\\n" %q\n' "${tag#v}" "$body"
+    printf '%s' "$program" >"$archive_root/labby"
     chmod 755 "$archive_root/labby"
     tar -czf "$release_dir/lab-x86_64-unknown-linux-gnu.tar.gz" -C "$archive_root" labby
     shasum -a 256 "$release_dir/lab-x86_64-unknown-linux-gnu.tar.gz" |
@@ -856,7 +858,7 @@ test_expected_installation_guard() {
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >/dev/null 2>&1
     cp "$home/bin/.labby-install/receipt" "$case_root/receipt.before"
     for condition in version channel empty partial; do
-        local expected_version=release-v1 expected_channel=stable
+        local expected_version="labby 1.0.0" expected_channel=stable
         case "$condition" in version) expected_version=stale ;; channel) expected_channel=dev ;; empty) expected_version= ;; partial) expected_channel= ;; esac
         if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0-dev.1 LABBY_INSTALL_CHANNEL=dev \
             LABBY_INSTALL_EXPECTED_VERSION="$expected_version" LABBY_INSTALL_EXPECTED_CHANNEL="$expected_channel" >"$case_root/out" 2>"$case_root/err"; then fail "accepted stale/invalid expected state: $condition"; fi
@@ -866,7 +868,7 @@ test_expected_installation_guard() {
     done
     rm "$home/bin/.labby-update-channel"
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0-dev.1 LABBY_INSTALL_CHANNEL=dev \
-        LABBY_INSTALL_EXPECTED_VERSION=release-v1 LABBY_INSTALL_EXPECTED_CHANNEL=stable >"$case_root/out" 2>"$case_root/err"
+        LABBY_INSTALL_EXPECTED_VERSION="labby 1.0.0" LABBY_INSTALL_EXPECTED_CHANNEL=stable >"$case_root/out" 2>"$case_root/err"
     [ "$("$home/bin/labby")" = release-dev ] || fail "matching guard blocked installation"
     [ "$(cat "$home/bin/.labby-update-channel")" = dev ] || fail "matching guard failed to publish new marker"
 }
@@ -1734,6 +1736,32 @@ EOF
     cmp "$case_root/receipt.before" "$metadata/receipt" || fail "later recovery did not restore the receipt"
 }
 
+test_binary_that_cannot_run_is_never_activated() {
+    local case_root fixtures fake_bin home metadata artifact digest
+    prepare_upgraded_home unrunnable
+    make_release "$fixtures" v3.0.0 '' $'#!/nonexistent/loader\n'
+    make_release "$fixtures" v4.0.0 '' $'#!/bin/sh\necho "labby 3.9.9"\n'
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "a binary that cannot start was installed"
+    fi
+    assert_contains "$case_root/err" "does not run on this system"
+    assert_contains "$case_root/err" "glibc 2.39"
+    assert_upgraded_home_unchanged "a binary that cannot start"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v4.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "a binary reporting another version was installed"
+    fi
+    assert_contains "$case_root/err" "reports 'labby 3.9.9'"
+    assert_upgraded_home_unchanged "a binary reporting another version"
+
+    printf '#!/nonexistent/loader\n' >"$case_root/local"
+    digest=$(shasum -a 256 "$case_root/local" | awk '{print $1}')
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 \
+        LABBY_INSTALL_LOCAL_BINARY="$case_root/local" LABBY_INSTALL_LOCAL_SHA256="$digest" >"$case_root/out" 2>"$case_root/err"; then
+        fail "a local binary that cannot start was installed"
+    fi
+    assert_upgraded_home_unchanged "a local binary that cannot start"
+}
+
 test_temporary_directory_path_may_contain_spaces() {
     local case_root fixtures fake_bin home metadata
     prepare_upgraded_home temp-spaces
@@ -1843,6 +1871,7 @@ test_exit_after_setup_keeps_another_installers_staging
 test_directory_named_labby_is_refused
 test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
+test_binary_that_cannot_run_is_never_activated
 test_temporary_directory_path_may_contain_spaces
 test_interrupted_download_leaves_no_files
 test_interrupted_lock_release_leaves_no_lock
