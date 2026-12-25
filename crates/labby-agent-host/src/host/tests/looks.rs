@@ -78,6 +78,7 @@ impl AccountResolver for Signed {
             provider: ProviderKind::Claude,
             account: AccountId::new(*account),
             login: (*login).to_owned(),
+            reachable: true,
         });
         Ok(usable.collect())
     }

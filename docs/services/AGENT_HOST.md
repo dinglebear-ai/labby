@@ -1186,6 +1186,8 @@ it without a session: no chat, no message to a model, no MCP server and no hook.
   are asked about one by one, under that account's own sign-in. What one says is
   shown to its owner only, and kept sealed in the session index. An account
   borrowed from another Labby is asked about too, until it is not shared any more.
+  A login that was borrowed for this goes back after the answer. While the Labby
+  that lends it is away it is not tried, and within 30 seconds of its return it is.
 - **When.** When Labby starts, when an account is added or signed in again, when
   a session's agent names another version of itself than the one that was asked,
   and after 6 hours, once the owner is connected. A new account is noticed within

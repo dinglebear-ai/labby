@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use labby_agent_host::accounts::{
-    Accounts, Asking, Catalog, Joined, Lender, Machine, MadeBy, NextAccount, UsageWindow,
+    Accounts, Asking, Catalog, Joined, Lender, Machine, MadeBy, NextAccount, Purpose, UsageWindow,
 };
 use labby_agent_host::host::Connection;
 use labby_agent_host::usage::{Usage, UsageRow};
@@ -728,8 +728,19 @@ impl Lender for Links {
         &'a self,
         owner: &'a OwnerId,
         account: &'a labby_agent_host::accounts::Account,
+        purpose: Purpose,
     ) -> Asking<'a, SecretValue> {
-        Box::pin(async move { self.of(owner)?.borrow(account).await })
+        Box::pin(async move { self.of(owner)?.borrow(account, purpose).await })
+    }
+
+    fn look_over(&self, owner: &OwnerId, account: &AccountId) {
+        if let Ok(link) = self.of(owner) {
+            link.look_over(account);
+        }
+    }
+
+    fn answers(&self, owner: &OwnerId) -> bool {
+        self.of(owner).is_ok_and(|link| link.answers())
     }
 
     fn using(&self, owner: &OwnerId, account: &labby_agent_host::accounts::Account) {

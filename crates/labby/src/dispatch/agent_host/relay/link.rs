@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::{SinkExt as _, StreamExt as _};
-use labby_agent_host::accounts::{Account, Accounts, Joined, LOAN_LASTS, LimitReport, NextAccount};
+use labby_agent_host::accounts::{
+    Account, Accounts, Joined, LOAN_LASTS, LimitReport, NextAccount, Purpose,
+};
 use labby_agent_host::host::Connection;
 use labby_agent_host::usage::UsageRow;
 use labby_agent_host::{AccountId, AgentHostError, SecretValue};
@@ -284,13 +286,18 @@ struct Held {
     expires_at: jiff::Timestamp,
     /// When the main Labby last gave it.
     given: Instant,
-    /// When an agent last started with it.
-    used: Instant,
+    /// When an agent of a chat last started with it. `None` while it is here
+    /// only for an agent to say what it offers.
+    used: Option<Instant>,
 }
 
 impl Held {
     fn is_valid(&self) -> bool {
         self.expires_at > jiff::Timestamp::now()
+    }
+
+    fn lasts(&self) -> bool {
+        self.is_valid() && self.used.unwrap_or(self.given).elapsed() < LOAN_LASTS
     }
 }
 
@@ -835,18 +842,28 @@ impl Link {
     // Loans.
 
     /// The login of a borrowed Claude account, for an agent that starts now.
-    pub(super) async fn borrow(&self, account: &Account) -> labby_agent_host::Result<SecretValue> {
+    pub(super) async fn borrow(
+        &self,
+        account: &Account,
+        purpose: Purpose,
+    ) -> labby_agent_host::Result<SecretValue> {
         let now = Instant::now();
         let paused = {
             let mut state = self.state();
             let connected = matches!(state.phase, Phase::Connected);
-            if let Some(held) = state.held.get_mut(&account.id)
+            let mut held = state.held.get_mut(&account.id);
+            // Now, so that a look that ends meanwhile does not give it back.
+            if purpose == Purpose::Chat
+                && let Some(held) = &mut held
+            {
+                held.used = Some(now);
+            }
+            if let Some(held) = held
                 && let Some(token) = held.token.clone()
                 && connected
                 && held.is_valid()
                 && now.duration_since(held.given) < FRESH
             {
-                held.used = now;
                 return Ok(token);
             }
             state
@@ -861,7 +878,7 @@ impl Link {
         };
         let why = match asked {
             Ok(answer) => match serde_json::from_value::<Loan>(answer) {
-                Ok(loan) => return Ok(self.lent(account, loan).await),
+                Ok(loan) => return Ok(self.lent(account, purpose, loan).await),
                 Err(_) => {
                     "it sent a loan this Labby cannot read; update the older of the two".to_owned()
                 }
@@ -897,7 +914,7 @@ impl Link {
         self.earlier_loan(account, &why)
     }
 
-    async fn lent(&self, account: &Account, loan: Loan) -> SecretValue {
+    async fn lent(&self, account: &Account, purpose: Purpose, loan: Loan) -> SecretValue {
         // Before an agent starts with it.
         let known = self
             .accounts
@@ -926,19 +943,22 @@ impl Link {
                 "a borrowed account can be used again"
             );
         }
-        let renewed = state
-            .held
-            .insert(
-                account.id.clone(),
-                Held {
-                    label: account.label.clone(),
-                    token: Some(loan.token.clone()),
-                    expires_at,
-                    given: now,
-                    used: now,
-                },
-            )
-            .is_some();
+        let before = state.held.get(&account.id);
+        let renewed = before.is_some();
+        let used = match purpose {
+            Purpose::Chat => Some(now),
+            Purpose::Look => before.and_then(|held| held.used),
+        };
+        state.held.insert(
+            account.id.clone(),
+            Held {
+                label: account.label.clone(),
+                token: Some(loan.token.clone()),
+                expires_at,
+                given: now,
+                used,
+            },
+        );
         drop(state);
         tracing::info!(
             service = SERVICE,
@@ -955,17 +975,12 @@ impl Link {
 
     /// The login from before, while its loan lasts. Else why there is none.
     fn earlier_loan(&self, account: &Account, why: &str) -> labby_agent_host::Result<SecretValue> {
-        let now = Instant::now();
-        let mut state = self.state();
-        let earlier = state
+        let earlier = self
+            .state()
             .held
-            .get_mut(&account.id)
+            .get(&account.id)
             .filter(|held| held.is_valid())
-            .and_then(|held| {
-                held.used = now;
-                Some((held.token.clone()?, held.expires_at))
-            });
-        drop(state);
+            .and_then(|held| held.token.clone());
         let outcome = if earlier.is_some() {
             "used_earlier_loan"
         } else {
@@ -981,12 +996,29 @@ impl Link {
             reason = %why,
             "a borrowed account could not be asked for"
         );
-        earlier.map(|(token, _)| token).ok_or_else(|| {
+        earlier.ok_or_else(|| {
             AgentHostError::Unavailable(format!(
                 "`{}` is borrowed from {}, which cannot lend it now: {why}. Until then this machine's own accounts still work",
                 account.label, self.joined.labby_name
             ))
         })
+    }
+
+    /// An agent has said what it offers under `account`: give the login back,
+    /// unless a chat uses it too.
+    pub(super) fn look_over(&self, account: &AccountId) {
+        let mut state = self.state();
+        let held = state.held.get(account);
+        if held.is_some_and(|held| held.used.is_none()) {
+            state.held.remove(account);
+            self.sync_now.notify_one();
+        }
+    }
+
+    /// Whether the main Labby answers now.
+    pub(super) fn answers(&self) -> bool {
+        let state = self.state();
+        matches!(state.phase, Phase::Connected) && state.calls.is_well()
     }
 
     /// An agent starts under a borrowed Codex account, signed in here.
@@ -1003,7 +1035,7 @@ impl Link {
                     token: None,
                     expires_at,
                     given: now,
-                    used: now,
+                    used: Some(now),
                 },
             )
             .is_none();
@@ -1159,9 +1191,7 @@ impl Link {
         }
         let held: Vec<AccountId> = {
             let mut state = self.state();
-            state
-                .held
-                .retain(|_, held| held.is_valid() && held.used.elapsed() < LOAN_LASTS);
+            state.held.retain(|_, held| held.lasts());
             state.held.keys().cloned().collect()
         };
         let mut heard = Vec::new();

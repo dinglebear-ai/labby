@@ -93,10 +93,31 @@ pub struct Joined {
 /// A future a [`Lender`] answers with.
 pub type Asking<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
+/// What an agent that starts under a borrowed account is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// A session.
+    Chat,
+    /// To say what a new session offers, and stop.
+    Look,
+}
+
 /// The way to the Labbys that accounts are borrowed from.
 pub trait Lender: Send + Sync {
     /// The login of a borrowed Claude account, for an agent that starts now.
-    fn borrow<'a>(&'a self, owner: &'a OwnerId, account: &'a Account) -> Asking<'a, SecretValue>;
+    fn borrow<'a>(
+        &'a self,
+        owner: &'a OwnerId,
+        account: &'a Account,
+        purpose: Purpose,
+    ) -> Asking<'a, SecretValue>;
+
+    /// An agent borrowed for a [`Purpose::Look`] has stopped, so the login goes
+    /// back unless a chat uses it too. Called for any account.
+    fn look_over(&self, owner: &OwnerId, account: &AccountId);
+
+    /// Whether the Labby that lends to `owner` answers now.
+    fn answers(&self, owner: &OwnerId) -> bool;
 
     /// An agent starts under a borrowed account that signs in here by itself.
     fn using(&self, owner: &OwnerId, account: &Account);
@@ -353,6 +374,7 @@ impl Accounts {
         &self,
         record: &store::StoredAccount,
         mirrored: &Mirrored,
+        purpose: Purpose,
     ) -> Result<AccountLaunch> {
         let account = &record.account;
         if mirrored.from.withdrawn {
@@ -368,14 +390,17 @@ impl Accounts {
             )));
         };
         if account.provider == ProviderKind::Claude {
-            let token = lender.borrow(&account.owner, account).await?;
+            let token = lender.borrow(&account.owner, account, purpose).await?;
             return Ok(super::claude_launch(account.id.clone(), token));
         }
         let home = codex::home(&self.codex_root, &account.id)?;
         if let Some(why) = self.codex_not_ready(account, mirrored).await? {
             return Err(AgentHostError::Unavailable(why));
         }
-        lender.using(&account.owner, account);
+        // A look needs nothing from the Labby that shares it.
+        if purpose == Purpose::Chat {
+            lender.using(&account.owner, account);
+        }
         Ok(super::codex_launch(account.id.clone(), &home))
     }
 

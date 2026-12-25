@@ -45,7 +45,7 @@ use crate::{
     Result, SecretValue, UsableAccount,
 };
 
-pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, valid_home};
+pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, Purpose, valid_home};
 pub use codex::CodexLogin;
 pub use lending::{
     Accepted, Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, LimitReport, Loan, Machine, MadeBy,
@@ -612,6 +612,7 @@ impl Accounts {
         if account.is_withdrawn() {
             return None;
         }
+        let mut reachable = true;
         let login = if account.machine_login {
             self.machine.expect(owner, provider, &account.id).ok()?;
             // Labby does not look at the login itself.
@@ -622,6 +623,8 @@ impl Accounts {
             let written = std::fs::metadata(home.join(LOGIN_FILE)).ok()?.modified();
             format!("{:?}", written.ok()?)
         } else if let Some(mirrored) = &record.mirrored {
+            let lender = self.lender.get();
+            reachable = lender.is_some_and(|lender| lender.answers(owner));
             mirrored.version.clone()
         } else {
             // Sealed anew by each sign-in.
@@ -632,6 +635,7 @@ impl Accounts {
             provider,
             account: account.id.clone(),
             login,
+            reachable,
         })
     }
 
@@ -715,6 +719,24 @@ impl AccountResolver for Accounts {
         let picked = self.picked(owner, requested).await.ok()?;
         let account = self.owned(owner, &picked).await.ok()?.account;
         (account.provider == provider).then_some(account.id)
+    }
+
+    async fn resolve_to_look(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+    ) -> Result<AccountLaunch> {
+        if !provider.has_accounts() {
+            return self.resolve(owner, provider, Some(account)).await;
+        }
+        self.launch(owner, provider, account, Purpose::Look).await
+    }
+
+    fn look_over(&self, owner: &OwnerId, account: &AccountId) {
+        if let Some(lender) = self.lender.get() {
+            lender.look_over(owner, account);
+        }
     }
 
     async fn usable(&self) -> Result<Vec<UsableAccount>> {
@@ -874,7 +896,7 @@ impl AccountResolver for Accounts {
         }
         if let Some(requested) = requested {
             let picked = self.picked(owner, requested).await?;
-            return self.launch(owner, provider, &picked).await;
+            return self.launch(owner, provider, &picked, Purpose::Chat).await;
         }
         let of = owner.clone();
         let default = self
@@ -887,7 +909,7 @@ impl AccountResolver for Accounts {
                     provider.as_str()
                 ))
             })?;
-        let failed = match self.launch(owner, provider, &default).await {
+        let failed = match self.launch(owner, provider, &default, Purpose::Chat).await {
             Ok(launch) => return Ok(launch),
             Err(error) => error,
         };
@@ -904,7 +926,7 @@ impl AccountResolver for Accounts {
             .find(|account| account.borrowed.is_none() && !account.machine_login);
         match own.filter(|_| borrowed(&default)) {
             Some(own) => {
-                let launch = self.launch(owner, provider, &own.id).await?;
+                let launch = self.launch(owner, provider, &own.id, Purpose::Chat).await?;
                 tracing::warn!(
                     surface = "agent_host",
                     kind = failed.kind(),
@@ -926,6 +948,7 @@ impl Accounts {
         owner: &OwnerId,
         provider: ProviderKind,
         account: &AccountId,
+        purpose: Purpose,
     ) -> Result<AccountLaunch> {
         let record = self.owned(owner, account).await?;
         if record.account.provider != provider {
@@ -937,7 +960,7 @@ impl Accounts {
             )));
         }
         if let Some(mirrored) = &record.mirrored {
-            return self.launch_borrowed(&record, mirrored).await;
+            return self.launch_borrowed(&record, mirrored, purpose).await;
         }
         if record.account.machine_login {
             // Asked every time, so taking a name off the list counts.

@@ -55,6 +55,8 @@ struct Look {
     ran: Option<Value>,
     /// How many looks in a row the sign-in changed during.
     changed: u32,
+    /// The Labby that lends its login was away when it was last checked.
+    away: bool,
 }
 
 impl Look {
@@ -101,7 +103,8 @@ impl Core {
     /// The look to take next, if one is due: first for those who are connected,
     /// and first where nothing is known. `usable` are all accounts there are, so
     /// what is known of any other is forgotten, and returned too. Nothing is due
-    /// for those in `passed_over`.
+    /// for those in `passed_over`, nor for an account whose login cannot be had
+    /// now. One that failed is due at once when it can be had again.
     pub(in crate::host) fn next_look(
         &mut self,
         usable: Vec<UsableAccount>,
@@ -113,6 +116,7 @@ impl Core {
             .collect();
         let connected: HashSet<OwnerId> =
             self.conns.values().map(|conn| conn.owner.clone()).collect();
+        let mut away = HashSet::new();
         let mut wanted: HashMap<Of, String> = usable
             .into_iter()
             .filter(|one| agents.contains(&one.provider))
@@ -122,6 +126,9 @@ impl Core {
                     provider: one.provider,
                     account: one.account,
                 };
+                if !one.reachable {
+                    away.insert(of.clone());
+                }
                 (of, one.login)
             })
             .collect();
@@ -140,7 +147,15 @@ impl Core {
             }
         }
         let mut gone = Vec::new();
-        self.looks.all.retain(|of, _| {
+        self.looks.all.retain(|of, look| {
+            let is_back = std::mem::replace(&mut look.away, away.contains(of)) && !look.away;
+            // What failed was reaching the Labby that lends it.
+            if is_back && look.failed > 0 {
+                look.failed = 0;
+                look.until = None;
+                look.login = None;
+            }
+
             let stays = wanted.contains_key(of)
                 || (!of.provider.has_accounts() && agents.contains(&of.provider));
             if !stays {
@@ -150,7 +165,7 @@ impl Core {
         });
         let due = wanted
             .into_iter()
-            .filter(|(of, _)| !passed_over.contains(&of.owner))
+            .filter(|(of, _)| !away.contains(of) && !passed_over.contains(&of.owner))
             .filter(|(of, login)| {
                 let connected = connected.contains(&of.owner);
                 let look = self.looks.all.get(of);
@@ -343,6 +358,7 @@ mod tests {
             provider: ProviderKind::Codex,
             account: AccountId::new(account),
             login: login.to_owned(),
+            reachable: true,
         }
     }
 
@@ -411,6 +427,31 @@ mod tests {
         let nothing = Looked::default();
         core.looks.all.get_mut(&due.of).unwrap().seen = Some((nothing, old));
         assert_eq!(next(&mut core, &one), None);
+    }
+
+    /// It is not tried while the Labby that lends its login is away, and what
+    /// failed before then does not make it wait after.
+    #[test]
+    fn a_borrowed_account_is_looked_at_when_its_labby_is_back() {
+        let mut core = core();
+        let here = [usable("alice", "a", "1")];
+        let mut away = here.clone();
+        away[0].reachable = false;
+        assert_eq!(next(&mut core, &away), None);
+        for _ in 0..8 {
+            let due = next(&mut core, &here).unwrap();
+            core.looked(&due, None, Err(()));
+            core.looks.all.get_mut(&due.of).unwrap().until = Some(Instant::now());
+        }
+        let due = next(&mut core, &here).unwrap();
+        core.looked(&due, None, Err(()));
+        assert_eq!(next(&mut core, &here), None);
+        assert_eq!(next(&mut core, &away), None);
+        let due = next(&mut core, &here).unwrap();
+        core.looked(&due, None, Ok(said()));
+        // Nothing to make up for.
+        assert_eq!(next(&mut core, &away), None);
+        assert_eq!(next(&mut core, &here), None);
     }
 
     #[test]

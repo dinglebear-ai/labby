@@ -77,6 +77,11 @@ impl Breaker {
         wait
     }
 
+    /// Whether the last call went well, or none was made yet.
+    pub(super) fn is_well(&self) -> bool {
+        self.retry_at.is_none()
+    }
+
     /// A call went well. Returns whether that ended a run of failures.
     pub(super) fn succeeded(&mut self) -> bool {
         std::mem::take(self).failures > 0

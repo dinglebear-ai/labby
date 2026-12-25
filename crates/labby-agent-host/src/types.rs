@@ -548,6 +548,8 @@ pub struct UsableAccount {
     pub account: AccountId,
     /// Something that is another after a new sign-in, and never the login.
     pub login: String,
+    /// Its login can be had now. Not while the Labby that lends it is away.
+    pub reachable: bool,
 }
 
 /// Something an adapter sent the host, kept as raw ACP JSON-RPC parts.
@@ -1013,6 +1015,21 @@ pub trait AccountResolver: Send + Sync {
         async { None }
     }
 
+    /// [`Self::resolve`] for an agent that only says what a new session offers.
+    /// [`Self::look_over`] has to follow, also when this fails.
+    fn resolve_to_look(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+    ) -> impl Future<Output = Result<AccountLaunch>> + Send {
+        self.resolve(owner, provider, Some(account))
+    }
+
+    /// The agent of [`Self::resolve_to_look`] has stopped: a login that was
+    /// borrowed for it alone goes back.
+    fn look_over(&self, _owner: &OwnerId, _account: &AccountId) {}
+
     /// Every owner's accounts that are signed in.
     fn usable(&self) -> impl Future<Output = Result<Vec<UsableAccount>>> + Send {
         async { Ok(Vec::new()) }
@@ -1096,6 +1113,19 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         requested: Option<&AccountId>,
     ) -> impl Future<Output = Option<AccountId>> + Send {
         (**self).runs_under(owner, provider, requested)
+    }
+
+    fn resolve_to_look(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+    ) -> impl Future<Output = Result<AccountLaunch>> + Send {
+        (**self).resolve_to_look(owner, provider, account)
+    }
+
+    fn look_over(&self, owner: &OwnerId, account: &AccountId) {
+        (**self).look_over(owner, account);
     }
 
     fn usable(&self) -> impl Future<Output = Result<Vec<UsableAccount>>> + Send {

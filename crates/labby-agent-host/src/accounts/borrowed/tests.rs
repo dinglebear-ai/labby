@@ -13,6 +13,7 @@ struct Fake {
     token: Mutex<Option<&'static str>>,
     next: Mutex<Option<Option<NextAccount>>>,
     asked: Mutex<Vec<String>>,
+    answers: Mutex<bool>,
 }
 
 fn away() -> AgentHostError {
@@ -20,8 +21,16 @@ fn away() -> AgentHostError {
 }
 
 impl Lender for Fake {
-    fn borrow<'a>(&'a self, _: &'a OwnerId, account: &'a Account) -> Asking<'a, SecretValue> {
-        self.asked.lock().unwrap().push(account.label.clone());
+    fn borrow<'a>(
+        &'a self,
+        _: &'a OwnerId,
+        account: &'a Account,
+        purpose: Purpose,
+    ) -> Asking<'a, SecretValue> {
+        self.asked.lock().unwrap().push(match purpose {
+            Purpose::Chat => account.label.clone(),
+            Purpose::Look => format!("{} for a look", account.label),
+        });
         let token = self.token.lock().unwrap().map(SecretValue::new);
         Box::pin(async move { token.ok_or_else(away) })
     }
@@ -31,6 +40,14 @@ impl Lender for Fake {
             .lock()
             .unwrap()
             .push(format!("using {}", account.label));
+    }
+
+    fn look_over(&self, _: &OwnerId, account: &AccountId) {
+        self.asked.lock().unwrap().push(format!("over {account}"));
+    }
+
+    fn answers(&self, _: &OwnerId) -> bool {
+        *self.answers.lock().unwrap()
     }
 
     fn at_limit<'a>(
@@ -520,4 +537,34 @@ async fn a_borrowed_account_is_usable_until_it_is_withdrawn() {
     assert_eq!(usable().await, []);
     let jake = owner("jake");
     assert_eq!(accounts.runs_under(&jake, CLAUDE, None).await, None);
+}
+
+/// Asking an agent what it offers is no use of the account that others see.
+#[tokio::test]
+async fn a_look_borrows_a_login_for_itself_and_none_that_is_here() {
+    let (dir, accounts, fake) = joined().await;
+    let jake = owner("jake");
+    let (claude, codex) = (id(), id());
+    let both = [
+        account(&claude, CLAUDE, "work"),
+        account(&codex, CODEX, "plus"),
+    ];
+    mirror(&accounts, &both, &[]).await;
+    sign_in(&dir, &codex, "u");
+    *fake.token.lock().unwrap() = Some("made-up-token");
+    for (provider, account) in [(CLAUDE, &claude), (CODEX, &codex)] {
+        let look = accounts.resolve_to_look(&jake, provider, account).await;
+        assert_eq!(look.unwrap().account_id, *account);
+    }
+    accounts.look_over(&jake, &claude);
+    let asked = std::mem::take(&mut *fake.asked.lock().unwrap());
+    assert_eq!(asked, ["work for a look", &format!("over {claude}")]);
+
+    // Only what is lent anew each time needs its Labby.
+    for answers in [false, true] {
+        *fake.answers.lock().unwrap() = answers;
+        for one in accounts.usable().await.unwrap() {
+            assert_eq!(one.reachable, answers || one.provider == CODEX, "{one:?}");
+        }
+    }
 }

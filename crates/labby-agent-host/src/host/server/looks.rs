@@ -223,15 +223,22 @@ where
     P: ProviderRuntime,
     A: AccountResolver,
 {
-    let (owner, provider) = (&due.of.owner, due.of.provider);
-    let mut account = inner
-        .accounts
-        .resolve(owner, provider, Some(&due.of.account))
-        .await?;
-    let signed_in = inner.dispatcher.lock().signed_in(owner, provider);
-    account.env.extend(signed_in);
+    let of = &due.of;
     super::make_private(folder.to_owned()).await?;
-    inner.provider.look(provider, &account, folder).await
+    let account = inner
+        .accounts
+        .resolve_to_look(&of.owner, of.provider, &of.account)
+        .await;
+    let looked = match account {
+        Ok(mut account) => {
+            let signed_in = inner.dispatcher.lock().signed_in(&of.owner, of.provider);
+            account.env.extend(signed_in);
+            inner.provider.look(of.provider, &account, folder).await
+        }
+        Err(error) => Err(error),
+    };
+    inner.accounts.look_over(&of.owner, &of.account);
+    looked
 }
 
 /// The account a new session that asks for `requested` runs under. If its agent
