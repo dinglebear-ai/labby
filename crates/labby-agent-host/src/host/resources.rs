@@ -172,7 +172,15 @@ impl Files {
                 // A session's folders are already open to its owner, and
                 // nothing else ever is, so there is nothing to grant.
                 let p: ResourceRequestParams = params(raw)?;
-                fence.nearest(&p.uri).map(|_| json!({}))
+                match fence.nearest(&p.uri) {
+                    Ok(_) => Ok(json!({})),
+                    // Not one of this host's files: the spec knows only one
+                    // way to say no here.
+                    Err(error) if error.code == ahp_codes::NOT_FOUND => {
+                        Err(rpc_error(ahp_codes::PERMISSION_DENIED, error.message))
+                    }
+                    Err(error) => Err(error),
+                }
             }
             "createResourceWatch" => {
                 let p: CreateResourceWatchParams = params(raw)?;
