@@ -407,7 +407,7 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     assert!(me.get("error").is_none(), "{me}");
     let tools = json!([{"name": "look", "inputSchema": {"type": "object"}}]);
     let lends = json!({"type": "session/activeClientSet",
-        "activeClient": {"clientId": "alice", "tools": tools}});
+        "activeClient": {"clientId": "c1", "tools": tools}});
     alice.dispatch(first.as_str().unwrap(), 9, lends).await;
     let why = refusal(&mut alice, 9).await;
     assert!(why.contains("only reads"), "{why}");
