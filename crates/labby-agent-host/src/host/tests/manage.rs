@@ -166,6 +166,7 @@ async fn a_fork_takes_over_what_its_session_was_given() {
                 "_meta": {"acp": {
                     "mcpServers": [{"name": "browser", "command": "x", "args": [], "env": []}],
                     "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": "Be brief."}]},
+                    "agentOptions": {"settings": {"fastMode": true}},
                 }}}),
         )
         .await;
@@ -187,6 +188,7 @@ async fn a_fork_takes_over_what_its_session_was_given() {
     let answer = alice.call("createSession", fork).await;
     assert!(answer.get("error").is_none(), "{answer}");
     provider_saw(&provider, "extras s2 1 servers, prompt true").await;
+    provider_saw(&provider, r#"options s2 {"settings":{"fastMode":true}}"#).await;
     let copy = "fork s2 of acp-s1, instructed false";
     provider_saw(&provider, copy).await;
 }
