@@ -661,3 +661,82 @@ test('clearing the search returns to the search box', async () => {
     assert.equal(document.activeElement === input(), true)
   } finally { await view.unmount() }
 })
+
+test('a long result is cut on screen only, Copy takes all of it, and Done closes', async () => {
+  const { toast } = await import('sonner')
+  const originalError = toast.error
+  const notices: string[] = []
+  toast.error = (message) => { notices.push(String(message)); return 'toast' }
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  const copies: string[] = []
+  let refuse = true
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { if (refuse) throw new Error('denied'); copies.push(text) } } })
+  const long = `${'x'.repeat(100_000)}<b>end</b>`
+  const { view } = await renderPalette({ services: service('snippets', 'snippets.list'), respond: () => Response.json(long) })
+  const button = (label: string) => [...document.querySelectorAll('[data-palette-result] button')].find((candidate) => candidate.textContent === label) ?? null
+  try {
+    await openAction('action:snippets:snippets.list')
+    await submit()
+    await waitFor(() => assert.ok(button('Copy')))
+    assert.equal(document.querySelector('[data-palette-result] pre')?.textContent?.length, 100_000)
+    assert.match(document.querySelector('[data-palette-result] [role="status"]')?.textContent ?? '', /cut here/)
+    await click(button('Copy'))
+    await waitFor(() => assert.deepEqual(notices, ['Could not copy the result']))
+    refuse = false
+    await click(button('Copy'))
+    await waitFor(() => assert.ok(button('Copied')))
+    assert.equal(copies.length === 1 && copies[0] === long, true)
+    await click(button('Done'))
+    await waitFor(() => assert.equal(palette() === null, true))
+  } finally {
+    toast.error = originalError
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+    await view.unmount()
+  }
+})
+
+test('a failed request keeps its form open for another try, and after Back only shows its notice', async () => {
+  const { toast } = await import('sonner')
+  const originals = { info: toast.info, error: toast.error }
+  const notices: string[] = []
+  toast.info = toast.error = (message) => { notices.push(String(message)); return 'toast' }
+  const failure = () => Response.json({ kind: 'internal', message: 'no' }, { status: 500 })
+  let finish: (response: Response) => void = () => {}
+  let hold = false
+  const { view, writes } = await renderPalette({
+    services: service('snippets', 'snippets.list', [param('q', 'string')]),
+    respond: () => hold ? new Promise<Response>((resolve) => { finish = resolve }) : failure(),
+  })
+  const addButton = () => [...document.querySelectorAll<HTMLButtonElement>('[data-palette="1"] button')].find((candidate) => /Add & Probe/.test(candidate.textContent ?? ''))
+  try {
+    await openAction('action:snippets:snippets.list')
+    await type(document.querySelector('#param-q'), 'kept')
+    await submit()
+    await waitFor(() => assert.deepEqual(notices.splice(0), ['snippets snippets.list failed']))
+    assert.equal(document.querySelector<HTMLInputElement>('#param-q')?.value, 'kept')
+    hold = true
+    await submit()
+    await waitFor(() => assert.equal(writes.length, 2))
+    await submit()
+    assert.equal(writes.length, 2, 'one run at a time')
+    await click(labelled('Back'))
+    await act(async () => { finish(failure()) })
+    await waitFor(() => assert.deepEqual(notices.splice(0), ['The action is still running.', 'snippets snippets.list failed']))
+    assert.ok(input(), 'the list stays open')
+    assert.equal(form(), null)
+
+    hold = false
+    await type(input(), 'add server')
+    await waitFor(() => assert.ok(row('command:add-server')))
+    await click(row('command:add-server'))
+    await waitFor(() => assert.ok(labelled('Command or endpoint')))
+    await type(labelled('Command or endpoint') as HTMLInputElement, 'https://slow.example/mcp')
+    await click(addButton() ?? null)
+    await waitFor(() => assert.deepEqual(notices, ['Could not add server']))
+    assert.equal(addButton()?.disabled, false)
+  } finally {
+    Object.assign(toast, originals)
+    await view.unmount()
+  }
+})
