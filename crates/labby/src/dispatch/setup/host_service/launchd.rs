@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{
-    HostServiceStatus, check_ready_at, configured_local_port_at, run_command, run_command_capture,
+    HostServiceStatus, check_ready_at, configured_local_port_at, probe_host, run_command,
+    run_command_capture,
 };
 use crate::dispatch::error::ToolError;
 
@@ -59,15 +60,6 @@ fn plist_settings(plist: &Value) -> PlistSettings {
         labby_home: plist["EnvironmentVariables"]["LABBY_HOME"]
             .as_str()
             .map(PathBuf::from),
-    }
-}
-
-/// A reachable address for the readiness probe: loopback for wildcard binds.
-fn probe_host(bind: Option<&str>) -> String {
-    match bind.map(str::trim) {
-        None | Some("" | "0.0.0.0" | "::" | "[::]") => "127.0.0.1".to_string(),
-        Some(host) if host.contains(':') && !host.starts_with('[') => format!("[{host}]"),
-        Some(host) => host.to_string(),
     }
 }
 
